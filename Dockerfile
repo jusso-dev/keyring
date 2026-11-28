@@ -28,12 +28,24 @@ FROM rust:1.100.0-alpine3.22@sha256:f8ddfd4b265d9a9e7fd7c36821af4a55771aee2ac389
 # written in two places only, and Dependabot moves both together.
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+# Dependencies first, against an empty crate, so this layer is reused until
+# Cargo.toml or Cargo.lock change. The cache mounts below don't survive in a
+# CI layer cache (type=gha keeps layers only), so without this every change
+# under src/ rebuilt all the crates.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    mkdir src \
+ && echo 'fn main() {}' > src/main.rs \
+ && : > src/lib.rs \
+ && cargo build --release --locked \
+ && cargo clean --release --locked -p keyring \
+ && rm -rf src
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
+# The real sources: newer than the stub, so Keyring itself is rebuilt.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
+    touch src/main.rs src/lib.rs \
+ && cargo build --release --locked \
  && cp target/release/keyring /keyring
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
