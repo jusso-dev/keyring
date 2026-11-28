@@ -197,10 +197,8 @@
       var own = document.getElementById(copy.getAttribute("data-copy") || "") || field;
       copy.hidden = false;
       copy.addEventListener("click", function () {
-        var next = own.value;
+        var next = own.value; // Kept only once copied: a failed copy leaves the old one.
         navigator.clipboard.writeText(next).then(function () {
-          // Only once it's on the clipboard: a failed copy leaves the
-          // earlier value there, and that is the one to clear.
           value = next;
           copied = true;
           restart();
@@ -284,31 +282,18 @@
     });
     // Back on the page: catch up on an overdue hide, or retry a failed clear.
     function back() {
-      if (!gone) {
-        tick();
-      } else if (copied) {
-        clearClipboard("Value hidden.");
-      }
+      if (!gone) tick();
+      else if (copied) clearClipboard("Value hidden.");
     }
-    window.addEventListener("focus", back);
-    // Safari and Firefox only let a page write the clipboard during a click
-    // or key press, so a clear refused from the timer or on focus is tried
-    // again on the next one.
-    function gesture() {
-      if (gone && copied) {
-        clearClipboard("Value hidden.");
-      }
-    }
-    document.addEventListener("pointerdown", gesture, true);
-    document.addEventListener("keydown", gesture, true);
+    // Safari and Firefox allow a clipboard write only in a click or key
+    // press, so a refused clear is tried again on the next one too.
+    ["focus", "pointerdown", "keydown"].forEach(function (type) {
+      (type === "focus" ? window : document).addEventListener(type, back, true);
+    });
     document.addEventListener("visibilitychange", function () {
-      if (document.visibilityState === "visible") {
-        back();
-      }
+      if (document.visibilityState === "visible") back();
     });
-    window.addEventListener("pagehide", function () {
-      hide();
-    });
+    window.addEventListener("pagehide", function () { hide(); });
   }
 
   // Copy something that isn't secret, such as a public key. No clearing.

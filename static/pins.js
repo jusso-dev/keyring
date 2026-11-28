@@ -139,34 +139,19 @@
   // Pinned and Recently opened, shown only when there is something to show.
   function lists(store, mount) {
     var data = load(store);
-    if (data.pinned.length) {
-      mount.appendChild(section("Pinned", "pins-pinned", data.pinned));
-    }
-    if (data.recent.length) {
-      mount.appendChild(section("Recently opened", "pins-recent", data.recent));
-    }
+    if (data.pinned.length) mount.appendChild(section("Pinned", "pins-pinned", data.pinned));
+    if (data.recent.length) mount.appendChild(section("Recently opened", "pins-recent", data.recent));
     if (!mount.firstChild) return;
     var note = el("p", "muted", "Kept in this browser only, and cleared when you sign out. ");
     var button = el("button", "button-link", "Clear");
     button.type = "button";
     button.addEventListener("click", function () {
-      var gone = function () {
-        clear();
-        mount.hidden = true;
-      };
-      // The button that had focus is about to vanish: keep the keyboard
-      // user's place on the page's heading.
-      var B = window.KeyringBehaviors;
-      var heading = document.querySelector("main h1");
-      if (heading && !heading.hasAttribute("tabindex")) {
-        heading.setAttribute("tabindex", "-1");
-      }
-      if (B) {
-        B.recover(mount, gone, [heading]);
-      } else {
-        gone();
-        if (heading) heading.focus();
-      }
+      // The focused button vanishes: keep the keyboard place on the h1.
+      var h1 = document.querySelector("main h1");
+      if (h1 && !h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
+      clear();
+      mount.hidden = true;
+      if (h1) h1.focus();
     });
     note.appendChild(button);
     mount.appendChild(note);
