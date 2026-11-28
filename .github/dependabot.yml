@@ -54,8 +54,11 @@ updates:
       interval: weekly
       day: monday
     groups:
+      # One pull request per provider across every root, so a module and the
+      # stacks that use it move together (init is read-only in CI).
       terraform-providers:
         patterns: ["*"]
+        group-by: dependency-name
     commit-message:
       prefix: deps
 
