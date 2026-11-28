@@ -37,13 +37,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && echo 'fn main() {}' > src/main.rs \
  && : > src/lib.rs \
  && cargo build --release --locked \
- && rm -rf src target/release/keyring target/release/deps/keyring-* \
-      target/release/deps/libkeyring-* target/release/.fingerprint/keyring-*
+ && cargo clean --release --locked -p keyring \
+ && rm -rf src
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
+# The real sources: newer than the stub, so Keyring itself is rebuilt.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release --locked \
+    touch src/main.rs src/lib.rs \
+ && cargo build --release --locked \
  && cp target/release/keyring /keyring
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab

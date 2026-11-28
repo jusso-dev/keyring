@@ -327,6 +327,8 @@ jobs:
           size=$(docker image inspect keyring:ci --format '{{.Size}}')
           echo "Image size: $((size / 1024 / 1024)) MB"
           test "$size" -lt $((30 * 1024 * 1024))
+          # And not a stub: the real binary is several MB on its own.
+          test "$size" -gt $((5 * 1024 * 1024))
 
       - name: Smoke test the image
         run: |
