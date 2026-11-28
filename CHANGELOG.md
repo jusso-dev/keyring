@@ -32,6 +32,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Picking someone in the Share picker while a search was still waiting reopened the list and replaced "Picked ..." with the search's count.
 - With the most tag rows, removing one showed Add a tag, but it did nothing, because row numbers weren't reused. Add now takes the lowest free number.
 - A HEAD request with no session (link previewers, uptime probes) was treated as a form post: it lost its return path, said nothing was saved and wrote a `request.refused` event that counted toward the refusal-burst alert. It is now handled like GET.
+- Email: the sender waited for each email's delivery result (up to three checks, each up to 30 seconds) before sending the next, so during a burst of expiry or activity email the last recipients heard many minutes late. Results are now checked beside the sender, up to eight at once. At shutdown an email whose result is still being checked counts as sent with its result unknown, not as dropped.
 - The deleted-key page failed on a real vault: "Get Deleted Key" sends the key's `kid` inside `key`, not at the top as the list does, so Keyring couldn't read it. Both shapes are now read (#170).
 - Secret values in non-ASCII text were refused below Key Vault's real limit. Key Vault allows 25,600 characters counted in UTF-16 code units, not 25 KB of UTF-8, and the create, edit, import, multi-environment and typed-secret checks now count the same way (#170).
 
