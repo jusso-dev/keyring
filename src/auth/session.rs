@@ -30,6 +30,14 @@ pub const LIST_TTL: Duration = Duration::from_secs(60);
 /// How long the signed-in person's own permissions at a scope are reused
 /// to grey out buttons before ARM is asked again. See
 /// [`crate::routes::hints`].
+/// Most sessions one person (by object ID, else `sub`) has at once. A new
+/// sign-in past this ends their session idle the longest, so a script that
+/// signs in over and over can't fill memory, and an old session left on
+/// another machine doesn't live for ever alongside new ones.
+pub const MAX_SESSIONS_PER_USER: usize = 20;
+/// Most sessions in all. Past this, once expired ones are gone, the
+/// session idle the longest is ended.
+pub const MAX_SESSIONS: usize = 10_000;
 pub const PERMISSIONS_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// The person's permissions at one scope, as last read. `None` means
@@ -632,20 +640,38 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// Drop expired sessions, writing an audit event for each. Not tied to
-/// the request in progress, if any, so no browser details.
-fn drop_expired(
-    map: &mut HashMap<String, Arc<Session>>,
-    now: Instant,
-    sink: Option<&crate::audit::sink::AuditSink>,
-) {
+/// Take expired sessions out of the map. Their audit events are written by
+/// the caller once the lock is released, so a burst of expiries doesn't
+/// hold up every request's session lookup.
+fn take_expired(map: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
+    let mut gone = Vec::new();
     map.retain(|_, s| {
         let expired = s.expired_at(now);
         if expired {
-            record_expired(s, sink);
+            gone.push(s.clone());
         }
         !expired
     });
+    gone
+}
+
+/// Who a session belongs to, for [`MAX_SESSIONS_PER_USER`].
+fn owner(user: &User) -> (&str, &str) {
+    match &user.subject.oid {
+        Some(oid) => ("oid", oid.as_str()),
+        None => ("sub", user.subject.sub.as_str()),
+    }
+}
+
+/// The ID of the session idle the longest among those `keep` selects.
+fn longest_idle(
+    map: &HashMap<String, Arc<Session>>,
+    keep: impl Fn(&Session) -> bool,
+) -> Option<String> {
+    map.iter()
+        .filter(|(_, s)| keep(s))
+        .min_by_key(|(_, s)| *lock(&s.last_seen))
+        .map(|(id, _)| id.clone())
 }
 
 fn record_expired(session: &Session, sink: Option<&crate::audit::sink::AuditSink>) {
@@ -770,9 +796,34 @@ impl SessionStore {
             created: now,
             last_seen: Mutex::new(now),
         });
-        let mut map = lock(&self.sessions);
-        drop_expired(&mut map, now, self.sink());
-        map.insert(id.clone(), session);
+        let (expired, evicted) = {
+            let mut map = lock(&self.sessions);
+            let expired = take_expired(&mut map, now);
+            let mut evicted = Vec::new();
+            let me = owner(&session.user);
+            let mine = map.values().filter(|s| owner(&s.user) == me).count();
+            if mine >= MAX_SESSIONS_PER_USER
+                && let Some(old) = longest_idle(&map, |s| owner(&s.user) == me)
+            {
+                evicted.extend(map.remove(&old));
+            }
+            if map.len() >= MAX_SESSIONS
+                && let Some(old) = longest_idle(&map, |_| true)
+            {
+                evicted.extend(map.remove(&old));
+            }
+            map.insert(id.clone(), session);
+            (expired, evicted)
+        };
+        for s in expired.iter().chain(&evicted) {
+            record_expired(s, self.sink());
+        }
+        if !evicted.is_empty() {
+            tracing::info!(
+                ended = evicted.len(),
+                "a new sign-in ended the session idle the longest: too many sessions"
+            );
+        }
         id
     }
 
@@ -786,6 +837,7 @@ impl SessionStore {
         let session = map.get(id)?.clone();
         if session.expired_at(now) {
             map.remove(id);
+            drop(map);
             // Found by the browser that holds it, so its details belong.
             use crate::audit::{Action, AuditEvent, Outcome, from_this_browser, record};
             record(
@@ -805,12 +857,18 @@ impl SessionStore {
     /// permissions older than [`PERMISSIONS_TTL`] in
     /// the sessions that are left.
     pub fn sweep_at(&self, now: Instant) {
-        let mut map = lock(&self.sessions);
-        drop_expired(&mut map, now, self.sink());
-        for s in map.values() {
-            s.drop_stale_upload(now);
-            s.drop_stale_lists(now);
-            s.drop_stale_permissions(now);
+        let expired = {
+            let mut map = lock(&self.sessions);
+            let expired = take_expired(&mut map, now);
+            for s in map.values() {
+                s.drop_stale_upload(now);
+                s.drop_stale_lists(now);
+                s.drop_stale_permissions(now);
+            }
+            expired
+        };
+        for s in &expired {
+            record_expired(s, self.sink());
         }
     }
 
@@ -859,6 +917,39 @@ pub(crate) mod tests {
         assert_eq!(s.user.name, "Alex Example");
         assert!(store.get("nope").is_none());
         assert_ne!(id, s.csrf.expose());
+    }
+
+    fn person(n: usize) -> User {
+        let mut u = user();
+        u.subject.oid = Some(format!("aaaaaaaa-0000-0000-0000-{n:012}"));
+        u
+    }
+
+    #[test]
+    fn one_person_has_at_most_so_many_sessions_and_the_longest_idle_goes() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let ids: Vec<String> = (0..MAX_SESSIONS_PER_USER)
+            .map(|n| store.create_at(person(1), tokens(), t0 + Duration::from_secs(n as u64)))
+            .collect();
+        // The first is used again, so the second is now idle the longest.
+        let later = t0 + Duration::from_secs(100);
+        assert!(store.get_at(&ids[0], later).is_some());
+        let other = store.create_at(person(2), tokens(), later);
+        assert_eq!(
+            store.len(),
+            MAX_SESSIONS_PER_USER + 1,
+            "another person isn't counted"
+        );
+        let newest = store.create_at(person(1), tokens(), later);
+        assert_eq!(store.len(), MAX_SESSIONS_PER_USER + 1);
+        assert!(
+            store.get_at(&ids[1], later).is_none(),
+            "the longest idle went"
+        );
+        for id in [&ids[0], &ids[2], &other, &newest] {
+            assert!(store.get_at(id, later).is_some());
+        }
     }
 
     #[test]

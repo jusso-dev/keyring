@@ -65,7 +65,9 @@ pub async fn require_session(
     // A GET goes back where it was going. A form post is never replayed:
     // it goes back to the form's own page (from a same-origin `Referer`),
     // and the sign-in page says nothing was saved.
-    let is_get = req.method() == Method::GET;
+    // HEAD too: link previewers and uptime probes send it, and it is no
+    // more a form post than GET is.
+    let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
     if !is_get {
         // A form post with no session. Refused before routing, so the
         // action isn't known yet.

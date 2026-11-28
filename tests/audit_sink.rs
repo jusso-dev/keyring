@@ -250,13 +250,49 @@ async fn a_full_queue_drops_the_oldest() {
         ..quick()
     })
     .await;
+    // Signed-in people's events: the oldest goes. (Events with no session
+    // are dropped themselves instead; see the next test.)
     for n in 0..5 {
-        r.sink.enqueue(&event(n));
+        let mut ev = event(n);
+        ev.session_ref = Some(format!("ref-{n}"));
+        r.sink.enqueue(&ev);
     }
     assert_eq!(r.sink.health().dropped_queue_full, 2);
     assert_eq!(r.sink.health().queued, 3);
     until("the flush", || r.ingest.state.rows().len() == 3).await;
     assert_eq!(item_names(&r), ["item-2", "item-3", "item-4"]);
+}
+
+#[tokio::test]
+async fn events_with_no_session_cant_push_out_peoples_events() {
+    let r = rig(Tuning {
+        queue_capacity: 10,
+        flush_every: Duration::from_secs(3600),
+        batch_max: 100,
+        ..quick()
+    })
+    .await;
+    let signed_in = |n: usize| {
+        let mut ev = event(n);
+        ev.session_ref = Some(format!("ref-{n}"));
+        ev
+    };
+    r.sink.enqueue(&signed_in(0));
+    // A flood of refusals with no session stops at nine tenths.
+    for n in 100..200 {
+        r.sink.enqueue(&event(n));
+    }
+    assert_eq!(r.sink.health().queued, 9);
+    assert_eq!(r.sink.health().dropped_queue_full, 92);
+    // A signed-in person's event still gets in, and the first is kept.
+    r.sink.enqueue(&signed_in(1));
+    assert_eq!(r.sink.health().queued, 10);
+    r.sink.shutdown().await;
+    let names = item_names(&r);
+    assert!(
+        names.contains(&"item-0".to_owned()) && names.contains(&"item-1".to_owned()),
+        "{names:?}"
+    );
 }
 
 #[tokio::test]

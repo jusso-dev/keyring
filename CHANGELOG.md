@@ -9,6 +9,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ## [Unreleased]
 
 ### Security
+- Sessions are capped: 20 per person (by object ID) and 10,000 in all. A new sign-in past either ends the session idle the longest, so a script that signs in over and over can't fill memory, and an old session on another machine doesn't stay open for ever beside new ones.
+- An audit event with no session (a request refused before sign-in, a failed sign-in) can no longer push signed-in people's events out of the audit sink's queue: it can't take the last tenth of the queue, and is dropped and counted itself instead.
+- The sign-out redirect to Entra (discovery's `end_session_endpoint`) is used only when it is on the authority's own address and scheme; otherwise sign-out ends at Keyring's signed-out page. The page's CSP would have blocked any other redirect anyway, leaving sign-out looking broken.
+- Session expiry audit events are written after the session map's lock is released, so a burst of expiries no longer holds up every request's session lookup.
 - **Breaking for deployments: Keyring is never reachable from the whole internet.** The App Service and Container Apps templates (Bicep and Terraform) now stop unless Keyring is private (an App Service private endpoint or internal Container Apps, reached over VPN or ExpressRoute) or limited to `allowedIpRanges` / `allowed_ip_ranges` (deny by default, the App Service SCM site included). Each range must be one IPv4 CIDR, /16 or narrower. Existing parameter files that relied on the open public default must add one or the other. See docs/deploy.md, "Network access", and threat T39.
 - The templates refuse `expiry` in `notifyTypes`, because Keyring's Event Grid webhook needs inbound internet access. Send expiry email with `infra/alerts` and `notifyVia = 'actionGroup'` instead.
 - Start-up warns when `KEYRING_SHARING` is on without both step-up and the reason gate (T29), and when `watched-reads` is on without `KEYRING_NOTIFY_ALLOWED_DOMAINS` (T26).
@@ -27,6 +31,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Clear under Pinned and Recently opened left keyboard focus on the page body; it now moves to the page heading.
 - Picking someone in the Share picker while a search was still waiting reopened the list and replaced "Picked ..." with the search's count.
 - With the most tag rows, removing one showed Add a tag, but it did nothing, because row numbers weren't reused. Add now takes the lowest free number.
+- A HEAD request with no session (link previewers, uptime probes) was treated as a form post: it lost its return path, said nothing was saved and wrote a `request.refused` event that counted toward the refusal-burst alert. It is now handled like GET.
 - The deleted-key page failed on a real vault: "Get Deleted Key" sends the key's `kid` inside `key`, not at the top as the list does, so Keyring couldn't read it. Both shapes are now read (#170).
 - Secret values in non-ASCII text were refused below Key Vault's real limit. Key Vault allows 25,600 characters counted in UTF-16 code units, not 25 KB of UTF-8, and the create, edit, import, multi-environment and typed-secret checks now count the same way (#170).
 
