@@ -45,6 +45,20 @@ updates:
     commit-message:
       prefix: ci
 
+  # Terraform providers, pinned by the committed .terraform.lock.hcl files.
+  - package-ecosystem: terraform
+    directories:
+      - /infra/terraform/modules/*
+      - /infra/terraform/stacks/*
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      terraform-providers:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+
   # The docs site only (website/). Never part of the product.
   - package-ecosystem: npm
     directory: /website

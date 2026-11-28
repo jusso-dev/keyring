@@ -15,7 +15,10 @@
 *.tfplan
 *.tfvars
 !*.tfvars.example
+# Provider lock files are committed, so provider builds are pinned by
+# checksum and CI's provider cache is used. Only infra/terraform's roots.
 .terraform.lock.hcl
+!infra/terraform/**/.terraform.lock.hcl
 crash.log
 crash.*.log
 

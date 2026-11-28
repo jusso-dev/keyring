@@ -242,7 +242,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/terraform-plugins
-          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('infra/terraform/**/versions.tf') }}
+          key: terraform-plugins-${{ runner.os }}-${{ hashFiles('infra/terraform/**/.terraform.lock.hcl') }}
           restore-keys: terraform-plugins-${{ runner.os }}-
 
       - name: Validate modules and stacks
@@ -250,7 +250,7 @@ jobs:
           status=0
           for dir in infra/terraform/modules/* infra/terraform/stacks/*; do
             echo "::group::$dir"
-            (cd "$dir" && terraform init -backend=false -input=false && terraform validate) || status=1
+            (cd "$dir" && terraform init -backend=false -input=false -lockfile=readonly && terraform validate) || status=1
             echo "::endgroup::"
           done
           exit $status
