@@ -392,6 +392,32 @@ async fn shutdown_counts_a_result_still_being_checked_as_unknown() {
 }
 
 #[tokio::test]
+async fn shutdown_counts_an_accepted_email_waiting_for_a_check_slot() {
+    // Nine accepted, eight checks busy: the ninth waits for a slot, and
+    // still gets an ending and an event when shutdown runs out of time.
+    let r = rig_with(|s| {
+        s.tuning.poll_wait_max = Duration::from_secs(30);
+        s.tuning.shutdown_grace = Duration::from_millis(300);
+    })
+    .await;
+    *r.acs.state.poll_after.lock().unwrap() = 30;
+    for n in 0..9 {
+        assert!(
+            r.n.enqueue(notice(&[&format!("u{n}@example.com")]))
+                .is_queued()
+        );
+    }
+    until("all accepted", || {
+        r.acs.state.attempts.lock().unwrap().len() == 9
+    })
+    .await;
+    r.n.shutdown().await;
+    let h = r.n.health();
+    assert_eq!((h.unknown, h.dropped_at_shutdown, h.delivered), (9, 0, 0));
+    assert_eq!(notify_rows(&r, 9).await.len(), 9);
+}
+
+#[tokio::test]
 async fn a_failed_result_records_only_its_status() {
     let r = rig().await;
     r.acs.state.statuses.lock().unwrap().push_back("Failed");

@@ -496,6 +496,9 @@ impl Notifier {
             .is_err()
         {
             task.abort();
+            // Wait until it has stopped, so nothing is registered after the
+            // lists below are taken.
+            let _ = task.await;
             let mut left: Vec<JobRef> = std::mem::take(&mut *lock(&self.queue))
                 .into_iter()
                 .map(|j| (j.kind, j.item, j.to))
@@ -554,11 +557,13 @@ impl Notifier {
                 }
                 Ok(Some(op)) => op,
             };
+            // Listed before waiting for a free slot, so shutdown counts it
+            // even while it waits.
+            let id = self.next_poll_id.fetch_add(1, Ordering::Relaxed);
+            lock(&self.polling).push((id, (job.kind, job.item.clone(), job.to.clone())));
             while checks.len() >= MAX_POLLING {
                 checks.join_next().await;
             }
-            let id = self.next_poll_id.fetch_add(1, Ordering::Relaxed);
-            lock(&self.polling).push((id, (job.kind, job.item.clone(), job.to.clone())));
             let me = self.clone();
             checks.spawn(async move {
                 let ending = me.result(&poll_url, wait).await;
