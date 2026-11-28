@@ -557,6 +557,24 @@ async fn unknown_session_sends_back_with_expired_message() {
 }
 
 #[tokio::test]
+async fn head_without_a_session_is_handled_like_get_not_like_a_form_post() {
+    // A link previewer's HEAD keeps its return path and isn't "unsaved".
+    let h = Harness::new().await;
+    let req = Request::head("/v/kv-test/secrets?q=db")
+        .header(COOKIE, "keyring_session=gone")
+        .body(Body::empty())
+        .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let to = location(&res);
+    assert!(to.ends_with("&reason=expired"), "{to}");
+    assert!(
+        to.contains("return_to=%2Fv%2Fkv-test%2Fsecrets%3Fq%3Ddb"),
+        "{to}"
+    );
+}
+
+#[tokio::test]
 async fn sign_out_needs_csrf_clears_session_and_calls_entra() {
     let h = Harness::new().await;
     let (session, _) = h.sign_in("%2F").await;

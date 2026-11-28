@@ -368,11 +368,23 @@ impl Oidc {
         }
         let token_endpoint = parse(&doc.token_endpoint, "token_endpoint")?;
         let jwks_uri = parse(&doc.jwks_uri, "jwks_uri")?;
+        // The browser is sent here at sign-out too, and the page's CSP only
+        // lets a form post redirect to the authority. Anywhere else, or not
+        // HTTPS, and sign-out ends at Keyring's own signed-out page instead.
         let end_session_endpoint = doc
             .end_session_endpoint
             .as_deref()
             .map(|u| parse(u, "end_session_endpoint"))
-            .transpose()?;
+            .transpose()?
+            .filter(|u| {
+                let ok = same_origin_as(u, &self.issuer);
+                if !ok {
+                    tracing::warn!(
+                        "discovery end_session_endpoint isn't on the authority's own HTTPS address; sign-out won't go to Entra"
+                    );
+                }
+                ok
+            });
         let body = self.get_json(jwks_uri.as_str(), "signing keys").await?;
         let jwks = Jwks::from_json(&body)
             .ok_or_else(|| DiscoveryError("signing keys unreadable".into()))?;
@@ -636,6 +648,15 @@ impl Oidc {
     }
 }
 
+/// True when `url` has the same scheme, host and port as `base`.
+fn same_origin_as(url: &Url, base: &str) -> bool {
+    Url::parse(base).is_ok_and(|b| {
+        url.scheme() == b.scheme()
+            && url.host_str() == b.host_str()
+            && url.port_or_known_default() == b.port_or_known_default()
+    })
+}
+
 /// The PKCE S256 challenge for a verifier: base64url of its SHA-256.
 fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()))
@@ -687,6 +708,30 @@ mod tests {
         assert_eq!(aadsts_code(Some("something else")), None);
         assert_eq!(aadsts_code(Some("AADSTS: no number")), None);
         assert_eq!(aadsts_code(None), None);
+    }
+
+    #[test]
+    fn end_session_must_be_on_the_authority() {
+        let issuer = "https://login.microsoftonline.com/tid/v2.0";
+        let ok = |u: &str| same_origin_as(&Url::parse(u).unwrap(), issuer);
+        assert!(ok(
+            "https://login.microsoftonline.com/tid/oauth2/v2.0/logout"
+        ));
+        assert!(ok("https://login.microsoftonline.com:443/x"));
+        for bad in [
+            "http://login.microsoftonline.com/tid/oauth2/v2.0/logout",
+            "https://evil.example/logout",
+            "https://login.microsoftonline.com.evil.example/logout",
+            "https://login.microsoftonline.com:8443/logout",
+            "javascript:alert(1)",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        // The loopback test authority is plain HTTP, and so is its endpoint.
+        assert!(same_origin_as(
+            &Url::parse("http://127.0.0.1:9000/logout").unwrap(),
+            "http://127.0.0.1:9000/tid/v2.0"
+        ));
     }
 
     #[test]

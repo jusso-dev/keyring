@@ -303,11 +303,24 @@ impl AuditSink {
 
     /// Queue an event. Never blocks on the network. When the queue is full
     /// the oldest event is dropped and counted.
+    ///
+    /// An event with no session (a refused request nobody signed in for, a
+    /// failed sign-in) can't take the last tenth of the queue: past that it
+    /// is dropped and counted itself, so a flood of anonymous requests while
+    /// Log Analytics is slow can't push out people's reveals and changes.
     pub fn enqueue(&self, ev: &AuditEvent) {
         let row = row(ev, self.identity.client_id());
+        let anonymous = ev.session_ref.is_none();
         let len = {
             let mut q = lock(&self.queue);
-            if q.len() >= self.tuning.queue_capacity {
+            let cap = self.tuning.queue_capacity;
+            if anonymous && q.len() >= cap - cap / 10 {
+                self.counts
+                    .dropped_queue_full
+                    .fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            if q.len() >= cap {
                 q.pop_front();
                 self.counts
                     .dropped_queue_full
