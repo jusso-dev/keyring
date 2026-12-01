@@ -549,3 +549,43 @@ async fn import_409_names_the_deleted_certificate() {
     let html = body_text(res).await;
     assert!(html.contains("A deleted certificate called web-tls can still be recovered"));
 }
+
+#[tokio::test]
+async fn busy_certificate_keeps_upload_until_issuance_finishes() {
+    let w = support::world().await;
+    *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = true;
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &[
+                ("name", "web-tls"),
+                ("common_name", "app.example.com"),
+                ("validity_months", "12"),
+                ("issuer", "Self"),
+                ("key", "RSA-2048"),
+                ("format", "pfx"),
+                ("renewal", "auto"),
+                ("renew_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let fields = [("upload_id", id.as_str())];
+    w.page("/v/kv-test/certificates/web-tls").await;
+    assert_eq!(
+        w.post(confirm, &fields).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(w.kv.state.imports.lock().unwrap().is_empty());
+    *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;
+    w.page("/v/kv-test/certificates/web-tls").await;
+    assert_eq!(
+        w.post(confirm, &fields).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(w.post(confirm, &fields).await.status(), StatusCode::GONE);
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
+}

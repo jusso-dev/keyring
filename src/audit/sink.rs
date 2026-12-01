@@ -715,6 +715,45 @@ mod tests {
         ev
     }
 
+    #[tokio::test]
+    async fn outstanding_reservations_share_capacity_with_queued_events() {
+        let http = crate::http::local_client().unwrap();
+        let identity = Arc::new(ManagedIdentityTokens::new_imds(
+            String::new(),
+            "fixture".into(),
+            http.clone(),
+        ));
+        let sink = AuditSink::start(
+            String::new(),
+            Tuning {
+                queue_capacity: 3,
+                ..Default::default()
+            },
+            identity,
+            http,
+        );
+        let in_flight = sink.reserve().unwrap();
+        let unused = sink.reserve().unwrap();
+        let mut ev = full_event();
+        sink.enqueue(&ev);
+        sink.enqueue(&ev);
+        assert_eq!(sink.health().queued, 1);
+        assert!(sink.reserve().is_none());
+        drop(unused);
+        let restored = sink
+            .reserve()
+            .expect("dropping a reservation frees its slot");
+        assert!(sink.reserve().is_none());
+        drop(restored);
+        ev.item_name = Some("protected".into());
+        in_flight.commit(&ev);
+        let batch = sink.next_batch().unwrap();
+        assert_eq!(batch.len(), 2);
+        let protected: Value = serde_json::from_slice(&batch[1]).unwrap();
+        assert_eq!(protected["ItemName"], "protected");
+        sink.shutdown().await;
+    }
+
     #[test]
     fn every_column_has_a_value_and_names_are_unique() {
         let ev = full_event();

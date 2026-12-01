@@ -265,3 +265,31 @@ async fn fixed_pages_answer_beside_a_secret_called_new() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Deleted secrets"));
 }
+
+#[tokio::test]
+async fn missing_checkpoint_redirects_to_a_repeatable_page() {
+    let mut w = support::world().await;
+    for i in 0..600 {
+        w.kv.state.put(&format!("s{i:04}"), "fixture");
+    }
+    let res = w.get("/v/kv-test/secrets?page=50").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let url = support::location(&res);
+    assert!(url.ends_with("page=2"));
+    let flash = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|h| h.to_str().ok()?.split(';').next())
+        .find(|s| s.starts_with("keyring_flash="))
+        .unwrap();
+    let session_cookie = w.cookie.clone();
+    w.cookie = format!("{session_cookie}; {flash}");
+    for first_visit in [true, false] {
+        let (status, html) = w.page(&url).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html.contains("Continue from page 2."), first_visit);
+        w.cookie.clone_from(&session_cookie);
+        assert!(html.contains(">s0100<") && !html.contains(">s0200<"));
+    }
+}

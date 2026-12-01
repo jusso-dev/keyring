@@ -355,6 +355,17 @@ async fn pending_request_can_be_cancelled() {
     );
     let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
     assert!(!html.contains("Certificate request:"));
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &create_fields("pub-tls", "DigiCert-OV"),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_text(res).await.contains("Pick another name."),
+        "cancel released the name for the existence check"
+    );
 }
 
 #[tokio::test]

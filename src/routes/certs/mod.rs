@@ -486,7 +486,10 @@ pub(super) async fn detail(
     let (bundle, versions, pending, used_by, access, hints) = tokio::join!(
         api.get_cert(&name, None),
         api.versions(&name),
-        api.pending(&name),
+        state
+            .azure
+            .writes
+            .observe_certificate(&api.vault_url, &name, api.pending(&name)),
         crate::routes::used_by::for_item(&state, &session, &vault, Kind::Certificate, &name),
         crate::routes::access::for_item(&state, &session, &vault, Kind::Certificate, &name),
         crate::routes::hints::for_item(&state, &session, &vault, Kind::Certificate, &name),

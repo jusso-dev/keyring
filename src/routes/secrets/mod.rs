@@ -252,7 +252,6 @@ struct ListPage {
     rows: Vec<SecretRow>,
     total: usize,
     page_counts: bool,
-    resumed: bool,
     expired_count: usize,
     expiring_count: usize,
     disabled_count: usize,
@@ -338,6 +337,20 @@ pub(super) async fn list(
             ));
         }
     };
+    if let Some((page, _)) = window
+        && page != filter.page.unwrap_or(1)
+    {
+        let mut response =
+            axum::response::Redirect::to(&filter.page_url(&vault, page)).into_response();
+        crate::routes::flash::set(
+            &state,
+            &mut response,
+            &crate::routes::flash::Flash::error(format!(
+                "That page's saved position is unavailable. Continue from page {page}."
+            )),
+        );
+        return Ok(response);
+    }
     let now = now_ts();
     let after = state.config.stale_after_days;
     let all: Vec<SecretRow> = items
@@ -408,7 +421,6 @@ pub(super) async fn list(
         rows,
         total,
         page_counts,
-        resumed: window.is_some_and(|(p, more)| more && p < filter.page.unwrap_or(1)),
         expired_count,
         expiring_count,
         disabled_count,

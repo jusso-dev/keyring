@@ -720,6 +720,13 @@ allow HTTPS access from each replica. Vault requests still use the signed-in
 person's identity. Drain old writers before enabling the new version.
 Other tools that write directly to Azure Key Vault bypass these claims.
 
+Certificate creation keeps the name claimed while Azure processes issuance.
+Opening the certificate detail page checks the operation as the viewer and
+releases the claim once Azure reports completion, failure or cancellation.
+Cancelling through Keyring also releases the claim when Key Vault confirms deletion
+of the pending operation. If the operation disappears before a terminal status can be confirmed, use
+the reconciliation procedure below.
+
 An interrupted write can leave its item blocked. Stop or drain all writers,
 check Key Vault's latest versions, tags and diagnostics for the item, then
 delete only its claim. The blob name is lowercase hex SHA-256 of the UTF-8

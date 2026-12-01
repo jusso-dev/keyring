@@ -350,13 +350,31 @@ impl Session {
         *lock(&self.pending_upload) = Some(upload);
     }
 
-    /// Take the pending upload if it's for this ID and not too old. It's
-    /// removed either way, so a file is only ever imported once.
-    pub fn take_pending_upload(&self, id: &str) -> Option<PendingUpload> {
-        let upload = lock(&self.pending_upload).take()?;
-        (crate::auth::crypto::constant_time_eq(upload.id.as_bytes(), id.as_bytes())
-            && upload.created.elapsed() < PENDING_UPLOAD_TTL)
-            .then_some(upload)
+    pub fn forget_pending_upload(&self) {
+        lock(&self.pending_upload).take();
+    }
+
+    fn matching_upload<'a>(
+        slot: &'a mut Option<PendingUpload>,
+        vault: &str,
+        id: &str,
+    ) -> Option<&'a PendingUpload> {
+        slot.take_if(|u| u.created.elapsed() >= PENDING_UPLOAD_TTL);
+        slot.as_ref().filter(|u| {
+            u.vault == vault
+                && crate::auth::crypto::constant_time_eq(u.id.as_bytes(), id.as_bytes())
+        })
+    }
+
+    /// Peek only at the name so a busy write claim leaves the file available.
+    pub fn pending_upload_name(&self, vault: &str, id: &str) -> Option<String> {
+        Self::matching_upload(&mut lock(&self.pending_upload), vault, id).map(|u| u.name.clone())
+    }
+
+    pub fn take_pending_upload(&self, vault: &str, id: &str) -> Option<PendingUpload> {
+        let mut slot = lock(&self.pending_upload);
+        Self::matching_upload(&mut slot, vault, id)?;
+        slot.take()
     }
 
     /// The pending import slot's generation. A preview reads it before it

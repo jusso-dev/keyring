@@ -482,7 +482,13 @@ pub(crate) async fn create(
         }
     }
     let self_signed = body.policy.issuer_name() == "Self";
-    match guard.write(certs.create(&name, &body)).await {
+    match guard
+        .write_until(
+            certs.create(&name, &body),
+            crate::azure::certs::Operation::terminal,
+        )
+        .await
+    {
         Ok(op) => {
             let done = op
                 .status
@@ -549,7 +555,13 @@ pub(crate) async fn cancel_pending(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let path = vault_path(&vault, &format!("/certificates/{name}"));
-    match api(&state, &session, &vault).cancel_pending(&name).await {
+    let certs = api(&state, &session, &vault);
+    match state
+        .azure
+        .writes
+        .cancel_certificate(&certs.vault_url, &name, certs.cancel_pending(&name))
+        .await
+    {
         Ok(()) => Ok(redirect_with(
             &state,
             &path,
