@@ -152,6 +152,10 @@ param expiryWarnDays int = 0
 @maxValue(10)
 param replicas int = 1
 
+@description('Existing storage account containing the private keyring-write-locks container. Required for multiple replicas; grant the app identity Storage Blob Data Contributor on that container.')
+param writeLockAccount string = ''
+
+
 @description('Spread the Container Apps environment across availability zones for enterprise high availability. Requires infrastructureSubnetId.')
 param zoneRedundant bool = false
 
@@ -217,7 +221,10 @@ var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var credentialEnv = concat(
-  useFederatedCredential || useAuditSink || !empty(notifyDomain)
+  !empty(writeLockAccount)
+    ? [{ name: 'KEYRING_WRITE_LOCK_ACCOUNT', value: writeLockAccount }]
+    : (replicas > 1 ? fail('Multiple replicas require writeLockAccount.') : []),
+  useFederatedCredential || useAuditSink || !empty(notifyDomain) || !empty(writeLockAccount)
     ? [{ name: 'KEYRING_MANAGED_IDENTITY_CLIENT_ID', value: config.outputs.identityClientId }]
     : [],
   useFederatedCredential ? [] : [{ name: 'ENTRA_CLIENT_SECRET', secretRef: 'entra-client-secret' }]

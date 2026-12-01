@@ -47,6 +47,7 @@
   {% let field_name = "person" %}{% include "_field_error.html" %}
 </form>
 
+{% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}
 {% if is_no_logging() %}
 <div class="empty-state">
   <p><strong>This vault isn't sending its audit logs anywhere Keyring can read.</strong></p>
@@ -64,9 +65,8 @@
   <p class="hint"><strong>What to ask for:</strong> the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.</p>
 </div>
 {% elif rows.is_empty() && errors.is_empty() %}
-<div class="empty-state"><p>No events match. Try a longer time range or fewer filters. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
-{% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}
 {% if capped %}<p class="notice notice-warn">Showing the 500 most recent events. Narrow the filters to see older ones.</p>{% endif %}
 <p class="toolbar-meta"><strong>{{ rows.len() }} event{% if rows.len() != 1 %}s{% endif %}</strong></p>
 {% call ui::table_wrap("audit-caption") %}

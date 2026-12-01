@@ -23,6 +23,7 @@ pub struct Config {
     /// The one managed identity Keyring uses for its own Azure calls: the
     /// federated credential and the audit sink. Nothing else.
     pub managed_identity: Option<ManagedIdentity>,
+    pub write_lock_account: Option<String>,
     /// Where Keyring's own audit events are also sent, if anywhere.
     pub audit_sink: Option<AuditSinkSettings>,
     /// `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads
@@ -369,6 +370,17 @@ impl Config {
             None => ClientCredential::ManagedIdentity,
         };
 
+        let write_lock_account = get("KEYRING_WRITE_LOCK_ACCOUNT");
+        if let Some(account) = &write_lock_account
+            && (managed_identity.is_none()
+                || !(3..=24).contains(&account.len())
+                || !account
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        {
+            return Err(ConfigError::Invalid { name: "KEYRING_WRITE_LOCK_ACCOUNT",
+                reason: "requires a managed identity and a 3–24 character lowercase storage account name".into() });
+        }
         let audit_sink = audit_sink(&get, managed_identity.is_some())?;
         let audit_required = match get("KEYRING_AUDIT_REQUIRED").as_deref() {
             None => false,
@@ -602,6 +614,7 @@ impl Config {
             api_scope,
             credential,
             managed_identity,
+            write_lock_account,
             audit_sink,
             audit_required,
             audit_workspace_id,
@@ -1753,6 +1766,21 @@ pub(crate) mod tests {
         );
         env.insert("IDENTITY_HEADER", "header-value-from-platform".into());
         env
+    }
+
+    #[test]
+    fn shared_write_claims_require_a_storage_account_and_identity() {
+        let mut env = sample_env();
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "locks123".into());
+        assert!(load(&env).is_err());
+        let mut env = identity_env();
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "locks123".into());
+        assert_eq!(
+            load(&env).unwrap().write_lock_account.as_deref(),
+            Some("locks123")
+        );
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "invalid.example".into());
+        assert!(load(&env).is_err());
     }
 
     #[test]

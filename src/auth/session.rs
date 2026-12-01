@@ -121,8 +121,8 @@ pub struct PendingSecret {
     pub content_type: Option<String>,
     pub expires: Option<i64>,
     pub tags: std::collections::BTreeMap<String, String>,
-    /// The name already has a secret, so this adds a version.
-    pub exists: bool,
+    /// Fingerprint of the reviewed current versions. None means the name was absent.
+    pub expected: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for PendingImport {
@@ -216,7 +216,16 @@ fn valid_claims(claims: &str) -> bool {
         && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(claims).is_ok()
 }
 
+/// One short-lived inventory per session. Writes detach in-flight readers
+/// from the cache before they can publish stale checkpoints.
+struct BrowseCache {
+    vault: String,
+    since: Instant,
+    state: Arc<crate::azure::secrets::Browse>,
+}
+
 pub struct Session {
+    browse: Mutex<Option<BrowseCache>>,
     pub user: User,
     /// A keyed hash of the session ID, written on Keyring's audit events so
     /// one session's events join up without the log holding the cookie
@@ -341,13 +350,31 @@ impl Session {
         *lock(&self.pending_upload) = Some(upload);
     }
 
-    /// Take the pending upload if it's for this ID and not too old. It's
-    /// removed either way, so a file is only ever imported once.
-    pub fn take_pending_upload(&self, id: &str) -> Option<PendingUpload> {
-        let upload = lock(&self.pending_upload).take()?;
-        (crate::auth::crypto::constant_time_eq(upload.id.as_bytes(), id.as_bytes())
-            && upload.created.elapsed() < PENDING_UPLOAD_TTL)
-            .then_some(upload)
+    pub fn forget_pending_upload(&self) {
+        lock(&self.pending_upload).take();
+    }
+
+    fn matching_upload<'a>(
+        slot: &'a mut Option<PendingUpload>,
+        vault: &str,
+        id: &str,
+    ) -> Option<&'a PendingUpload> {
+        slot.take_if(|u| u.created.elapsed() >= PENDING_UPLOAD_TTL);
+        slot.as_ref().filter(|u| {
+            u.vault == vault
+                && crate::auth::crypto::constant_time_eq(u.id.as_bytes(), id.as_bytes())
+        })
+    }
+
+    /// Peek only at the name so a busy write claim leaves the file available.
+    pub fn pending_upload_name(&self, vault: &str, id: &str) -> Option<String> {
+        Self::matching_upload(&mut lock(&self.pending_upload), vault, id).map(|u| u.name.clone())
+    }
+
+    pub fn take_pending_upload(&self, vault: &str, id: &str) -> Option<PendingUpload> {
+        let mut slot = lock(&self.pending_upload);
+        Self::matching_upload(&mut slot, vault, id)?;
+        slot.take()
     }
 
     /// The pending import slot's generation. A preview reads it before it
@@ -475,10 +502,28 @@ impl Session {
         );
     }
 
+    pub(crate) fn secret_browse(&self, vault: &str) -> Arc<crate::azure::secrets::Browse> {
+        let mut cache = lock(&self.browse);
+        if let Some(c) = cache.as_mut()
+            && c.vault.eq_ignore_ascii_case(vault)
+        {
+            c.since = Instant::now();
+            return c.state.clone();
+        }
+        let state = Arc::new(crate::azure::secrets::Browse::default());
+        *cache = Some(BrowseCache {
+            vault: vault.to_owned(),
+            since: Instant::now(),
+            state: state.clone(),
+        });
+        state
+    }
+
     /// Forget the list kept for `vault`, because something in it is about
     /// to change.
     pub fn forget_list(&self, vault: &str) {
         lock(&self.lists).remove(vault);
+        lock(&self.browse).take_if(|c| c.vault.eq_ignore_ascii_case(vault));
     }
 
     /// The permissions read at `scope` within the last
@@ -541,6 +586,11 @@ impl Session {
 
     /// Drop lists older than [`LIST_TTL`].
     fn drop_stale_lists(&self, now: Instant) {
+        let mut browse = lock(&self.browse);
+        if let Some(cache) = browse.as_ref() {
+            cache.state.expire_inventory(now);
+        }
+        browse.take_if(|c| now.saturating_duration_since(c.since) >= IDLE_TIMEOUT);
         lock(&self.lists).retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
     }
 
@@ -790,6 +840,7 @@ impl SessionStore {
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),
             lists: Mutex::new(HashMap::new()),
+            browse: Mutex::new(None),
             permissions: Mutex::new(HashMap::new()),
             permissions_generation: std::sync::atomic::AtomicU64::new(0),
             tokens: Mutex::new(tokens),
@@ -1050,7 +1101,7 @@ pub(crate) mod tests {
                 content_type: None,
                 expires: None,
                 tags: Default::default(),
-                exists: false,
+                expected: None,
             }],
             skipped: Vec::new(),
             created,

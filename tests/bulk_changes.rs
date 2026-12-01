@@ -333,3 +333,47 @@ async fn readers_see_the_button_disabled_with_the_role() {
     assert!(tag.contains(" disabled"), "{tag}");
     assert!(html.contains("id=\"bulk-needs\">Needs Key Vault Secrets Officer"));
 }
+
+#[tokio::test]
+async fn interactive_edit_and_bulk_patch_share_the_same_item_claim() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", VALUE);
+    let edit = "/v/kv-test/secrets/db-password/edit";
+    let (_, html) = w.page(edit).await;
+    let version = support::hidden_value(&html, "version").unwrap();
+    let updated = support::hidden_value(&html, "updated").unwrap();
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
+    *w.kv.state.pause_patch.lock().unwrap() = Some((started.clone(), resume.clone()));
+    let fields = [
+        ("item", "db-password"),
+        ("op", "tag_set"),
+        ("tag_name", "team"),
+        ("tag_value", "ops"),
+    ];
+    let bulk = post(&w, "/v/kv-test/secrets/-/bulk/apply", &fields);
+    let edit_attempt = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        let (status, _) = post(
+            &w,
+            edit,
+            &[
+                ("version", &version),
+                ("updated", &updated),
+                ("reveal", "none"),
+            ],
+        )
+        .await;
+        resume.notify_one();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let ((status, _), ()) = tokio::join!(bulk, edit_attempt);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patches(&w), 1);
+    assert_eq!(
+        w.kv.state.current("db-password").unwrap().tags["team"],
+        "ops"
+    );
+}

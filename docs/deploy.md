@@ -195,6 +195,7 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `registryServer` | Private ACR login server, pulled with the app's identity | None (public image) |
 | `configOnly` | Deploy only the config vault and identity (first of two runs) | `false` |
 | `infrastructureSubnetId` | Put the environment in your VNet. Needed for `internal` and for private vaults | None |
+| `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
 Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the App Service network parameters. It always sends logs to the workspace it creates.
@@ -706,3 +707,30 @@ Build and push a new image, change `image` to its digest, and run the same `az d
 ## Removing
 
 Delete the resource group, or the resources listed in step 3. The config vault has purge protection, so its name stays reserved for 90 days.
+
+### Concurrent writes
+
+A single Keyring process coordinates edits in memory. Configure the same
+`KEYRING_WRITE_LOCK_ACCOUNT` on every process that writes to the same vaults,
+including overlapping rollout revisions. Both hosted templates accept the
+existing account as `writeLockAccount` (Terraform `write_lock_account`).
+Create a private blob container named `keyring-write-locks`, give Keyring's
+managed identity **Storage Blob Data Contributor** on that container and
+allow HTTPS access from each replica. Vault requests still use the signed-in
+person's identity. Drain old writers before enabling the new version.
+Other tools that write directly to Azure Key Vault bypass these claims.
+
+Certificate creation keeps the name claimed while Azure processes issuance.
+Opening the certificate detail page checks the operation as the viewer and
+releases the claim once Azure reports completion, failure or cancellation.
+Cancelling through Keyring also releases the claim when Key Vault confirms deletion
+of the pending operation. If the operation disappears before a terminal status can be confirmed, use
+the reconciliation procedure below.
+
+An interrupted write can leave its item blocked. Stop or drain all writers,
+check Key Vault's latest versions, tags and diagnostics for the item, then
+delete only its claim. The blob name is lowercase hex SHA-256 of the UTF-8
+lowercase string `https://<vault>.vault.azure.net/<item>`. Do not configure
+a lifecycle expiration rule on the container. For an in-memory claim, restart
+the single process after reconciling. A submit from a previously opened edit
+form may require reopening it after an upgrade.

@@ -362,7 +362,8 @@ pub(crate) async fn preview(
             Ok(rows) => rows,
             Err(m) => return Ok(import_page(shell, vault, FieldErrors::one("file", m))),
         };
-    let have = match existing(&api(&state, &session, &vault)).await {
+    let secrets = api(&state, &session, &vault);
+    let have = match existing(&secrets).await {
         Ok(e) => e,
         Err(err) => {
             return Err(azure_problem(
@@ -374,6 +375,38 @@ pub(crate) async fn preview(
         }
     };
 
+    // The vault list omits version IDs. Resolve only reviewed replacements.
+    let mut snapshots = HashMap::new();
+    for chunk in rows.chunks(crate::routes::batch::CONCURRENCY) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for row in chunk {
+            let key = row.name.to_ascii_lowercase();
+            if row.problem.is_none() && have.live.get(&key) == Some(&false) {
+                let name = row.name.clone();
+                let (state, session, vault) = (state.clone(), session.clone(), vault.clone());
+                tasks.spawn(async move {
+                    let versions = api(&state, &session, &vault).versions(&name).await?;
+                    Ok::<_, AzureError>((key, head_stamp(&versions)))
+                });
+            }
+        }
+        while let Some(result) = tasks.join_next().await {
+            match result.unwrap_or(Err(AzureError::Unreadable)) {
+                Ok((name, Some(stamp))) => {
+                    snapshots.insert(name, stamp);
+                }
+                Ok((_, None)) => {}
+                Err(e) => {
+                    return Err(azure_problem(
+                        shell,
+                        &e,
+                        Need::ManageSecrets,
+                        &vault_path(&vault, IMPORT_PATH),
+                    ));
+                }
+            }
+        }
+    }
     let policy = &state.config.password_policy;
     let mut shown = Vec::with_capacity(rows.len());
     let mut pending = Vec::new();
@@ -387,6 +420,7 @@ pub(crate) async fn preview(
                 Plan::BlockedManaged,
                 "This name belongs to a certificate. Change it through the certificate.".into(),
             ),
+            (None, Some(false)) if !snapshots.contains_key(&key) => (Plan::Invalid, "The secret changed while preparing the preview. Preview it again.".into()),
             (None, Some(false)) => (Plan::NewVersion, String::new()),
             (None, None) if deleted => (
                 Plan::BlockedDeleted,
@@ -438,7 +472,7 @@ pub(crate) async fn preview(
                 content_type: row.content_type,
                 expires: row.expires,
                 tags: row.tags,
-                exists: plan == Plan::NewVersion,
+                expected: snapshots.remove(&key),
             });
         } else {
             skipped.push(SkippedSecret {
@@ -513,7 +547,7 @@ where
     F: Fn(PendingSecret) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = Result<(), AzureError>> + Send + 'static,
 {
-    let exists: Vec<bool> = rows.iter().map(|r| r.exists).collect();
+    let exists: Vec<bool> = rows.iter().map(|r| r.expected.is_some()).collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
     batch::run_each(items, events, deadlines, write)
         .await
@@ -533,11 +567,46 @@ where
         .collect()
 }
 
+fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Option<[u8; 32]> {
+    let created = versions.first()?.attributes.created;
+    let mut head: Vec<_> = versions
+        .iter()
+        .take_while(|v| v.attributes.created == created)
+        .map(|v| {
+            (
+                v.version(),
+                v.attributes.updated,
+                &v.attributes,
+                &v.tags,
+                &v.content_type,
+                v.managed,
+            )
+        })
+        .collect();
+    head.sort_by(|a, b| a.0.cmp(b.0));
+    let bytes = serde_json::to_vec(&head).expect("secret metadata is serializable");
+    Some(
+        ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .try_into()
+            .expect("SHA-256 length"),
+    )
+}
+
 /// What one write came to, and the reason code for the results page.
 fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
     match res {
+        Err(AzureError::Status { code: Some(code), .. })
+            if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
+                Written::Failed,
+                crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
+            ),
         Ok(()) if exists => (Written::NewVersion, String::new()),
         Ok(()) => (Written::Created, String::new()),
+        Err(AzureError::Status { status: 412, .. }) => (
+            Written::Failed,
+            "The secret changed after preview. Review it again before importing.".into(),
+        ),
         Err(AzureError::Status { status: 409, .. }) => (
             Written::BlockedDeleted,
             "A deleted secret with this name can still be recovered, or is being recovered."
@@ -627,15 +696,30 @@ pub(crate) async fn confirm(
                 // carried, so an import can't clear `keyring-reveal`.
                 // Key Vault may answer an unknown name with 404 or with
                 // an empty list: either way the name is free.
+                let guard = azure.writes.acquire(&api.vault_url, &row.name).await?;
                 let current = match api.versions(&row.name).await {
                     Ok(c) => c,
                     Err(AzureError::Status { status: 404, .. }) => Vec::new(),
                     Err(e) => return Err(e),
                 };
-                let tags = match current.first() {
-                    Some(c) => crate::reveal_limit::carry(&row.tags, c.tags()),
-                    None => row.tags,
-                };
+                if current.iter().any(|v| v.managed == Some(true))
+                    || head_stamp(&current) != row.expected
+                {
+                    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+                    if current.is_empty() && api.get_deleted(&row.name).await.is_ok() {
+                        return Err(AzureError::Status {
+                            status: 409,
+                            code: None,
+                            message: None,
+                        });
+                    }
+                    return Err(AzureError::Status {
+                        status: 412,
+                        code: None,
+                        message: None,
+                    });
+                }
+                let tags = crate::routes::reveal_limit::carry_current(row.tags, &current);
                 let body = SetSecret {
                     value: row.value,
                     content_type: row.content_type,
@@ -646,7 +730,7 @@ pub(crate) async fn confirm(
                     },
                     tags: Some(tags),
                 };
-                api.set(&row.name, &body).await.map(|_| ())
+                guard.write(api.set(&row.name, &body)).await.map(|_| ())
             }
         },
     )
@@ -717,7 +801,7 @@ mod tests {
             content_type: None,
             expires: None,
             tags: Default::default(),
-            exists: false,
+            expected: None,
         }
     }
 

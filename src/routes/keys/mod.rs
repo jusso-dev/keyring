@@ -492,10 +492,11 @@ pub(super) async fn toggle(
     let Some(enable) = f.enable() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (bundle, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let path = vault_path(&vault, &format!("/keys/{name}"));
-    match api(&state, &session, &vault)
-        .set_enabled(&name, bundle.version(), enable)
+    match guard
+        .write(api(&state, &session, &vault).set_enabled(&name, bundle.version(), enable))
         .await
     {
         Ok(_) => {

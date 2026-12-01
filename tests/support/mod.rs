@@ -629,6 +629,7 @@ pub(crate) struct ArmState {
     /// `diagnostics`. `None` means 403 for that vault.
     pub diagnostics_by_vault: Mutex<std::collections::HashMap<String, Option<serde_json::Value>>>,
     /// Log Analytics rows returned: (time, who, operation, item, result, ip).
+    pub audit_partial: Mutex<bool>,
     pub audit_rows: Mutex<Vec<[String; 6]>>,
     /// Rows as they sit in the table (`AZKVAuditLogs` or
     /// `AzureDiagnostics`, by the query), such as the fixtures in
@@ -1155,6 +1156,7 @@ pub(crate) async fn start_arm() -> MockArm {
         diagnostics: Mutex::new(Some(json!({"value": []}))),
         diagnostics_paths: Mutex::new(Vec::new()),
         diagnostics_by_vault: Mutex::new(std::collections::HashMap::new()),
+        audit_partial: Mutex::new(false),
         audit_rows: Mutex::new(Vec::new()),
         audit_raw: Mutex::new(Vec::new()),
         audit_forbidden: Mutex::new(false),
@@ -1404,7 +1406,11 @@ async fn arm_fallback(
                 .find(|(ws, _)| path.ends_with(&format!("{ws}/query")))
                 .map(|(_, e)| e.clone())
                 .unwrap_or_default();
-            return json_response(StatusCode::OK, answer_report(&query, &events));
+            let mut answer = answer_report(&query, &events);
+            if *s.audit_partial.lock().unwrap() {
+                answer["error"] = json!({"code": "PartialError"});
+            }
+            return json_response(StatusCode::OK, answer);
         }
         // Rows from `audit_rows` have no status or result type, as when
         // the columns are missing (null after `column_ifexists`).
@@ -1433,7 +1439,7 @@ async fn arm_fallback(
         );
         return json_response(
             StatusCode::OK,
-            json!({"tables": [{"name": "PrimaryResult", "columns": [
+            json!({"error": (*s.audit_partial.lock().unwrap()).then(|| json!({"code":"PartialError"})), "tables": [{"name": "PrimaryResult", "columns": [
                 {"name": "TimeGenerated", "type": "datetime"}, {"name": "Who", "type": "string"},
                 {"name": "OperationName", "type": "string"}, {"name": "Item", "type": "string"},
                 {"name": "ResultSignature", "type": "string"}, {"name": "CallerIpAddress", "type": "string"},

@@ -299,6 +299,8 @@ pub enum Answer {
 #[derive(Deserialize)]
 struct QueryResult {
     #[serde(default)]
+    error: Option<Value>,
+    #[serde(default)]
     tables: Vec<Table>,
 }
 
@@ -386,7 +388,7 @@ pub async fn query(
     loganalytics_url: &str,
     group: &WorkspaceGroup,
     q: &ReportQuery,
-) -> Result<Answer, AzureError> {
+) -> Result<super::audit::QueryRows<Answer>, AzureError> {
     if !is_safe_resource_id(&group.workspace.resource_id)
         || group.vault_ids.is_empty()
         || !group.vault_ids.iter().all(|v| is_safe_resource_id(v))
@@ -407,7 +409,10 @@ pub async fn query(
             &body,
         )
         .await?;
-    Ok(parse(result, q.report.grouped()))
+    Ok(super::audit::QueryRows {
+        partial: result.error.is_some(),
+        rows: parse(result, q.report.grouped()),
+    })
 }
 
 /// Answers from several workspaces as one: events newest first, refusals

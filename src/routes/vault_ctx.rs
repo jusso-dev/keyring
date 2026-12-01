@@ -123,6 +123,31 @@ pub(crate) fn stale_form_for(session: &crate::auth::session::Session, presented:
     }
 }
 
+/// Claim the item before reading any metadata used to authorize or build a write.
+pub(crate) async fn write_guard(
+    state: &crate::AppState,
+    shell: &Shell,
+    vault: &str,
+    name: &str,
+) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
+    state
+        .azure
+        .writes
+        .acquire(&state.config.vault_url(vault), name)
+        .await
+        .map_err(|_| {
+            PageError::new(
+                shell.clone(),
+                Problem::new(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "This item cannot be changed right now",
+                    crate::azure::write_lock::UNAVAILABLE_MESSAGE,
+                ),
+            )
+            .into()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

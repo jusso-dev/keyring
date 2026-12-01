@@ -56,7 +56,10 @@ async fn a_limit_change_is_audited_from_and_to() {
     let cur = w.kv.state.current("db-password").unwrap();
     let f = vec![
         ("version", cur.version.clone()),
-        ("updated", cur.updated.to_string()),
+        (
+            "updated",
+            support::hidden_value(&w.page(&format!("{SECRET}/edit")).await.1, "updated").unwrap(),
+        ),
         ("enabled", "on".to_owned()),
         ("tag-rows", "1".to_owned()),
         ("reveal", "copy-only".to_owned()),

@@ -80,25 +80,37 @@ pub async fn collect<T: DeserializeOwned>(
     first: String,
 ) -> Result<Vec<T>, AzureError> {
     let mut out = Vec::new();
-    let mut next = Some(first);
-    for page_no in 0.. {
-        let Some(url) = next.take() else { break };
-        if page_no >= MAX_PAGES {
-            tracing::warn!(pages = MAX_PAGES, "Key Vault paging stopped at the limit");
-            break;
+    let mut url = first;
+    for _ in 0..MAX_PAGES {
+        let (items, next) = read_page(azure, session, vault_url, &url).await?;
+        out.extend(items);
+        match next {
+            Some(link) => url = link,
+            None => return Ok(out),
         }
-        let page: Page<T> = azure.get_json(session, Resource::KeyVault, &url).await?;
-        out.extend(page.value);
-        next = match page.next_link.filter(|l| !l.is_empty()) {
-            Some(l) if same_vault(vault_url, &l) => Some(l),
-            Some(_) => {
-                tracing::warn!("ignored a nextLink that pointed somewhere other than this vault");
-                None
-            }
-            None => None,
-        };
     }
-    Ok(out)
+    tracing::warn!(pages = MAX_PAGES, "Key Vault inventory is incomplete");
+    Err(AzureError::Unreadable)
+}
+
+pub(super) async fn read_page<T: DeserializeOwned>(
+    azure: &AzureClient,
+    session: &Session,
+    vault_url: &str,
+    url: &str,
+) -> Result<(Vec<T>, Option<String>), AzureError> {
+    if !same_vault(vault_url, url) {
+        return Err(AzureError::Unreadable);
+    }
+    let page: Page<T> = azure.get_json(session, Resource::KeyVault, url).await?;
+    let next = page.next_link.filter(|l| !l.is_empty());
+    if next
+        .as_ref()
+        .is_some_and(|l| !same_vault(vault_url, l) || l == url || l.len() > 8192)
+    {
+        return Err(AzureError::Unreadable);
+    }
+    Ok((page.value, next))
 }
 
 #[cfg(test)]

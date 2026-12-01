@@ -251,6 +251,7 @@ struct ListPage {
     vault: String,
     rows: Vec<SecretRow>,
     total: usize,
+    page_counts: bool,
     expired_count: usize,
     expiring_count: usize,
     disabled_count: usize,
@@ -301,10 +302,31 @@ pub(super) async fn list(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
-        list_api.list(),
+        async {
+            if filter.is_empty() {
+                let batch = list_api
+                    .browse(
+                        &vault,
+                        filter.page.unwrap_or(1).max(1),
+                        crate::routes::paging::PER_PAGE,
+                    )
+                    .await?;
+                Ok((
+                    std::sync::Arc::new(batch.items),
+                    Some((batch.page, batch.more)),
+                ))
+            } else {
+                Ok((
+                    list_api
+                        .inventory(&vault, filter.page.unwrap_or(1) > 1)
+                        .await?,
+                    None,
+                ))
+            }
+        },
         crate::routes::hints::for_vault(&state, &session, &vault),
     );
-    let items = match items {
+    let (items, window) = match items {
         Ok(items) => items,
         Err(err) => {
             return Err(azure_problem(
@@ -315,6 +337,20 @@ pub(super) async fn list(
             ));
         }
     };
+    if let Some((page, _)) = window
+        && page != filter.page.unwrap_or(1)
+    {
+        let mut response =
+            axum::response::Redirect::to(&filter.page_url(&vault, page)).into_response();
+        crate::routes::flash::set(
+            &state,
+            &mut response,
+            &crate::routes::flash::Flash::error(format!(
+                "That page's saved position is unavailable. Continue from page {page}."
+            )),
+        );
+        return Ok(response);
+    }
     let now = now_ts();
     let after = state.config.stale_after_days;
     let all: Vec<SecretRow> = items
@@ -345,9 +381,23 @@ pub(super) async fn list(
         .into_iter()
         .filter(|r| filter.matches(r, now, upn.as_deref()))
         .collect();
-    let (rows, pager) = paginate(matching, filter.page, "secrets", |p| {
-        filter.page_url(&vault, p)
-    });
+    let (rows, pager) = if let Some((page, more)) = window {
+        let pager = Pager {
+            page,
+            pages: page + usize::from(more),
+            shown_from: 0,
+            shown: matching.len(),
+            noun: "secrets",
+            prev_url: (page > 1).then(|| filter.page_url(&vault, page - 1)),
+            next_url: more.then(|| filter.page_url(&vault, page + 1)),
+        };
+        (matching, pager)
+    } else {
+        paginate(matching, filter.page, "secrets", |p| {
+            filter.page_url(&vault, p)
+        })
+    };
+    let page_counts = window.is_some_and(|(p, more)| p > 1 || more);
 
     let show_options = [
         ("", "All secrets"),
@@ -370,6 +420,7 @@ pub(super) async fn list(
         vault,
         rows,
         total,
+        page_counts,
         expired_count,
         expiring_count,
         disabled_count,

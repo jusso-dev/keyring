@@ -486,7 +486,10 @@ pub(super) async fn detail(
     let (bundle, versions, pending, used_by, access, hints) = tokio::join!(
         api.get_cert(&name, None),
         api.versions(&name),
-        api.pending(&name),
+        state
+            .azure
+            .writes
+            .observe_certificate(&api.vault_url, &name, api.pending(&name)),
         crate::routes::used_by::for_item(&state, &session, &vault, Kind::Certificate, &name),
         crate::routes::access::for_item(&state, &session, &vault, Kind::Certificate, &name),
         crate::routes::hints::for_item(&state, &session, &vault, Kind::Certificate, &name),
@@ -591,13 +594,17 @@ pub(super) async fn toggle(
     let Some(enable) = f.enable() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let certs = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/certificates/{name}"));
     let bundle = match certs.get_cert(&name, None).await {
         Ok(b) => b,
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
-    match certs.set_enabled(&name, bundle.version(), enable).await {
+    match guard
+        .write(certs.set_enabled(&name, bundle.version(), enable))
+        .await
+    {
         Ok(_) => {
             let done = if enable { "Enabled" } else { "Disabled" };
             Ok(redirect_with(&state, &path, format!("{done} {name}.")))

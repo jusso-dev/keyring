@@ -565,3 +565,47 @@ async fn every_outcome_reads_the_same_on_the_page_and_in_the_csv() {
         }
     }
 }
+
+#[tokio::test]
+async fn partial_success_keeps_events_and_marks_page_and_export() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.audit_partial.lock().unwrap() = true;
+    *w.arm.state.audit_rows.lock().unwrap() = vec![row(
+        "2026-11-09T10:00:00Z",
+        "alex",
+        "SecretGet",
+        "visible-item",
+        "OK",
+    )];
+    for path in ["/v/kv-test/audit", "/v/kv-test/audit.csv"] {
+        let (status, body) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("visible-item") && body.contains("partial results"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_partial_and_unread_workspaces_have_separate_export_rows() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.diagnostics.lock().unwrap() = Some(two_workspaces());
+    *w.arm.state.audit_partial.lock().unwrap() = true;
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs-b".into(), 403)];
+    let (status, html) = w.page("/v/kv-test/audit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("1 of 2") && html.contains("partial results") && html.contains("logs-b"));
+    assert!(html.contains("available results contain no matching events"));
+    let csv = body_text(w.get("/v/kv-test/audit.csv").await).await;
+    assert!(csv.lines().any(|l| l.starts_with("NOT READ,")
+        && l.contains("1 of 2")
+        && l.contains("logs-b")
+        && !l.contains("logs-a")));
+    assert!(
+        csv.lines()
+            .any(|l| l.starts_with("PARTIAL,") && l.contains("logs-a") && !l.contains("logs-b"))
+    );
+}

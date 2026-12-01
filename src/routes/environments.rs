@@ -1285,6 +1285,25 @@ pub(super) async fn apply(
         // secrets, structured typed secrets, soft-deleted names, and any vault
         // whose existing version metadata cannot be verified (so an existing
         // `keyring-reveal` limit can never be silently lowered).
+        let guard = match state
+            .azure
+            .writes
+            .acquire(&api.vault_url, &trimmed_name)
+            .await
+        {
+            Ok(guard) => guard,
+            Err(_) => {
+                all_denied = false;
+                rows.push(EnvResultRow {
+                    vault: vault_name.clone(),
+                    env: ev.env.clone(),
+                    status: EnvWriteStatus::Failed,
+                    version: String::new(),
+                    why: "Could not claim this item for writing. Try again.".into(),
+                });
+                continue;
+            }
+        };
         let existing_versions = match api.versions(&trimmed_name).await {
             Ok(v) => v,
             Err(AzureError::Status { status: 404, .. }) => Vec::new(),
@@ -1374,10 +1393,8 @@ pub(super) async fn apply(
         }
 
         let existed = !existing_versions.is_empty();
-        let carried_tags = match existing_versions.first() {
-            Some(cur) => reveal_limit::carry(&base_tags, cur.tags()),
-            None => base_tags.clone(),
-        };
+        let carried_tags =
+            crate::routes::reveal_limit::carry_current(base_tags.clone(), &existing_versions);
         if carried_tags.len() > MAX_TAGS {
             all_denied = false;
             ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
@@ -1416,7 +1433,7 @@ pub(super) async fn apply(
         let events = ItemEvents::for_request(action, state.audit_sink.clone()).in_vault(vault_name);
         let result = events
             .run(&trimmed_name, async {
-                let res = api.set(&trimmed_name, &req_body).await;
+                let res = guard.write(api.set(&trimmed_name, &req_body)).await;
                 if let Ok(ref item) = res {
                     crate::audit::note_version(item.version());
                 }

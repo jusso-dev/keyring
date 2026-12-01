@@ -15,7 +15,7 @@ The diagram is drawn by `tools/docs/build-threat-model.py`. Run it again after c
 | Secret values, private keys and certificates | In Key Vault. Values pass through Keyring's memory on the way to the browser and are never stored, cached or logged | The reason Keyring exists |
 | People's Entra tokens | In Keyring's server memory, per session. Never in the browser | Each one can act as that person against Key Vault, ARM, Log Analytics and, with sharing on, Graph |
 | Keyring's own secrets | The session secret, and the Entra client secret where a managed identity isn't used, in Keyring's own config vault | They seal sign-in state and prove Keyring is the app |
-| Keyring's managed identity | Azure | It can act as the app registration, add audit rows and send email. It has no role on any vault or workspace |
+| Keyring's managed identity | Azure | It can act as the app registration, add audit rows, send email and maintain write claims in the configured lock container. It has no role on any vault or workspace |
 | The audit trail | Standard output, and optionally `KeyringAudit_CL`. Key Vault keeps its own diagnostic log | Shows who did what, including what Keyring refused |
 
 ## Trust boundaries

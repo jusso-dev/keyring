@@ -98,6 +98,7 @@ pub(super) struct NotRead {
 
 /// A workspace that couldn't be read, the vaults it covers, and why.
 pub(super) struct WorkspaceNotRead {
+    pub partial: bool,
     pub name: String,
     pub vaults: String,
     pub reason: String,
@@ -263,13 +264,22 @@ async fn load(
         match result {
             Ok(a) => {
                 vaults_read += group.vault_ids.len();
-                ok.push(a);
+                if a.partial {
+                    workspaces_not_read.push(WorkspaceNotRead {
+                        partial: true,
+                        name: last_segment(&group.workspace.resource_id).to_owned(),
+                        vaults: vault_list(group),
+                        reason: "Azure returned partial results. Some events may be missing".into(),
+                    });
+                }
+                ok.push(a.rows);
             }
             Err(e) => {
                 if !matches!(e, AzureError::Status { status: 403, .. }) {
                     tracing::warn!(error = %e, "audit workspace query failed");
                 }
                 workspaces_not_read.push(WorkspaceNotRead {
+                    partial: false,
                     name: last_segment(&group.workspace.resource_id).to_owned(),
                     vaults: vault_list(group),
                     reason: workspace_reason(&e),
@@ -283,6 +293,7 @@ async fn load(
             continue;
         };
         workspaces_not_read.push(WorkspaceNotRead {
+            partial: false,
             name: last_segment(&group.workspace.resource_id).to_owned(),
             vaults: vault_list(group),
             reason: if s.reason == fanout::OUT_OF_TIME {
@@ -581,8 +592,8 @@ fn need_for(e: &AzureError) -> Need {
 /// the file can't pass for a full report.
 fn to_csv(loaded: &Loaded, range: Range) -> String {
     let mut out = String::new();
-    let not_read = |out: &mut String, cols: usize, what: &str, why: &str| {
-        let mut row = vec![csv_field(what), "NOT READ".to_owned(), csv_field(why)];
+    let note = |out: &mut String, cols: usize, status: &str, what: &str, why: &str| {
+        let mut row = vec![csv_field(what), status.to_owned(), csv_field(why)];
         row.resize(cols, String::new());
         out.push_str(&row.join(","));
         out.push_str("\r\n");
@@ -625,28 +636,31 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         }
     };
     for v in &loaded.no_logging {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             v,
             "Doesn't send its audit logs to a Log Analytics workspace",
         );
     }
     for v in &loaded.settings_not_read {
-        not_read(&mut out, cols, &v.name, &v.reason);
+        note(&mut out, cols, "NOT READ", &v.name, &v.reason);
     }
     for w in &loaded.workspaces_not_read {
-        not_read(
+        note(
             &mut out,
             cols,
+            if w.partial { "PARTIAL" } else { "NOT READ" },
             &w.vaults,
             &format!("Workspace {}: {}", w.name, w.reason),
         );
     }
     if loaded.capped_vaults {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             "",
             &format!(
                 "Only the first {MAX_VAULTS} of {} vaults by name were read",
@@ -655,9 +669,10 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         );
     }
     if loaded.capped {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             "",
             &format!(
                 "Only the first {} rows are included. Use a shorter time range",
