@@ -701,6 +701,7 @@ pub(crate) async fn confirm(
     // with these tags. Its reveal limit is read again now and carried, so
     // an upload is no way to drop `keyring-reveal`.
     let mut body = body;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     match api(&state, &session, &vault).get_cert(&name, None).await {
         Ok(b) => {
             let cur = b.tags.unwrap_or_default();
@@ -718,7 +719,7 @@ pub(crate) async fn confirm(
         }
     }
     crate::audit::note_item(&name);
-    match api(&state, &session, &vault).import(&name, &body).await {
+    match guard.write(api(&state, &session, &vault).import(&name, &body)).await {
         Ok(_) => {
             let mut res = Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
             flash::set(&state, &mut res, &Flash::success(format!("Uploaded {name}.")));

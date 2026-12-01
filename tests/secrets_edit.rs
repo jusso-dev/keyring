@@ -759,3 +759,69 @@ async fn a_bad_token_is_refused_before_azure_is_asked() {
         w.kv.state.log.lock().unwrap()
     );
 }
+
+#[tokio::test]
+async fn same_second_metadata_change_invalidates_the_open_form() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "test");
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    w.kv.state
+        .secrets
+        .lock()
+        .unwrap()
+        .get_mut("db-password")
+        .unwrap()
+        .versions
+        .last_mut()
+        .unwrap()
+        .tags
+        .insert("keyring-reveal".into(), "none".into());
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/edit",
+            &[("version", &version), ("updated", &updated), ("reveal", "")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        w.kv.state.current("db-password").unwrap().tags["keyring-reveal"],
+        "none"
+    );
+}
+
+#[tokio::test]
+async fn stale_value_form_cannot_weaken_a_new_policy() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "fixture");
+    let path = "/v/kv-test/secrets/db-password/value";
+    let (_, html) = w.page(path).await;
+    let version = hidden_value(&html, "version").unwrap();
+    let stamp = hidden_value(&html, "updated").unwrap();
+    w.kv.state
+        .secrets
+        .lock()
+        .unwrap()
+        .get_mut("db-password")
+        .unwrap()
+        .versions
+        .last_mut()
+        .unwrap()
+        .tags
+        .insert("keyring-reveal".into(), "none".into());
+    for (version, stamp) in [(version.as_str(), stamp.as_str()), ("", "")] {
+        let res = w
+            .post(
+                path,
+                &[
+                    ("version", version),
+                    ("updated", stamp),
+                    ("value", "replacement"),
+                    ("enabled", "on"),
+                    ("reveal", ""),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+    assert_eq!(w.kv.state.version_count("db-password"), 1);
+}

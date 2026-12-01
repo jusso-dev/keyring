@@ -892,13 +892,14 @@ pub(crate) async fn apply<K: Which>(
             async move {
                 // A secret with no versions comes back as a 404 that no
                 // call sent, so say so in the item's event.
+                let guard = api.azure.writes.acquire(&api.url, &name).await?;
                 let cur = api
                     .read(kind, &name)
                     .await
                     .inspect_err(audit::note_azure_error)?;
                 match plan(kind, &op, &cur) {
                     Plan::Change(words, body) => {
-                        api.write(kind, &cur, body).await?;
+                        guard.write(api.write(kind, &cur, body)).await?;
                         Ok(Worked::Changed(words))
                     }
                     Plan::NoChange(words) => {
@@ -990,6 +991,12 @@ fn outcome(kind: Kind, ran: Ran<Worked, AzureError>) -> (Done, String) {
 
 fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
     match e {
+        AzureError::Status {
+            code: Some(code), ..
+        } if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
+            Done::Failed,
+            crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
+        ),
         AzureError::Status { status: 404, .. } => (
             Done::NotFound,
             format!(

@@ -296,3 +296,13 @@ variable "tags" {
   default     = {}
   description = "Tags applied to all resources."
 }
+
+variable "write_lock_account" {
+  type        = string
+  default     = ""
+  description = "Existing storage account for the private keyring-write-locks container. Grant the app identity Storage Blob Data Contributor on that container."
+  validation {
+    condition     = var.write_lock_account == "" || can(regex("^[a-z0-9]{3,24}$", var.write_lock_account))
+    error_message = "Use a lowercase Azure storage account name."
+  }
+}

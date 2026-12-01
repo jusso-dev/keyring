@@ -399,7 +399,10 @@ async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) 
     let target = api(state, session, &t.vault);
     match target.versions(&t.name).await {
         Ok(v) if v.first().is_some_and(|i| i.managed.unwrap_or(false)) => AtTarget::Managed,
-        Ok(v) if !v.is_empty() => AtTarget::Exists(v[0].tags().clone()),
+        Ok(v) if !v.is_empty() => AtTarget::Exists(crate::routes::reveal_limit::carry_current(
+            v[0].tags().clone(),
+            &v,
+        )),
         Ok(_) => match target.get_deleted(&t.name).await {
             Ok(_) => AtTarget::Deleted,
             Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
@@ -658,6 +661,8 @@ async fn apply_inner(
 
     // The target name: stop before reading anything if it's a deleted
     // secret or a certificate's. If Keyring can't look, the write decides.
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &shell, &target.vault, &target.name).await?;
     let at_target = look_at_target(&state, &session, &target).await;
     let target_tags = match &at_target {
         AtTarget::Exists(t) => t.clone(),
@@ -760,7 +765,7 @@ async fn apply_inner(
     let target_api = api(&state, &session, &target.vault);
     let written = events
         .run(&target.name, async {
-            let r = target_api.set(&target.name, &body).await;
+            let r = guard.write(target_api.set(&target.name, &body)).await;
             if let Ok(new) = &r {
                 crate::audit::note_version(new.version());
             }

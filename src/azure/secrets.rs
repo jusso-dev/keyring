@@ -48,6 +48,20 @@ pub struct Attributes {
     pub recoverable_days: Option<u32>,
 }
 
+/// Optimistic edit token covers everything the form can replace, including
+/// changes made during the same second as the original metadata read.
+pub(crate) fn edit_stamp(
+    attrs: &Attributes,
+    tags: &BTreeMap<String, String>,
+    content_type: Option<&str>,
+) -> String {
+    use base64::Engine;
+    let bytes = serde_json::to_vec(&(attrs.updated, attrs, tags, content_type))
+        .expect("serializable metadata");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(ring::digest::digest(&ring::digest::SHA256, &bytes))
+}
+
 /// Where a secret stands on its dates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiryState {
@@ -188,7 +202,109 @@ pub struct SecretsApi<'a> {
     pub vault_url: String,
 }
 
+#[derive(Default)]
+pub(crate) struct Browse {
+    // Numeric bookmarks stay usable. Only upstream-issued links enter this map.
+    starts: std::sync::Mutex<BTreeMap<usize, String>>,
+    filtered: tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<SecretItem>>)>>,
+}
+
+impl Browse {
+    pub(crate) fn expire_inventory(&self, now: std::time::Instant) {
+        if let Ok(mut filtered) = self.filtered.try_lock() {
+            filtered.take_if(|(at, _)| {
+                now.saturating_duration_since(*at) >= crate::auth::session::LIST_TTL
+            });
+        }
+    }
+}
+
+pub(crate) struct SecretPage {
+    pub items: Vec<SecretItem>,
+    pub page: usize,
+    pub more: bool,
+}
+
 impl SecretsApi<'_> {
+    pub(crate) async fn inventory(
+        &self,
+        vault: &str,
+        continued: bool,
+    ) -> Result<std::sync::Arc<Vec<SecretItem>>, AzureError> {
+        let cache = self.session.secret_browse(vault);
+        let mut filtered = cache.filtered.lock().await;
+        // Opening or refreshing a filter observes external vault writes.
+        // Only later pages can reuse the short-lived metadata snapshot.
+        if continued
+            && let Some((at, items)) = &*filtered
+            && at.elapsed() < crate::auth::session::LIST_TTL
+        {
+            return Ok(items.clone());
+        }
+        *filtered = None;
+        let items = std::sync::Arc::new(self.list().await?);
+        // Large inventories are usable for this request without pinning
+        // every tag in session memory until expiry.
+        if items.len() <= 1000 {
+            *filtered = Some((std::time::Instant::now(), items.clone()));
+        }
+        Ok(items)
+    }
+
+    pub(crate) async fn browse(
+        &self,
+        vault: &str,
+        requested: usize,
+        per_page: usize,
+    ) -> Result<SecretPage, AzureError> {
+        let cache = self.session.secret_browse(vault);
+        let (mut page, mut url) = cache
+            .starts
+            .lock()
+            .unwrap()
+            .range(..=requested)
+            .next_back()
+            .map(|(p, u)| (*p, u.clone()))
+            .unwrap_or_else(|| {
+                (
+                    1,
+                    format!("{}&maxresults={MAX_RESULTS}", self.url("/secrets")),
+                )
+            });
+        // A stale or manually entered page number must not turn one request into
+        // an exhaustive scan. Resume from the nearest known checkpoint.
+        let target = requested.min(page.saturating_add(1));
+        loop {
+            let mut items = Vec::new();
+            let mut next = Some(url);
+            for _ in 0..per_page.div_ceil(MAX_RESULTS as usize) {
+                let Some(link) = next.take() else { break };
+                let (rows, more) =
+                    super::paging::read_page(self.azure, self.session, &self.vault_url, &link)
+                        .await?;
+                items.extend(rows);
+                next = more;
+            }
+            if let Some(link) = &next {
+                let mut starts = cache.starts.lock().unwrap();
+                if starts.len() >= 256 && !starts.contains_key(&(page + 1)) {
+                    starts.pop_first();
+                }
+                starts.insert(page + 1, link.clone());
+            }
+            if page >= target || next.is_none() {
+                items.sort_by_key(|s: &SecretItem| s.name().to_ascii_lowercase());
+                return Ok(SecretPage {
+                    items,
+                    page,
+                    more: next.is_some(),
+                });
+            }
+            url = next.expect("checked continuation");
+            page += 1;
+        }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{path}?api-version={API_VERSION}", self.vault_url)
     }

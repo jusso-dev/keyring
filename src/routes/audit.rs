@@ -146,6 +146,7 @@ pub(super) struct Loaded {
     pub denied: usize,
     /// Workspaces that failed some other way (throttling, a 5xx, no answer).
     pub failed: usize,
+    partial_workspaces: Vec<String>,
 }
 
 impl Loaded {
@@ -156,8 +157,14 @@ impl Loaded {
     /// Plain words for the workspaces left out, or `None` if every one
     /// was read.
     fn partial_notice(&self) -> Option<String> {
+        let partial = (!self.partial_workspaces.is_empty()).then(|| {
+            format!(
+                "Azure returned partial results from {}. Some events may be missing.",
+                self.partial_workspaces.join(", ")
+            )
+        });
         if self.unread() == 0 {
-            return None;
+            return partial;
         }
         let why = match (self.denied, self.failed) {
             (_, 0) => "you don't have the Log Analytics Reader role on it",
@@ -169,7 +176,8 @@ impl Loaded {
         let (n, m) = (self.unread(), self.workspaces);
         let noun = if m == 1 { "workspace" } else { "workspaces" };
         Some(format!(
-            "{n} of {m} Log Analytics {noun} this vault logs to couldn't be read ({why}), so some events may be missing."
+            "{n} of {m} Log Analytics {noun} this vault logs to couldn't be read ({why}), so some events may be missing.{}",
+            partial.map(|s| format!(" {s}")).unwrap_or_default()
         ))
     }
 }
@@ -281,6 +289,7 @@ pub(super) async fn load(
         return Ok(Err(Unavailable::Logging));
     }
     let mut events = Vec::new();
+    let mut partial_workspaces = Vec::new();
     let mut denied = 0;
     let mut failure = None;
     let mut failed = 0;
@@ -294,7 +303,12 @@ pub(super) async fn load(
         )
         .await
         {
-            Ok(mut e) => events.append(&mut e),
+            Ok(mut result) => {
+                if result.partial {
+                    partial_workspaces.push(ws.resource_id.clone());
+                }
+                events.append(&mut result.rows);
+            }
             Err(AzureError::Status { status: 403, .. }) => denied += 1,
             Err(e) => {
                 tracing::warn!(error = %e, "audit workspace query failed");
@@ -316,6 +330,7 @@ pub(super) async fn load(
     Ok(Ok(Loaded {
         events,
         workspaces: workspaces.len(),
+        partial_workspaces,
         denied,
         failed,
     }))
@@ -456,7 +471,12 @@ pub(super) async fn csv(
     };
     let mut body = to_csv(&loaded.events);
     if let Some(note) = loaded.partial_notice() {
-        let row = ["NOT READ".to_owned(), csv_field(&note)];
+        let status = if loaded.partial_workspaces.is_empty() {
+            "NOT READ"
+        } else {
+            "PARTIAL"
+        };
+        let row = [status.to_owned(), csv_field(&note)];
         body.push_str(&row.join(","));
         body.push_str(",,,,,,\r\n");
     }

@@ -590,6 +590,8 @@ pub(crate) fn outcome_kql() -> String {
 #[derive(Deserialize)]
 struct QueryResult {
     #[serde(default)]
+    error: Option<Value>,
+    #[serde(default)]
     tables: Vec<Table>,
 }
 
@@ -657,14 +659,19 @@ pub(crate) fn status(v: Option<&Value>) -> Option<u16> {
     }
 }
 
-/// Run the query against a workspace, as the user.
+/// Rows returned by Log Analytics, including incomplete successful responses.
+pub struct QueryRows<T> {
+    pub rows: T,
+    pub partial: bool,
+}
+
 pub async fn query(
     azure: &AzureClient,
     session: &Session,
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &AuditQuery,
-) -> Result<Vec<Event>, AzureError> {
+) -> Result<QueryRows<Vec<Event>>, AzureError> {
     // The resource-centric endpoint takes the workspace's ARM ID, so no
     // separate workspace GUID lookup is needed.
     if !is_safe_resource_id(&workspace.resource_id) {
@@ -684,7 +691,10 @@ pub async fn query(
             &body,
         )
         .await?;
-    Ok(parse_events(result))
+    Ok(QueryRows {
+        partial: result.error.is_some(),
+        rows: parse_events(result),
+    })
 }
 
 #[cfg(test)]

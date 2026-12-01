@@ -21,7 +21,8 @@ locals {
       KEYRING_ALLOW_PURGE        = tostring(var.allow_purge)
       KEYRING_TRUSTED_PROXY_HOPS = tostring(var.trusted_proxy_hops)
     },
-    var.use_federated_credential || local.use_audit_sink || local.use_notify ? {
+    var.write_lock_account != "" ? { KEYRING_WRITE_LOCK_ACCOUNT = var.write_lock_account } : {},
+    var.use_federated_credential || local.use_audit_sink || local.use_notify || var.write_lock_account != "" ? {
       KEYRING_MANAGED_IDENTITY_CLIENT_ID = module.config_vault.identity_client_id
     } : {},
     var.api_scope != "" ? { ENTRA_API_SCOPE = var.api_scope } : {},
@@ -122,6 +123,10 @@ resource "azurerm_container_app_environment" "this" {
   tags                           = var.tags
 
   lifecycle {
+    precondition {
+      condition     = var.replicas == 1 || var.write_lock_account != ""
+      error_message = "Multiple replicas require write_lock_account."
+    }
     precondition {
       condition     = var.ingress == "external" || var.infrastructure_subnet_id != ""
       error_message = "Internal ingress requires infrastructure_subnet_id."

@@ -325,6 +325,7 @@ pub(crate) async fn create(
             return Ok(create_page(shell, vault, (f, suggest), errors));
         }
     };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let keys = api(&state, &session, &vault);
     // Creating over an existing name adds a version, so refuse. Key Vault
     // may answer an unknown name with 404 or with an empty list.
@@ -349,7 +350,7 @@ pub(crate) async fn create(
             ));
         }
     }
-    match keys.create(&name, &body).await {
+    match guard.write(keys.create(&name, &body)).await {
         Ok(_) => Ok(redirect_with(
             &state,
             &vault_path(&vault, &format!("/keys/{name}")),
@@ -441,8 +442,12 @@ pub(crate) async fn rotate(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
-    match api(&state, &session, &vault).rotate(&name).await {
+    match guard
+        .write(api(&state, &session, &vault).rotate(&name))
+        .await
+    {
         Ok(b) => {
             let short: String = b.version().chars().take(8).collect();
             Ok(redirect_with(

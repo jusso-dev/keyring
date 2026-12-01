@@ -658,11 +658,12 @@ pub fn record(ev: AuditEvent, sink: Option<&sink::AuditSink>) {
 /// [`record`], then hand the event to `observer`, if any. The only way an
 /// event is written.
 pub fn record_to(ev: AuditEvent, sink: Option<&sink::AuditSink>, observer: Option<&dyn Observe>) {
-    record_with(ev, sink, observer, &Facts::default());
+    record_with(None, ev, sink, observer, &Facts::default());
 }
 
 /// [`record_to`] for a request's own event, with its [`Facts`].
 fn record_with(
+    reservation: Option<sink::Reservation>,
     ev: AuditEvent,
     sink: Option<&sink::AuditSink>,
     observer: Option<&dyn Observe>,
@@ -714,7 +715,9 @@ fn record_with(
         reason = ev.reason.as_deref(),
         "audit"
     );
-    if let Some(sink) = sink {
+    if let Some(slot) = reservation {
+        slot.commit(&ev);
+    } else if let Some(sink) = sink {
         sink.enqueue(&ev);
     }
     if let Some(o) = observer {
@@ -732,6 +735,7 @@ fn record_with(
 /// What a request has learned about its action so far.
 #[derive(Debug, Default)]
 struct Draft {
+    reservation: Option<sink::Reservation>,
     action: Option<Action>,
     /// Set by a guard or handler that knows how it ended. First one wins.
     outcome: Option<(Outcome, String)>,
@@ -895,6 +899,18 @@ pub fn note_reveal_limit(from: &'static str, to: &'static str) {
 /// The item version read or restored. Must already be checked.
 pub fn note_version(version: &str) {
     note(|d| d.item_version = Some(version.to_owned()));
+}
+
+/// Reserve space for the current request before releasing protected material.
+pub(crate) fn reserve_required(sink: &Arc<sink::AuditSink>) -> bool {
+    CTX.try_with(|draft| {
+        let mut d = lock(draft);
+        if d.reservation.is_none() {
+            d.reservation = sink.reserve();
+        }
+        d.reservation.is_some()
+    })
+    .unwrap_or(false)
 }
 
 /// The `x-ms-client-request-id` of a Key Vault call just sent.
@@ -1160,13 +1176,20 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let session = d.session.take();
     let watched = d.watched.take();
     let changed = std::mem::take(&mut d.changed);
+    let reservation = d.reservation.take();
     if let Some(ev) = finish(d, res.status()) {
         let facts = Facts {
             session: session.as_ref(),
             watched: watched.as_ref(),
             changed: &changed,
         };
-        record_with(ev, state.audit_sink.as_deref(), observer.as_deref(), &facts);
+        record_with(
+            reservation,
+            ev,
+            state.audit_sink.as_deref(),
+            observer.as_deref(),
+            &facts,
+        );
     }
     res
 }
@@ -1187,8 +1210,15 @@ impl Drop for Pending {
         }
         let mut d = std::mem::take(&mut *lock(&self.draft));
         let observer = d.observer.take();
+        let reservation = d.reservation.take();
         if let Some(ev) = finish_cancelled(d) {
-            record_to(ev, self.sink.as_deref(), observer.as_deref());
+            record_with(
+                reservation,
+                ev,
+                self.sink.as_deref(),
+                observer.as_deref(),
+                &Facts::default(),
+            );
         }
     }
 }

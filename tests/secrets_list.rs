@@ -117,8 +117,8 @@ async fn pages_through_many_secrets() {
         w.kv.state.put(&format!("s{i:04}"), "x");
     }
     let (_, html) = w.page("/v/kv-test/secrets").await;
-    assert!(html.contains("260 secrets"));
-    // Key Vault pages of 25 were all followed.
+    assert!(html.contains("100 secrets on this page"));
+    // Four pages of 25 cover the first visible page.
     let lists =
         w.kv.state
             .log
@@ -127,11 +127,27 @@ async fn pages_through_many_secrets() {
             .iter()
             .filter(|l| l.as_str() == "GET /kv-test/secrets")
             .count();
-    assert_eq!(lists, 11);
-    assert!(html.contains("Page 1 of 3"));
+    assert_eq!(lists, 4);
+    assert!(html.contains("Page 1</span>"));
     assert!(html.contains(">s0000<") && !html.contains(">s0100<"));
+    let (_, html) = w.page("/v/kv-test/secrets?page=2").await;
+    assert!(html.contains(">s0100<") && !html.contains(">s0099<"));
     let (_, html) = w.page("/v/kv-test/secrets?page=3").await;
     assert!(html.contains(">s0259<"));
+    let calls =
+        w.kv.state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.as_str() == "GET /kv-test/secrets")
+            .count();
+    assert_eq!(
+        calls, 11,
+        "each upstream page was fetched once across three views"
+    );
+    let (_, html) = w.page("/v/kv-test/secrets?q=s0259").await;
+    assert!(html.contains(">s0259<") && !html.contains(">s0000<"));
 }
 
 #[tokio::test]

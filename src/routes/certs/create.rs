@@ -461,6 +461,7 @@ pub(crate) async fn create(
     };
     // Creating over an existing name adds a version. Refuse, like secrets.
     // Key Vault may answer an unknown name with 404 or with an empty list.
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     match certs.versions(&name).await {
         Ok(v) if !v.is_empty() => {
             let errors = FieldErrors::one(
@@ -481,7 +482,7 @@ pub(crate) async fn create(
         }
     }
     let self_signed = body.policy.issuer_name() == "Self";
-    match certs.create(&name, &body).await {
+    match guard.write(certs.create(&name, &body)).await {
         Ok(op) => {
             let done = op
                 .status

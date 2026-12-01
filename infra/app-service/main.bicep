@@ -49,6 +49,10 @@ param skuName string = 'P0v3'
 @maxValue(10)
 param replicas int = 1
 
+@description('Existing storage account containing the private keyring-write-locks container. Required for multiple replicas; grant the app identity Storage Blob Data Contributor on that container.')
+param writeLockAccount string = ''
+
+
 @description('Spread the App Service plan across availability zones (requires a Premium v2/v3 SKU and at least 2 or 3 instances depending on region).')
 param zoneRedundant bool = false
 
@@ -314,7 +318,10 @@ var sessionSecretRef = '@Microsoft.KeyVault(VaultName=${config.outputs.vaultName
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var credentialSettings = concat(
-  useFederatedCredential || useAuditSink || !empty(notifyDomain)
+  !empty(writeLockAccount)
+    ? [{ name: 'KEYRING_WRITE_LOCK_ACCOUNT', value: writeLockAccount }]
+    : (replicas > 1 ? fail('Multiple replicas require writeLockAccount.') : []),
+  useFederatedCredential || useAuditSink || !empty(notifyDomain) || !empty(writeLockAccount)
     ? [{ name: 'KEYRING_MANAGED_IDENTITY_CLIENT_ID', value: config.outputs.identityClientId }]
     : [],
   useFederatedCredential ? [] : [{ name: 'ENTRA_CLIENT_SECRET', value: clientSecretRef }]

@@ -294,3 +294,41 @@ async fn start_again_during_a_preview_means_it_is_not_kept() {
     let (status, _) = confirm(&w, &html).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn confirm_preserves_creations_and_replacements_since_preview() {
+    let w = support::world().await;
+    w.kv.state.put("existing", "before");
+    let (_, html) = preview(&w, b"new=fromfile\nexisting=fromfile\n", "values.env").await;
+    w.kv.state.put("new", "concurrent");
+    w.kv.state.put("existing", "replacement");
+    let (status, result) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(w.kv.state.current("new").unwrap().value, "concurrent");
+    assert_eq!(w.kv.state.current("existing").unwrap().value, "replacement");
+}
+
+#[tokio::test]
+async fn confirm_refuses_same_version_policy_and_managed_state_changes() {
+    let w = support::world().await;
+    w.kv.state.put("policy", "old");
+    w.kv.state.put("managed", "old");
+    let (_, html) = preview(&w, b"policy=edited\nmanaged=edited\n", "values.env").await;
+    {
+        let mut secrets = w.kv.state.secrets.lock().unwrap();
+        secrets
+            .get_mut("policy")
+            .unwrap()
+            .versions
+            .last_mut()
+            .unwrap()
+            .tags
+            .insert("keyring-reveal".into(), "none".into());
+        secrets.get_mut("managed").unwrap().managed = true;
+    }
+    let (_, result) = confirm(&w, &html).await;
+    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(w.kv.state.version_count("policy"), 1);
+    assert_eq!(w.kv.state.version_count("managed"), 1);
+}

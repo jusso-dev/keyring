@@ -123,7 +123,7 @@ impl AppState {
         };
         // Email is sent as the managed identity only. Config refuses the
         // email settings without one.
-        let notifier = match (config.notify_send_url(), &config.notify, identity) {
+        let notifier = match (config.notify_send_url(), &config.notify, identity.clone()) {
             (Some(send_url), Some(n), Some(identity)) => Some(Notifier::start(
                 notify_sender::Settings {
                     send_url,
@@ -169,7 +169,12 @@ impl AppState {
             )),
             _ => None,
         };
-        let azure = AzureClient::new(http, broker);
+        let mut azure = AzureClient::new(http.clone(), broker);
+        if let (Some(account), Some(identity)) = (&config.write_lock_account, identity) {
+            azure.writes = Arc::new(azure::write_lock::WriteLocks::shared(
+                account, identity, http,
+            ));
+        }
         let activity = match (&notifier, &config.notify) {
             (Some(n), Some(c))
                 if [

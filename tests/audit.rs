@@ -565,3 +565,25 @@ async fn every_outcome_reads_the_same_on_the_page_and_in_the_csv() {
         }
     }
 }
+
+#[tokio::test]
+async fn partial_success_keeps_events_and_marks_page_and_export() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.audit_partial.lock().unwrap() = true;
+    *w.arm.state.audit_rows.lock().unwrap() = vec![row(
+        "2026-11-09T10:00:00Z",
+        "alex",
+        "SecretGet",
+        "visible-item",
+        "OK",
+    )];
+    for path in ["/v/kv-test/audit", "/v/kv-test/audit.csv"] {
+        let (status, body) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("visible-item") && body.contains("partial results"),
+            "{body}"
+        );
+    }
+}

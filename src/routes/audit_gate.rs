@@ -10,11 +10,14 @@ use crate::routes::shell::Shell;
 
 /// Pass the shell back if the read may go ahead. Refuses, with a page that
 /// says auditing is unavailable, only when `KEYRING_AUDIT_REQUIRED` is on
-/// and the sink has been failing for longer than its degraded limit.
+/// and the sink cannot reserve a slot for this request.
 pub(crate) fn require_audit(state: &AppState, shell: Shell) -> Result<Shell, Halt> {
-    let degraded =
-        state.config.audit_required && state.audit_sink.as_ref().is_some_and(|s| s.degraded());
-    if !degraded {
+    if !state.config.audit_required
+        || state
+            .audit_sink
+            .as_ref()
+            .is_some_and(crate::audit::reserve_required)
+    {
         return Ok(shell);
     }
     crate::audit::refuse(crate::audit::Refusal::AuditUnavailable);
