@@ -115,6 +115,7 @@ resource "azurerm_container_app_environment" "this" {
   name                           = "${var.name}-env"
   location                       = local.location
   resource_group_name            = data.azurerm_resource_group.this.name
+  logs_destination               = "log-analytics"
   log_analytics_workspace_id     = azurerm_log_analytics_workspace.env_logs[0].id
   infrastructure_subnet_id       = var.infrastructure_subnet_id != "" ? var.infrastructure_subnet_id : null
   internal_load_balancer_enabled = var.ingress == "internal"
@@ -264,8 +265,7 @@ resource "azurerm_private_dns_a_record" "internal_env_wildcard" {
   count = !var.config_only && var.ingress == "internal" && var.private_dns_vnet_id != "" ? 1 : 0
 
   name                = "*"
-  zone_name           = azurerm_private_dns_zone.internal_env[0].name
-  resource_group_name = data.azurerm_resource_group.this.name
+  private_dns_zone_id = azurerm_private_dns_zone.internal_env[0].id
   ttl                 = 300
   records             = [azurerm_container_app_environment.this[0].static_ip_address]
 }
@@ -273,10 +273,9 @@ resource "azurerm_private_dns_a_record" "internal_env_wildcard" {
 resource "azurerm_private_dns_zone_virtual_network_link" "internal_env" {
   count = !var.config_only && var.ingress == "internal" && var.private_dns_vnet_id != "" ? 1 : 0
 
-  name                  = "${var.name}-vnet-link"
-  resource_group_name   = data.azurerm_resource_group.this.name
-  private_dns_zone_name = azurerm_private_dns_zone.internal_env[0].name
-  virtual_network_id    = var.private_dns_vnet_id
-  registration_enabled  = false
-  tags                  = var.tags
+  name                 = "${var.name}-vnet-link"
+  private_dns_zone_id  = azurerm_private_dns_zone.internal_env[0].id
+  virtual_network_id   = var.private_dns_vnet_id
+  registration_enabled = false
+  tags                 = var.tags
 }
