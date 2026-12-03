@@ -24,17 +24,46 @@ fn fill(buf: &mut [u8]) {
         .expect("the operating system random number generator failed");
 }
 
-/// Uniform random index below `n`, by rejection sampling (no modulo bias).
-fn below(n: usize) -> usize {
-    assert!(n > 0 && n <= 256);
-    let limit = 256 - (256 % n);
-    loop {
-        let mut b = [0u8; 1];
-        fill(&mut b);
-        if (b[0] as usize) < limit {
-            return b[0] as usize % n;
+/// Buffered OS RNG to avoid one syscall per random byte.
+struct RandBuf {
+    buf: [u8; 128],
+    pos: usize,
+}
+
+impl RandBuf {
+    fn new() -> Self {
+        let mut buf = [0u8; 128];
+        fill(&mut buf);
+        Self { buf, pos: 0 }
+    }
+
+    #[inline]
+    fn next_u8(&mut self) -> u8 {
+        if self.pos >= self.buf.len() {
+            fill(&mut self.buf);
+            self.pos = 0;
+        }
+        let b = self.buf[self.pos];
+        self.pos += 1;
+        b
+    }
+
+    /// Uniform random index below `n`, by rejection sampling (no modulo bias).
+    fn below(&mut self, n: usize) -> usize {
+        assert!(n > 0 && n <= 256);
+        let limit = 256 - (256 % n);
+        loop {
+            let b = self.next_u8() as usize;
+            if b < limit {
+                return b % n;
+            }
         }
     }
+}
+
+#[cfg(test)]
+fn below(n: usize) -> usize {
+    RandBuf::new().below(n)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,13 +116,14 @@ pub(crate) fn password(o: &PasswordOptions) -> Result<Secret, GenError> {
         return Err(GenError::NoCharacterSets);
     }
     let all: Vec<char> = sets.iter().flatten().copied().collect();
-    let mut out: Vec<char> = sets.iter().map(|s| s[below(s.len())]).collect();
+    let mut rng = RandBuf::new();
+    let mut out: Vec<char> = sets.iter().map(|s| s[rng.below(s.len())]).collect();
     while out.len() < o.length {
-        out.push(all[below(all.len())]);
+        out.push(all[rng.below(all.len())]);
     }
     // Shuffle so the guaranteed characters aren't always first.
     for i in (1..out.len()).rev() {
-        out.swap(i, below(i + 1));
+        out.swap(i, rng.below(i + 1));
     }
     Ok(Secret::new(out.into_iter().collect::<String>()))
 }
@@ -102,17 +132,7 @@ pub(crate) fn password(o: &PasswordOptions) -> Result<Secret, GenError> {
 pub(crate) fn guid() -> String {
     let mut b = [0u8; 16];
     fill(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    crate::audit::format_uuid_v4(b)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

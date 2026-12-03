@@ -37,14 +37,12 @@
 //!   a later window. The request log still has one line per request, as
 //!   on every route.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use askama::Template;
 use serde_json::Value;
 
-use super::{EmailBody, EmailContext, ItemKind, ItemRef, Rendered};
+use super::{ItemKind, ItemRef};
 use crate::auth::eventgrid::Expect;
 
 /// The route Event Grid delivers to. The one path the Origin check skips.
@@ -399,45 +397,7 @@ impl ExpiryNotice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/expiry.txt")]
-struct ExpiryText<'a> {
-    n: &'a ExpiryNotice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "notify/expiry.html")]
-struct ExpiryHtml<'a> {
-    n: &'a ExpiryNotice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
-
-impl EmailBody for ExpiryNotice {
-    fn render(&self, ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        let kind = ctx.kind.as_str();
-        Ok(Rendered {
-            text: ExpiryText {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
-            }
-            .render()?,
-            html: ExpiryHtml {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
-            }
-            .render()?,
-        })
-    }
-}
+super::email_templates!(ctx ExpiryNotice, "notify/expiry.txt", "notify/expiry.html");
 
 /// What the dedupe map said about an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,7 +452,7 @@ pub struct ExpiryHook {
     window: Mutex<(Instant, u32)>,
     unauth: Mutex<UnauthWindow>,
     last_refetch: Mutex<Option<Instant>>,
-    seen: Mutex<HashMap<DedupeKey, Instant>>,
+    seen: Mutex<super::rate::BoundedWindowMap<DedupeKey, ()>>,
 }
 
 impl std::fmt::Debug for ExpiryHook {
@@ -526,7 +486,7 @@ impl ExpiryHook {
                 dropped: 0,
             }),
             last_refetch: Mutex::new(None),
-            seen: Mutex::new(HashMap::new()),
+            seen: Mutex::new(super::rate::BoundedWindowMap::new(tuning.dedupe_capacity)),
         }
     }
 
@@ -598,21 +558,19 @@ impl ExpiryHook {
     fn reserve_at(&self, e: &ExpiryEvent, now: Instant) -> Seen {
         let ttl = self.tuning.dedupe_for;
         let mut seen = lock(&self.seen);
+        seen.expire(now, ttl, |_, ()| {});
         let k = key(e);
-        if let Some(t) = seen.get(&k) {
-            if now.duration_since(*t) < ttl {
+        if let Some((t, ())) = seen.get(&k) {
+            if now.saturating_duration_since(*t) < ttl {
                 return Seen::Repeat;
             }
-            seen.insert(k, now);
+            seen.insert(k, now, ());
             return Seen::New;
         }
-        if seen.len() >= self.tuning.dedupe_capacity {
-            seen.retain(|_, t| now.duration_since(*t) < ttl);
-            if seen.len() >= self.tuning.dedupe_capacity {
-                return Seen::Full;
-            }
+        if seen.is_full() {
+            return Seen::Full;
         }
-        seen.insert(k, now);
+        seen.insert(k, now, ());
         Seen::New
     }
 
@@ -633,7 +591,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::notify::NotifyType;
+    use crate::notify::{EmailBody, EmailContext, NotifyType};
 
     const V: &str = "0123456789abcdef0123456789abcdef";
 

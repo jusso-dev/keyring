@@ -298,7 +298,9 @@ impl WriteGuard {
             _ => {
                 self.phase = Phase::Ready;
                 if let Some(claim) = self.remote.take() {
-                    claim.release().await;
+                    // Spawn the release so cancelling this future while awaiting
+                    // the DELETE still finishes releasing the durable claim.
+                    let _ = tokio::spawn(claim.release()).await;
                 }
             }
         }

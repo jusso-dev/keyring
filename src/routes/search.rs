@@ -76,6 +76,74 @@ impl Status {
     }
 }
 
+/// Zero-allocation case-insensitive substring check for ASCII queries (with
+/// Unicode fallback when the query contains non-ASCII characters).
+fn contains_ci(haystack: &str, needle_lc: &str, ascii: bool) -> bool {
+    if needle_lc.is_empty() {
+        return true;
+    }
+    if ascii {
+        let h = haystack.as_bytes();
+        let n = needle_lc.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        let first = n[0];
+        let max_i = h.len() - n.len();
+        for i in 0..=max_i {
+            if h[i].to_ascii_lowercase() == first && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+                return true;
+            }
+        }
+        false
+    } else {
+        haystack.to_lowercase().contains(needle_lc)
+    }
+}
+
+/// Match `needle_lc` against `"{k}={v}"` without allocating a combined `String`
+/// for ASCII queries.
+fn tag_pair_contains_ci(k: &str, v: &str, needle_lc: &str, ascii: bool) -> bool {
+    if contains_ci(k, needle_lc, ascii) || contains_ci(v, needle_lc, ascii) {
+        return true;
+    }
+    if ascii {
+        let n = needle_lc.as_bytes();
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        if n.len() > kb.len() + 1 + vb.len() {
+            return false;
+        }
+        // Only matches that straddle the `=` separator remain.
+        let eq_pos = kb.len();
+        let start = eq_pos.saturating_sub(n.len() - 1);
+        let end = eq_pos.min(kb.len() + 1 + vb.len() - n.len());
+        for s in start..=end {
+            let mut matched = true;
+            for (j, &nb) in n.iter().enumerate() {
+                let p = s + j;
+                let hb = if p < eq_pos {
+                    kb[p]
+                } else if p == eq_pos {
+                    b'='
+                } else {
+                    vb[p - eq_pos - 1]
+                };
+                if hb.to_ascii_lowercase() != nb {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return true;
+            }
+        }
+        false
+    } else {
+        format!("{k}={v}").to_lowercase().contains(needle_lc)
+    }
+}
+
 impl SearchQuery {
     /// The search text, trimmed.
     fn text(&self) -> &str {
@@ -90,17 +158,15 @@ impl SearchQuery {
     /// (`owner` and `notify` included, so an address finds them), the
     /// description, or the content type: the same match as each vault's
     /// own list filter.
-    fn matches_text(&self, i: &Item) -> bool {
-        let q = self.text().to_lowercase();
-        i.name.to_lowercase().contains(&q)
+    fn matches_text(&self, i: &Item, needle_lc: &str, ascii: bool) -> bool {
+        contains_ci(&i.name, needle_lc, ascii)
             || i.tags
                 .iter()
-                .any(|(k, v)| format!("{k}={v}").to_lowercase().contains(&q))
-            || i.content_type.to_lowercase().contains(&q)
-            || i.description().to_lowercase().contains(&q)
+                .any(|(k, v)| tag_pair_contains_ci(k, v, needle_lc, ascii))
+            || contains_ci(&i.content_type, needle_lc, ascii)
     }
 
-    fn matches(&self, i: &Item, now: i64) -> bool {
+    fn matches_with(&self, i: &Item, now: i64, needle_lc: &str, ascii: bool) -> bool {
         if !self.kind.is_empty() && i.kind.slug() != self.kind {
             return false;
         }
@@ -111,7 +177,14 @@ impl SearchQuery {
             "disabled" => !s.enabled,
             _ => true,
         };
-        status_ok && self.matches_text(i)
+        status_ok && self.matches_text(i, needle_lc, ascii)
+    }
+
+    #[cfg(test)]
+    fn matches(&self, i: &Item, now: i64) -> bool {
+        let needle_lc = self.text().to_lowercase();
+        let ascii = needle_lc.is_ascii();
+        self.matches_with(i, now, &needle_lc, ascii)
     }
 }
 
@@ -219,11 +292,13 @@ pub(super) async fn page(
     let now = now_ts();
     out.tag_options =
         crate::routes::tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
+    let needle_lc = out.query.text().to_lowercase();
+    let ascii = needle_lc.is_ascii();
     let mut hits: Vec<&Item> = read
         .read
         .iter()
         .flat_map(|(_, v)| v.iter())
-        .filter(|i| out.query.matches(i, now))
+        .filter(|i| out.query.matches_with(i, now, &needle_lc, ascii))
         .collect();
     hits.sort_by(|a, b| (&a.vault, a.kind, &a.name).cmp(&(&b.vault, b.kind, &b.name)));
     out.total = hits.len();

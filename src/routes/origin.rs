@@ -31,7 +31,9 @@ fn origin_of(url: &str) -> Option<String> {
 /// True when the request came from `expected`, judged by the browser's
 /// `Sec-Fetch-Site`, then `Origin`, then `Referer`.
 pub(super) fn same_origin(headers: &axum::http::HeaderMap, expected: &str) -> bool {
-    let expected = origin_of(expected);
+    let Some(expected) = origin_of(expected) else {
+        return false;
+    };
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     // Modern browsers say outright. `same-origin` is trusted; anything
     // else (`same-site`, `cross-site`, `none`) is refused.
@@ -40,8 +42,8 @@ pub(super) fn same_origin(headers: &axum::http::HeaderMap, expected: &str) -> bo
     }
     match (get(header::ORIGIN.as_str()), get(header::REFERER.as_str())) {
         // Some privacy settings send the literal "null"; treat as missing.
-        (Some(o), _) if o != "null" => origin_of(o) == expected,
-        (_, Some(r)) => origin_of(r) == expected,
+        (Some(o), _) if o != "null" => origin_of(o).as_deref() == Some(expected.as_str()),
+        (_, Some(r)) => origin_of(r).as_deref() == Some(expected.as_str()),
         _ => false,
     }
 }

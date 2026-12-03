@@ -32,7 +32,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
-use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
 
 use super::{AuditEvent, KEYRING_VERSION, SCHEMA_VERSION, instance};
@@ -158,58 +157,66 @@ pub const COLUMNS: &[Column] = &[
     col("KeyringVersion", "string", "keyring_version"),
 ];
 
-/// The value of one column for an event. `None` leaves it out of the row.
-fn value(ev: &AuditEvent, field: &str, writer: &str) -> Option<Value> {
-    let s = |v: &Option<String>| v.clone().map(Value::String);
-    match field {
-        "time" => Some(ev.time.clone().into()),
-        "event_id" => Some(ev.event_id.clone().into()),
-        "schema_version" => Some(SCHEMA_VERSION.into()),
-        "action" => Some(ev.action.as_str().into()),
-        "outcome" => Some(ev.outcome.as_str().into()),
-        "reason_code" => s(&ev.reason_code),
-        "actor_oid" => s(&ev.actor_oid),
-        "actor_tid" => s(&ev.actor_tid),
-        "actor_upn" => s(&ev.actor_upn),
-        "session_ref" => s(&ev.session_ref),
-        "client_ip" => s(&ev.client_ip),
-        "user_agent" => s(&ev.user_agent),
-        "vault" => s(&ev.vault),
-        "item_kind" => ev.item_kind.map(Value::from),
-        "item_name" => s(&ev.item_name),
-        "item_version" => s(&ev.item_version),
-        "kv_request_id" => s(&ev.kv_request_id),
-        "reason" => s(&ev.reason),
-        "ticket" => s(&ev.ticket),
-        "role" => s(&ev.role),
-        "role_scope" => s(&ev.role_scope),
-        "role_duration" => s(&ev.role_duration),
-        "notify_type" => ev.notify_type.map(Value::from),
-        "notify_recipient_count" => ev.notify_recipient_count.map(Value::from),
-        "notify_recipients" => s(&ev.notify_recipients),
-        "notify_event_count" => ev.notify_event_count.map(Value::from),
-        "reveal_limit_from" => ev.reveal_limit_from.map(Value::from),
-        "reveal_limit_to" => ev.reveal_limit_to.map(Value::from),
-        "share_principal_id" => s(&ev.share_principal_id),
-        "share_principal_type" => ev.share_principal_type.map(Value::from),
-        "share_until" => s(&ev.share_until),
-        "share_path" => ev.share_path.map(Value::from),
-        "instance" => Some(instance().into()),
-        "keyring_version" => Some(KEYRING_VERSION.into()),
-        WRITER => Some(writer.into()),
-        other => unreachable!("column for unknown field {other}"),
+struct StreamRow<'a> {
+    ev: &'a AuditEvent,
+    writer: &'a str,
+}
+
+impl serde::Serialize for StreamRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let ev = self.ev;
+        let mut m = serializer.serialize_map(None)?;
+        macro_rules! opt {
+            ($k:literal, $v:expr) => {
+                if let Some(v) = $v {
+                    m.serialize_entry($k, &v)?;
+                }
+            };
+        }
+        m.serialize_entry("time", &ev.time)?;
+        m.serialize_entry("EventId", &ev.event_id)?;
+        m.serialize_entry("SchemaVersion", &SCHEMA_VERSION)?;
+        m.serialize_entry("Action", ev.action.as_str())?;
+        m.serialize_entry("Outcome", ev.outcome.as_str())?;
+        opt!("ReasonCode", ev.reason_code.as_deref());
+        opt!("ActorObjectId", ev.actor_oid.as_deref());
+        opt!("ActorTenantId", ev.actor_tid.as_deref());
+        opt!("ActorUpn", ev.actor_upn.as_deref());
+        opt!("SessionRef", ev.session_ref.as_deref());
+        opt!("ClientIp", ev.client_ip.as_deref());
+        opt!("UserAgent", ev.user_agent.as_deref());
+        opt!("Vault", ev.vault.as_deref());
+        opt!("ItemKind", ev.item_kind);
+        opt!("ItemName", ev.item_name.as_deref());
+        opt!("ItemVersion", ev.item_version.as_deref());
+        opt!("KvRequestId", ev.kv_request_id.as_deref());
+        opt!("Reason", ev.reason.as_deref());
+        opt!("Ticket", ev.ticket.as_deref());
+        opt!("Role", ev.role.as_deref());
+        opt!("RoleScope", ev.role_scope.as_deref());
+        opt!("RoleDuration", ev.role_duration.as_deref());
+        opt!("NotifyType", ev.notify_type);
+        opt!("NotifyRecipientCount", ev.notify_recipient_count);
+        opt!("NotifyRecipients", ev.notify_recipients.as_deref());
+        opt!("NotifyEventCount", ev.notify_event_count);
+        opt!("RevealLimitFrom", ev.reveal_limit_from);
+        opt!("RevealLimitTo", ev.reveal_limit_to);
+        opt!("SharePrincipalId", ev.share_principal_id.as_deref());
+        opt!("SharePrincipalType", ev.share_principal_type);
+        opt!("ShareUntil", ev.share_until.as_deref());
+        opt!("SharePath", ev.share_path);
+        m.serialize_entry("WriterIdentityClientId", self.writer)?;
+        m.serialize_entry("KeyringInstance", instance())?;
+        m.serialize_entry("KeyringVersion", KEYRING_VERSION)?;
+        m.end()
     }
 }
 
-/// One event as a row of the stream, JSON.
+/// One event as a row of the stream, JSON (serialized directly without an
+/// intermediate `serde_json::Map`).
 pub fn row(ev: &AuditEvent, writer: &str) -> Vec<u8> {
-    let mut m = Map::new();
-    for c in COLUMNS {
-        if let Some(v) = value(ev, c.field, writer) {
-            m.insert(c.stream.to_owned(), v);
-        }
-    }
-    serde_json::to_vec(&Value::Object(m)).unwrap_or_default()
+    serde_json::to_vec(&StreamRow { ev, writer }).unwrap_or_default()
 }
 
 /// Counts since start, for `/healthz/audit`.
@@ -523,13 +530,19 @@ impl AuditSink {
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
     ) -> bool {
-        let body = match gzip_array(&batch) {
-            Ok(b) => b,
-            Err(_) => {
+        let batch_len = batch.len();
+        let (batch, body) = match tokio::task::spawn_blocking(move || {
+            let res = gzip_array(&batch);
+            (batch, res)
+        })
+        .await
+        {
+            Ok((batch, Ok(b))) => (batch, b),
+            _ => {
                 tracing::warn!("audit sink: could not compress a batch");
                 self.counts
                     .dropped_rejected
-                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    .fetch_add(batch_len as u64, Ordering::Relaxed);
                 return true;
             }
         };
@@ -679,6 +692,7 @@ fn gzip_array(rows: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::audit::{Action, Outcome};
+    use serde_json::Value;
 
     fn full_event() -> AuditEvent {
         let mut ev = AuditEvent::new(Action::SecretReveal, Outcome::Success);

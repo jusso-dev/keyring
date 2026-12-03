@@ -330,6 +330,8 @@ pub struct Defender {
     pub plans: Result<HashMap<String, bool>, String>,
     /// Open alerts first, then newest first.
     pub alerts: Result<Vec<Alert>, String>,
+    /// Pre-aggregated open alert counts by lower-case vault name for O(1) lookup.
+    open_by_vault: HashMap<String, SeverityCounts>,
 }
 
 impl Default for Defender {
@@ -343,6 +345,7 @@ impl Defender {
         Self {
             plans: Err(why.to_owned()),
             alerts: Err(why.to_owned()),
+            open_by_vault: HashMap::new(),
         }
     }
 
@@ -376,33 +379,53 @@ impl Defender {
             sort_newest_first(&mut out);
             Ok(out)
         });
-        Self { plans, alerts }
+        let mut open_by_vault: HashMap<String, SeverityCounts> = HashMap::new();
+        if let Ok(list) = &alerts {
+            for a in list.iter().filter(|a| a.status.is_open()) {
+                if let Some(v) = &a.vault {
+                    open_by_vault
+                        .entry(v.to_ascii_lowercase())
+                        .or_default()
+                        .add(a.severity);
+                }
+            }
+        }
+        Self {
+            plans,
+            alerts,
+            open_by_vault,
+        }
     }
 
     pub fn plan_for(&self, subscription_id: &str) -> PlanState {
         match &self.plans {
             Err(why) => PlanState::Unknown(why.clone()),
-            Ok(map) => match map.get(&subscription_id.to_ascii_lowercase()) {
-                Some(true) => PlanState::On,
-                Some(false) => PlanState::Off,
-                None => PlanState::Unknown(NO_PLAN_ROW.into()),
-            },
+            Ok(map) => {
+                let hit = if subscription_id.bytes().all(|b| !b.is_ascii_uppercase()) {
+                    map.get(subscription_id)
+                } else {
+                    map.get(&subscription_id.to_ascii_lowercase())
+                };
+                match hit {
+                    Some(true) => PlanState::On,
+                    Some(false) => PlanState::Off,
+                    None => PlanState::Unknown(NO_PLAN_ROW.into()),
+                }
+            }
         }
     }
 
-    /// Open alerts about `vault`, by severity.
+    /// Open alerts about `vault`, by severity (O(1) via pre-aggregated index).
     pub fn open_for(&self, vault: &str) -> Result<SeverityCounts, String> {
-        let alerts = self.alerts.as_ref().map_err(Clone::clone)?;
-        let mut c = SeverityCounts::default();
-        for a in alerts.iter().filter(|a| {
-            a.status.is_open()
-                && a.vault
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(vault))
-        }) {
-            c.add(a.severity);
+        if let Err(why) = &self.alerts {
+            return Err(why.clone());
         }
-        Ok(c)
+        let hit = if vault.bytes().all(|b| !b.is_ascii_uppercase()) {
+            self.open_by_vault.get(vault)
+        } else {
+            self.open_by_vault.get(&vault.to_ascii_lowercase())
+        };
+        Ok(hit.copied().unwrap_or_default())
     }
 
     /// What Defender says about one vault. Resource Graph returns only the
@@ -464,28 +487,25 @@ const CSV_COLUMNS: usize = 10;
 
 /// CSV of alerts. Every text field goes through [`csv_field`].
 pub fn to_csv(alerts: &[Alert], subscription_names: &HashMap<String, String>) -> String {
-    let mut out = String::from(CSV_HEADER);
+    let mut w = crate::expiry::CsvWriter::with_header(CSV_HEADER, alerts.len() * 160);
     for a in alerts {
         let sub = subscription_names
             .get(&a.subscription_id)
-            .cloned()
-            .unwrap_or_else(|| a.subscription_id.clone());
-        let row = [
-            csv_field(a.time.iso.as_deref().unwrap_or(&a.time.short)),
-            a.severity.label().to_owned(),
-            a.status.label().to_owned(),
-            csv_field(&a.title),
-            csv_field(&a.alert_type),
-            csv_field(a.vault.as_deref().unwrap_or_default()),
-            csv_field(&sub),
-            csv_field(&a.intent),
-            csv_field(&a.entity),
-            csv_field(a.portal_url.as_deref().unwrap_or_default()),
-        ];
-        out.push_str(&row.join(","));
-        out.push_str("\r\n");
+            .map(String::as_str)
+            .unwrap_or(&a.subscription_id);
+        w.field(a.time.iso.as_deref().unwrap_or(&a.time.short));
+        w.raw(a.severity.label());
+        w.raw(a.status.label());
+        w.field(&a.title);
+        w.field(&a.alert_type);
+        w.field(a.vault.as_deref().unwrap_or_default());
+        w.field(sub);
+        w.field(&a.intent);
+        w.field(&a.entity);
+        w.field(a.portal_url.as_deref().unwrap_or_default());
+        w.end_row();
     }
-    out
+    w.into_string()
 }
 
 /// A line for something the export leaves out: `NOT READ` in the Status

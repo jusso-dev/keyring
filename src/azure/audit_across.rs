@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::auth::session::Session;
@@ -18,7 +17,7 @@ use crate::azure::audit::{
     BadFilter, Event, MAX_ROWS, Outcome, Range, Workspace, is_person, is_safe_resource_id,
     kql_string, outcome_kql, status,
 };
-use crate::azure::{AzureClient, AzureError, Resource};
+use crate::azure::{AzureClient, AzureError};
 
 /// The fixed reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,34 +295,7 @@ pub enum Answer {
     Refusals(Vec<Refusal>),
 }
 
-#[derive(Deserialize)]
-struct QueryResult {
-    #[serde(default)]
-    error: Option<Value>,
-    #[serde(default)]
-    tables: Vec<Table>,
-}
-
-#[derive(Deserialize)]
-struct Table {
-    #[serde(default)]
-    columns: Vec<Column>,
-    #[serde(default)]
-    rows: Vec<Vec<Value>>,
-}
-
-#[derive(Deserialize)]
-struct Column {
-    name: String,
-}
-
-fn text(v: Option<&Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
+use super::audit::{QueryResult, row_text};
 
 fn parse(result: QueryResult, grouped: bool) -> Answer {
     let Some(t) = result.tables.into_iter().next() else {
@@ -333,8 +305,8 @@ fn parse(result: QueryResult, grouped: bool) -> Answer {
             Answer::Events(Vec::new())
         };
     };
-    let idx = |name: &str| t.columns.iter().position(|c| c.name == name);
-    let get = |row: &Vec<Value>, i: Option<usize>| text(i.and_then(|i| row.get(i)));
+    let idx = |name: &str| t.col(name);
+    let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
     let vi = idx("VaultId");
     let wi = idx("Who");
     if grouped {
@@ -389,26 +361,18 @@ pub async fn query(
     group: &WorkspaceGroup,
     q: &ReportQuery,
 ) -> Result<super::audit::QueryRows<Answer>, AzureError> {
-    if !is_safe_resource_id(&group.workspace.resource_id)
-        || group.vault_ids.is_empty()
-        || !group.vault_ids.iter().all(|v| is_safe_resource_id(v))
-    {
+    if group.vault_ids.is_empty() || !group.vault_ids.iter().all(|v| is_safe_resource_id(v)) {
         return Err(AzureError::Unreadable);
     }
-    let url = format!("{loganalytics_url}/v1{}/query", group.workspace.resource_id);
-    let body = serde_json::json!({
-        "query": q.kql(&group.vault_ids, group.workspace.resource_specific),
-        "timespan": q.range.iso(),
-    });
-    let result: QueryResult = azure
-        .send_json(
-            session,
-            Resource::LogAnalytics,
-            reqwest::Method::POST,
-            &url,
-            &body,
-        )
-        .await?;
+    let result = super::audit::run_kql(
+        azure,
+        session,
+        loganalytics_url,
+        &group.workspace.resource_id,
+        q.kql(&group.vault_ids, group.workspace.resource_specific),
+        q.range.iso(),
+    )
+    .await?;
     Ok(super::audit::QueryRows {
         partial: result.error.is_some(),
         rows: parse(result, q.report.grouped()),

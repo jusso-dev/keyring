@@ -21,7 +21,6 @@
 //! With sharing off, every one of these answers "not found" (see
 //! [`require_on`]) and no other page changes.
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -666,8 +665,12 @@ pub(crate) struct PeopleQuery {
     q: String,
 }
 
-static PICKER_USE: LazyLock<Mutex<HashMap<String, (Instant, u32)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PICKER_USE: LazyLock<Mutex<crate::notify::rate::BoundedWindowMap<String, u32>>> =
+    LazyLock::new(|| {
+        Mutex::new(crate::notify::rate::BoundedWindowMap::new(
+            PICKER_MAX_SESSIONS,
+        ))
+    });
 
 /// One more search for `session_ref`, if it is within the limit.
 fn picker_allowed(session_ref: &str) -> bool {
@@ -675,18 +678,20 @@ fn picker_allowed(session_ref: &str) -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = Instant::now();
-    if map.len() >= PICKER_MAX_SESSIONS {
-        map.retain(|_, (start, _)| now.duration_since(*start) < PICKER_WINDOW);
-        if map.len() >= PICKER_MAX_SESSIONS && !map.contains_key(session_ref) {
-            return false;
+    map.expire(now, PICKER_WINDOW, |_, _| {});
+    if let Some(e) = map.get_mut(session_ref) {
+        if now.saturating_duration_since(e.0) >= PICKER_WINDOW {
+            map.insert(session_ref.to_owned(), now, 1);
+            return true;
         }
+        e.1 += 1;
+        return e.1 <= PICKER_PER_WINDOW;
     }
-    let e = map.entry(session_ref.to_owned()).or_insert((now, 0));
-    if now.duration_since(e.0) >= PICKER_WINDOW {
-        *e = (now, 0);
+    if map.is_full() {
+        return false;
     }
-    e.1 += 1;
-    e.1 <= PICKER_PER_WINDOW
+    map.insert(session_ref.to_owned(), now, 1);
+    true
 }
 
 fn json(status: StatusCode, v: serde_json::Value) -> Response {

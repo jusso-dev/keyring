@@ -15,9 +15,7 @@ use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -39,7 +37,6 @@ use crate::health::{self, Count, Finding, Kind, Lifecycle, Reads, Row, Status, l
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 
 /// Most vaults checked on one page. More than this, and you pick.
@@ -462,17 +459,10 @@ pub(super) async fn csv(
             ),
         ));
     }
-    let mut res: Response = (StatusCode::OK, body).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    h.insert(
-        CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"keyring-vault-health.csv\""),
-    );
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        "keyring-vault-health.csv",
+        body,
+    ))
 }
 
 /// The audit log column on the vault list: read the diagnostic settings of

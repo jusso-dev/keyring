@@ -21,9 +21,7 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 
 use crate::AppState;
 use crate::age::{self, Band};
@@ -40,7 +38,6 @@ use crate::owner;
 use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
 use crate::routes::assets::render;
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::used_by::{
     CallerRow, HINT_ARRIVED, HINT_CONSENT, HINT_LOGGING, HINT_READER, HINT_WORKSPACE,
@@ -250,25 +247,169 @@ pub(crate) struct Report {
     pub access: Access,
 }
 
-fn plural(kind: ItemType) -> &'static str {
-    kind.path().trim_start_matches('/')
+/// Pre-indexed view of a vault's access assignments and policies so per-item
+/// review rows are built in O(1) amortized instead of O(I * E).
+struct AccessIndex {
+    unavailable: bool,
+    assignments_unavailable: bool,
+    /// Pre-formatted vault-wide entries (excluding item-scoped entries).
+    vault_wide_entries: Vec<String>,
+    /// Pre-formatted access policies per item kind (only when `!access.rbac`).
+    policies_secret: Vec<String>,
+    policies_cert: Vec<String>,
+    policies_key: Vec<String>,
+    /// Item-scoped entries grouped by `(ItemType, lowercase_item_name)`.
+    by_item: std::collections::HashMap<(ItemType, String), Vec<Entry>>,
 }
 
-/// The entries made on this one item.
-fn own_entries(access: &Access, kind: ItemType, name: &str) -> Vec<Entry> {
-    let tail = format!("/{}/{}", plural(kind), name).to_ascii_lowercase();
-    access
-        .entries
-        .iter()
-        .filter(|e| {
-            e.origin == Origin::Item
-                && e.scope
-                    .trim_end_matches('/')
-                    .to_ascii_lowercase()
-                    .ends_with(&tail)
-        })
-        .cloned()
-        .collect()
+impl AccessIndex {
+    fn build(access: &Access) -> Self {
+        let mut vault_wide_entries = Vec::new();
+        let mut by_item: std::collections::HashMap<(ItemType, String), Vec<Entry>> =
+            std::collections::HashMap::new();
+        if access.unavailable.is_none() && access.assignments_unavailable.is_none() {
+            for e in &access.entries {
+                if e.origin == Origin::Item {
+                    let trimmed = e.scope.trim_end_matches('/');
+                    if let Some((rest, item_name)) = trimmed.rsplit_once('/')
+                        && let Some((_, coll)) = rest.rsplit_once('/')
+                    {
+                        let kind = if coll.eq_ignore_ascii_case("secrets") {
+                            Some(ItemType::Secret)
+                        } else if coll.eq_ignore_ascii_case("certificates") {
+                            Some(ItemType::Certificate)
+                        } else if coll.eq_ignore_ascii_case("keys") {
+                            Some(ItemType::Key)
+                        } else {
+                            None
+                        };
+                        if let Some(kind) = kind {
+                            by_item
+                                .entry((kind, item_name.to_ascii_lowercase()))
+                                .or_default()
+                                .push(e.clone());
+                        }
+                    }
+                } else {
+                    vault_wide_entries.push(entry_text(e));
+                }
+            }
+        }
+        let collect_policies = |kind: ItemType| -> Vec<String> {
+            if access.unavailable.is_some() || access.rbac {
+                Vec::new()
+            } else {
+                access
+                    .policies
+                    .iter()
+                    .filter_map(|p| policy_text(p, kind))
+                    .collect()
+            }
+        };
+        Self {
+            unavailable: access.unavailable.is_some(),
+            assignments_unavailable: access.assignments_unavailable.is_some(),
+            vault_wide_entries,
+            policies_secret: collect_policies(ItemType::Secret),
+            policies_cert: collect_policies(ItemType::Certificate),
+            policies_key: collect_policies(ItemType::Key),
+            by_item,
+        }
+    }
+
+    fn policies(&self, kind: ItemType) -> &[String] {
+        match kind {
+            ItemType::Secret => &self.policies_secret,
+            ItemType::Certificate => &self.policies_cert,
+            ItemType::Key => &self.policies_key,
+        }
+    }
+
+    fn own(&self, kind: ItemType, name: &str) -> &[Entry] {
+        self.by_item
+            .get(&(kind, name.to_ascii_lowercase()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn access_cell(&self, kind: ItemType, name: &str) -> AccessCell {
+        if self.unavailable || self.assignments_unavailable {
+            return AccessCell::NotKnown;
+        }
+        let own = self.own(kind, name);
+        if own.is_empty() {
+            AccessCell::AsVault
+        } else {
+            AccessCell::Own(own.to_vec())
+        }
+    }
+
+    fn access_all(&self, kind: ItemType, name: &str) -> String {
+        if self.unavailable {
+            return "NOT KNOWN: see the notes at the end".into();
+        }
+        let policies = self.policies(kind);
+        let own = self.own(kind, name);
+        let total = policies.len() + self.vault_wide_entries.len() + own.len();
+        let mut out = String::new();
+        let mut written = 0usize;
+        let mut push_part = |s: &str| -> bool {
+            if written >= MAX_ACCESS_IN_CELL {
+                return false;
+            }
+            if written > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(s);
+            written += 1;
+            true
+        };
+        for p in policies {
+            if !push_part(p) {
+                break;
+            }
+        }
+        for v in &self.vault_wide_entries {
+            if !push_part(v) {
+                break;
+            }
+        }
+        for e in own {
+            if !push_part(&entry_text(e)) {
+                break;
+            }
+        }
+        if total > MAX_ACCESS_IN_CELL {
+            let n = total - MAX_ACCESS_IN_CELL;
+            if written > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(&format!(
+                "and {n} more: see the vault's Access CSV for the full list"
+            ));
+        }
+        if self.assignments_unavailable {
+            let prefix = "NOT KNOWN: role assignments couldn't be read";
+            if out.is_empty() {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}; {out}")
+            }
+        } else if out.is_empty() {
+            "No role assignment or access policy found that reaches it".into()
+        } else {
+            out
+        }
+    }
+}
+
+#[cfg(test)]
+fn access_all(access: &Access, kind: ItemType, name: &str) -> String {
+    AccessIndex::build(access).access_all(kind, name)
+}
+
+#[cfg(test)]
+fn access_cell(access: &Access, kind: ItemType, name: &str) -> AccessCell {
+    AccessIndex::build(access).access_cell(kind, name)
 }
 
 fn policy_kind(kind: ItemType) -> &'static str {
@@ -305,55 +446,6 @@ fn policy_text(p: &PolicyRow, kind: ItemType) -> Option<String> {
         s.push_str(&format!(", only through app {}", p.application_id));
     }
     Some(s)
-}
-
-/// Everything that reaches one item, capped at [`MAX_ACCESS_IN_CELL`].
-fn access_all(access: &Access, kind: ItemType, name: &str) -> String {
-    if access.unavailable.is_some() {
-        return "NOT KNOWN: see the notes at the end".into();
-    }
-    let mut list: Vec<String> = Vec::new();
-    if !access.rbac {
-        list.extend(access.policies.iter().filter_map(|p| policy_text(p, kind)));
-    }
-    if access.assignments_unavailable.is_none() {
-        let vault_wide = access.entries.iter().filter(|e| e.origin != Origin::Item);
-        let own = own_entries(access, kind, name);
-        list.extend(vault_wide.chain(own.iter()).map(entry_text));
-    }
-    let mut out = if list.len() > MAX_ACCESS_IN_CELL {
-        let n = list.len() - MAX_ACCESS_IN_CELL;
-        list.truncate(MAX_ACCESS_IN_CELL);
-        list.push(format!(
-            "and {n} more: see the vault's Access CSV for the full list"
-        ));
-        list.join("; ")
-    } else {
-        list.join("; ")
-    };
-    if access.assignments_unavailable.is_some() {
-        let prefix = "NOT KNOWN: role assignments couldn't be read";
-        out = if out.is_empty() {
-            prefix.to_owned()
-        } else {
-            format!("{prefix}; {out}")
-        };
-    } else if out.is_empty() {
-        out = "No role assignment or access policy found that reaches it".into();
-    }
-    out
-}
-
-fn access_cell(access: &Access, kind: ItemType, name: &str) -> AccessCell {
-    if access.unavailable.is_some() || access.assignments_unavailable.is_some() {
-        return AccessCell::NotKnown;
-    }
-    let own = own_entries(access, kind, name);
-    if own.is_empty() {
-        AccessCell::AsVault
-    } else {
-        AccessCell::Own(own)
-    }
 }
 
 /// Plain words for an error that stopped the whole "used by" read, as the
@@ -569,6 +661,7 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
     items.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     let now = now_ts();
     let after = state.config.stale_after_days;
+    let access_idx = AccessIndex::build(&access);
     let rows = items
         .iter()
         .map(|i| Row {
@@ -595,8 +688,8 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
             band: Band::of(i.created, now),
             stale: age::stale_badge(i.created, i.managed, after, now),
             used: usage.of(i.kind, &i.name),
-            access: access_cell(&access, i.kind, &i.name),
-            access_all: access_all(&access, i.kind, &i.name),
+            access: access_idx.access_cell(i.kind, &i.name),
+            access_all: access_idx.access_all(i.kind, &i.name),
             rotation: Rotation::from_tags(&i.tags),
             open_url: vault_ctx::vault_path(vault, &format!("{}/{}", i.kind.path(), i.name)),
         })
@@ -618,13 +711,7 @@ const CSV_COLUMNS: usize = 17;
 /// A row for something the report couldn't read: the vault, `NOT READ` in
 /// the Type column and the reason in the Name column, as the other exports.
 fn not_read_row(vault: &str, reason: &str) -> String {
-    let mut row = vec![String::new(); CSV_COLUMNS];
-    row[0] = csv_field(vault);
-    row[1] = "NOT READ".to_owned();
-    row[2] = csv_field(reason);
-    let mut out = row.join(",");
-    out.push_str("\r\n");
-    out
+    crate::expiry::not_read_csv_row(vault, reason, CSV_COLUMNS)
 }
 
 /// The report as CSV. Every free-text field goes through [`csv_field`].
@@ -737,19 +824,11 @@ pub(super) async fn csv(
 ) -> crate::routes::error::PageResult {
     let (vault, _) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
     let report = read(&state, &session, &vault).await;
-    let mut res: Response = (StatusCode::OK, to_csv(&report)).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
     let date = dates::iso_date(now_ts());
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"keyring-access-review-{vault}-{date}.csv\""
-    )) {
-        h.insert(CONTENT_DISPOSITION, v);
-    }
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-access-review-{vault}-{date}.csv"),
+        to_csv(&report),
+    ))
 }
 
 #[cfg(test)]

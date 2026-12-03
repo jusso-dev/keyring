@@ -90,6 +90,12 @@ pub fn pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
     while let Some(start) = rest.find(&begin) {
         let after = &rest[start + begin.len()..];
         let Some(stop) = after.find(&end) else { break };
+        // If another BEGIN appears before END, the first header was unclosed;
+        // advance to the newer BEGIN so a following valid block is still decoded.
+        if let Some(next_begin) = after[..stop].find(&begin) {
+            rest = &after[next_begin..];
+            continue;
+        }
         let body: String = after[..stop]
             .chars()
             .filter(|c| !c.is_whitespace())

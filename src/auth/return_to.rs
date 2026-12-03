@@ -16,7 +16,7 @@ fn is_safe(p: &str) -> bool {
         && p.starts_with('/')
         && !p.starts_with("//")
         && !p.contains('\\')
-        && !p.chars().any(char::is_control)
+        && p.bytes().all(|b| (0x20..=0x7E).contains(&b))
         && !p.starts_with("/auth/")
 }
 

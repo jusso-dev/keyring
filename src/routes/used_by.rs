@@ -292,34 +292,38 @@ async fn read(
     let mut answers: Vec<Answer> = Vec::new();
     let (mut denied, mut failed_count, mut missing) = (0, 0, 0);
     let mut failure = None;
-    for ws in &workspaces {
-        match used_by::query(
-            &state.azure,
-            &session.0,
-            &state.config.loganalytics_url,
-            ws,
-            &q,
-        )
-        .await
-        {
-            Ok(a) => answers.push(a),
-            Err(AzureError::Status { status: 403, .. }) => denied += 1,
+    let m = workspaces.len();
+    let mut set = tokio::task::JoinSet::new();
+    for ws in workspaces {
+        let azure = state.azure.clone();
+        let sess = session.0.clone();
+        let url = state.config.loganalytics_url.clone();
+        let q = q.clone();
+        set.spawn(async move { used_by::query(&azure, &sess, &url, &ws, &q).await });
+    }
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(a)) => answers.push(a),
+            Ok(Err(AzureError::Status { status: 403, .. })) => denied += 1,
             // The table appears with the first event, so a missing one is
             // a workspace that answered with nothing from this vault yet.
-            Err(e) if used_by::is_missing_table(&e) => missing += 1,
-            Err(e) => {
+            Ok(Err(e)) if used_by::is_missing_table(&e) => missing += 1,
+            Ok(Err(e)) => {
                 tracing::warn!(error = %e, "used-by workspace query failed");
                 failed_count += 1;
                 failure.get_or_insert(e);
+            }
+            Err(_) => {
+                tracing::warn!("used-by workspace task panicked");
+                failed_count += 1;
             }
         }
     }
     // Coverage stays on the panel whatever happens next.
     let mut panel = panel;
-    let m = workspaces.len();
     panel.workspaces = m;
     panel.answered = answers.len() + missing;
-    if denied == workspaces.len() {
+    if denied == m {
         return panel.unavailable(
             "You don't have access to the Log Analytics workspace this vault logs to, so Keyring can't tell who used it.",
             HINT_WORKSPACE,

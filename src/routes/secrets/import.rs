@@ -302,16 +302,15 @@ struct Existing {
 }
 
 async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
-    let live = api
-        .list()
-        .await?
+    let (live_res, deleted_res) = tokio::join!(api.list(), api.list_deleted());
+    let live = live_res?
         .into_iter()
         .map(|s| (s.name().to_ascii_lowercase(), s.managed.unwrap_or_default()))
         .collect();
     // Listing deleted secrets needs a little more than writing them. If
     // it's refused, say so on the preview, and a blocked name is reported
     // when the import is tried.
-    let deleted = match api.list_deleted().await {
+    let deleted = match deleted_res {
         Ok(d) => Some(d.iter().map(|s| s.name().to_ascii_lowercase()).collect()),
         Err(e) => {
             tracing::warn!(error = %e, "couldn't list deleted secrets for an import preview");

@@ -685,29 +685,29 @@ impl Row {
 
 /// CSV, one line per vault and check. Every text field is formula-guarded.
 pub(crate) fn to_csv(rows: &[Row]) -> String {
-    let mut out =
-        String::from("Vault,Subscription,Resource group,Owners,Check,Result,Detail,Guide\r\n");
+    let mut w = crate::expiry::CsvWriter::with_header(
+        "Vault,Subscription,Resource group,Owners,Check,Result,Detail,Guide\r\n",
+        rows.len() * 13 * 128,
+    );
     for r in rows {
+        let owners = owners_text(r);
         for f in &r.findings {
-            let line = [
-                csv_field(&r.vault),
-                csv_field(&r.subscription),
-                csv_field(&r.resource_group),
-                csv_field(&owners_text(r)),
-                f.kind.label().to_owned(),
-                f.status.label().to_owned(),
-                csv_field(&f.detail),
-                if f.status == Status::Pass {
-                    String::new()
-                } else {
-                    f.kind.guide().to_owned()
-                },
-            ];
-            out.push_str(&line.join(","));
-            out.push_str("\r\n");
+            w.field(&r.vault);
+            w.field(&r.subscription);
+            w.field(&r.resource_group);
+            w.field(&owners);
+            w.raw(f.kind.label());
+            w.raw(f.status.label());
+            w.field(&f.detail);
+            w.raw(if f.status == Status::Pass {
+                ""
+            } else {
+                f.kind.guide()
+            });
+            w.end_row();
         }
     }
-    out
+    w.into_string()
 }
 
 /// A vault's named owners for the CSV: every entry, separated by "; ".
