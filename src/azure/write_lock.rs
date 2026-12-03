@@ -1,10 +1,14 @@
 //! Serializes Keyring writers across the final metadata check and mutation.
-//! A shared deployment claims an empty block blob atomically. An interrupted
-//! write leaves its claim for reconciliation; expiring it could admit a stale writer.
+//! A shared deployment claims an empty block blob atomically. A write that
+//! ends with an Azure server or network error leaves its claim for
+//! reconciliation; expiring it could admit a stale writer. A write Keyring
+//! itself cut off (its time limit, a bulk deadline) sent no more after the
+//! cut, so its claim is released once Key Vault has had [`SETTLE_AFTER_CANCEL`]
+//! to finish anything it already received.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::auth::assertion::ManagedIdentityTokens;
 use crate::azure::{AzureError, certs::Operation};
@@ -17,10 +21,26 @@ pub(crate) const UNAVAILABLE_MESSAGE: &str = "Keyring could not claim this item 
 const PENDING_HEADER: &str = "x-ms-meta-certificate_pending";
 const RESOURCE: &str = "https://storage.azure.com/";
 
-#[derive(Default)]
+/// How long a write cancelled in flight keeps its item claimed. Keyring
+/// stopped sending when it was cancelled; this gives Key Vault time to
+/// finish a request it already received, so the next writer's metadata
+/// check sees the result. Longer than the HTTP client's 30 second limit.
+pub(crate) const SETTLE_AFTER_CANCEL: Duration = Duration::from_secs(2 * 60);
+
 pub(crate) struct WriteLocks {
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     shared: Option<Shared>,
+    settle: Duration,
+}
+
+impl Default for WriteLocks {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            shared: None,
+            settle: SETTLE_AFTER_CANCEL,
+        }
+    }
 }
 
 struct Shared {
@@ -39,6 +59,9 @@ pub(crate) struct WriteGuard {
 enum Phase {
     Ready,
     InFlight,
+    /// Azure answered with a server or network error: the write may or
+    /// may not have happened, so the claim waits for reconciliation.
+    Unknown,
     PendingCertificate,
 }
 
@@ -273,7 +296,7 @@ impl WriteGuard {
                 | AzureError::Status {
                     status: 500..=599, ..
                 },
-            ) => {}
+            ) => self.phase = Phase::Unknown,
             Ok(value) if !terminal(value) => {
                 if let Some(claim) = &self.remote {
                     let marked = request(
@@ -287,9 +310,12 @@ impl WriteGuard {
                     .header(reqwest::header::CONTENT_LENGTH, 0)
                     .send()
                     .await;
-                    if marked.is_ok_and(|r| r.status().is_success()) {
-                        self.phase = Phase::PendingCertificate;
-                    }
+                    self.phase = if marked.is_ok_and(|r| r.status().is_success()) {
+                        Phase::PendingCertificate
+                    } else {
+                        // Without the marker no observer can release it.
+                        Phase::Unknown
+                    };
                 } else {
                     self.locks.active.lock().unwrap()[&self.key].store(true, Ordering::Release);
                     self.phase = Phase::PendingCertificate;
@@ -308,14 +334,45 @@ impl WriteGuard {
 
 impl Drop for WriteGuard {
     fn drop(&mut self) {
+        if matches!(self.phase, Phase::InFlight) {
+            // Dropped while awaiting Key Vault: the request was cancelled
+            // (time limit, bulk deadline), not answered. Release the claim
+            // once Key Vault has settled, rather than never.
+            tracing::warn!(
+                settle_secs = self.locks.settle.as_secs(),
+                "Vault write cancelled in flight; releasing its write claim after the settle time"
+            );
+            let locks = self.locks.clone();
+            let key = std::mem::take(&mut self.key);
+            let remote = self.remote.take();
+            let local = if remote.is_some() {
+                // The durable claim alone blocks every replica meanwhile.
+                locks.active.lock().unwrap().remove(&key);
+                None
+            } else {
+                locks.active.lock().unwrap().get(&key).cloned()
+            };
+            tokio::spawn(async move {
+                tokio::time::sleep(locks.settle).await;
+                match (remote, local) {
+                    (Some(claim), _) => claim.release().await,
+                    (None, Some(flag)) => {
+                        locks.release_pending(&key, PendingClaim::Local(flag)).await;
+                    }
+                    (None, None) => {}
+                }
+            });
+            return;
+        }
         if !matches!(self.phase, Phase::Ready) {
-            if matches!(self.phase, Phase::InFlight) {
+            if matches!(self.phase, Phase::Unknown) {
                 tracing::error!(
                     "Vault write outcome unknown; reconcile the item before releasing its write claim"
                 );
             }
-            // With shared storage, the durable claim alone blocks every
-            // replica until completion or operator reconciliation.
+            // An unknown outcome waits for reconciliation; a certificate
+            // still issuing for an observer to see Azure finish. With
+            // shared storage, the durable claim alone blocks every replica.
             if self.remote.is_some() {
                 self.locks.active.lock().unwrap().remove(&self.key);
             }
@@ -368,8 +425,14 @@ mod tests {
         (StatusCode::CREATED, [(ETAG, etag)]).into_response()
     }
 
-    #[tokio::test]
-    async fn replicas_exclude_each_other_and_keep_ambiguous_claims() {
+    /// A mock blob service and a factory for replicas sharing it.
+    async fn blob_service(
+        settle: Duration,
+    ) -> (
+        Claims,
+        impl Fn() -> Arc<WriteLocks>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let claimed = Claims::default();
         let app = Router::new()
             .route(
@@ -414,13 +477,13 @@ mod tests {
                         },
                     ),
             )
-            .with_state(claimed);
+            .with_state(claimed.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let replica = || {
+        let replica = move || {
             let http = crate::http::local_client().unwrap();
             Arc::new(WriteLocks {
                 shared: Some(Shared {
@@ -432,9 +495,16 @@ mod tests {
                     )),
                     http,
                 }),
-                ..Default::default()
+                active: Mutex::default(),
+                settle,
             })
         };
+        (claimed, replica, server)
+    }
+
+    #[tokio::test]
+    async fn replicas_exclude_each_other_and_keep_ambiguous_claims() {
+        let (_, replica, server) = blob_service(SETTLE_AFTER_CANCEL).await;
         let (one, two) = (replica(), replica());
         let first = one
             .acquire("https://EXAMPLE.vault.azure.net", "One")
@@ -498,6 +568,71 @@ mod tests {
             .await
             .unwrap();
         one.acquire(vault, name)
+            .await
+            .unwrap()
+            .write(async { Ok(()) })
+            .await
+            .unwrap();
+        server.abort();
+    }
+
+    /// Start a write and drop it while Key Vault is still answering, as a
+    /// request time limit or a bulk deadline does.
+    async fn cancel_in_flight(locks: &Arc<WriteLocks>, name: &str) {
+        let guard = locks
+            .acquire("https://example.vault.azure.net", name)
+            .await
+            .unwrap();
+        let write = guard.write(std::future::pending::<Result<(), AzureError>>());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), write)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_write_releases_its_claim_after_the_settle_time() {
+        let vault = "https://example.vault.azure.net";
+        let locks = Arc::new(WriteLocks {
+            settle: Duration::from_millis(200),
+            ..WriteLocks::default()
+        });
+        cancel_in_flight(&locks, "db").await;
+        // Held while Key Vault may still be applying the cancelled write.
+        assert!(locks.acquire(vault, "db").await.is_err());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        locks
+            .acquire(vault, "db")
+            .await
+            .unwrap()
+            .write(async { Ok(()) })
+            .await
+            .unwrap();
+
+        // An answer that leaves the outcome unknown still keeps the claim.
+        let unknown: Result<(), _> = locks
+            .acquire(vault, "db")
+            .await
+            .unwrap()
+            .write(async { Err(AzureError::Network("reset".into())) })
+            .await;
+        assert!(unknown.is_err());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(locks.acquire(vault, "db").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_shared_write_releases_its_blob_after_the_settle_time() {
+        let vault = "https://example.vault.azure.net";
+        let (claimed, replica, server) = blob_service(Duration::from_millis(200)).await;
+        let (one, two) = (replica(), replica());
+        cancel_in_flight(&one, "db").await;
+        assert!(two.acquire(vault, "db").await.is_err());
+        assert_eq!(claimed.lock().unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(claimed.lock().unwrap().is_empty());
+        two.acquire(vault, "db")
             .await
             .unwrap()
             .write(async { Ok(()) })

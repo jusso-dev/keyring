@@ -727,7 +727,12 @@ Cancelling through Keyring also releases the claim when Key Vault confirms delet
 of the pending operation. If the operation disappears before a terminal status can be confirmed, use
 the reconciliation procedure below.
 
-An interrupted write can leave its item blocked. Stop or drain all writers,
+A write keeps running when the browser disconnects, and releases its claim
+when Key Vault answers. A write Keyring itself stops (the 90 second request
+limit or a bulk change's deadline) releases its claim two minutes later, once
+Key Vault has had time to finish anything it already received. A write whose
+answer was a Key Vault server error or a network failure may or may not have
+happened, so it keeps its item blocked. Stop or drain all writers,
 check Key Vault's latest versions, tags and diagnostics for the item, then
 delete only its claim. The blob name is lowercase hex SHA-256 of the UTF-8
 lowercase string `https://<vault>.vault.azure.net/<item>`. Do not configure

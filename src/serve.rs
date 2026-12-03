@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::Request;
+use axum::response::IntoResponse;
 use hyper::body::Incoming;
 use hyper::server::conn::http1::Builder;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -99,15 +100,31 @@ pub async fn serve_with(
         let (stream, peer) = stream;
         let _ = stream.set_nodelay(true);
         let app = app.clone();
+        // Shared with this connection's requests, so a request that outlives
+        // its connection still counts against the connection limit.
+        let slot = Arc::new(slot);
+        let request_slot = slot.clone();
         let service = TowerToHyperService::new(tower::service_fn(move |req: Request<Incoming>| {
             let app = app.clone();
+            let slot = request_slot.clone();
             async move {
                 // The socket peer, for Keyring's audit events. Behind a
                 // proxy this is the proxy (see KEYRING_TRUSTED_PROXY_HOPS).
                 let mut req = req.map(axum::body::Body::new);
                 req.extensions_mut()
                     .insert(axum::extract::ConnectInfo(peer));
-                Ok::<_, Infallible>(app.oneshot(req).await.unwrap_or_else(|e| match e {}))
+                // Run the request in its own task, so a client that hangs up
+                // doesn't cancel it halfway through a Key Vault write. It
+                // still ends at the 90 second request limit.
+                let handled = tokio::spawn(async move {
+                    let _slot = slot;
+                    app.oneshot(req).await.unwrap_or_else(|e| match e {})
+                });
+                Ok::<_, Infallible>(handled.await.unwrap_or_else(|_| {
+                    // Handlers' panics are caught inside the router; this
+                    // is only reached if one escapes it.
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                }))
             }
         }));
         let conn = builder.serve_connection(TokioIo::new(stream), service);

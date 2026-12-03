@@ -825,3 +825,95 @@ async fn stale_value_form_cannot_weaken_a_new_policy() {
     }
     assert_eq!(w.kv.state.version_count("db-password"), 1);
 }
+
+/// Strix finding (keyring_f0c5 vuln-0002): a client that hung up while Key
+/// Vault was answering left the item's write claim held for good, so every
+/// later change to it got a 503. The write now finishes without the client
+/// and releases its claim.
+#[tokio::test]
+async fn a_client_hanging_up_mid_write_does_not_lock_the_item() {
+    use std::sync::Arc;
+    use tokio::io::AsyncWriteExt;
+
+    let w = support::world().await;
+    w.kv.state.put("db-password", "v1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = w.app.clone();
+    tokio::spawn(async move {
+        keyring::serve::serve(listener, app, std::future::pending())
+            .await
+            .unwrap();
+    });
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *w.kv.state.pause_patch.lock().unwrap() = Some((started.clone(), resume.clone()));
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    let body: String = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("csrf", w.csrf.as_str()),
+            ("version", &version),
+            ("updated", &updated),
+            ("tag-name-1", "team"),
+            ("tag-value-1", "ops"),
+            ("enabled", "on"),
+        ])
+        .finish();
+    let request = format!(
+        "POST /v/kv-test/secrets/db-password/edit HTTP/1.1\r\nHost: localhost:3000\r\n\
+         Origin: http://localhost:3000\r\nCookie: {}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        w.cookie,
+        body.len()
+    );
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .expect("the PATCH reached Key Vault");
+    drop(client);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    resume.notify_one();
+
+    // The write finished without the client, and the item can be changed.
+    let mut changed = false;
+    for _ in 0..50 {
+        if w.kv
+            .state
+            .current("db-password")
+            .unwrap()
+            .tags
+            .get("team")
+            .map(String::as_str)
+            == Some("ops")
+        {
+            changed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(changed, "the abandoned write still completed");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/edit",
+            &[
+                ("version", &version),
+                ("updated", &updated),
+                ("tag-name-1", "team"),
+                ("tag-value-1", "web"),
+                ("enabled", "on"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", "db-password")],
+        )
+        .await;
+    assert_ne!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
