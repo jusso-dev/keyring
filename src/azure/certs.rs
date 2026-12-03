@@ -336,7 +336,7 @@ impl CertsApi<'_> {
     pub async fn list(&self) -> Result<Vec<CertItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/certificates"));
         let mut items: Vec<CertItem> = self.collect(first).await?;
-        items.sort_by_key(|c| c.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
@@ -384,7 +384,7 @@ impl CertsApi<'_> {
         );
         let mut items: Vec<IssuerItem> = self.collect(first).await?;
         items.retain(|i| crate::routes::vault_ctx::is_valid_object_name(i.name()));
-        items.sort_by_key(|i| i.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
@@ -495,7 +495,7 @@ impl CertsApi<'_> {
             self.url("/deletedcertificates")
         );
         let mut items: Vec<DeletedCertItem> = self.collect(first).await?;
-        items.sort_by_key(|c| c.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 

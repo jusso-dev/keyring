@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -292,7 +291,12 @@ impl MatrixPage {
     }
 }
 
-async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+async fn load_matrix_filtered(
+    state: &AppState,
+    session: &CurrentSession,
+    selected: &[EnvVault],
+    only_secret: Option<&str>,
+) -> Matrix {
     let wanted: Vec<String> = selected.iter().map(|v| v.vault.name.clone()).collect();
     let fanned = every_vault::read_secrets(state, session, wanted).await;
     let skipped_map: BTreeMap<String, String> = fanned
@@ -303,7 +307,17 @@ async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[Env
     let items_map: BTreeMap<String, Vec<crate::expiry::Item>> = fanned
         .read
         .into_iter()
-        .map(|(v, items)| (v, (*items).clone()))
+        .map(|(v, items)| {
+            let kept = match only_secret {
+                Some(target) => items
+                    .iter()
+                    .filter(|i| i.name.eq_ignore_ascii_case(target))
+                    .cloned()
+                    .collect(),
+                None => (*items).clone(),
+            };
+            (v, kept)
+        })
         .collect();
 
     let columns: Vec<MatrixColumn> = selected
@@ -318,6 +332,10 @@ async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[Env
         .collect();
 
     Matrix::build(columns, &items_map, now_ts(), state.config.stale_after_days)
+}
+
+async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+    load_matrix_filtered(state, session, selected, None).await
 }
 
 pub(super) async fn page(
@@ -471,22 +489,9 @@ pub(super) async fn csv(
     let upn = session.0.user.username.clone();
     matrix.rows.retain(|r| query.matches(r, upn.as_deref()));
 
-    let body = matrix.to_csv();
-    Ok(no_store(
-        (
-            [
-                (
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("text/csv; charset=utf-8"),
-                ),
-                (
-                    CONTENT_DISPOSITION,
-                    HeaderValue::from_static("attachment; filename=\"keyring-environments.csv\""),
-                ),
-            ],
-            body,
-        )
-            .into_response(),
+    Ok(crate::routes::forms::csv_response(
+        "keyring-environments.csv",
+        matrix.to_csv(),
     ))
 }
 
@@ -569,7 +574,7 @@ pub(crate) async fn siblings_for_secret(
         env_vaults = kept;
     }
 
-    let matrix = load_matrix(state, session, &env_vaults).await;
+    let matrix = load_matrix_filtered(state, session, &env_vaults, Some(name)).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -791,7 +796,7 @@ pub(super) async fn set_form(
     let mut existing_notes: BTreeMap<String, String> = BTreeMap::new();
     let mut tag_suggest = Suggestions::default();
     if !safe_name.is_empty() {
-        let matrix = load_matrix(&state, &session, &sel.selected).await;
+        let matrix = load_matrix_filtered(&state, &session, &sel.selected, Some(&safe_name)).await;
         let row = matrix
             .rows
             .iter()

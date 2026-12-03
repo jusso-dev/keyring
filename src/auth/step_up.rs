@@ -87,6 +87,9 @@ impl StepUpPolicy {
         let id_token = map
             .entry("id_token")
             .or_insert_with(|| serde_json::Value::Object(Default::default()));
+        if !id_token.is_object() {
+            *id_token = serde_json::Value::Object(Default::default());
+        }
         if let Some(obj) = id_token.as_object_mut() {
             obj.insert(
                 "acrs".into(),

@@ -26,9 +26,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use askama::Template;
-
-use super::{EmailBody, EmailContext, Rendered, clean_line};
+use super::clean_line;
 
 /// The Azure portal, the one host an access request email links to
 /// besides Keyring itself.
@@ -222,18 +220,6 @@ impl AccessRequestNotice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/access_request.txt")]
-struct NoticeText<'a> {
-    n: &'a AccessRequestNotice,
-}
-
-#[derive(Template)]
-#[template(path = "notify/access_request.html")]
-struct NoticeHtml<'a> {
-    n: &'a AccessRequestNotice,
-}
-
 impl AccessRequestNotice {
     /// The requester's own copy: the same fields, said to them, with no
     /// links. Sent on its own, so it never shows who else was asked.
@@ -248,18 +234,35 @@ impl AccessRequestNotice {
     }
 }
 
-impl EmailBody for AccessRequestNotice {
-    fn render(&self, _ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        Ok(Rendered {
-            text: NoticeText { n: self }.render()?,
-            html: NoticeHtml { n: self }.render()?,
-        })
-    }
-}
+super::email_templates!(
+    plain AccessRequestNotice,
+    "notify/access_request.txt",
+    "notify/access_request.html"
+);
 
 /// Most requests one person can have live at once, across every vault and
 /// role, so one person can't fill the map or use up an owner's mail.
 pub const MAX_PER_PERSON: usize = 10;
+
+#[derive(Debug)]
+struct RequestState {
+    seen: super::rate::BoundedWindowMap<String, ()>,
+    per_person: HashMap<String, usize>,
+}
+
+fn person_of(key: &str) -> &str {
+    key.split_once('|').map_or(key, |(p, _)| p)
+}
+
+fn dec_person(per_person: &mut HashMap<String, usize>, key: &str) {
+    let person = person_of(key);
+    if let Some(c) = per_person.get_mut(person) {
+        *c = c.saturating_sub(1);
+        if *c == 0 {
+            per_person.remove(person);
+        }
+    }
+}
 
 /// One request per person, vault and role in [`WINDOW`], in memory, and at
 /// most [`MAX_PER_PERSON`] for one person. A key is `person|vault|role`,
@@ -270,8 +273,7 @@ pub const MAX_PER_PERSON: usize = 10;
 #[derive(Debug)]
 pub struct RequestLimit {
     window: Duration,
-    max: usize,
-    seen: Mutex<HashMap<String, Instant>>,
+    state: Mutex<RequestState>,
 }
 
 impl Default for RequestLimit {
@@ -284,8 +286,10 @@ impl RequestLimit {
     pub fn new(window: Duration, max: usize) -> Self {
         Self {
             window,
-            max: max.max(1),
-            seen: Mutex::new(HashMap::new()),
+            state: Mutex::new(RequestState {
+                seen: super::rate::BoundedWindowMap::new(max),
+                per_person: HashMap::new(),
+            }),
         }
     }
 
@@ -296,51 +300,47 @@ impl RequestLimit {
     }
 
     pub fn take_at(&self, key: &str, now: Instant) -> bool {
-        let mut seen = self
-            .seen
+        let mut st = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let window = self.window;
-        if let Some(t) = seen.get(key) {
-            if now.duration_since(*t) < window {
+        let RequestState { seen, per_person } = &mut *st;
+        seen.expire(now, self.window, |k, ()| dec_person(per_person, k));
+        if let Some((t, ())) = seen.get(key) {
+            if now.saturating_duration_since(*t) < self.window {
                 return false;
             }
-        } else if seen.len() >= self.max {
-            seen.retain(|_, t| now.duration_since(*t) < window);
-            if seen.len() >= self.max {
-                return false;
-            }
-        }
-        // The person is the part before the first `|`.
-        let person = key.split_once('|').map_or(key, |(p, _)| p);
-        let theirs = seen
-            .iter()
-            .filter(|(k, t)| {
-                k.as_str() != key
-                    && now.duration_since(**t) < window
-                    && k.split_once('|').map_or(k.as_str(), |(p, _)| p) == person
-            })
-            .count();
-        if theirs >= MAX_PER_PERSON {
+            seen.remove(key);
+            dec_person(per_person, key);
+        } else if seen.is_full() {
             return false;
         }
-        seen.insert(key.to_owned(), now);
+        let person = person_of(key);
+        if per_person.get(person).copied().unwrap_or(0) >= MAX_PER_PERSON {
+            return false;
+        }
+        seen.insert(key.to_owned(), now, ());
+        *per_person.entry(person.to_owned()).or_insert(0) += 1;
         true
     }
 
     /// Give a request back, when nothing was sent for it.
     pub fn release(&self, key: &str) {
-        self.seen
+        let mut st = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(key);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st.seen.remove(key).is_some() {
+            dec_person(&mut st.per_person, key);
+        }
     }
 
     /// Keys tracked now.
     pub fn tracked(&self) -> usize {
-        self.seen
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .seen
             .len()
     }
 }
@@ -348,6 +348,7 @@ impl RequestLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::{EmailBody, EmailContext, Rendered};
 
     #[test]
     fn plain_reasons_are_quoted() {

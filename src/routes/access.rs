@@ -12,9 +12,8 @@ use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -28,7 +27,6 @@ use crate::azure::{AzureClient, AzureError};
 use crate::expiry::csv_field;
 use crate::routes::assets::render;
 use crate::routes::lifecycle::Kind;
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx;
 
@@ -695,18 +693,10 @@ pub(super) async fn csv(
         };
         return Ok((StatusCode::FORBIDDEN, render(&page)).into_response());
     }
-    let mut res: Response = (StatusCode::OK, to_csv(&access)).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"keyring-access-{vault}.csv\""
-    )) {
-        h.insert(CONTENT_DISPOSITION, v);
-    }
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-access-{vault}.csv"),
+        to_csv(&access),
+    ))
 }
 
 #[cfg(test)]

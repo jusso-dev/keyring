@@ -293,7 +293,9 @@ impl SecretsApi<'_> {
                 starts.insert(page + 1, link.clone());
             }
             if page >= target || next.is_none() {
-                items.sort_by_key(|s: &SecretItem| s.name().to_ascii_lowercase());
+                items.sort_by(|a: &SecretItem, b: &SecretItem| {
+                    super::paging::cmp_ascii_ci(a.name(), b.name())
+                });
                 return Ok(SecretPage {
                     items,
                     page,
@@ -320,7 +322,7 @@ impl SecretsApi<'_> {
     pub async fn list(&self) -> Result<Vec<SecretItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/secrets"));
         let mut items: Vec<SecretItem> = self.collect(first).await?;
-        items.sort_by_key(|s| s.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
@@ -416,7 +418,7 @@ impl SecretsApi<'_> {
     pub async fn list_deleted(&self) -> Result<Vec<DeletedSecretItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/deletedsecrets"));
         let mut items: Vec<DeletedSecretItem> = self.collect(first).await?;
-        items.sort_by_key(|s| s.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 

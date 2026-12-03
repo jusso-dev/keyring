@@ -49,270 +49,100 @@ pub const TARGET: &str = "keyring::audit";
 /// Longest user agent kept, in characters.
 pub const MAX_USER_AGENT: usize = 256;
 
-/// What was done. Written as a dotted name, such as `secret.reveal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    SecretReveal,
-    SecretCreate,
-    SecretSet,
-    SecretUpdate,
-    SecretEnabledSet,
-    SecretRollback,
-    SecretDelete,
-    SecretRecover,
-    SecretPurge,
-    /// A file of secrets imported. One event for the request, and one per
-    /// secret written, with that secret's name and outcome.
-    SecretImport,
-    /// Tags, expiry or enabled changed on many secrets at once. One event
-    /// for the request, and one per secret, as for an import.
-    SecretBulkUpdate,
-    /// A secret copied to another vault: the read from the source. The
-    /// request's own event, on the source vault and name.
-    SecretCopyRead,
-    /// A secret copied to another vault: the write to the target. Its own
-    /// event, on the target vault and name.
-    SecretCopyWrite,
-    /// A secret created or updated with separate values across multiple
-    /// environment vaults in one request. One event for the request, and one
-    /// `secret.create` or `secret.set` event per vault written.
-    SecretMultiEnvSet,
-    CertificateDownloadPrivateKey,
-    CertificateUpload,
-    CertificateCreate,
-    CertificatePendingCancel,
-    CertificateRenewalSet,
-    CertificateEnabledSet,
-    /// The description and tags of a certificate's current version changed
-    /// ("Edit details"). The description itself is never in the event.
-    CertificateUpdate,
-    CertificateDelete,
-    CertificateRecover,
-    CertificatePurge,
-    /// Tags or enabled changed on many certificates at once.
-    CertificateBulkUpdate,
-    KeyCreate,
-    KeyRotate,
-    KeyRotationPolicySet,
-    KeyEnabledSet,
-    /// The description and tags of a key's current version changed ("Edit
-    /// details"). The description itself is never in the event.
-    KeyUpdate,
-    KeyDelete,
-    KeyRecover,
-    KeyPurge,
-    /// Tags, expiry or enabled changed on many keys at once.
-    KeyBulkUpdate,
-    /// A PIM eligible role turned on (`SelfActivate`) from Keyring.
-    RoleActivate,
-    /// A PIM activated role turned off (`SelfDeactivate`) from Keyring.
-    RoleDeactivate,
-    /// A person refused by Key Vault asked the vault's owners for a role
-    /// (#258). Keyring emails them and grants nothing.
-    AccessRequest,
-    /// A secret shared with a person or group (#286): a time-limited Key
-    /// Vault Secrets User assignment on the secret, made as the sharer.
-    /// A share Keyring refuses is this action with outcome `refused`.
-    ShareGrant,
-    /// A share Keyring made, removed from the secret's page.
-    ShareRevoke,
-    SessionSignIn,
-    SessionSignInFailed,
-    SessionSignOut,
-    SessionExpired,
-    /// A request refused before Keyring knew what it was for, such as a
-    /// cross-site form post.
-    RequestRefused,
-    /// An email notification accepted by Azure Communication Services.
-    /// Not tied to a request: written by the sender when the email ends.
-    NotifySent,
-    /// An email notification that wasn't sent, or that ACS said failed.
-    NotifyFailed,
-    /// One delivery from Event Grid to `/hooks/eventgrid`, whatever its
-    /// outcome. No person: the caller is Event Grid.
-    NotifyWebhook,
+macro_rules! define_actions {
+    ($( $(#[$meta:meta])* $var:ident => ($name:literal, $label:literal) ),+ $(,)?) => {
+        /// What was done. Written as a dotted name, such as `secret.reveal`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Action {
+            $( $(#[$meta])* $var, )+
+        }
+
+        impl Action {
+            /// Every action, for tests and docs.
+            pub const ALL: [Action; [ $( Self::$var, )+ ].len()] = [ $( Self::$var, )+ ];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $( Self::$var => $name, )+ }
+            }
+
+            /// What the audit pages call it, in plain words. The dotted name stays
+            /// in the event, the filter's options and Log Analytics.
+            pub fn label(self) -> &'static str {
+                match self { $( Self::$var => $label, )+ }
+            }
+
+            /// The plain label for a dotted name read back from the log, or `None`
+            /// for a name this version doesn't know.
+            pub fn label_for(name: &str) -> Option<&'static str> {
+                Self::ALL
+                    .iter()
+                    .find(|a| a.as_str() == name)
+                    .map(|a| a.label())
+            }
+
+            /// `secret`, `certificate` or `key` for actions on an item. A share is
+            /// always of one secret.
+            pub fn item_kind(self) -> Option<&'static str> {
+                let name = self.as_str();
+                if name.starts_with("share.") {
+                    return Some("secret");
+                }
+                ["secret", "certificate", "key"]
+                    .into_iter()
+                    .find(|k| name.strip_prefix(k).is_some_and(|r| r.starts_with('.')))
+            }
+        }
+    };
 }
 
-impl Action {
-    /// Every action, for tests and docs.
-    pub const ALL: [Action; 47] = [
-        Self::SecretReveal,
-        Self::SecretCreate,
-        Self::SecretSet,
-        Self::SecretUpdate,
-        Self::SecretEnabledSet,
-        Self::SecretRollback,
-        Self::SecretDelete,
-        Self::SecretRecover,
-        Self::SecretPurge,
-        Self::SecretImport,
-        Self::SecretBulkUpdate,
-        Self::SecretCopyRead,
-        Self::SecretCopyWrite,
-        Self::SecretMultiEnvSet,
-        Self::CertificateDownloadPrivateKey,
-        Self::CertificateUpload,
-        Self::CertificateCreate,
-        Self::CertificatePendingCancel,
-        Self::CertificateRenewalSet,
-        Self::CertificateEnabledSet,
-        Self::CertificateUpdate,
-        Self::CertificateDelete,
-        Self::CertificateRecover,
-        Self::CertificatePurge,
-        Self::CertificateBulkUpdate,
-        Self::KeyCreate,
-        Self::KeyRotate,
-        Self::KeyRotationPolicySet,
-        Self::KeyEnabledSet,
-        Self::KeyUpdate,
-        Self::KeyDelete,
-        Self::KeyRecover,
-        Self::KeyPurge,
-        Self::KeyBulkUpdate,
-        Self::RoleActivate,
-        Self::RoleDeactivate,
-        Self::AccessRequest,
-        Self::ShareGrant,
-        Self::ShareRevoke,
-        Self::SessionSignIn,
-        Self::SessionSignInFailed,
-        Self::SessionSignOut,
-        Self::SessionExpired,
-        Self::RequestRefused,
-        Self::NotifySent,
-        Self::NotifyFailed,
-        Self::NotifyWebhook,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SecretReveal => "secret.reveal",
-            Self::SecretCreate => "secret.create",
-            Self::SecretSet => "secret.set",
-            Self::SecretUpdate => "secret.update",
-            Self::SecretEnabledSet => "secret.enabled.set",
-            Self::SecretRollback => "secret.rollback",
-            Self::SecretDelete => "secret.delete",
-            Self::SecretRecover => "secret.recover",
-            Self::SecretPurge => "secret.purge",
-            Self::SecretImport => "secret.import",
-            Self::SecretBulkUpdate => "secret.bulk_update",
-            Self::SecretCopyRead => "secret.copy.read",
-            Self::SecretCopyWrite => "secret.copy.write",
-            Self::SecretMultiEnvSet => "secret.multi_env_set",
-            Self::CertificateDownloadPrivateKey => "certificate.download_private_key",
-            Self::CertificateUpload => "certificate.upload",
-            Self::CertificateCreate => "certificate.create",
-            Self::CertificatePendingCancel => "certificate.pending.cancel",
-            Self::CertificateRenewalSet => "certificate.renewal.set",
-            Self::CertificateEnabledSet => "certificate.enabled.set",
-            Self::CertificateUpdate => "certificate.update",
-            Self::CertificateDelete => "certificate.delete",
-            Self::CertificateRecover => "certificate.recover",
-            Self::CertificatePurge => "certificate.purge",
-            Self::CertificateBulkUpdate => "certificate.bulk_update",
-            Self::KeyCreate => "key.create",
-            Self::KeyRotate => "key.rotate",
-            Self::KeyRotationPolicySet => "key.rotation_policy.set",
-            Self::KeyEnabledSet => "key.enabled.set",
-            Self::KeyUpdate => "key.update",
-            Self::KeyDelete => "key.delete",
-            Self::KeyRecover => "key.recover",
-            Self::KeyPurge => "key.purge",
-            Self::KeyBulkUpdate => "key.bulk_update",
-            Self::RoleActivate => "role.activate",
-            Self::RoleDeactivate => "role.deactivate",
-            Self::AccessRequest => "access.request",
-            Self::ShareGrant => "share.grant",
-            Self::ShareRevoke => "share.revoke",
-            Self::SessionSignIn => "session.sign_in",
-            Self::SessionSignInFailed => "session.sign_in_failed",
-            Self::SessionSignOut => "session.sign_out",
-            Self::SessionExpired => "session.expired",
-            Self::RequestRefused => "request.refused",
-            Self::NotifySent => "notify.sent",
-            Self::NotifyFailed => "notify.failed",
-            Self::NotifyWebhook => "notify.webhook",
-        }
-    }
-
-    /// What the audit pages call it, in plain words. The dotted name stays
-    /// in the event, the filter's options and Log Analytics.
-    pub fn label(self) -> &'static str {
-        // What was asked for, never how it ended: a refused or failed
-        // event has the same label, and the Result column says which.
-        match self {
-            Self::SecretReveal => "Show secret value",
-            Self::SecretCreate => "Create secret",
-            Self::SecretSet => "Set new secret value",
-            Self::SecretUpdate => "Edit secret details",
-            Self::SecretEnabledSet => "Turn secret on or off",
-            Self::SecretRollback => "Roll back secret",
-            Self::SecretDelete => "Delete secret",
-            Self::SecretRecover => "Recover secret",
-            Self::SecretPurge => "Purge secret",
-            Self::SecretImport => "Import secrets",
-            Self::SecretBulkUpdate => "Bulk change secrets",
-            Self::SecretCopyRead => "Copy to another vault",
-            Self::SecretCopyWrite => "Copy from another vault",
-            Self::SecretMultiEnvSet => "Set secret across environments",
-            Self::CertificateDownloadPrivateKey => "Download private key",
-            Self::CertificateUpload => "Upload certificate",
-            Self::CertificateCreate => "Create certificate",
-            Self::CertificatePendingCancel => "Cancel certificate request",
-            Self::CertificateRenewalSet => "Change renewal settings",
-            Self::CertificateEnabledSet => "Turn certificate on or off",
-            Self::CertificateUpdate => "Edit certificate details",
-            Self::CertificateDelete => "Delete certificate",
-            Self::CertificateRecover => "Recover certificate",
-            Self::CertificatePurge => "Purge certificate",
-            Self::CertificateBulkUpdate => "Bulk change certificates",
-            Self::KeyCreate => "Create key",
-            Self::KeyRotate => "Rotate key",
-            Self::KeyRotationPolicySet => "Change rotation policy",
-            Self::KeyEnabledSet => "Turn key on or off",
-            Self::KeyUpdate => "Edit key details",
-            Self::KeyDelete => "Delete key",
-            Self::KeyRecover => "Recover key",
-            Self::KeyPurge => "Purge key",
-            Self::KeyBulkUpdate => "Bulk change keys",
-            Self::RoleActivate => "Turn on role",
-            Self::RoleDeactivate => "Turn off role",
-            Self::AccessRequest => "Request access",
-            Self::ShareGrant => "Share secret",
-            Self::ShareRevoke => "Revoke share",
-            Self::SessionSignIn => "Sign in",
-            Self::SessionSignInFailed => "Sign in (refused)",
-            Self::SessionSignOut => "Sign out",
-            Self::SessionExpired => "Session timeout",
-            Self::RequestRefused => "Unrecognised request",
-            Self::NotifySent => "Send email",
-            Self::NotifyFailed => "Send email (not sent)",
-            Self::NotifyWebhook => "Event Grid delivery",
-        }
-    }
-
-    /// The plain label for a dotted name read back from the log, or `None`
-    /// for a name this version doesn't know.
-    pub fn label_for(name: &str) -> Option<&'static str> {
-        Self::ALL
-            .iter()
-            .find(|a| a.as_str() == name)
-            .map(|a| a.label())
-    }
-
-    /// `secret`, `certificate` or `key` for actions on an item. A share is
-    /// always of one secret.
-    pub fn item_kind(self) -> Option<&'static str> {
-        let name = self.as_str();
-        if name.starts_with("share.") {
-            return Some("secret");
-        }
-        ["secret", "certificate", "key"]
-            .into_iter()
-            .find(|k| name.strip_prefix(k).is_some_and(|r| r.starts_with('.')))
-    }
+define_actions! {
+    SecretReveal => ("secret.reveal", "Show secret value"),
+    SecretCreate => ("secret.create", "Create secret"),
+    SecretSet => ("secret.set", "Set new secret value"),
+    SecretUpdate => ("secret.update", "Edit secret details"),
+    SecretEnabledSet => ("secret.enabled.set", "Turn secret on or off"),
+    SecretRollback => ("secret.rollback", "Roll back secret"),
+    SecretDelete => ("secret.delete", "Delete secret"),
+    SecretRecover => ("secret.recover", "Recover secret"),
+    SecretPurge => ("secret.purge", "Purge secret"),
+    SecretImport => ("secret.import", "Import secrets"),
+    SecretBulkUpdate => ("secret.bulk_update", "Bulk change secrets"),
+    SecretCopyRead => ("secret.copy.read", "Copy to another vault"),
+    SecretCopyWrite => ("secret.copy.write", "Copy from another vault"),
+    SecretMultiEnvSet => ("secret.multi_env_set", "Set secret across environments"),
+    CertificateDownloadPrivateKey => ("certificate.download_private_key", "Download private key"),
+    CertificateUpload => ("certificate.upload", "Upload certificate"),
+    CertificateCreate => ("certificate.create", "Create certificate"),
+    CertificatePendingCancel => ("certificate.pending.cancel", "Cancel certificate request"),
+    CertificateRenewalSet => ("certificate.renewal.set", "Change renewal settings"),
+    CertificateEnabledSet => ("certificate.enabled.set", "Turn certificate on or off"),
+    CertificateUpdate => ("certificate.update", "Edit certificate details"),
+    CertificateDelete => ("certificate.delete", "Delete certificate"),
+    CertificateRecover => ("certificate.recover", "Recover certificate"),
+    CertificatePurge => ("certificate.purge", "Purge certificate"),
+    CertificateBulkUpdate => ("certificate.bulk_update", "Bulk change certificates"),
+    KeyCreate => ("key.create", "Create key"),
+    KeyRotate => ("key.rotate", "Rotate key"),
+    KeyRotationPolicySet => ("key.rotation_policy.set", "Change rotation policy"),
+    KeyEnabledSet => ("key.enabled.set", "Turn key on or off"),
+    KeyUpdate => ("key.update", "Edit key details"),
+    KeyDelete => ("key.delete", "Delete key"),
+    KeyRecover => ("key.recover", "Recover key"),
+    KeyPurge => ("key.purge", "Purge key"),
+    KeyBulkUpdate => ("key.bulk_update", "Bulk change keys"),
+    RoleActivate => ("role.activate", "Turn on role"),
+    RoleDeactivate => ("role.deactivate", "Turn off role"),
+    AccessRequest => ("access.request", "Request access"),
+    ShareGrant => ("share.grant", "Share secret"),
+    ShareRevoke => ("share.revoke", "Revoke share"),
+    SessionSignIn => ("session.sign_in", "Sign in"),
+    SessionSignInFailed => ("session.sign_in_failed", "Sign in (refused)"),
+    SessionSignOut => ("session.sign_out", "Sign out"),
+    SessionExpired => ("session.expired", "Session timeout"),
+    RequestRefused => ("request.refused", "Unrecognised request"),
+    NotifySent => ("notify.sent", "Send email"),
+    NotifyFailed => ("notify.failed", "Send email (not sent)"),
+    NotifyWebhook => ("notify.webhook", "Event Grid delivery"),
 }
 
 impl std::fmt::Display for Action {
@@ -344,121 +174,48 @@ impl Outcome {
     }
 }
 
-/// Why Keyring refused. A fixed set, written as `reason_code`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    /// The form token was missing, forged, or for another vault.
-    Csrf,
-    /// The request didn't come from Keyring's own pages.
-    CrossSite,
-    /// The typed name didn't match the item.
-    TypedNameMismatch,
-    /// Purge is turned off (`KEYRING_ALLOW_PURGE`).
-    PurgeDisabled,
-    /// The item belongs to a certificate and can only be used through it.
-    ManagedItem,
-    /// A bulk tag change would take an item past Key Vault's 15 tags.
-    TagLimit,
-    /// A form post with no live session.
-    NoSession,
-    /// The request couldn't be used as sent: a bad name or form field, a
-    /// form Keyring couldn't read, or one too large.
-    InvalidRequest,
-    /// The sign-in reply didn't match a sign-in Keyring started.
-    StaleSignIn,
-    /// Entra's ID token failed Keyring's checks.
-    IdTokenRejected,
-    /// `KEYRING_AUDIT_REQUIRED` is on and the audit sink is degraded, so a
-    /// reveal or private key download was refused.
-    AuditUnavailable,
-    /// A sensitive action needs a stronger or more recent sign-in
-    /// (`KEYRING_STEP_UP_*`). The person was asked to confirm it's them.
-    StepUpRequired,
-    /// A step-up sign-in came back without the authentication context, or
-    /// without a fresh enough sign-in. Refused, not retried.
-    StepUpNotMet,
-    /// `KEYRING_REQUIRE_REASON` asks for a reason (and maybe a ticket), and
-    /// none was given or it didn't meet the rules. The person was asked.
-    ReasonRequired,
-    /// A password typed into a Password or Login secret didn't meet
-    /// `KEYRING_PASSWORD_POLICY`. Says nothing about the value or which
-    /// rule it failed.
-    PasswordPolicy,
-    /// `KEYRING_REQUIRE_OWNER` is on and the item would have been saved
-    /// without an `owner` tag. Says nothing about the addresses.
-    OwnerRequired,
-    /// The item's `keyring-reveal` tag says Keyring mustn't show, copy or
-    /// export its value. Says nothing about the value.
-    RevealLimited,
-    /// The person asked for the same role on the same vault within the
-    /// hour (`access.request`). Nothing was sent.
-    RateLimited,
-    /// A share to the person sharing.
-    ShareToSelf,
-    /// A share's end date was in the past, or past
-    /// `KEYRING_SHARE_MAX_DAYS`.
-    ShareDate,
-    /// A share to something that isn't a user or a security group Graph
-    /// found in the sharer's tenant.
-    SharePrincipal,
-    /// A share of a secret Keyring won't share: one with a reveal limit
-    /// (`keyring-reveal`), or in a vault that uses access policies.
-    ShareNotAllowed,
+macro_rules! define_refusals {
+    ($( $var:ident => $code:literal ),+ $(,)?) => {
+        /// Why Keyring refused. A fixed set, written as `reason_code`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Refusal {
+            $( $var, )+
+        }
+
+        impl Refusal {
+            /// Every refusal, for tests and docs.
+            pub const ALL: [Refusal; [ $( Self::$var, )+ ].len()] = [ $( Self::$var, )+ ];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $( Self::$var => $code, )+ }
+            }
+        }
+    };
 }
 
-impl Refusal {
-    /// Every refusal, for tests and docs.
-    pub const ALL: [Refusal; 22] = [
-        Self::Csrf,
-        Self::CrossSite,
-        Self::TypedNameMismatch,
-        Self::PurgeDisabled,
-        Self::ManagedItem,
-        Self::TagLimit,
-        Self::NoSession,
-        Self::InvalidRequest,
-        Self::StaleSignIn,
-        Self::IdTokenRejected,
-        Self::AuditUnavailable,
-        Self::StepUpRequired,
-        Self::StepUpNotMet,
-        Self::ReasonRequired,
-        Self::PasswordPolicy,
-        Self::OwnerRequired,
-        Self::RevealLimited,
-        Self::RateLimited,
-        Self::ShareToSelf,
-        Self::ShareDate,
-        Self::SharePrincipal,
-        Self::ShareNotAllowed,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Csrf => "csrf",
-            Self::CrossSite => "cross_site",
-            Self::TypedNameMismatch => "typed_name_mismatch",
-            Self::PurgeDisabled => "purge_disabled",
-            Self::ManagedItem => "managed_item",
-            Self::TagLimit => "tag_limit",
-            Self::NoSession => "no_session",
-            Self::InvalidRequest => "invalid_request",
-            Self::StaleSignIn => "stale_sign_in",
-            Self::IdTokenRejected => "id_token_rejected",
-            Self::AuditUnavailable => "audit_unavailable",
-            Self::StepUpRequired => "step_up_required",
-            Self::StepUpNotMet => "step_up_not_met",
-            Self::ReasonRequired => "reason_required",
-            Self::PasswordPolicy => "password_policy",
-            Self::OwnerRequired => "owner_required",
-            Self::RevealLimited => "reveal_limited",
-            Self::RateLimited => "rate_limited",
-            Self::ShareToSelf => "share_to_self",
-            Self::ShareDate => "share_date",
-            Self::SharePrincipal => "share_principal",
-            Self::ShareNotAllowed => "share_not_allowed",
-        }
-    }
+define_refusals! {
+    Csrf => "csrf",
+    CrossSite => "cross_site",
+    TypedNameMismatch => "typed_name_mismatch",
+    PurgeDisabled => "purge_disabled",
+    ManagedItem => "managed_item",
+    TagLimit => "tag_limit",
+    NoSession => "no_session",
+    InvalidRequest => "invalid_request",
+    StaleSignIn => "stale_sign_in",
+    IdTokenRejected => "id_token_rejected",
+    AuditUnavailable => "audit_unavailable",
+    StepUpRequired => "step_up_required",
+    StepUpNotMet => "step_up_not_met",
+    ReasonRequired => "reason_required",
+    PasswordPolicy => "password_policy",
+    OwnerRequired => "owner_required",
+    RevealLimited => "reveal_limited",
+    RateLimited => "rate_limited",
+    ShareToSelf => "share_to_self",
+    ShareDate => "share_date",
+    SharePrincipal => "share_principal",
+    ShareNotAllowed => "share_not_allowed",
 }
 
 /// One audit event, schema version 1.
@@ -1331,6 +1088,25 @@ pub fn safe_code(raw: &str) -> String {
     }
 }
 
+/// Format 16 random bytes as a lowercase v4 UUID using a stack buffer (1 allocation).
+pub(crate) fn format_uuid_v4(mut b: [u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let mut buf = [0u8; 36];
+    let mut out = 0;
+    for (i, &byte) in b.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            buf[out] = b'-';
+            out += 1;
+        }
+        buf[out] = HEX[(byte >> 4) as usize];
+        buf[out + 1] = HEX[(byte & 0x0f) as usize];
+        out += 2;
+    }
+    String::from_utf8(buf.to_vec()).expect("ASCII hex UUID")
+}
+
 /// A random (version 4) UUID.
 pub fn new_uuid() -> String {
     use ring::rand::SecureRandom;
@@ -1338,17 +1114,7 @@ pub fn new_uuid() -> String {
     ring::rand::SystemRandom::new()
         .fill(&mut b)
         .expect("the operating system random number generator failed");
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    format_uuid_v4(b)
 }
 
 /// `2026-11-17T09:30:05.123Z`.

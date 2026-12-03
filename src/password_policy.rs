@@ -67,9 +67,14 @@ fn is_digit(c: char) -> bool {
     c.is_ascii_digit()
 }
 /// A punctuation mark or symbol (Unicode categories P and S) that counts
-/// (see [`counts`]).
+/// (see [`counts`]). Fast-path for ASCII avoids executing the regex engine.
+#[inline]
 fn is_symbol(c: char) -> bool {
-    !crate::reason::is_unsafe(c) && matches_one(&SYMBOL, c)
+    if c.is_ascii() {
+        c.is_ascii_punctuation()
+    } else {
+        !crate::reason::is_unsafe(c) && matches_one(&SYMBOL, c)
+    }
 }
 
 /// Letters, numbers, punctuation, symbols and spaces (Unicode categories
@@ -88,15 +93,14 @@ fn matches_one(re: &regex::Regex, c: char) -> bool {
 
 /// Whether a character counts: towards `min`, as a member of a class, in
 /// a run for `max-repeat`, and in the common list lookup. Only a visible
-/// letter, number, punctuation mark, symbol or space does. Everything
-/// else adds nothing anyone can see and meets no rule: control, format
-/// and other invisible characters ([`crate::reason::is_unsafe`]:
-/// zero-width spaces and joiners, the soft hyphen, the byte order mark,
-/// bidi marks, fillers, private use), combining marks, line and paragraph
-/// separators, and code points Unicode hasn't assigned. A value may still
-/// hold them.
+/// letter, number, punctuation mark, symbol or space does.
+#[inline]
 fn counts(c: char) -> bool {
-    !crate::reason::is_unsafe(c) && matches_one(&COUNTED, c)
+    if c.is_ascii() {
+        matches!(c, ' '..='~')
+    } else {
+        !crate::reason::is_unsafe(c) && matches_one(&COUNTED, c)
+    }
 }
 
 impl PasswordPolicy {
@@ -210,46 +214,94 @@ impl PasswordPolicy {
         if !self.is_on() {
             return None;
         }
-        // The value with only the characters that count, in a `Secret` so
-        // the copy is zeroised when dropped. Sized up front, so it never
-        // moves. Every rule runs on this: an invisible character can't
-        // pad the length, stand in for a class, break up a run or hide a
-        // common password.
-        let mut seen = String::with_capacity(value.expose().len());
-        seen.extend(value.expose().chars().filter(|&c| counts(c)));
-        let seen = Secret::new(seen);
-        let v = seen.expose();
-        let length = v.chars().count();
+        let raw = value.expose();
+        let mut length = 0usize;
+        let mut has_upper = false;
+        let mut has_lower = false;
+        let mut has_digit = false;
+        let mut has_symbol = false;
+        let mut longest = 0usize;
+        let mut run = 0usize;
+        let mut last: Option<char> = None;
+
+        // Fast zero-allocation stack path for ASCII passwords up to 128 bytes
+        // (zeroised before returning); heap `Secret` fallback for longer/Unicode.
+        let mut stack_buf = [0u8; 128];
+        let mut stack_len = 0usize;
+        let use_stack = self.common && raw.is_ascii() && raw.len() <= stack_buf.len();
+        let mut lowered = if self.common && !use_stack {
+            String::with_capacity(raw.len())
+        } else {
+            String::new()
+        };
+
+        for c in raw.chars() {
+            if !counts(c) {
+                continue;
+            }
+            length += 1;
+            has_upper |= is_upper(c);
+            has_lower |= is_lower(c);
+            has_digit |= is_digit(c);
+            has_symbol |= is_symbol(c);
+            run = if last == Some(c) { run + 1 } else { 1 };
+            last = Some(c);
+            if run > longest {
+                longest = run;
+            }
+            if use_stack {
+                stack_buf[stack_len] = (c as u8).to_ascii_lowercase();
+                stack_len += 1;
+            } else if self.common {
+                if c.is_ascii() {
+                    lowered.push(c.to_ascii_lowercase());
+                } else {
+                    for lc in c.to_lowercase() {
+                        lowered.push(lc);
+                    }
+                }
+            }
+        }
+        let on_list = if use_stack {
+            let hit =
+                std::str::from_utf8(&stack_buf[..stack_len]).is_ok_and(|s| COMMON.contains(s));
+            zeroize::Zeroize::zeroize(&mut stack_buf);
+            hit
+        } else {
+            let lowered = Secret::new(lowered);
+            self.common && COMMON.contains(lowered.expose())
+        };
+
         let mut needs: Vec<String> = Vec::new();
         if let Some(n) = self.min
             && length < n
         {
             needs.push(format!("at least {n} characters"));
         }
-        for (_, what, has) in self.classes() {
-            if !v.chars().any(has) {
+        for (on, ok, what) in [
+            (self.upper, has_upper, "an upper case letter"),
+            (self.lower, has_lower, "a lower case letter"),
+            (self.digit, has_digit, "a digit (0 to 9)"),
+            (self.symbol, has_symbol, "a symbol, such as ! # or %"),
+        ] {
+            if on && !ok {
                 needs.push(what.to_owned());
             }
         }
-        let longest_run = longest_run(v);
-        // Lower-cased into a `Secret`, so the copy is zeroised when dropped.
-        let lowered = Secret::new(v.to_lowercase());
-        let on_list = COMMON.contains(lowered.expose());
-        drop(lowered);
 
         let mut messages = Vec::new();
         if !needs.is_empty() {
             messages.push(format!("{label} needs {}.", join(&needs)));
         }
         if let Some(n) = self.max_repeat
-            && longest_run > n
+            && longest > n
         {
             messages.push(format!(
                 "{label} can't have the same character more than {n} {} in a row.",
                 times(n)
             ));
         }
-        if self.common && on_list {
+        if on_list {
             messages.push(format!(
                 "{label} is a common password, on Keyring's built-in list. Choose another."
             ));
@@ -258,7 +310,7 @@ impl PasswordPolicy {
     }
 }
 
-/// The most times one character appears in a row.
+#[cfg(test)]
 fn longest_run(v: &str) -> usize {
     let mut longest = 0;
     let mut run = 0;

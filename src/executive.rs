@@ -14,7 +14,7 @@ use crate::config::Thresholds;
 use crate::dates;
 use crate::defender::{self, Defender, PlanState, SeverityCounts};
 use crate::environments::{self, EnvLabel};
-use crate::expiry::{Item, ItemType, csv_field};
+use crate::expiry::{Item, ItemType};
 use crate::owner;
 
 const DAY: i64 = 86_400;
@@ -28,6 +28,7 @@ const MAX_BRAND_TEXT: usize = 100;
 pub fn clean_brand_text(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut prev_space = true;
+    let mut count = 0usize;
     for ch in raw.chars() {
         let forbidden = ch.is_control()
             || matches!(
@@ -44,12 +45,14 @@ pub fn clean_brand_text(raw: &str, max_chars: usize) -> String {
             if !prev_space {
                 out.push(' ');
                 prev_space = true;
+                count += 1;
             }
         } else {
             out.push(ch);
             prev_space = false;
+            count += 1;
         }
-        if out.chars().count() >= max_chars {
+        if count >= max_chars {
             break;
         }
     }
@@ -96,6 +99,14 @@ pub enum ReportTheme {
     Teal,
 }
 
+struct Palette {
+    slug: &'static str,
+    label: &'static str,
+    primary: &'static str,
+    dark: &'static str,
+    tint: &'static str,
+}
+
 impl ReportTheme {
     pub const ALL: [ReportTheme; 6] = [
         ReportTheme::Cobalt,
@@ -106,70 +117,75 @@ impl ReportTheme {
         ReportTheme::Teal,
     ];
 
-    pub fn from_slug(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "navy" => Self::Navy,
-            "emerald" => Self::Emerald,
-            "slate" => Self::Slate,
-            "burgundy" => Self::Burgundy,
-            "teal" => Self::Teal,
-            _ => Self::Cobalt,
+    const fn palette(self) -> Palette {
+        match self {
+            Self::Cobalt => Palette {
+                slug: "cobalt",
+                label: "Enterprise Cobalt",
+                primary: "#0e5ae5",
+                dark: "#0b1a36",
+                tint: "#eef4ff",
+            },
+            Self::Navy => Palette {
+                slug: "navy",
+                label: "Midnight Navy",
+                primary: "#162d59",
+                dark: "#0a1529",
+                tint: "#eef2fa",
+            },
+            Self::Emerald => Palette {
+                slug: "emerald",
+                label: "Security Emerald",
+                primary: "#0f764a",
+                dark: "#09261b",
+                tint: "#ecfdf3",
+            },
+            Self::Slate => Palette {
+                slug: "slate",
+                label: "Executive Slate",
+                primary: "#334155",
+                dark: "#141c29",
+                tint: "#f1f5f9",
+            },
+            Self::Burgundy => Palette {
+                slug: "burgundy",
+                label: "Advisory Burgundy",
+                primary: "#881337",
+                dark: "#2c0a16",
+                tint: "#fdf2f4",
+            },
+            Self::Teal => Palette {
+                slug: "teal",
+                label: "Platform Teal",
+                primary: "#0f6e7d",
+                dark: "#0a242c",
+                tint: "#ecfeff",
+            },
         }
+    }
+
+    pub fn from_slug(s: &str) -> Self {
+        let s = s.trim();
+        Self::ALL
+            .into_iter()
+            .find(|t| t.slug().eq_ignore_ascii_case(s))
+            .unwrap_or(Self::Cobalt)
     }
 
     pub fn slug(self) -> &'static str {
-        match self {
-            Self::Cobalt => "cobalt",
-            Self::Navy => "navy",
-            Self::Emerald => "emerald",
-            Self::Slate => "slate",
-            Self::Burgundy => "burgundy",
-            Self::Teal => "teal",
-        }
+        self.palette().slug
     }
-
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Cobalt => "Enterprise Cobalt",
-            Self::Navy => "Midnight Navy",
-            Self::Emerald => "Security Emerald",
-            Self::Slate => "Executive Slate",
-            Self::Burgundy => "Advisory Burgundy",
-            Self::Teal => "Platform Teal",
-        }
+        self.palette().label
     }
-
     pub fn primary_hex(self) -> &'static str {
-        match self {
-            Self::Cobalt => "#0e5ae5",
-            Self::Navy => "#162d59",
-            Self::Emerald => "#0f764a",
-            Self::Slate => "#334155",
-            Self::Burgundy => "#881337",
-            Self::Teal => "#0f6e7d",
-        }
+        self.palette().primary
     }
-
     pub fn dark_hex(self) -> &'static str {
-        match self {
-            Self::Cobalt => "#0b1a36",
-            Self::Navy => "#0a1529",
-            Self::Emerald => "#09261b",
-            Self::Slate => "#141c29",
-            Self::Burgundy => "#2c0a16",
-            Self::Teal => "#0a242c",
-        }
+        self.palette().dark
     }
-
     pub fn tint_hex(self) -> &'static str {
-        match self {
-            Self::Cobalt => "#eef4ff",
-            Self::Navy => "#eef2fa",
-            Self::Emerald => "#ecfdf3",
-            Self::Slate => "#f1f5f9",
-            Self::Burgundy => "#fdf2f4",
-            Self::Teal => "#ecfeff",
-        }
+        self.palette().tint
     }
 }
 
@@ -792,44 +808,46 @@ impl OrgSnapshot {
             let mut issues = Vec::new();
             let mut risk: u32 = 0;
             if v_expired > 0 {
-                risk += (v_expired as u32) * 5;
+                risk = risk.saturating_add((v_expired as u32).saturating_mul(5));
                 issues.push(format!("{v_expired} expired"));
             }
             if v_exp30 > 0 {
-                risk += (v_exp30 as u32) * 3;
+                risk = risk.saturating_add((v_exp30 as u32).saturating_mul(3));
                 issues.push(format!("{v_exp30} expiring <=30d"));
             }
             if !v.purge_protection {
-                risk += if is_prod { 6 } else { 3 };
+                risk = risk.saturating_add(if is_prod { 6 } else { 3 });
                 issues.push("No purge protection".into());
             }
             if !net_ok {
-                risk += if is_prod { 5 } else { 2 };
+                risk = risk.saturating_add(if is_prod { 5 } else { 2 });
                 issues.push("Public network open".into());
             }
             if !v.rbac {
-                risk += 3;
+                risk = risk.saturating_add(3);
                 issues.push("Legacy access policy".into());
             }
             if !owners_ok {
-                risk += 2;
+                risk = risk.saturating_add(2);
                 issues.push("No vault owner".into());
             }
             if v_stale > 0 {
-                risk += v_stale as u32;
+                risk = risk.saturating_add(v_stale as u32);
                 issues.push(format!("{v_stale} stale"));
             }
             if v_alerts.total() > 0 {
-                risk += (v_alerts.high as u32) * 6
-                    + (v_alerts.medium as u32) * 3
-                    + (v_alerts.low + v_alerts.informational) as u32;
+                let alert_risk = (v_alerts.high as u32)
+                    .saturating_mul(6)
+                    .saturating_add((v_alerts.medium as u32).saturating_mul(3))
+                    .saturating_add((v_alerts.low + v_alerts.informational) as u32);
+                risk = risk.saturating_add(alert_risk);
                 issues.push(format!("{} Defender alert(s)", v_alerts.total()));
             }
             if defender_unread.is_some() {
                 issues.push("Defender alerts not read".into());
             }
             if plan == PlanState::Off {
-                risk += if is_prod { 3 } else { 1 };
+                risk = risk.saturating_add(if is_prod { 3 } else { 1 });
                 issues.push("Defender for Key Vault off".into());
             }
             let read_error = skipped_map.get(v.name.as_str()).map(|s| (*s).to_owned());
@@ -1312,62 +1330,48 @@ pub fn default_period(now: i64) -> String {
 
 /// Export a formula-guarded CSV executive summary & per-vault posture matrix.
 pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> String {
-    let mut out = String::new();
-    let push_row = |out: &mut String, cols: &[&str]| {
-        for (i, c) in cols.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&csv_field(c));
-        }
-        out.push_str("\r\n");
-    };
+    let mut w = crate::expiry::CsvWriter::with_header("", 2048 + snap.vault_rows.len() * 192);
 
-    push_row(
-        &mut out,
-        &[
-            "Section",
-            "Entity",
-            "Environment",
-            "Subscription",
-            "MetricOrRisk",
-            "ValueOrItems",
-            "Expired",
-            "Expiring30d",
-            "Stale",
-            "NoExpiry",
-            "RBAC",
-            "SoftDelete",
-            "PurgeProtection",
-            "NetworkRestricted",
-            "PrivateEndpoint",
-            "NamedOwners",
-            "Detail",
-        ],
-    );
+    w.row(&[
+        "Section",
+        "Entity",
+        "Environment",
+        "Subscription",
+        "MetricOrRisk",
+        "ValueOrItems",
+        "Expired",
+        "Expiring30d",
+        "Stale",
+        "NoExpiry",
+        "RBAC",
+        "SoftDelete",
+        "PurgeProtection",
+        "NetworkRestricted",
+        "PrivateEndpoint",
+        "NamedOwners",
+        "Detail",
+    ]);
 
-    push_row(
-        &mut out,
-        &[
-            "Report",
-            opts.display_client(),
-            opts.scope.label(),
-            &opts.period,
-            &opts.report_title,
-            opts.display_issuer(),
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            &format!("Generated {generated_utc}"),
-        ],
-    );
+    let generated = format!("Generated {generated_utc}");
+    w.row(&[
+        "Report",
+        opts.display_client(),
+        opts.scope.label(),
+        &opts.period,
+        &opts.report_title,
+        opts.display_issuer(),
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        &generated,
+    ]);
 
     let score_str = format!("{}%", snap.posture_score);
     let total_v = snap.total_vaults.to_string();
@@ -1376,35 +1380,35 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let exp30_s = snap.expiring_30.to_string();
     let stale_s = snap.stale.to_string();
     let noexp_s = snap.no_expiry.to_string();
-    push_row(
-        &mut out,
-        &[
-            "Summary",
-            "Organisation Estate",
-            opts.scope.label(),
-            &format!("{} subscription(s)", snap.subscriptions),
-            &format!("{} ({score_str})", snap.posture_label),
-            &total_i,
-            &exp_s,
-            &exp30_s,
-            &stale_s,
-            &noexp_s,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            &format!(
-                "{total_v} vault(s) ({} read, {} skipped); {} secrets, {} certs, {} keys",
-                snap.read_vaults,
-                snap.skipped_vaults,
-                snap.secrets_count,
-                snap.certs_count,
-                snap.keys_count
-            ),
-        ],
+    let subs_s = format!("{} subscription(s)", snap.subscriptions);
+    let posture_s = format!("{} ({score_str})", snap.posture_label);
+    let summary_detail = format!(
+        "{total_v} vault(s) ({} read, {} skipped); {} secrets, {} certs, {} keys",
+        snap.read_vaults,
+        snap.skipped_vaults,
+        snap.secrets_count,
+        snap.certs_count,
+        snap.keys_count
     );
+    w.row(&[
+        "Summary",
+        "Organisation Estate",
+        opts.scope.label(),
+        &subs_s,
+        &posture_s,
+        &total_i,
+        &exp_s,
+        &exp30_s,
+        &stale_s,
+        &noexp_s,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        &summary_detail,
+    ]);
 
     let d = &snap.defender;
     let defender_detail = match &d.alerts_error {
@@ -1435,9 +1439,6 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
             d.vaults_unknown
         ),
     };
-    // Blank when alerts weren't read, so a spreadsheet can't count them as 0.
-    // Blank when nothing was read, and ">=N" when only some vaults were,
-    // so a spreadsheet never takes a partial count for the whole.
     let open_s = if d.alerts_error.is_some() {
         String::new()
     } else if d.vaults_alerts_unread > 0 {
@@ -1445,38 +1446,32 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     } else {
         d.open.total().to_string()
     };
-    push_row(
-        &mut out,
-        &[
-            "Defender",
-            "Defender for Key Vault",
-            opts.scope.label(),
-            "",
-            "OpenAlerts",
-            &open_s,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            &defender_detail,
-        ],
-    );
+    w.row(&[
+        "Defender",
+        "Defender for Key Vault",
+        opts.scope.label(),
+        "",
+        "OpenAlerts",
+        &open_s,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        &defender_detail,
+    ]);
 
     for c in &snap.controls {
         let passed = format!("{}/{} ({}%)", c.passed, c.total, c.pct);
-        push_row(
-            &mut out,
-            &[
-                "Control", &c.label, "", "", "PassRate", &passed, "", "", "", "", "", "", "", "",
-                "", "", "",
-            ],
-        );
+        w.row(&[
+            "Control", &c.label, "", "", "PassRate", &passed, "", "", "", "", "", "", "", "", "",
+            "", "",
+        ]);
     }
 
     let yn = |b: bool| if b { "Pass" } else { "Warn" };
@@ -1493,31 +1488,28 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
         if let Some(why) = &v.defender_unread {
             detail.push_str(&format!("; Defender alerts NOT READ: {why}"));
         }
-        push_row(
-            &mut out,
-            &[
-                "Vault",
-                &v.name,
-                &v.env_label,
-                &v.subscription,
-                v.risk_label,
-                &ti,
-                &ex,
-                &e30,
-                &st,
-                &ne,
-                yn(v.rbac),
-                yn(v.soft_delete),
-                yn(v.purge_protection),
-                yn(v.network_restricted),
-                yn(v.private_endpoint),
-                yn(v.has_owners),
-                &detail,
-            ],
-        );
+        w.row(&[
+            "Vault",
+            &v.name,
+            &v.env_label,
+            &v.subscription,
+            v.risk_label,
+            &ti,
+            &ex,
+            &e30,
+            &st,
+            &ne,
+            yn(v.rbac),
+            yn(v.soft_delete),
+            yn(v.purge_protection),
+            yn(v.network_restricted),
+            yn(v.private_endpoint),
+            yn(v.has_owners),
+            &detail,
+        ]);
     }
 
-    out
+    w.into_string()
 }
 
 #[derive(Serialize)]

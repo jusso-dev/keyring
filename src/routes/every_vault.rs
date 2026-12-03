@@ -103,12 +103,13 @@ pub(super) async fn read(
                     return (items, None);
                 }
                 let (items, why) = read_vault(&azure, &sess, url, &vault).await;
+                let items = Arc::new(items);
                 // Only a vault read in full is kept, so one that failed is
                 // asked again next time.
                 if why.is_none() {
-                    sess.keep_list(&vault, items.clone());
+                    sess.keep_list_arc(&vault, items.clone(), std::time::Instant::now());
                 }
-                (Arc::new(items), why)
+                (items, why)
             }
         },
         limits,

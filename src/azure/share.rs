@@ -81,7 +81,7 @@ pub fn marker(sharer_oid: &str, until: i64) -> String {
 pub fn read_marker(text: &str) -> Option<(String, i64)> {
     let rest = text.strip_prefix(MARKER_PREFIX)?;
     let (oid, date) = rest.split_once(" until ")?;
-    if !is_guid(oid) || date.len() != 10 {
+    if !is_guid(oid) || date.len() != 10 || !date.is_ascii() {
         return None;
     }
     let (d, m, y) = (&date[0..2], &date[3..5], &date[6..10]);

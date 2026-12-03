@@ -3,9 +3,8 @@
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -17,7 +16,6 @@ use crate::expiry::csv_field;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::forms::{FieldError, FieldErrors};
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, vault_path};
 
@@ -296,38 +294,46 @@ pub(super) async fn load(
     let mut denied = 0;
     let mut failure = None;
     let mut failed = 0;
-    for ws in &workspaces {
-        match audit::query(
-            &state.azure,
-            &session.0,
-            &state.config.loganalytics_url,
-            ws,
-            q,
-        )
-        .await
-        {
-            Ok(mut result) => {
+    let ws_count = workspaces.len();
+    let mut set = tokio::task::JoinSet::new();
+    for ws in workspaces {
+        let azure = state.azure.clone();
+        let sess = session.0.clone();
+        let url = state.config.loganalytics_url.clone();
+        let q = q.clone();
+        set.spawn(async move {
+            let res = audit::query(&azure, &sess, &url, &ws, &q).await;
+            (ws.resource_id, res)
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((ws_id, Ok(mut result))) => {
                 if result.partial {
-                    partial_workspaces.push(ws.resource_id.clone());
+                    partial_workspaces.push(ws_id);
                 }
                 events.append(&mut result.rows);
             }
-            Err(AzureError::Status { status: 403, .. }) => {
-                unread_workspaces.push(ws.resource_id.clone());
+            Ok((ws_id, Err(AzureError::Status { status: 403, .. }))) => {
+                unread_workspaces.push(ws_id);
                 denied += 1;
             }
-            Err(e) => {
+            Ok((ws_id, Err(e))) => {
                 tracing::warn!(error = %e, "audit workspace query failed");
-                unread_workspaces.push(ws.resource_id.clone());
+                unread_workspaces.push(ws_id);
                 failed += 1;
                 failure.get_or_insert(e);
             }
+            Err(_) => {
+                tracing::warn!("audit workspace task panicked");
+                failed += 1;
+            }
         }
     }
-    if denied == workspaces.len() {
+    if denied == ws_count {
         return Ok(Err(Unavailable::WorkspaceAccess));
     }
-    if denied + failed == workspaces.len()
+    if denied + failed == ws_count
         && let Some(e) = failure
     {
         return Err(e);
@@ -336,7 +342,7 @@ pub(super) async fn load(
     events.truncate(audit::MAX_ROWS as usize);
     Ok(Ok(Loaded {
         events,
-        workspaces: workspaces.len(),
+        workspaces: ws_count,
         partial_workspaces,
         unread_workspaces,
         denied,
@@ -491,16 +497,8 @@ pub(super) async fn csv(
         body.push_str(&row.join(","));
         body.push_str(",,,,,,\r\n");
     }
-    let mut res: Response = (StatusCode::OK, body).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"keyring-audit-{vault}.csv\""
-    )) {
-        h.insert(CONTENT_DISPOSITION, v);
-    }
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-audit-{vault}.csv"),
+        body,
+    ))
 }

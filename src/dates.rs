@@ -3,7 +3,7 @@
 
 /// Days since 1970-01-01 to (year, month, day). Howard Hinnant's algorithm.
 pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
+    let z = z.saturating_add(719_468);
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -55,10 +55,20 @@ pub fn iso_date(ts: i64) -> String {
 
 /// Parse `YYYY-MM-DD` to midnight UTC. `None` if it isn't a real date.
 pub fn parse_iso_date(s: &str) -> Option<i64> {
-    let mut parts = s.trim().splitn(3, '-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: u32 = parts.next()?.parse().ok()?;
-    let d: u32 = parts.next()?.parse().ok()?;
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b[0..4].iter().all(u8::is_ascii_digit)
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || !b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: u32 = s[5..7].parse().ok()?;
+    let d: u32 = s[8..10].parse().ok()?;
     if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d == 0 {
         return None;
     }
@@ -93,7 +103,7 @@ pub fn log_time(raw: &str) -> LogTime {
 fn parse_log_time(raw: &str) -> Option<LogTime> {
     let body = raw.strip_suffix('Z')?;
     let (date, clock) = body.split_once('T')?;
-    if date.len() != 10 {
+    if date.len() != 10 || date.trim() != date {
         return None;
     }
     let day = parse_iso_date(date)?;
@@ -127,13 +137,13 @@ fn parse_log_time(raw: &str) -> Option<LogTime> {
 
 /// "in 3 days", "today", "5 days ago". Whole days, rounded towards now.
 pub fn relative_days(ts: i64, now: i64) -> String {
-    let days = (ts - now) / 86_400;
+    let days = ts.saturating_sub(now) / 86_400;
     match days {
         0 => "today".into(),
         1 => "in 1 day".into(),
         -1 => "1 day ago".into(),
         d if d > 0 => format!("in {d} days"),
-        d => format!("{} days ago", -d),
+        d => format!("{} days ago", d.unsigned_abs()),
     }
 }
 

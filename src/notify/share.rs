@@ -9,9 +9,7 @@
 //! the subject or a link. Never a value, reason text, justification or
 //! Azure message.
 
-use askama::Template;
-
-use super::{EmailBody, EmailContext, ItemRef, MAX_LINE_CHARS, Rendered, clean_line};
+use super::{MAX_LINE_CHARS, clean_line};
 
 /// Which of the two emails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,50 +70,12 @@ impl ShareNotice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/share.txt")]
-struct Text<'a> {
-    n: &'a ShareNotice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "notify/share.html")]
-struct Html<'a> {
-    n: &'a ShareNotice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
-
-impl EmailBody for ShareNotice {
-    fn render(&self, ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        let kind = ctx.kind.as_str();
-        Ok(Rendered {
-            text: Text {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
-            }
-            .render()?,
-            html: Html {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
-            }
-            .render()?,
-        })
-    }
-}
+super::email_templates!(ctx ShareNotice, "notify/share.txt", "notify/share.html");
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{ItemKind, NotifyType};
+    use crate::notify::{EmailBody, EmailContext, ItemKind, ItemRef, NotifyType};
 
     #[test]
     fn a_hostile_name_stays_in_its_field() {

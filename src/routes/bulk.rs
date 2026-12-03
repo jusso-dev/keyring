@@ -745,10 +745,17 @@ pub(crate) async fn review<K: Which>(
             ));
         }
     };
+    let by_name: std::collections::HashMap<String, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.name.to_ascii_lowercase(), idx))
+        .collect();
     let mut rows = Vec::with_capacity(names.len());
     let mut changing = Vec::new();
     for name in names {
-        let found = all.iter().find(|c| c.name.eq_ignore_ascii_case(&name));
+        let found = by_name
+            .get(&name.to_ascii_lowercase())
+            .map(|&idx| &all[idx]);
         let row = match found {
             None => ReviewRow {
                 name,

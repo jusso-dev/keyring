@@ -18,9 +18,8 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::{Query, Request, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -37,7 +36,6 @@ use crate::routes::assets::render;
 use crate::routes::audit::EventRow;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{is_valid_object_name, vault_path};
 
@@ -720,19 +718,10 @@ pub(super) async fn csv(
             .into());
         }
     };
-    let mut res: Response = (StatusCode::OK, to_csv(&loaded, range)).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"keyring-audit-{}.csv\"",
-        report.slug()
-    )) {
-        h.insert(CONTENT_DISPOSITION, v);
-    }
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-audit-{}.csv", report.slug()),
+        to_csv(&loaded, range),
+    ))
 }
 
 #[cfg(test)]
