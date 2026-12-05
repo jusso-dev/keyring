@@ -659,7 +659,9 @@ pub(crate) async fn confirm(
         .0
         .pending_upload_name(&vault, &f.upload_id)
         .ok_or_else(expired)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
+            .await?;
     let up = session
         .0
         .take_pending_upload(&vault, &f.upload_id)

@@ -1161,3 +1161,46 @@ async fn cert_upload_refuses_when_carried_reveal_limit_exceeds_max_tags() {
         "certificate import must not be called when carried reveal limit exceeds MAX_TAGS"
     );
 }
+
+#[tokio::test]
+async fn cert_mutation_reconciles_completed_pending_claim_without_revisiting_detail() {
+    let w = support::world().await;
+    *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = true;
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &[
+                ("name", "live-tls"),
+                ("common_name", "live.example.com"),
+                ("validity_months", "12"),
+                ("issuer", "Self"),
+                ("key", "RSA-2048"),
+                ("format", "pfx"),
+                ("exportable", "on"),
+                ("renewal", "auto"),
+                ("renew_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+    // While issuance is still inProgress, saving renewal MUST fail closed with 503.
+    let res = w
+        .post(
+            "/v/kv-test/certificates/live-tls/renewal",
+            &[("renewal", "auto"), ("renew_days", "21")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Once Key Vault finishes issuance, mutating directly WITHOUT revisiting
+    // GET /certificates/live-tls reconciles the pending claim and succeeds.
+    *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;
+    let res = w
+        .post(
+            "/v/kv-test/certificates/live-tls/renewal",
+            &[("renewal", "auto"), ("renew_days", "21")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}

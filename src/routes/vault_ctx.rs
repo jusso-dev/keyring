@@ -148,6 +148,29 @@ pub(crate) async fn write_guard(
         })
 }
 
+/// Claim a certificate for writing, first reconciling any pending creation claim
+/// against Key Vault if one exists.
+pub(crate) async fn cert_write_guard(
+    state: &crate::AppState,
+    session: &crate::auth::session::Session,
+    shell: &Shell,
+    vault: &str,
+    name: &str,
+) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
+    let vault_url = state.config.vault_url(vault);
+    let certs = crate::azure::certs::CertsApi {
+        azure: &state.azure,
+        session,
+        vault_url: vault_url.clone(),
+    };
+    state
+        .azure
+        .writes
+        .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
+        .await;
+    write_guard(state, shell, vault, name).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
