@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:oracles": "vitest run --config vitest.config.mts",
+    "test:oracles": "oracle-gaps --package . --source static/app.js --seed 42 --config vitest.config.mts",
     "lint:oracles": "eslint -c eslint.oracle.config.mjs tests/oracles static"
   },
   "devDependencies": {

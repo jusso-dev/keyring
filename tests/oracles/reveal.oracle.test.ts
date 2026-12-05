@@ -6,44 +6,48 @@
  *
  * ```js
  * reveal(panel)                                    // → countdown uses clearAfter (>0, else 30 s); Copy shown iff clipboard.writeText exists
- * copy.click()                                     // → writes field, resets deadline; clears clipboard on hide iff it still holds our value
+ * copy.click()                                     // → writes selected field, resets deadline; clears clipboard on hide iff still our value
  * clock.skip(clearAfter * 1000); visibilitychange  // → wipes & hides fields; never announces "Hiding in 0 seconds"
- * copy.click(); hide() (while write pending)       // → clears clipboard once write settles; never announces "clear in 30 seconds"
+ * copy.click(); hide() (while write pending)       // → clears clipboard once all pending writes settle; never announces "clear in 30 seconds"
  * hideLink.click({ ctrlKey: true })                // → leaves current tab alone (not prevented, not wiped)
- * useButton.click() (after copy, readText stalls)  // → fills opener target, hides panel, closes window within 1.5 s
+ * useButton.click() (after copy, readText stalls)  // → fills opener target, hides panel, closes window at 1.5 s
  * ```
  *
  * Why can a secret stay on the clipboard forever even after Keyring hides the
  * page? `navigator.clipboard.writeText` is asynchronous. If the user clicks
- * Copy and the countdown expires, or they click Hide or Back before the write
- * settles, checking only a synchronous `copied` flag skips the clear—and when
- * the write resolves a moment later, the timer is already gone.
+ * Copy (or two Copies in succession on a typed secret) and the countdown
+ * expires or they click Hide/Back before all writes settle, starting cleanup
+ * too early or checking only a synchronous `copied` flag lets a write land
+ * uncleaned—or lets a queued 100 ms `"Copied..."` timer speak after the panel
+ * is already hidden.
  *
  * Four small parts drive the whole lifecycle: the reveal panel (visibility,
- * effective delay, deadline, and whether `Show for longer` exists), clipboard
- * ownership (`idle`, `pending`, `owned`, or `needs_retry`, plus the last value
- * Keyring actually wrote), a shared 1.5 s exit deadline for link navigation,
- * external form submission, and generator window close, and the live-region
- * announcements (`status` and `announce`).
+ * effective delay, live countdown seconds, deadline, and whether `Show for
+ * longer` exists), clipboard ownership (`idle`, `pending`, `owned`, or
+ * `needs_retry`, plus the last value Keyring actually wrote), a shared 1.5 s
+ * exit deadline for link navigation, external form submission, and generator
+ * window close, and the live-region announcements (`status` and `announce`).
  *
  * For every reveal panel (plain, typed, copy-only, or generator) and every
  * sequence of ticks, background skips, extensions, copies, and hides, the
  * countdown uses `data-clear-after` when it is a positive integer and 30 s
- * otherwise; once hidden, every `[data-secret-value]` field is wiped (`value`,
+ * otherwise and updates its displayed seconds on every tick, Copy, and Extend;
+ * once hidden, every `[data-secret-value]` field is wiped (`value`,
  * `textContent`, `defaultValue` all `""`) and hidden alongside action controls,
  * moving focus to `data-hide-link` when focus was inside the panel, and never
  * announcing `"Hiding in 0 seconds"` or `"Show for longer"` when `[data-extend]`
  * is absent (README.md Secrets; docs/architecture.md:10,474; Decision by Justin
  * Middler (GitHub jusso-dev), 2026-12-05).
  *
- * For every sequence of Copy clicks (including async/in-flight and failed
- * writes), external clipboard changes, hides, timeouts, and return/gesture
- * retries (`focus`, `visibilitychange`, `pointerdown`, `keydown`), Copy stays
- * hidden without `clipboard.writeText`; a failed Copy keeps tracking the
- * previously copied value; once hidden, Keyring clears the clipboard with `""`
- * iff it still holds our copied value (or `readText` is absent/refused),
- * retrying refused clears on return/gesture events; and an in-flight Copy
- * settling after hide never strands a secret or claims a future clear
+ * For every sequence of Copy clicks (including multiple concurrent async writes
+ * and failed writes), external clipboard changes, hides, timeouts, and
+ * return/gesture retries (`focus`, `visibilitychange`, `pointerdown`,
+ * `keydown`), Copy stays hidden without `clipboard.writeText` and writes the
+ * selected field's value; a failed Copy keeps tracking the previously copied
+ * value; once hidden, Keyring clears the clipboard with `""` iff it still holds
+ * our copied value (or `readText` is absent/refused), retrying refused clears
+ * on return/gesture events; and neither an in-flight Copy nor a queued Copy
+ * announcement ever strands a secret or claims a future clear after hiding
  * (docs/architecture.md:10; commit 6825348; Decision by Justin Middler (GitHub
  * jusso-dev), 2026-12-05).
  *
@@ -52,26 +56,28 @@
  * are never prevented; unmodified Hide with nothing copied hides without
  * preventing navigation; and unmodified links (including Hide) or external
  * forms while a copy (settled or in flight) needs clearing prevent default,
- * hide, clear, and navigate/submit once when cleared (even if `writeText("")`
- * was refused) or after 1.5 s if stalled (commit f05e48d; Decision by Justin
- * Middler (GitHub jusso-dev), 2026-12-05).
+ * hide, clear, and navigate/submit to the clicked destination once when cleared
+ * (even if `writeText("")` was refused) or at 1.5 s if stalled (commit f05e48d;
+ * Decision by Justin Middler (GitHub jusso-dev), 2026-12-05).
  *
  * For every generator panel with `[data-use-value]`, the button is shown iff
  * `window.opener` is same-origin; a missing or closed target leaves the secret
- * visible and window open; a present target receives the value, hides with
- * `"Added to the secret form."`, clears any copied value, and closes the window
- * once cleared or after at most 1.5 s if stalled (tests/js/app.test.mjs;
- * Decision by Justin Middler (GitHub jusso-dev), 2026-12-05).
+ * visible and window open (announcing that the form isn't open when a status
+ * region exists); a present target receives the value, hides with `"Added to
+ * the secret form."`, clears any copied value, and closes the window once
+ * cleared or at 1.5 s if stalled (tests/js/app.test.mjs; Decision by Justin
+ * Middler (GitHub jusso-dev), 2026-12-05).
  *
  * For every valid panel and legal event sequence, `reveal` neither throws
  * synchronously nor produces unhandled promise rejections (docs/architecture.md:30).
  *
  * The oracle drives real `static/app.js` through Vite against a virtual DOM,
- * virtual clock, and deferred clipboard, recording plain-data snapshots at
- * `init`, each step, `final`, and `errors`, and compares them against the pure
- * reference model in `reveal-harness.ts`. Limits: runs on Node stubs rather
- * than a live browser engine, and covers `reveal` and `say` only (not
- * `liveFilter`, `copyPlain`, `idleNotice`, table wrappers, or counters).
+ * virtual clock, and deferred clipboard (with W3C snapshot-on-read semantics),
+ * recording plain-data snapshots at `init`, each step, `final`, and `errors`,
+ * and compares them against the pure reference model in `reveal-harness.ts`.
+ * Limits: runs on Node stubs rather than a live browser engine, and covers
+ * `reveal` and `say` only (not `liveFilter`, `copyPlain`, `idleNotice`, table
+ * wrappers, or counters).
  */
 
 import { differs, oracleProperty, pass, violation } from '@tanstack/oracles'
@@ -100,8 +106,10 @@ const ALL_STATES = [
   'focus-recovered',
   'background-skip-hide',
   'copied',
+  'quick-copy-no-wait',
   'failed-copy',
   'pending-copy',
+  'multi-pending-copy',
   'pending-copy-raced-hide',
   'pending-copy-raced-nav',
   'failed-pending-clears-earlier',
@@ -173,7 +181,10 @@ function corruptTrace(
   const out = trace.map((o) => {
     if (o.checkpoint === checkpoint) {
       changed = true
-      return { checkpoint: o.checkpoint, value: mutate({ ...(o.value as StepObservation) }) }
+      return {
+        checkpoint: o.checkpoint,
+        value: mutate({ ...(o.value as StepObservation) }),
+      }
     }
     return o
   })
@@ -202,7 +213,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   owns: ['static/app.js#reveal', 'static/app.js#say'],
   law: {
     statement:
-      'For every reveal panel (plain, typed, copy-only, or generator) and every sequence of ticks, background skips, extensions, copies, and hides, the countdown uses data-clear-after when it is a positive integer and 30 s otherwise; once hidden, every [data-secret-value] field is wiped and hidden alongside action controls, focus inside the panel moves to data-hide-link, and the panel never announces "Hiding in 0 seconds" or "Show for longer" when [data-extend] is absent.',
+      'For every reveal panel (plain, typed, copy-only, or generator) and every sequence of ticks, background skips, extensions, copies, and hides, the countdown uses data-clear-after when it is a positive integer and 30 s otherwise and updates its displayed seconds on ticks, Copy, and Extend; once hidden, every [data-secret-value] field is wiped and hidden alongside action controls, focus inside the panel moves to data-hide-link, and the panel never announces "Hiding in 0 seconds" or "Show for longer" when [data-extend] is absent.',
     authority:
       'README.md (Secrets); docs/architecture.md:10,474; tests/js/app.test.mjs:201-267,310-315; Decision by Justin Middler (GitHub jusso-dev), 2026-12-05 (fallback to 30 s for non-positive/non-numeric data-clear-after; no 0 s warning after hiding; omit "Show for longer" when [data-extend] is absent).',
     limits:
@@ -246,7 +257,10 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           mode: 'copy_only',
           clearAfterAttr: '30',
           clipboardMode: 'full',
-          actions: [{ kind: 'tick', seconds: 10 }, { kind: 'tick', seconds: 25 }],
+          actions: [
+            { kind: 'tick', seconds: 10 },
+            { kind: 'tick', seconds: 25 },
+          ],
         }),
       },
       {
@@ -280,7 +294,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         build: (g): RevealHistory => ({
           ...g,
           mode: 'plain',
-          clearAfterAttr: '15',
+          clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
             { kind: 'tick', seconds: 10 },
@@ -299,14 +313,6 @@ oracleProperty<RevealHistory, RevealModelOutput>({
     for (const { checkpoint, obs, exp } of pairs) {
       if (checkpoint === 'init') {
         const expectedInitAnnounce = `Shown for ${exp.effectiveDelay} seconds, then hidden.${exp.forbidShowForLongerWarn ? '' : ' Choose Show for longer to keep it.'}`
-        const d1 = differs(
-          'init',
-          'countdown-and-hide',
-          obs.secsText,
-          String(exp.effectiveDelay),
-          'initial countdown seconds must match positive clearAfter or fallback to 30',
-        )
-        if (d1) return d1
         const d2 = differs(
           'init',
           'countdown-and-hide',
@@ -325,7 +331,17 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         if (d3) return d3
       }
 
-      // Visibility and DOM scrubbing
+      if (exp.visible) {
+        const dSecs = differs(
+          checkpoint,
+          'countdown-and-hide',
+          obs.secsText,
+          exp.expectedSecsText,
+          'displayed countdown seconds must match the remaining deadline at every visible checkpoint',
+        )
+        if (dSecs) return dSecs
+      }
+
       const expectedAllHidden = !exp.visible
       const dVis = differs(
         checkpoint,
@@ -376,7 +392,6 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         }
       }
 
-      // Announcement truthfulness
       const spokeZero = obs.announceHistory.some((t) =>
         t.includes('Hiding in 0 seconds'),
       )
@@ -385,7 +400,10 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           checkpoint,
           'panel must never announce "Hiding in 0 seconds" after expiring',
           'countdown-and-hide',
-          { actual: obs.announceHistory, expected: 'no "Hiding in 0 seconds" warning' },
+          {
+            actual: obs.announceHistory,
+            expected: 'no "Hiding in 0 seconds" warning',
+          },
         )
       }
 
@@ -398,7 +416,10 @@ oracleProperty<RevealHistory, RevealModelOutput>({
             checkpoint,
             'copy-only panel without [data-extend] must never mention "Show for longer"',
             'countdown-and-hide',
-            { actual: obs.announceHistory, expected: 'no "Show for longer" mention' },
+            {
+              actual: obs.announceHistory,
+              expected: 'no "Show for longer" mention',
+            },
           )
         }
       }
@@ -407,9 +428,24 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   },
   calibrations: [
     {
+      name: 'rejects stale countdown display after a 10-second tick',
+      law: 'countdown-and-hide',
+      history: {
+        constructed: 'extend resets deadline and keeps panel visible',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:1', (obs) => ({
+          ...obs,
+          secsText: '30',
+        })),
+    },
+    {
       name: 'rejects un-wiped secret value after hide',
       law: 'countdown-and-hide',
-      history: { constructed: 'hide recovers keyboard focus from inside panel to hide link' },
+      history: {
+        constructed:
+          'hide recovers keyboard focus from inside panel to hide link',
+      },
       corrupt: (trace) =>
         corruptTrace(trace, 'final', (obs) => ({
           ...obs,
@@ -419,7 +455,9 @@ oracleProperty<RevealHistory, RevealModelOutput>({
     {
       name: 'rejects 0-second warning announcement',
       law: 'countdown-and-hide',
-      history: { constructed: 'background skip past deadline hides without 0s warning' },
+      history: {
+        constructed: 'background skip past deadline hides without 0s warning',
+      },
       corrupt: (trace) =>
         corruptTrace(trace, 'final', (obs) => ({
           ...obs,
@@ -441,8 +479,10 @@ const L2_STATES = [
   'no-read-clipboard',
   'refuse-read-clipboard',
   'copied',
+  'quick-copy-no-wait',
   'failed-copy',
   'pending-copy-raced-hide',
+  'multi-pending-copy',
   'failed-pending-clears-earlier',
   'dedup-concurrent-clear',
   'external-overwrite',
@@ -460,7 +500,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   owns: ['static/app.js#reveal', 'static/app.js#say'],
   law: {
     statement:
-      'For every sequence of Copy clicks (including async/in-flight and failed writes), external clipboard changes, hides, timeouts, and return/gesture retries, Copy stays hidden without clipboard.writeText; failed Copy keeps tracking the earlier copied value; once hidden, Keyring clears the clipboard iff it still holds our copied value (or readText is absent/refused), retrying refused clears on focus/visibility/pointer/key events; and an in-flight Copy settling after hide never strands a secret or announces a future clear.',
+      'For every sequence of Copy clicks (including multiple concurrent async writes and failed writes), external clipboard changes, hides, timeouts, and return/gesture retries, Copy stays hidden without clipboard.writeText and writes the selected field payload; failed Copy keeps tracking the earlier copied value; once hidden, Keyring clears the clipboard iff it still holds our copied value (or readText is absent/refused), retrying refused clears on focus/visibility/pointer/key events; and neither an in-flight Copy nor a queued Copy announcement ever strands a secret or claims a future clear after hiding.',
     authority:
       'docs/architecture.md:10; static/app.js:82-83,109-111; tests/js/app.test.mjs:53-101,269-308,400-428; commit 6825348; Decision by Justin Middler (GitHub jusso-dev), 2026-12-05 (pending copy racing with hide/timeout/navigation must never strand a secret).',
     limits:
@@ -494,14 +534,53 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '5',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_async' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_async', postWaitMs: 150 },
             { kind: 'tick', seconds: 6 },
             { kind: 'settle_write' },
           ],
         }),
       },
       {
-        name: 'typed secret failed second copy still clears first copied field',
+        name: 'two pending copies settling after hide clear the second secret',
+        enters: ['multi-pending-copy', 'pending-copy-raced-hide'],
+        build: (g): RevealHistory => ({
+          ...g,
+          mode: 'typed',
+          clearAfterAttr: '30',
+          clipboardMode: 'full',
+          hasStatusRegion: true,
+          secretA: 's3cret-alpha',
+          secretB: 'p@ss-bravo-99',
+          actions: [
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_async', postWaitMs: 0 },
+            { kind: 'copy', fieldIndex: 1, outcome: 'ok_async', postWaitMs: 0 },
+            { kind: 'set_read_mode', mode: 'defer' },
+            { kind: 'click_link', target: 'hide', modifier: 'none', postWaitMs: 150 },
+            { kind: 'settle_write' },
+            { kind: 'settle_write' },
+            { kind: 'settle_read' },
+          ],
+        }),
+      },
+      {
+        name: 'hide within 100 ms of copy cancels queued Copied announcement',
+        enters: ['quick-copy-no-wait'],
+        build: (g): RevealHistory => ({
+          ...g,
+          mode: 'plain',
+          clearAfterAttr: '30',
+          clipboardMode: 'full',
+          hasStatusRegion: true,
+          actions: [
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 0 },
+            { kind: 'set_read_mode', mode: 'defer' },
+            { kind: 'click_link', target: 'hide', modifier: 'none', postWaitMs: 150 },
+            { kind: 'settle_read' },
+          ],
+        }),
+      },
+      {
+        name: 'typed secret Copy B writes field B payload and failed copy preserves earlier value',
         enters: ['typed-panel', 'copied', 'failed-copy'],
         build: (g): RevealHistory => ({
           ...g,
@@ -511,8 +590,8 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           secretA: 's3cret-alpha',
           secretB: 'p@ss-bravo-99',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
-            { kind: 'copy', fieldIndex: 1, outcome: 'fail_sync' },
+            { kind: 'copy', fieldIndex: 1, outcome: 'ok_sync', postWaitMs: 150 },
+            { kind: 'copy', fieldIndex: 0, outcome: 'fail_sync', postWaitMs: 150 },
             { kind: 'pagehide' },
           ],
         }),
@@ -526,7 +605,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'external_copy', text: 'other-clipboard-text' },
             { kind: 'pagehide' },
           ],
@@ -541,7 +620,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '5',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'set_write_refusal', refuse: true },
             { kind: 'tick', seconds: 6 },
             { kind: 'set_write_refusal', refuse: false },
@@ -558,7 +637,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'no_read',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'pagehide' },
           ],
         }),
@@ -572,7 +651,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'refuse_read',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'pagehide' },
           ],
         }),
@@ -586,7 +665,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'external_copy', text: 'other-clipboard-text' },
             { kind: 'pagehide' },
             { kind: 'set_read_mode', mode: 'refuse' },
@@ -603,10 +682,10 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'set_read_mode', mode: 'defer' },
-            { kind: 'click_link', target: 'hide', modifier: 'none' },
-            { kind: 'click_link', target: 'back', modifier: 'none' },
+            { kind: 'click_link', target: 'hide', modifier: 'none', postWaitMs: 150 },
+            { kind: 'click_link', target: 'back', modifier: 'none', postWaitMs: 150 },
             { kind: 'settle_read' },
           ],
         }),
@@ -622,9 +701,9 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           secretA: 's3cret-alpha',
           secretB: 'p@ss-bravo-99',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
-            { kind: 'copy', fieldIndex: 1, outcome: 'fail_async' },
-            { kind: 'click_link', target: 'back', modifier: 'none' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
+            { kind: 'copy', fieldIndex: 1, outcome: 'fail_async', postWaitMs: 150 },
+            { kind: 'click_link', target: 'back', modifier: 'none', postWaitMs: 150 },
             { kind: 'settle_write' },
           ],
         }),
@@ -649,6 +728,17 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         if (dCopyVis) return dCopyVis
       }
 
+      if (exp.expectedCopiedPayload !== null) {
+        const dPayload = differs(
+          checkpoint,
+          'clipboard-clear',
+          obs.clipboardText,
+          exp.expectedCopiedPayload,
+          'Copy must write the selected secret field payload to the clipboard',
+        )
+        if (dPayload) return dPayload
+      }
+
       const dReads = differs(
         checkpoint,
         'clipboard-clear',
@@ -664,7 +754,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           'clipboard-clear',
           obs.clipboardText,
           '',
-          'clipboard must be cleared once panel is hidden and copy has settled',
+          'clipboard must be cleared once panel is hidden and all copies have settled',
         )
         if (dClr) return dClr
       } else if (exp.clipboardExpectation === 'preserved') {
@@ -684,19 +774,27 @@ oracleProperty<RevealHistory, RevealModelOutput>({
             checkpoint,
             'hidden panel must never claim "Copied. Keyring will try to clear..."',
             'clipboard-clear',
-            { actual: obs.statusText, expected: 'hidden/cleared status, not a future clear promise' },
+            {
+              actual: obs.statusText,
+              expected: 'hidden/cleared status, not a future clear promise',
+            },
           )
         }
       }
-      if (!exp.visible && idx > 0 && !pairs[idx - 1]!.exp.visible) {
+      if (!exp.visible && idx > 0) {
         const prevLen = pairs[idx - 1]!.obs.statusHistory.length
         const added = obs.statusHistory.slice(prevLen)
-        if (added.some((t) => t.startsWith('Copied. Keyring will try to clear'))) {
+        if (
+          added.some((t) => t.startsWith('Copied. Keyring will try to clear'))
+        ) {
           return violation(
             checkpoint,
             'hidden panel must never announce a new "Copied. Keyring will try to clear..." status',
             'clipboard-clear',
-            { actual: added, expected: 'no new Copied announcement while hidden' },
+            {
+              actual: added,
+              expected: 'no new Copied announcement after panel hides',
+            },
           )
         }
       }
@@ -705,16 +803,29 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   },
   calibrations: [
     {
+      name: 'rejects Copy B writing field A payload instead of field B',
+      law: 'clipboard-clear',
+      history: {
+        constructed:
+          'typed secret Copy B writes field B payload and failed copy preserves earlier value',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:1', (obs) => ({
+          ...obs,
+          clipboardText: 's3cret-alpha',
+        })),
+    },
+    {
       name: 'rejects secret left on clipboard after hide',
       law: 'clipboard-clear',
       history: {
         constructed:
-          'typed secret failed second copy still clears first copied field',
+          'typed secret Copy B writes field B payload and failed copy preserves earlier value',
       },
       corrupt: (trace) =>
         corruptTrace(trace, 'final', (obs) => ({
           ...obs,
-          clipboardText: 's3cret-alpha',
+          clipboardText: 'p@ss-bravo-99',
         })),
     },
     {
@@ -753,7 +864,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   owns: ['static/app.js#reveal', 'static/app.js#say'],
   law: {
     statement:
-      'For every link click and external form submit, modified/new-tab clicks, target/download/# links, and non-Hide links/forms with nothing copied are never prevented; unmodified Hide with nothing copied hides without preventing navigation; and unmodified links (including Hide) or external forms while a copy (settled or in flight) needs clearing prevent default, hide, clear, and navigate/submit once when cleared (even if writeText("") was refused) or after 1.5 s if stalled.',
+      'For every link click and external form submit, modified/new-tab clicks, target/download/# links, and non-Hide links/forms with nothing copied are never prevented; unmodified Hide with nothing copied hides without preventing navigation; and unmodified links (including Hide) or external forms while a copy (settled or in flight) needs clearing prevent default, hide, clear, and navigate/submit to the clicked destination once when cleared (even if writeText("") was refused) or at 1.5 s if stalled.',
     authority:
       'commit f05e48d; static/app.js:238-282; tests/js/app.test.mjs:103-199; Decision by Justin Middler (GitHub jusso-dev), 2026-12-05 (modified clicks on Hide follow the same !newTab rule; leaving after a refused clear is intended).',
     limits:
@@ -776,8 +887,8 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
-            { kind: 'click_link', target: 'hide', modifier: 'ctrl' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
+            { kind: 'click_link', target: 'hide', modifier: 'ctrl', postWaitMs: 150 },
           ],
         }),
       },
@@ -790,14 +901,14 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_async' },
-            { kind: 'click_link', target: 'back', modifier: 'none' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_async', postWaitMs: 150 },
+            { kind: 'click_link', target: 'back', modifier: 'none', postWaitMs: 150 },
             { kind: 'settle_write' },
           ],
         }),
       },
       {
-        name: 'stalled clipboard read still navigates after 1.5 s',
+        name: 'stalled clipboard read navigates at exactly 1.5 s boundary',
         enters: ['stalled-nav-timeout'],
         build: (g): RevealHistory => ({
           ...g,
@@ -805,10 +916,11 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'set_read_mode', mode: 'stall' },
-            { kind: 'click_link', target: 'nav', modifier: 'left' },
-            { kind: 'tick', seconds: 2 },
+            { kind: 'click_link', target: 'nav', modifier: 'left', postWaitMs: 0 },
+            { kind: 'advance_ms', ms: 1499 },
+            { kind: 'advance_ms', ms: 1 },
           ],
         }),
       },
@@ -820,7 +932,9 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           mode: 'plain',
           clearAfterAttr: '30',
           clipboardMode: 'full',
-          actions: [{ kind: 'click_link', target: 'hide', modifier: 'none' }],
+          actions: [
+            { kind: 'click_link', target: 'hide', modifier: 'none', postWaitMs: 150 },
+          ],
         }),
       },
       {
@@ -832,7 +946,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '30',
           clipboardMode: 'full',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'submit_form', target: 'external' },
           ],
         }),
@@ -858,22 +972,11 @@ oracleProperty<RevealHistory, RevealModelOutput>({
       const dAssign = differs(
         checkpoint,
         'navigation-handoff',
-        obs.assigned.length,
-        exp.minAssignedCount,
-        'navigation count must match settled/timed-out same-tab exits',
+        obs.assigned,
+        exp.expectedAssigned,
+        'navigated URLs must match settled/timed-out same-tab exits at each checkpoint',
       )
       if (dAssign) return dAssign
-
-      if (exp.expectedAssignedHref !== null && exp.minAssignedCount > 0) {
-        const dHref = differs(
-          checkpoint,
-          'navigation-handoff',
-          obs.assigned[obs.assigned.length - 1],
-          exp.expectedAssignedHref,
-          'navigated URL must match the clicked link href',
-        )
-        if (dHref) return dHref
-      }
 
       const dForm = differs(
         checkpoint,
@@ -921,6 +1024,32 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         })),
     },
     {
+      name: 'rejects stalled navigation that stays unassigned past 1.5 s',
+      law: 'navigation-handoff',
+      history: {
+        constructed:
+          'stalled clipboard read navigates at exactly 1.5 s boundary',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:5', (obs) => ({
+          ...obs,
+          assigned: [],
+        })),
+    },
+    {
+      name: 'rejects wrong destination URL on stalled navigation timeout',
+      law: 'navigation-handoff',
+      history: {
+        constructed:
+          'stalled clipboard read navigates at exactly 1.5 s boundary',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:5', (obs) => ({
+          ...obs,
+          assigned: ['/secrets/db'],
+        })),
+    },
+    {
       name: 'rejects missing external form submission after clear',
       law: 'navigation-handoff',
       history: {
@@ -955,7 +1084,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   owns: ['static/app.js#reveal', 'static/app.js#say'],
   law: {
     statement:
-      'For every generator panel with [data-use-value], the button is shown iff window.opener is same-origin; clicking when the opener is closed or lacks the target input leaves the secret visible and window open; clicking when the target exists writes the value, hides with "Added to the secret form.", clears any copied value, and closes the window once cleared or after at most 1.5 s if stalled.',
+      'For every generator panel with [data-use-value], the button is shown iff window.opener is same-origin; clicking when the opener is closed or lacks the target input leaves the secret visible and window open (announcing that the form is gone when a status region exists); clicking when the target exists writes the value, hides with "Added to the secret form.", clears any copied value, and closes the window once cleared or at 1.5 s if stalled.',
     authority:
       'static/app.js:211-237; tests/js/app.test.mjs:348-374,437-456; Decision by Justin Middler (GitHub jusso-dev), 2026-12-05 (cap clipboard-clear wait at 1.5 s before window.close()).',
     limits:
@@ -970,7 +1099,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
     measured: [...L4_MEASURED],
     constructed: [
       {
-        name: 'use this value fills same-origin target and closes window',
+        name: 'use this value fills same-origin target, announces, and closes window',
         enters: ['use-value-filled'],
         build: (g): RevealHistory => ({
           ...g,
@@ -979,7 +1108,8 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clipboardMode: 'full',
           openerMode: 'same_origin_present',
           useTarget: 'passphrase',
-          actions: [{ kind: 'use_value' }],
+          hasStatusRegion: true,
+          actions: [{ kind: 'use_value', postWaitMs: 150 }],
         }),
       },
       {
@@ -993,7 +1123,21 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           openerMode: 'same_origin_missing',
           useTarget: 'value',
           hasStatusRegion: true,
-          actions: [{ kind: 'use_value' }],
+          actions: [{ kind: 'use_value', postWaitMs: 150 }],
+        }),
+      },
+      {
+        name: 'missing opener target without status region still keeps secret visible',
+        enters: ['use-value-opener-gone'],
+        build: (g): RevealHistory => ({
+          ...g,
+          mode: 'generator',
+          clearAfterAttr: '30',
+          clipboardMode: 'full',
+          openerMode: 'same_origin_missing',
+          useTarget: 'value',
+          hasStatusRegion: false,
+          actions: [{ kind: 'use_value', postWaitMs: 150 }],
         }),
       },
       {
@@ -1010,7 +1154,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
         }),
       },
       {
-        name: 'use this value closes within 1.5 s when clipboard read stalls',
+        name: 'use this value closes at exactly 1.5 s boundary when clipboard read stalls',
         enters: ['use-value-stalled-close'],
         build: (g): RevealHistory => ({
           ...g,
@@ -1020,10 +1164,11 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           openerMode: 'same_origin_present',
           useTarget: 'value',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'set_read_mode', mode: 'stall' },
-            { kind: 'use_value' },
-            { kind: 'tick', seconds: 2 },
+            { kind: 'use_value', postWaitMs: 0 },
+            { kind: 'advance_ms', ms: 1499 },
+            { kind: 'advance_ms', ms: 1 },
           ],
         }),
       },
@@ -1061,9 +1206,50 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           'use-this-value',
           obs.windowClosed,
           exp.expectedWindowClosed,
-          'generator window must close once clear settles or after 1.5 s timeout',
+          'generator window must close once clear settles or at the 1.5 s timeout',
         )
         if (dClose) return dClose
+      }
+      if (exp.expectedUseSuccessStatus !== null) {
+        if (exp.expectedUseSuccessStatus === 'exact_base') {
+          const dStatus = differs(
+            checkpoint,
+            'use-this-value',
+            obs.statusText,
+            'Added to the secret form.',
+            'Use this value must announce "Added to the secret form." when settled without clipboard clear',
+          )
+          if (dStatus) return dStatus
+        } else if (exp.expectedUseSuccessStatus === 'exact_cleared') {
+          const dStatus = differs(
+            checkpoint,
+            'use-this-value',
+            obs.statusText,
+            'Added to the secret form. Clipboard cleared.',
+            'Use this value must announce "Added to the secret form. Clipboard cleared." after clearing',
+          )
+          if (dStatus) return dStatus
+        } else if (!obs.statusText.startsWith('Added to the secret form.')) {
+          return violation(
+            checkpoint,
+            'Use this value must keep "Added to the secret form." prefix when clear is refused',
+            'use-this-value',
+            {
+              actual: obs.statusText,
+              expected: 'starts with "Added to the secret form."',
+            },
+          )
+        }
+      }
+      if (exp.expectVisibleAfterUseGone) {
+        const dStillVis = differs(
+          checkpoint,
+          'use-this-value',
+          obs.fieldHidden.every((h) => !h),
+          true,
+          'Use this value must leave the secret visible when the opener form is gone',
+        )
+        if (dStillVis) return dStillVis
       }
       if (exp.expectedUseGoneStatus) {
         const dGone = differs(
@@ -1074,28 +1260,46 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           'Use this value must explain when the opener secret form is no longer available',
         )
         if (dGone) return dGone
-        const dStillVis = differs(
-          checkpoint,
-          'use-this-value',
-          obs.fieldHidden.every((h) => !h),
-          true,
-          'Use this value must leave the secret visible when the opener form is gone',
-        )
-        if (dStillVis) return dStillVis
       }
     }
     return pass
   },
   calibrations: [
     {
-      name: 'rejects unclosed generator window after Use this value',
+      name: 'rejects missing Added to the secret form announcement on handoff',
       law: 'use-this-value',
       history: {
         constructed:
-          'use this value closes within 1.5 s when clipboard read stalls',
+          'use this value fills same-origin target, announces, and closes window',
       },
       corrupt: (trace) =>
-        corruptTrace(trace, 'final', (obs) => ({
+        corruptTrace(trace, 'step:1', (obs) => ({
+          ...obs,
+          statusText: '',
+        })),
+    },
+    {
+      name: 'rejects hidden fields on missing opener target without status region',
+      law: 'use-this-value',
+      history: {
+        constructed:
+          'missing opener target without status region still keeps secret visible',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:1', (obs) => ({
+          ...obs,
+          fieldHidden: obs.fieldHidden.map(() => true),
+        })),
+    },
+    {
+      name: 'rejects generator window staying open past 1.5 s boundary',
+      law: 'use-this-value',
+      history: {
+        constructed:
+          'use this value closes at exactly 1.5 s boundary when clipboard read stalls',
+      },
+      corrupt: (trace) =>
+        corruptTrace(trace, 'step:5', (obs) => ({
           ...obs,
           windowClosed: false,
         })),
@@ -1141,7 +1345,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clearAfterAttr: '5',
           clipboardMode: 'refuse_read',
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'set_write_refusal', refuse: true },
             { kind: 'tick', seconds: 6 },
             { kind: 'gesture', event: 'focus' },
@@ -1159,7 +1363,7 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           clipboardMode: 'full',
           hasStatusRegion: false,
           actions: [
-            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync' },
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'pagehide' },
           ],
         }),
@@ -1171,7 +1375,14 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   driver: runRevealDriver,
   check: (_plan, observations): Verdict => {
     const errEntry = observations.find((o) => o.checkpoint === 'errors')
-    if (!errEntry) return pass
+    if (!errEntry) {
+      return violation(
+        'errors',
+        'trace is missing the required errors checkpoint',
+        'no-throw',
+        { actual: 'missing', expected: 'errors checkpoint' },
+      )
+    }
     const err = errEntry.value as ErrorObservation
     const dSync = differs(
       'errors',
@@ -1193,26 +1404,28 @@ oracleProperty<RevealHistory, RevealModelOutput>({
   },
   calibrations: [
     {
-      name: 'rejects unhandled promise rejection',
+      name: 'rejects real unhandled promise rejection collected across host turn',
       law: 'no-throw',
       history: {
         constructed:
           'intermittent clipboard failures produce no throw or unhandled rejection',
       },
-      corrupt: (trace) => {
-        let hit = false
-        const out = trace.map((o) => {
-          if (o.checkpoint === 'errors') {
-            hit = true
-            return {
-              checkpoint: 'errors',
-              value: { syncError: null, unhandledRejections: ['boom'] },
-            }
-          }
-          return o
+      driver: async (plan, observe) => {
+        await runRevealDriver(plan, observe, {
+          afterFinal: () => {
+            void Promise.reject(new Error('calibration-unhandled-rejection'))
+          },
         })
-        return hit ? out : undefined
       },
+    },
+    {
+      name: 'rejects trace missing errors checkpoint',
+      law: 'no-throw',
+      history: {
+        constructed:
+          'intermittent clipboard failures produce no throw or unhandled rejection',
+      },
+      corrupt: (trace) => trace.filter((o) => o.checkpoint !== 'errors'),
     },
   ],
 })

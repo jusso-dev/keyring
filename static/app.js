@@ -147,6 +147,7 @@
       if (!gone) {
         gone = true;
         clearInterval(timer);
+        if (status) clearTimeout(status.keyringSay);
         // Don't strand keyboard focus on a button that's about to vanish.
         var hadFocus = panel.contains(document.activeElement);
         fields.forEach(function (f) {
@@ -202,7 +203,7 @@
           pending--;
           value = next;
           copied = true;
-          if (gone) return clearClipboard("Value hidden.");
+          if (gone) return;
           restart();
           say(status, "Copied. Keyring will try to clear the clipboard in " + delay + " seconds.");
         }, function () {

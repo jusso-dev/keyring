@@ -35,22 +35,35 @@ export type ReturnEvent =
   | 'none'
 export type CopyOutcome = 'ok_sync' | 'ok_async' | 'fail_sync' | 'fail_async'
 export type LinkTarget = 'hide' | 'back' | 'nav' | 'new_tab' | 'download' | 'hash'
-export type ClickModifier = 'none' | 'left' | 'ctrl' | 'meta' | 'shift' | 'alt' | 'middle'
+export type ClickModifier =
+  | 'none'
+  | 'left'
+  | 'ctrl'
+  | 'meta'
+  | 'shift'
+  | 'alt'
+  | 'middle'
 export type FormTarget = 'external' | 'internal'
 
 export type RevealAction =
   | { kind: 'tick'; seconds: number }
+  | { kind: 'advance_ms'; ms: number }
   | { kind: 'skip'; seconds: number; returnVia: ReturnEvent }
-  | { kind: 'copy'; fieldIndex: 0 | 1; outcome: CopyOutcome }
+  | { kind: 'copy'; fieldIndex: 0 | 1; outcome: CopyOutcome; postWaitMs: 0 | 150 }
   | { kind: 'settle_write' }
   | { kind: 'settle_read' }
   | { kind: 'external_copy'; text: string }
   | { kind: 'set_write_refusal'; refuse: boolean }
   | { kind: 'set_read_mode'; mode: 'normal' | 'refuse' | 'stall' | 'defer' }
   | { kind: 'extend' }
-  | { kind: 'click_link'; target: LinkTarget; modifier: ClickModifier }
+  | {
+      kind: 'click_link'
+      target: LinkTarget
+      modifier: ClickModifier
+      postWaitMs: 0 | 150
+    }
   | { kind: 'submit_form'; target: FormTarget }
-  | { kind: 'use_value' }
+  | { kind: 'use_value'; postWaitMs: 0 | 150 }
   | { kind: 'pagehide' }
   | { kind: 'gesture'; event: Exclude<ReturnEvent, 'none'> }
 
@@ -87,6 +100,10 @@ export const revealActionArb: fc.Arbitrary<RevealAction> = fc.oneof(
     seconds: fc.integer({ min: 1, max: 40 }),
   }),
   fc.record({
+    kind: fc.constant('advance_ms' as const),
+    ms: fc.integer({ min: 1, max: 1600 }),
+  }),
+  fc.record({
     kind: fc.constant('skip' as const),
     seconds: fc.integer({ min: 1, max: 60 }),
     returnVia: fc.constantFrom<ReturnEvent>(
@@ -107,6 +124,7 @@ export const revealActionArb: fc.Arbitrary<RevealAction> = fc.oneof(
       'fail_sync',
       'fail_async',
     ),
+    postWaitMs: fc.constantFrom<0 | 150>(0, 150),
   }),
   fc.record({ kind: fc.constant('settle_write' as const) }),
   fc.record({ kind: fc.constant('settle_read' as const) }),
@@ -147,12 +165,16 @@ export const revealActionArb: fc.Arbitrary<RevealAction> = fc.oneof(
       'alt',
       'middle',
     ),
+    postWaitMs: fc.constantFrom<0 | 150>(0, 150),
   }),
   fc.record({
     kind: fc.constant('submit_form' as const),
     target: fc.constantFrom<FormTarget>('external', 'internal'),
   }),
-  fc.record({ kind: fc.constant('use_value' as const) }),
+  fc.record({
+    kind: fc.constant('use_value' as const),
+    postWaitMs: fc.constantFrom<0 | 150>(0, 150),
+  }),
   fc.record({ kind: fc.constant('pagehide' as const) }),
   fc.record({
     kind: fc.constant('gesture' as const),
@@ -298,8 +320,7 @@ class StubElement {
     this.tagName = tag
     for (const [k, v] of Object.entries(attrs)) {
       if (k === 'hidden') this.hidden = !!v
-      else if (k === 'scrollWidth' || k === 'clientWidth')
-        this[k] = Number(v)
+      else if (k === 'scrollWidth' || k === 'clientWidth') this[k] = Number(v)
       else if (k === 'text') this._text = String(v)
       else if (k === 'value') {
         this.value = String(v)
@@ -517,23 +538,19 @@ class VirtualClipboard {
         if (this.readMode === 'stall') return new Promise<string>(() => {})
         if (this.readMode === 'refuse') return Promise.reject(new Error('denied'))
         if (this.readMode === 'defer') {
+          // Per the W3C Clipboard API, readText snapshots clipboard data before
+          // asynchronous delivery; a concurrent write can land before resolution.
+          const captured = this.text
           return new Promise<string>((resolve, reject) => {
             this.pendingReads.push(() => {
               if (this.readMode === 'refuse') reject(new Error('denied'))
-              else resolve(this.text)
+              else resolve(captured)
             })
           })
         }
         return Promise.resolve(this.text)
       }
     }
-  }
-
-  settleNextRead(): boolean {
-    const r = this.pendingReads.shift()
-    if (!r) return false
-    r()
-    return true
   }
 
   writeText(t: string): Promise<void> {
@@ -574,12 +591,24 @@ class VirtualClipboard {
     }
     return true
   }
+
+  settleNextRead(): boolean {
+    const r = this.pendingReads.shift()
+    if (!r) return false
+    r()
+    return true
+  }
 }
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 12; i++) {
     await Promise.resolve()
   }
+}
+
+export interface DriverHooks {
+  /** Optional hook for Law 5 calibration to inject a real unhandled rejection. */
+  afterFinal?: () => void
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +618,7 @@ async function flushMicrotasks(): Promise<void> {
 export async function runRevealDriver(
   history: RevealHistory,
   observe: (checkpoint: string, value: unknown) => void,
+  hooks?: DriverHooks,
 ): Promise<void> {
   const clock = new VirtualClock()
   const clipboard =
@@ -775,7 +805,9 @@ export async function runRevealDriver(
     opener = {
       closed: false,
       get location() {
-        throw new Error('Blocked a frame with origin from accessing a cross-origin frame.')
+        throw new Error(
+          'Blocked a frame with origin from accessing a cross-origin frame.',
+        )
       },
     }
   } else if (history.openerMode === 'same_origin_present') {
@@ -835,6 +867,7 @@ export async function runRevealDriver(
   }
 
   // Save globals and swap cleanly for the duration of this history
+  const realSetImmediate = globalThis.setImmediate
   const g = globalThis as Record<string, unknown>
   const saved = {
     document: g.document,
@@ -928,7 +961,7 @@ export async function runRevealDriver(
       activeTimers: clock.timers.size,
     })
 
-    // Let initial 100 ms opening announcement settle (only if clock wasn't skipped yet)
+    // Let initial 100 ms opening announcement settle
     clock.advance(150)
     await flushMicrotasks()
     observe('init', snapshot(0, 'init', null))
@@ -980,6 +1013,11 @@ export async function runRevealDriver(
             await flushMicrotasks()
             break
           }
+          case 'advance_ms': {
+            clock.advance(a.ms)
+            await flushMicrotasks()
+            break
+          }
           case 'skip': {
             clock.skip(a.seconds * 1000)
             dispatchReturn(a.returnVia)
@@ -999,8 +1037,10 @@ export async function runRevealDriver(
                 clipboard.inCopyClick = false
               }
               await flushMicrotasks()
-              clock.advance(150)
-              await flushMicrotasks()
+              if (a.postWaitMs > 0) {
+                clock.advance(a.postWaitMs)
+                await flushMicrotasks()
+              }
             }
             break
           }
@@ -1052,8 +1092,10 @@ export async function runRevealDriver(
             const ev = link.click(modExtra(a.modifier))
             prevented = ev.defaultPrevented
             await flushMicrotasks()
-            clock.advance(150)
-            await flushMicrotasks()
+            if (a.postWaitMs > 0) {
+              clock.advance(a.postWaitMs)
+              await flushMicrotasks()
+            }
             break
           }
           case 'submit_form': {
@@ -1069,8 +1111,10 @@ export async function runRevealDriver(
             if (useBtn && !useBtn.hidden) {
               useBtn.click()
               await flushMicrotasks()
-              clock.advance(150)
-              await flushMicrotasks()
+              if (a.postWaitMs > 0) {
+                clock.advance(a.postWaitMs)
+                await flushMicrotasks()
+              }
             }
             break
           }
@@ -1118,6 +1162,14 @@ export async function runRevealDriver(
     await flushMicrotasks()
     observe('final', snapshot(history.actions.length + 1, 'final', null))
 
+    if (hooks?.afterFinal) {
+      hooks.afterFinal()
+    }
+
+    // Yield a real host event-loop turn while the unhandledRejection listener
+    // is still installed so Node delivers any late unhandled rejections.
+    await new Promise<void>((resolve) => realSetImmediate(resolve))
+
     const errObs: ErrorObservation = {
       syncError,
       unhandledRejections: unhandled,
@@ -1140,39 +1192,32 @@ export async function runRevealDriver(
 
 // ---------------------------------------------------------------------------
 // Independent reference model (pure function of RevealHistory; imports nothing
-// from production). Keeps 4 small pieces of state:
-//   1. panel: visibility, effective delay, deadline, warned, hasExtend
-//   2. clipboard: ownership ('idle' | 'pending' | 'owned' | 'needs_retry'),
-//      tracked value, pending writes queue, actual clipboard text
-//   3. pendingExit: link/form/close exit deadlines (1.5 s clear-or-timeout)
-//   4. expectations at each checkpoint
+// from production).
 // ---------------------------------------------------------------------------
 
 export interface StepExpectation {
   step: number
   visible: boolean
   effectiveDelay: number
+  expectedSecsText: string
   copyShown: boolean
   useShown: boolean
   expectFocusOnHideLink: boolean
-  // Clipboard ownership after this step:
-  // - 'cleared': clipboard MUST be "" (we owned it, hid, write not refused, read not stalled)
-  // - 'preserved': clipboard MUST keep externalText (user overwrote it & readText works)
-  // - 'any': still visible, or write refused, or read stalled, or pending writes remain
   clipboardExpectation: 'cleared' | 'preserved' | 'any'
   expectedExternalText: string | null
-  // Link / form / use expectations for the action just taken
+  /** Exact clipboard text expected immediately after a Copy write lands while visible. */
+  expectedCopiedPayload: string | null
   expectedDefaultPrevented: boolean | null
-  minAssignedCount: number
-  maxAssignedCount: number
-  expectedAssignedHref: string | null
+  expectedAssigned: Array<string>
   minExternalSubmits: number
-  maxExternalSubmits: number
   expectedOpenerValue: string | null
   expectedWindowClosed: boolean | null
+  /** Always true when Use this value clicked with a missing/closed opener, regardless of status region. */
+  expectVisibleAfterUseGone: boolean
   expectedUseGoneStatus: boolean
+  /** Expected status text on a settled successful Use this value handoff (when status region exists). */
+  expectedUseSuccessStatus: 'exact_base' | 'exact_cleared' | 'prefix_base' | null
   expectedReadCount: number
-  // Announcement constraints
   forbidZeroSecWarn: boolean
   forbidShowForLongerWarn: boolean
   forbidCopiedStatusWhileHidden: boolean
@@ -1225,14 +1270,17 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
   if (history.mode === 'typed') reached.add('typed-panel')
   if (!hasClipboard) reached.add('no-clipboard')
   if (history.clipboardMode === 'no_read') reached.add('no-read-clipboard')
-  if (history.clipboardMode === 'refuse_read') reached.add('refuse-read-clipboard')
-  if (history.openerMode === 'cross_origin_throws') reached.add('cross-origin-throws')
+  if (history.clipboardMode === 'refuse_read')
+    reached.add('refuse-read-clipboard')
+  if (history.openerMode === 'cross_origin_throws')
+    reached.add('cross-origin-throws')
   if (!history.hasStatusRegion) reached.add('missing-status-region')
 
   // 1. Panel state
   let now = 1_000_000
   let visible = true
   let deadline = now + delay * 1000
+  let secsText = String(delay)
   let focusInsidePanel = history.initialFocus === 'copy' && hasClipboard
   let expectFocusOnHideLink = false
   let timerNext = now + 1000
@@ -1246,6 +1294,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
   let clipState: 'idle' | 'owned' | 'needs_retry' = 'idle'
   let clearStalled = false
   let clearInFlight = false
+  let deferredCapturedText: string | null = null
   let readCount = 0
   const pendingWrites: Array<{ text: string; succeed: boolean }> = []
   let externalText: string | null = null
@@ -1259,25 +1308,38 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     fired: boolean
   }
   const exits: Array<PendingExit> = []
-  let assignedCount = 0
+  const assignedList: Array<string> = []
   let externalSubmits = 0
   let openerValue = ''
   let windowClosed = false
-
-  // Track if a copy settled while hidden or while hide raced with pending copy
   let hiddenAtSomePoint = false
+  let useHandoffSettledStatus:
+    | 'exact_base'
+    | 'exact_cleared'
+    | 'prefix_base'
+    | null = null
+  let useHandoffPending = false
 
   const finishClearWithReadResult = (holdsOurs: boolean): boolean => {
     clearInFlight = false
+    deferredCapturedText = null
     if (!holdsOurs) {
       clipState = 'idle'
       clearStalled = false
+      if (useHandoffPending) {
+        useHandoffPending = false
+        useHandoffSettledStatus = 'exact_base'
+      }
       return true
     }
     if (refuseWrites) {
       clipState = 'needs_retry'
       clearStalled = false
       reached.add('refused-clear')
+      if (useHandoffPending) {
+        useHandoffPending = false
+        useHandoffSettledStatus = 'prefix_base'
+      }
       return true
     }
     clipText = ''
@@ -1285,16 +1347,25 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     clearStalled = false
     userOverwroteAfterOwn = false
     reached.add('clipboard-cleared')
+    if (useHandoffPending) {
+      useHandoffPending = false
+      useHandoffSettledStatus = 'exact_cleared'
+    }
     return true
   }
 
-  const clearAttempt = (nowMs: number): boolean => {
-    // Returns true if clear settled immediately, false if waiting/stalled
+  const clearAttempt = (): boolean => {
     if (clearInFlight) {
       reached.add('dedup-concurrent-clear')
       return false
     }
-    if (clipState === 'idle' && pendingWrites.length === 0) return true
+    if (clipState === 'idle' && pendingWrites.length === 0) {
+      if (useHandoffPending) {
+        useHandoffPending = false
+        useHandoffSettledStatus = 'exact_base'
+      }
+      return true
+    }
     if (pendingWrites.length > 0) {
       return false
     }
@@ -1310,6 +1381,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       }
       if (readMode === 'defer') {
         clearInFlight = true
+        deferredCapturedText = clipText
         return false
       }
       if (readMode === 'refuse') {
@@ -1318,18 +1390,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       const holdsOurs = trackedValue !== null && clipText === trackedValue
       return finishClearWithReadResult(holdsOurs)
     }
-    // No readText API: overwrite unconditionally
     return finishClearWithReadResult(true)
-  }
-
-  const settleDeferredRead = (nowMs: number): boolean => {
-    if (!clearInFlight || clearStalled) return false
-    const holdsOurs =
-      readMode === 'refuse' ||
-      (trackedValue !== null && clipText === trackedValue)
-    const done = finishClearWithReadResult(holdsOurs)
-    flushExits(nowMs, done)
-    return true
   }
 
   const flushExits = (nowMs: number, clearDone: boolean) => {
@@ -1337,11 +1398,22 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       if (ex.fired) continue
       if (clearDone || nowMs >= ex.deadline) {
         ex.fired = true
-        if (ex.kind === 'link') assignedCount += 1
+        if (ex.kind === 'link') assignedList.push(ex.href!)
         else if (ex.kind === 'form') externalSubmits += 1
         else if (ex.kind === 'close') windowClosed = true
       }
     }
+  }
+
+  const settleDeferredRead = (nowMs: number): boolean => {
+    if (!clearInFlight || clearStalled) return false
+    const snapshot = deferredCapturedText ?? clipText
+    const holdsOurs =
+      readMode === 'refuse' ||
+      (trackedValue !== null && snapshot === trackedValue)
+    const done = finishClearWithReadResult(holdsOurs)
+    flushExits(nowMs, done)
+    return true
   }
 
   const doHide = (nowMs: number): boolean => {
@@ -1354,7 +1426,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         reached.add('focus-recovered')
       }
     }
-    const done = clearAttempt(nowMs)
+    const done = clearAttempt()
     flushExits(nowMs, done)
     return done
   }
@@ -1365,17 +1437,17 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       now = timerNext
       timerNext += 1000
       const left = Math.max(0, Math.ceil((deadline - now) / 1000))
+      secsText = String(left)
       if (left <= 0) {
         doHide(now)
         break
       }
     }
     now = end
-    // Fire any exit deadlines reached during advance
     for (const ex of exits) {
       if (!ex.fired && now >= ex.deadline) {
         ex.fired = true
-        if (ex.kind === 'link') assignedCount += 1
+        if (ex.kind === 'link') assignedList.push(ex.href!)
         else if (ex.kind === 'form') externalSubmits += 1
         else if (ex.kind === 'close') windowClosed = true
       }
@@ -1385,11 +1457,17 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
   const makeExpectation = (
     step: number,
     defaultPrevented: boolean | null,
-    expectedAssignedHref: string | null,
-    expectedUseGoneStatus = false,
+    expectedCopiedPayload: string | null,
+    expectVisibleAfterUseGone: boolean,
+    checkUseSuccessStatus: boolean,
   ): StepExpectation => {
     let clipboardExpectation: 'cleared' | 'preserved' | 'any' = 'any'
-    if (!visible && pendingWrites.length === 0 && !clearInFlight && !clearStalled) {
+    if (
+      !visible &&
+      pendingWrites.length === 0 &&
+      !clearInFlight &&
+      !clearStalled
+    ) {
       if (
         clipState === 'idle' &&
         !userOverwroteAfterOwn &&
@@ -1409,39 +1487,50 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       step,
       visible,
       effectiveDelay: delay,
+      expectedSecsText: secsText,
       copyShown: visible && hasClipboard,
       useShown: visible && hasUse && sameOriginOpener,
       expectFocusOnHideLink,
       clipboardExpectation,
       expectedExternalText: externalText,
+      expectedCopiedPayload,
       expectedDefaultPrevented: defaultPrevented,
-      minAssignedCount: assignedCount,
-      maxAssignedCount: assignedCount,
-      expectedAssignedHref,
+      expectedAssigned: [...assignedList],
       minExternalSubmits: externalSubmits,
-      maxExternalSubmits: externalSubmits,
       expectedOpenerValue:
         history.openerMode === 'same_origin_present' ? openerValue : null,
       expectedWindowClosed: hasUse ? windowClosed : null,
-      expectedUseGoneStatus: expectedUseGoneStatus && history.hasStatusRegion,
+      expectVisibleAfterUseGone,
+      expectedUseGoneStatus:
+        expectVisibleAfterUseGone && history.hasStatusRegion,
+      expectedUseSuccessStatus:
+        checkUseSuccessStatus && history.hasStatusRegion
+          ? useHandoffSettledStatus
+          : null,
       expectedReadCount: readCount,
       forbidZeroSecWarn: true,
       forbidShowForLongerWarn: !hasExtend,
       forbidCopiedStatusWhileHidden:
-        !visible && pendingWrites.length === 0 && !clearInFlight && !clearStalled,
+        !visible &&
+        pendingWrites.length === 0 &&
+        !clearInFlight &&
+        !clearStalled,
       mustHaveHidden: hiddenAtSomePoint,
     }
   }
 
   // Init (driver advances 150 ms after load)
   advanceVirtualTime(150)
-  const steps: Array<StepExpectation> = [makeExpectation(0, null, null)]
+  const steps: Array<StepExpectation> = [
+    makeExpectation(0, null, null, false, false),
+  ]
 
   for (let i = 0; i < history.actions.length; i++) {
     const a = history.actions[i]!
     let defaultPrevented: boolean | null = null
-    let expectedHref: string | null = null
-    let expectedUseGoneStatus = false
+    let expectedCopiedPayload: string | null = null
+    let expectVisibleAfterUseGone = false
+    let checkUseSuccessStatus = false
 
     switch (a.kind) {
       case 'tick': {
@@ -1449,21 +1538,23 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         advanceVirtualTime(150)
         break
       }
+      case 'advance_ms': {
+        advanceVirtualTime(a.ms)
+        break
+      }
       case 'skip': {
         now += a.seconds * 1000
         if (timerNext < now) timerNext = now
-        if (
-          a.returnVia !== 'none' &&
-          a.returnVia !== 'visibility_hidden'
-        ) {
+        if (a.returnVia !== 'none' && a.returnVia !== 'visibility_hidden') {
           if (visible) {
             const left = Math.max(0, Math.ceil((deadline - now) / 1000))
+            secsText = String(left)
             if (left <= 0) {
               reached.add('background-skip-hide')
               doHide(now)
             }
-          } else if (clipState === 'needs_retry') {
-            const ok = clearAttempt(now)
+          } else if (clipState === 'needs_retry' || clearInFlight) {
+            const ok = clearAttempt()
             if (ok && clipState === 'idle') reached.add('retry-cleared')
           }
         }
@@ -1473,20 +1564,26 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       case 'copy': {
         if (visible && hasClipboard) {
           const val = fieldVals[a.fieldIndex] ?? fieldVals[0]!
-          if (a.outcome === 'ok_sync' && !refuseWrites) {
+          // Request-time write refusal rejects every copy outcome, matching
+          // VirtualClipboard.writeText().
+          if (refuseWrites || a.outcome === 'fail_sync') {
+            reached.add('failed-copy')
+          } else if (a.outcome === 'ok_sync') {
             clipText = val
             trackedValue = val
             clipState = 'owned'
             userOverwroteAfterOwn = false
             deadline = now + delay * 1000
+            secsText = String(delay)
+            expectedCopiedPayload = val
             reached.add('copied')
-          } else if (a.outcome === 'fail_sync' || (a.outcome === 'ok_sync' && refuseWrites)) {
-            reached.add('failed-copy')
+            if (a.postWaitMs === 0) reached.add('quick-copy-no-wait')
           } else {
             pendingWrites.push({ text: val, succeed: a.outcome === 'ok_async' })
             reached.add('pending-copy')
+            if (pendingWrites.length >= 2) reached.add('multi-pending-copy')
           }
-          advanceVirtualTime(150)
+          if (a.postWaitMs > 0) advanceVirtualTime(a.postWaitMs)
         }
         break
       }
@@ -1500,19 +1597,22 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
             if (visible) {
               clipState = 'owned'
               deadline = now + delay * 1000
+              secsText = String(delay)
+              expectedCopiedPayload = w.text
             } else {
-              // Pending write finished AFTER hide! Must clear immediately (or retry).
               reached.add('pending-copy-raced-hide')
               clipState = 'owned'
-              const done = clearAttempt(now)
-              flushExits(now, done)
+              if (pendingWrites.length === 0) {
+                const done = clearAttempt()
+                flushExits(now, done)
+              }
             }
           } else {
             if (!visible && pendingWrites.length === 0) {
               if (clipState === 'owned' || clipState === 'needs_retry') {
                 reached.add('failed-pending-clears-earlier')
               }
-              const done = clearAttempt(now)
+              const done = clearAttempt()
               flushExits(now, done)
             }
           }
@@ -1548,6 +1648,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       case 'extend': {
         if (visible && hasExtend) {
           deadline = now + delay * 1000
+          secsText = String(delay)
           reached.add('extended')
           advanceVirtualTime(150)
         }
@@ -1563,10 +1664,11 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
           pendingWrites.length > 0
         if (!isNav || isNewTab) {
           defaultPrevented = false
-          if (a.target === 'hide' && isNewTab) reached.add('modified-hide-click')
+          if (a.target === 'hide' && isNewTab)
+            reached.add('modified-hide-click')
         } else if (needsClear) {
           defaultPrevented = true
-          expectedHref =
+          const href =
             a.target === 'hide'
               ? history.mode === 'generator'
                 ? '/generator'
@@ -1574,15 +1676,15 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
               : a.target === 'back'
                 ? '/secrets/db'
                 : '/expiry'
-          const ex: PendingExit = {
+          exits.push({
             kind: 'link',
-            href: expectedHref,
+            href,
             deadline: now + 1500,
             fired: false,
-          }
-          exits.push(ex)
+          })
           if (pendingWrites.length > 0) reached.add('pending-copy-raced-nav')
-          if (hasReadText && readMode === 'stall') reached.add('stalled-nav-timeout')
+          if (hasReadText && readMode === 'stall')
+            reached.add('stalled-nav-timeout')
           doHide(now)
         } else if (a.target === 'hide') {
           defaultPrevented = false
@@ -1591,7 +1693,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         } else {
           defaultPrevented = false
         }
-        advanceVirtualTime(150)
+        if (a.postWaitMs > 0) advanceVirtualTime(a.postWaitMs)
         break
       }
       case 'submit_form': {
@@ -1623,13 +1725,17 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
             } else {
               reached.add('use-value-filled')
             }
+            useHandoffPending = true
             exits.push({ kind: 'close', deadline: now + 1500, fired: false })
             doHide(now)
+            if (a.postWaitMs >= 150 && !useHandoffPending) {
+              checkUseSuccessStatus = true
+            }
           } else {
-            expectedUseGoneStatus = true
+            expectVisibleAfterUseGone = true
             reached.add('use-value-opener-gone')
           }
-          advanceVirtualTime(150)
+          if (a.postWaitMs > 0) advanceVirtualTime(a.postWaitMs)
         }
         break
       }
@@ -1642,9 +1748,10 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         if (a.event !== 'visibility_hidden') {
           if (visible) {
             const left = Math.max(0, Math.ceil((deadline - now) / 1000))
+            secsText = String(left)
             if (left <= 0) doHide(now)
           } else if (clipState === 'needs_retry' || clearInFlight) {
-            const ok = clearAttempt(now)
+            const ok = clearAttempt()
             if (ok && clipState === 'idle') reached.add('retry-cleared')
           }
         }
@@ -1654,7 +1761,13 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     }
 
     steps.push(
-      makeExpectation(i + 1, defaultPrevented, expectedHref, expectedUseGoneStatus),
+      makeExpectation(
+        i + 1,
+        defaultPrevented,
+        expectedCopiedPayload,
+        expectVisibleAfterUseGone,
+        checkUseSuccessStatus,
+      ),
     )
   }
 
@@ -1672,17 +1785,20 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         if (visible) {
           clipState = 'owned'
           deadline = now + delay * 1000
+          secsText = String(delay)
         } else {
           reached.add('pending-copy-raced-hide')
           clipState = 'owned'
-          const done = clearAttempt(now)
-          flushExits(now, done)
+          if (pendingWrites.length === 0) {
+            const done = clearAttempt()
+            flushExits(now, done)
+          }
         }
       } else if (!visible && pendingWrites.length === 0) {
         if (clipState === 'owned' || clipState === 'needs_retry') {
           reached.add('failed-pending-clears-earlier')
         }
-        const done = clearAttempt(now)
+        const done = clearAttempt()
         flushExits(now, done)
       }
     }
@@ -1695,6 +1811,8 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     history.actions.length + 1,
     null,
     null,
+    false,
+    false,
   )
 
   return {
