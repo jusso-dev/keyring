@@ -472,7 +472,14 @@ impl AuditSink {
                 self.count_shutdown_drop(batch.len());
                 continue;
             }
-            self.deliver(batch, Some(deadline), &mut stop).await;
+            if !self.deliver(batch, Some(deadline), &mut stop).await {
+                // This batch could not be delivered before the deadline (e.g.
+                // Retry-After or timeout). Stop immediately so later batches
+                // are never sent out of order or inside a Retry-After window.
+                let left = std::mem::take(&mut lock(&self.queue).rows).len();
+                self.count_shutdown_drop(left);
+                break;
+            }
         }
     }
 

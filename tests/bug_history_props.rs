@@ -838,3 +838,149 @@ fn prop_csv_formula_injection_guard_covers_all_triggers() {
         let _ = rng.next_u64();
     }
 }
+
+// ---------------------------------------------------------------------------
+// Property 19: RBAC scope boundaries & wildcard data-action detection
+// ---------------------------------------------------------------------------
+#[test]
+fn prop_rbac_scope_boundaries_and_wildcard_roles() {
+    use keyring::azure::authz::{PermissionSet, Permissions, RoleDefinition};
+
+    let mut rng = Rng::from_env(0x1016);
+    for _ in 0..cases() {
+        let sub = rng.guid();
+        let rg = rng.ascii_alnum(1, 12);
+        let vault_name = rng.ascii_alnum(3, 12);
+        let item_name = rng.ascii_alnum(1, 12);
+        let sub_scope = format!("/subscriptions/{sub}");
+        let rg_scope = format!("{sub_scope}/resourceGroups/{rg}");
+        let vault_scope = format!("{rg_scope}/providers/Microsoft.KeyVault/vaults/{vault_name}");
+        let item_scope = format!("{vault_scope}/secrets/{item_name}");
+
+        // Empty target or malformed multi-slash root NEVER matches.
+        assert!(!applies_at("/", ""));
+        assert!(!applies_at(&sub_scope, ""));
+        assert!(!applies_at("///", &vault_scope));
+        assert!(!applies_at("////", &item_scope));
+
+        // Reflexivity & ancestor inheritance hold, while child -> parent and
+        // sibling-prefix attacks are always rejected.
+        assert!(applies_at("/", &vault_scope));
+        assert!(applies_at(&sub_scope, &vault_scope));
+        assert!(applies_at(&rg_scope, &item_scope));
+        assert!(applies_at(&vault_scope, &item_scope));
+        assert!(!applies_at(&item_scope, &vault_scope));
+        assert!(!applies_at(&format!("{vault_scope}x"), &item_scope));
+        assert!(!applies_at(&format!("{rg_scope}x"), &vault_scope));
+
+        // Permissions union monotonicity: adding a role never removes access.
+        let action = "Microsoft.KeyVault/vaults/secrets/getSecret/action";
+        let set_a = PermissionSet {
+            data_actions: vec!["Microsoft.KeyVault/vaults/secrets/*".into()],
+            not_data_actions: if rng.usize(2) == 0 {
+                vec![action.into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let set_b = PermissionSet {
+            data_actions: if rng.usize(2) == 0 {
+                vec![action.into()]
+            } else {
+                vec!["Microsoft.KeyVault/vaults/keys/*".into()]
+            },
+            ..Default::default()
+        };
+        let p_a = Permissions {
+            sets: vec![set_a.clone()],
+        };
+        let p_ab = Permissions {
+            sets: vec![set_a, set_b.clone()],
+        };
+        if p_a.allows_data_action(action) || set_b.allows_data_action(action) {
+            assert!(p_ab.allows_data_action(action));
+        } else {
+            assert!(!p_ab.allows_data_action(action));
+        }
+    }
+
+    // Any wildcard that matches a Key Vault secret/key/cert data action is
+    // flagged by RoleDefinition::has_key_vault_data_actions.
+    for pat in [
+        "*",
+        "*/*",
+        "Microsoft.KeyVault*",
+        "*/vaults/secrets/*",
+        "*/vaults/keys/read",
+        "*/vaults/certificates/read",
+    ] {
+        let def = RoleDefinition {
+            name: "00000000-0000-0000-0000-000000000001".into(),
+            role_name: "Wild".into(),
+            data_actions: vec![pat.into()],
+        };
+        assert!(def.has_key_vault_data_actions(), "missed {pat:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 20: AuditSink anonymous flood protection & capacity conservation
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn prop_audit_sink_anonymous_flood_never_evicts_protected_band() {
+    use keyring::audit::sink::{AuditSink, Tuning};
+    use keyring::audit::{Action, AuditEvent, Outcome};
+    use keyring::auth::assertion::ManagedIdentityTokens;
+    use std::sync::Arc;
+
+    let mut rng = Rng::from_env(0x1017);
+    let http = keyring::http::local_client().unwrap();
+    let identity = Arc::new(ManagedIdentityTokens::new_imds(
+        String::new(),
+        "fixture".into(),
+        http.clone(),
+    ));
+
+    for _ in 0..20 {
+        let cap = 10 + rng.usize(30);
+        let sink = AuditSink::start(
+            String::new(),
+            Tuning {
+                queue_capacity: cap,
+                batch_max: cap * 4,
+                flush_every: Duration::from_secs(3600),
+                shutdown_grace: Duration::from_millis(10),
+                ..Default::default()
+            },
+            identity.clone(),
+            http.clone(),
+        );
+        let anon_limit = cap - cap / 10;
+        let mut expected_queued = 0usize;
+        let mut expected_dropped = 0u64;
+
+        for step in 0..cap * 3 {
+            let is_anon = rng.usize(3) != 0;
+            let mut ev = AuditEvent::new(Action::SecretReveal, Outcome::Success);
+            ev.item_name = Some(format!("ev-{step}"));
+            if !is_anon {
+                ev.session_ref = Some(format!("s-{step}"));
+            }
+            sink.enqueue(&ev);
+            if (is_anon && expected_queued >= anon_limit) || expected_queued >= cap {
+                expected_dropped += 1;
+            } else {
+                expected_queued += 1;
+            }
+            let h = sink.health();
+            assert!(h.queued <= cap, "queue exceeded cap: {} > {cap}", h.queued);
+            assert_eq!(h.queued, expected_queued, "queued mismatch at step {step}");
+            assert_eq!(
+                h.dropped_queue_full, expected_dropped,
+                "drop mismatch at step {step}"
+            );
+        }
+        sink.shutdown().await;
+    }
+}

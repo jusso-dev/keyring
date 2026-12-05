@@ -702,7 +702,24 @@ pub(crate) async fn confirm(
         Ok(b) => {
             let cur = b.tags.unwrap_or_default();
             let tags = body.tags.take().unwrap_or_default();
-            body.tags = Some(crate::reveal_limit::carry(&tags, &cur));
+            let carried = crate::reveal_limit::carry(&tags, &cur);
+            if carried.len() > crate::routes::secrets::form::MAX_TAGS {
+                crate::audit::refuse(crate::audit::Refusal::TagLimit);
+                return Err(PageError::new(
+                    shell,
+                    Problem::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Too many tags",
+                        format!(
+                            "Carrying {name}'s reveal limit would pass Key Vault's {} tags. Remove a tag and upload again. Nothing was uploaded.",
+                            crate::routes::secrets::form::MAX_TAGS
+                        ),
+                    )
+                    .returning_to(&vault_path(&vault, "/certificates/-/upload")),
+                )
+                .into());
+            }
+            body.tags = Some(carried);
         }
         Err(AzureError::Status { status: 404, .. }) => {}
         Err(err) => {

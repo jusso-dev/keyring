@@ -274,23 +274,38 @@ impl SecretsApi<'_> {
         // A stale or manually entered page number must not turn one request into
         // an exhaustive scan. Resume from the nearest known checkpoint.
         let target = requested.min(page.saturating_add(1));
+        let mut seen = std::collections::HashSet::new();
         loop {
             let mut items = Vec::new();
             let mut next = Some(url);
             for _ in 0..per_page.div_ceil(MAX_RESULTS as usize) {
                 let Some(link) = next.take() else { break };
+                if !seen.insert(link.clone()) {
+                    return Err(AzureError::Unreadable);
+                }
                 let (rows, more) =
                     super::paging::read_page(self.azure, self.session, &self.vault_url, &link)
                         .await?;
                 items.extend(rows);
                 next = more;
             }
-            if let Some(link) = &next {
+            {
                 let mut starts = cache.starts.lock().unwrap();
-                if starts.len() >= 256 && !starts.contains_key(&(page + 1)) {
-                    starts.pop_first();
+                match &next {
+                    Some(link) => {
+                        let changed = starts.get(&(page + 1)).is_some_and(|old| old != link);
+                        if changed {
+                            let _ = starts.split_off(&(page + 2));
+                        }
+                        if starts.len() >= 256 && !starts.contains_key(&(page + 1)) {
+                            starts.pop_first();
+                        }
+                        starts.insert(page + 1, link.clone());
+                    }
+                    None => {
+                        let _ = starts.split_off(&(page + 1));
+                    }
                 }
-                starts.insert(page + 1, link.clone());
             }
             if page >= target || next.is_none() {
                 items.sort_by(|a: &SecretItem, b: &SecretItem| {
