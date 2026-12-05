@@ -1,6 +1,6 @@
 # Enterprise Terraform Packaging for Keyring
 
-Modular Terraform (`>= 1.6`, `azurerm ~> 4.0`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
+Modular Terraform (`>= 1.6`, `azurerm ~> 5.15`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
 
 - **Zero standing user-vault roles:** Keyring's user-assigned managed identity only receives `Key Vault Secrets User` on its own config vault, `Monitoring Metrics Publisher` on its own audit DCR (when enabled), and the two-action ACS email sender role on its own Communication Services resource (when enabled).
 - **No secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment.
@@ -19,6 +19,8 @@ Modular Terraform (`>= 1.6`, `azurerm ~> 4.0`, `azapi ~> 2.0`, optional `azuread
 | `stacks/vm/` | Enterprise Azure VM / Confidential VM deployment (Trusted Launch or AMD SEV-SNP Confidential VM, private VNet NIC, NSG, IMDS managed identity, Compute Gallery image or Azure Linux 3.0) |
 
 ## Quick start (Container Apps)
+
+AzureRM 5 leaves Azure resource provider registration to the subscription administrator by default. If an existing deployment relies on AzureRM 4 automatically registering providers, set `ARM_RESOURCE_PROVIDER_REGISTRATIONS=legacy` before running Terraform.
 
 ```sh
 cd infra/terraform/stacks/container-apps
