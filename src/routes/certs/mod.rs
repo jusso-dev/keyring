@@ -594,7 +594,9 @@ pub(super) async fn toggle(
     let Some(enable) = f.enable() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
+            .await?;
     let certs = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/certificates/{name}"));
     let bundle = match certs.get_cert(&name, None).await {

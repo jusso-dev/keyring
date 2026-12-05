@@ -199,6 +199,11 @@ pub(crate) async fn confirm(
         ),
     );
     let (shell, items) = fetched?;
+    if items.iter().any(|v| v.managed == Some(true)) {
+        return Err(crate::routes::secrets::reveal::managed_problem(
+            shell, &vault, &name,
+        ));
+    }
     let (shell, target) = pick(&items, &q.version, shell, &vault, &name)?;
     Ok(render(&RollbackPage {
         used_by,
@@ -257,7 +262,7 @@ pub(crate) async fn rollback(
     let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
     let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, items) = fetch_versions(&state, &session, shell, &vault, &name).await?;
-    if items[0].managed.unwrap_or(false) {
+    if items.iter().any(|v| v.managed == Some(true)) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, &vault, &name,
         ));
@@ -269,6 +274,12 @@ pub(crate) async fn rollback(
         Ok(b) => b,
         Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &back)),
     };
+    if old.item.managed.unwrap_or(false) {
+        drop(old);
+        return Err(crate::routes::secrets::reveal::managed_problem(
+            shell, &vault, &name,
+        ));
+    }
     // The value isn't shown, so a rollback is allowed whatever the reveal
     // limit. The new version takes the current version's tags, with the
     // stricter `keyring-reveal` of the current version, the version
@@ -283,6 +294,22 @@ pub(crate) async fn rollback(
     // value doesn't also turn a disabled secret back on or bring back an
     // old expiry date. The confirm page says so.
     let tags = crate::routes::reveal_limit::carry_current(tags, &items);
+    if tags.len() > crate::routes::secrets::form::MAX_TAGS {
+        crate::audit::refuse(crate::audit::Refusal::TagLimit);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "Too many tags",
+                format!(
+                    "Keeping the reveal limit would take this secret past Key Vault's {} tags. Remove one tag before rolling back.",
+                    crate::routes::secrets::form::MAX_TAGS
+                ),
+            )
+            .returning_to(&back),
+        )
+        .into());
+    }
     let current = &items[0].attributes;
     let body = SetSecret {
         value: old.value,

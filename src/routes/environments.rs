@@ -1027,11 +1027,11 @@ pub(super) async fn apply(
         None
     } else {
         match dates::parse_iso_date(expires.trim()) {
-            Some(ts) if ts <= now => {
+            Some(ts) if ts + 86_399 <= now => {
                 errors.push("expires", "The expiry date has already passed.");
                 None
             }
-            Some(ts) => Some(ts),
+            Some(ts) => Some(ts + 86_399),
             None => {
                 errors.push("expires", "Enter a real date as YYYY-MM-DD.");
                 None
@@ -1346,7 +1346,7 @@ pub(super) async fn apply(
         };
 
         if let Some(cur) = existing_versions.first() {
-            if cur.managed.unwrap_or(false) {
+            if existing_versions.iter().any(|v| v.managed == Some(true)) {
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)

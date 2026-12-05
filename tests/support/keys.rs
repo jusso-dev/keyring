@@ -413,15 +413,12 @@ async fn delete(
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedKey) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedKey, retention: (&str, u32)) -> Value {
     // Key Vault sends the deleted key's attributes, with its recovery level
     // and retention: https://learn.microsoft.com/rest/api/keyvault/keys/get-deleted-key/get-deleted-key
-    let mut attributes = d
-        .key
-        .versions
-        .last()
-        .map_or_else(|| json!({"recoveryLevel": "Recoverable+Purgeable"}), attrs);
-    attributes["recoverableDays"] = json!(90);
+    let mut attributes = d.key.versions.last().map_or_else(|| json!({}), attrs);
+    attributes["recoveryLevel"] = json!(retention.0);
+    attributes["recoverableDays"] = json!(retention.1);
     json!({"kid": format!("{b}/keys/{name}"), "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
 }
 
@@ -431,12 +428,13 @@ async fn list_deleted(
     headers: HeaderMap,
 ) -> Response {
     let b = base(&headers, &vault);
+    let r = s.retention();
     page(
         s.deleted_keys
             .lock()
             .unwrap()
             .iter()
-            .map(|(n, d)| deleted_item(&b, n, d))
+            .map(|(n, d)| deleted_item(&b, n, d, r))
             .collect(),
     )
 }
@@ -447,11 +445,12 @@ async fn get_deleted(
     headers: HeaderMap,
 ) -> Response {
     let b = base(&headers, &vault);
+    let r = s.retention();
     // "Get Deleted Key" answers with the whole bundle: `kid` is inside `key`,
     // not at the top as in the list (checked on a real vault, 22-11-2026).
     match s.deleted_keys.lock().unwrap().get(&name) {
         Some(d) => {
-            let mut out = deleted_item(&b, &name, d);
+            let mut out = deleted_item(&b, &name, d, r);
             let kid = out.as_object_mut().unwrap().remove("kid").unwrap();
             out["key"] = json!({"kid": kid, "kty": "RSA"});
             json_response(StatusCode::OK, out)
@@ -475,6 +474,13 @@ async fn purge(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if !s.retention().0.contains("Purgeable") && s.deleted_keys.lock().unwrap().contains_key(&name)
+    {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
+        );
+    }
     match s.deleted_keys.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "KeyNotFound"),

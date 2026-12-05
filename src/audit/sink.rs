@@ -442,6 +442,7 @@ impl AuditSink {
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
+        let mut retry_not_before: Option<Instant> = None;
         'outer: loop {
             // On the timer, send everything. When woken by a full batch,
             // send only full batches and leave the rest for the timer.
@@ -457,7 +458,8 @@ impl AuditSink {
                 let Some(batch) = self.next_batch() else {
                     break;
                 };
-                if !self.deliver(batch, None, &mut stop).await {
+                if let Err(until) = self.deliver(batch, None, &mut stop).await {
+                    retry_not_before = until;
                     break 'outer;
                 }
             }
@@ -465,14 +467,37 @@ impl AuditSink {
                 break;
             }
         }
-        // Shutdown: send what is left, within the grace period.
+        // Shutdown: send what is left, within the grace period, honoring any
+        // active Retry-After / backoff window from the interrupted send.
         let deadline = Instant::now() + self.tuning.shutdown_grace;
+        if let Some(until) = retry_not_before {
+            if until >= deadline {
+                let left = std::mem::take(&mut lock(&self.queue).rows).len();
+                self.count_shutdown_drop(left);
+                return;
+            }
+            let wait = until.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
         while let Some(batch) = self.next_batch() {
             if Instant::now() >= deadline {
                 self.count_shutdown_drop(batch.len());
                 continue;
             }
-            self.deliver(batch, Some(deadline), &mut stop).await;
+            if self
+                .deliver(batch, Some(deadline), &mut stop)
+                .await
+                .is_err()
+            {
+                // This batch could not be delivered before the deadline (e.g.
+                // Retry-After or timeout). Stop immediately so later batches
+                // are never sent out of order or inside a Retry-After window.
+                let left = std::mem::take(&mut lock(&self.queue).rows).len();
+                self.count_shutdown_drop(left);
+                break;
+            }
         }
     }
 
@@ -514,22 +539,23 @@ impl AuditSink {
         batch: Vec<Vec<u8>>,
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
-    ) -> bool {
+    ) -> Result<(), Option<Instant>> {
         self.in_flight.store(batch.len() as u64, Ordering::Relaxed);
-        let more = self.send_batch(batch, deadline, stop).await;
+        let res = self.send_batch(batch, deadline, stop).await;
         self.in_flight.store(0, Ordering::Relaxed);
-        more
+        res
     }
 
     /// Send one batch until it is accepted or refused for good. Before
     /// shutdown, retries until it works; after, only until `deadline`.
-    /// False if shutdown began while waiting to retry.
+    /// Returns `Err(Some(until))` if shutdown began while waiting to retry,
+    /// preserving the remaining backoff/Retry-After deadline.
     async fn send_batch(
         &self,
         batch: Vec<Vec<u8>>,
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
-    ) -> bool {
+    ) -> Result<(), Option<Instant>> {
         let batch_len = batch.len();
         let (batch, body) = match tokio::task::spawn_blocking(move || {
             let res = gzip_array(&batch);
@@ -543,7 +569,7 @@ impl AuditSink {
                 self.counts
                     .dropped_rejected
                     .fetch_add(batch_len as u64, Ordering::Relaxed);
-                return true;
+                return Ok(());
             }
         };
         let mut backoff = self.tuning.backoff_first;
@@ -556,7 +582,7 @@ impl AuditSink {
                         Ok(sent) => sent,
                         Err(_) => {
                             self.count_shutdown_drop(batch.len());
-                            return false;
+                            return Err(None);
                         }
                     }
                 }
@@ -567,7 +593,7 @@ impl AuditSink {
                     self.counts
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                    return true;
+                    return Ok(());
                 }
                 Sent::Rejected => {
                     // Starts the degraded clock as a retry does: if every
@@ -578,7 +604,7 @@ impl AuditSink {
                     self.counts
                         .dropped_rejected
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
-                    return true;
+                    return Ok(());
                 }
                 Sent::Retry(after) => {
                     self.note_failure();
@@ -588,21 +614,23 @@ impl AuditSink {
                         Some(d) => {
                             if Instant::now() + wait >= d {
                                 self.count_shutdown_drop(batch.len());
-                                return false;
+                                return Err(None);
                             }
                             tokio::time::sleep(wait).await;
                         }
                         None => {
+                            let wait_until = Instant::now() + wait;
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => {}
                                 _ = stop.wait_for(|s| *s) => {
                                     // Put it back at the front for the
-                                    // shutdown flush.
+                                    // shutdown flush, carrying the Retry-After
+                                    // deadline so shutdown never retries early.
                                     let mut q = lock(&self.queue);
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));
                                     }
-                                    return false;
+                                    return Err(Some(wait_until));
                                 }
                             }
                         }

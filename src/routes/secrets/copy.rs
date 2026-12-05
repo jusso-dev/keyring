@@ -223,7 +223,8 @@ fn copy_step_up(
 }
 
 /// The source's current version, refusing a certificate's backing secret
-/// and a disabled secret (Key Vault won't read its value).
+/// and a disabled secret (Key Vault won't read its value). Carries the
+/// strictest reveal limit across any same-second tied heads.
 async fn source_item(
     state: &AppState,
     session: &CurrentSession,
@@ -232,9 +233,18 @@ async fn source_item(
     name: &str,
 ) -> Result<(Shell, SecretItem), Halt> {
     let path = vault_path(vault, &format!("/secrets/{name}"));
-    match api(state, session, vault).properties(name).await {
-        Ok(item) if item.managed.unwrap_or(false) => Err(managed_problem(shell, vault, name)),
-        Ok(item) if !item.attributes.is_enabled() => Err(PageError::new(
+    let versions = match api(state, session, vault).versions(name).await {
+        Ok(v) => v,
+        Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
+    };
+    if versions.iter().any(|v| v.managed == Some(true)) {
+        return Err(managed_problem(shell, vault, name));
+    }
+    let Some(mut item) = versions.first().cloned() else {
+        return Err(PageError::new(shell, Problem::not_found()).into());
+    };
+    if !item.attributes.is_enabled() {
+        return Err(PageError::new(
             shell,
             Problem::new(
                 StatusCode::BAD_REQUEST,
@@ -243,10 +253,13 @@ async fn source_item(
             )
             .returning_to(&path),
         )
-        .into()),
-        Ok(item) => Ok((shell, item)),
-        Err(err) => Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
+        .into());
     }
+    item.tags = Some(crate::routes::reveal_limit::carry_current(
+        item.tags().clone(),
+        &versions,
+    ));
+    Ok((shell, item))
 }
 
 /// The vaults the person can see, by name, read as them.
@@ -398,16 +411,18 @@ fn form_again(
 async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) -> AtTarget {
     let target = api(state, session, &t.vault);
     match target.versions(&t.name).await {
-        Ok(v) if v.first().is_some_and(|i| i.managed.unwrap_or(false)) => AtTarget::Managed,
+        Ok(v) if v.iter().any(|i| i.managed == Some(true)) => AtTarget::Managed,
         Ok(v) if !v.is_empty() => AtTarget::Exists(crate::routes::reveal_limit::carry_current(
             v[0].tags().clone(),
             &v,
         )),
-        Ok(_) => match target.get_deleted(&t.name).await {
-            Ok(_) => AtTarget::Deleted,
-            Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
-            Err(_) => AtTarget::Unknown,
-        },
+        Ok(_) | Err(AzureError::Status { status: 404, .. }) => {
+            match target.get_deleted(&t.name).await {
+                Ok(_) => AtTarget::Deleted,
+                Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
+                Err(_) => AtTarget::Unknown,
+            }
+        }
         Err(_) => AtTarget::Unknown,
     }
 }
@@ -755,6 +770,29 @@ async fn apply_inner(
     let mut source = bundle.item.clone();
     source.tags = Some(source_tags);
     let body = body_for(&source, bundle.value, Bring::from_form(&f), &target_tags);
+    if body
+        .tags
+        .as_ref()
+        .is_some_and(|t| t.len() > crate::routes::secrets::form::MAX_TAGS)
+    {
+        drop(body);
+        crate::audit::refuse(Refusal::TagLimit);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Not copied",
+                format!(
+                    "Carrying the reveal limit onto {} in {} would pass Key Vault's {} tags. Untick Tags or remove a tag first. Nothing was copied.",
+                    target.name,
+                    target.vault,
+                    crate::routes::secrets::form::MAX_TAGS
+                ),
+            )
+            .returning_to(&back),
+        )
+        .into());
+    }
 
     // The write, as the person, with its own audit event on the target.
     // The target's kept list is dropped, as `forget_on_change` does for

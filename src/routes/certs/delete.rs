@@ -7,11 +7,15 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::routes::error::{Halt, Need};
 use crate::routes::lifecycle::handlers::{DeletedPages, Lifecycle, Stage};
-use crate::routes::lifecycle::{DeletedRow, Kind, Recovery};
+use crate::routes::lifecycle::{self, DeletedRow, Kind, Recovery};
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::azure_problem;
 
 use super::api;
+
+fn recovery_of(a: &crate::azure::secrets::Attributes) -> Recovery {
+    Recovery::new(a.recovery_level.as_deref(), a.recoverable_days)
+}
 
 /// Certificates, for the shared lifecycle handlers.
 pub(crate) struct Certificates;
@@ -68,6 +72,46 @@ impl Lifecycle for Certificates {
             ));
         }
         Ok((shell, Recovery::default()))
+    }
+
+    /// Refuse early when the deleted certificate says the vault has purge
+    /// protection.
+    async fn check_purge(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        shell: Shell,
+    ) -> Result<Shell, Halt> {
+        let item = api(state, session, vault)
+            .get_deleted(name)
+            .await
+            .map_err(|err| {
+                azure_problem(
+                    shell.clone(),
+                    &err,
+                    Need::ManageCertificates,
+                    &Kind::Certificate.deleted_list_url(vault),
+                )
+            })?;
+        lifecycle::purge_not_protected(
+            shell,
+            Kind::Certificate,
+            vault,
+            name,
+            recovery_of(&item.attributes),
+        )
+    }
+
+    fn purge_error(shell: Shell, err: &AzureError, vault: &str, name: &str) -> Halt {
+        lifecycle::purge_problem(
+            shell,
+            err,
+            Kind::Certificate,
+            vault,
+            name,
+            Need::ManageCertificates,
+        )
     }
 }
 

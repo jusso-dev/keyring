@@ -202,6 +202,30 @@ impl WriteLocks {
         Ok(result)
     }
 
+    /// If a pending certificate claim exists for `(vault_url, name)`, check Key
+    /// Vault once and release that exact generation if the operation is now
+    /// terminal (`completed` or `cancelled`). Makes no Azure call when no
+    /// pending claim exists, and keeps the claim if still `inProgress`, `None`
+    /// (404), or unreadable.
+    pub(crate) async fn reconcile_certificate_if_pending<F>(
+        &self,
+        vault_url: &str,
+        name: &str,
+        operation: impl FnOnce() -> F,
+    ) where
+        F: Future<Output = Result<Option<Operation>, AzureError>>,
+    {
+        let key = item_key(vault_url, name);
+        let Some(claim) = self.pending_claim(&key).await else {
+            return;
+        };
+        if let Ok(Some(op)) = operation().await
+            && op.terminal()
+        {
+            self.release_pending(&key, claim).await;
+        }
+    }
+
     pub(crate) async fn cancel_certificate(
         self: &Arc<Self>,
         vault_url: &str,

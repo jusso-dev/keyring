@@ -602,6 +602,14 @@ fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
             ),
         Ok(()) if exists => (Written::NewVersion, String::new()),
         Ok(()) => (Written::Created, String::new()),
+        Err(AzureError::Status { status: 422, code: Some(code), .. })
+            if code == "TagLimit" => (
+                Written::Failed,
+                format!(
+                    "Carrying this secret's reveal limit would pass Key Vault's {} tags.",
+                    crate::routes::secrets::form::MAX_TAGS
+                ),
+            ),
         Err(AzureError::Status { status: 412, .. }) => (
             Written::Failed,
             "The secret changed after preview. Review it again before importing.".into(),
@@ -719,6 +727,14 @@ pub(crate) async fn confirm(
                     });
                 }
                 let tags = crate::routes::reveal_limit::carry_current(row.tags, &current);
+                if tags.len() > crate::routes::secrets::form::MAX_TAGS {
+                    crate::audit::refuse(crate::audit::Refusal::TagLimit);
+                    return Err(AzureError::Status {
+                        status: 422,
+                        code: Some("TagLimit".into()),
+                        message: None,
+                    });
+                }
                 let body = SetSecret {
                     value: row.value,
                     content_type: row.content_type,
