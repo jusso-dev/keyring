@@ -91,25 +91,53 @@ impl From<AssignmentProps> for RoleAssignment {
 }
 
 /// A role, as far as Keyring needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoleDefinition {
     /// The role's GUID, the last part of its ID.
     pub name: String,
     pub role_name: String,
     pub data_actions: Vec<String>,
+    pub not_data_actions: Vec<String>,
+}
+
+/// If `pat` covers any Azure Key Vault data action (literal `Microsoft.KeyVault/...`
+/// or a wildcard whose provider and resource-type segments match Key Vault), return
+/// its `Microsoft.KeyVault/...` pattern; otherwise `None`.
+fn key_vault_action_pattern(pat: &str) -> Option<String> {
+    let trimmed = pat.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.split_once('/') {
+        None => {
+            action_matches(trimmed, "Microsoft.KeyVault").then(|| "Microsoft.KeyVault/*".to_owned())
+        }
+        Some((provider, rest)) => {
+            if !action_matches(provider, "Microsoft.KeyVault") || rest.is_empty() {
+                return None;
+            }
+            let resource = rest.split('/').next().unwrap_or("");
+            if action_matches(resource, "vaults") || action_matches(resource, "managedHSMs") {
+                Some(format!("Microsoft.KeyVault/{rest}"))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 impl RoleDefinition {
-    /// True when the role allows something on a vault's contents: a data
-    /// action under `Microsoft.KeyVault/`, or any wildcard pattern covering it.
+    /// True when the role allows at least one Key Vault data action (literal or
+    /// wildcard) that is not completely excluded by `not_data_actions`.
     pub fn has_key_vault_data_actions(&self) -> bool {
         self.data_actions.iter().any(|a| {
-            let lower = a.trim().to_ascii_lowercase();
-            lower == "*"
-                || lower.starts_with("microsoft.keyvault/")
-                || action_matches(a, "Microsoft.KeyVault/vaults/secrets/getSecret/action")
-                || action_matches(a, "Microsoft.KeyVault/vaults/keys/read")
-                || action_matches(a, "Microsoft.KeyVault/vaults/certificates/read")
+            let Some(kv_pat) = key_vault_action_pattern(a) else {
+                return false;
+            };
+            !self
+                .not_data_actions
+                .iter()
+                .any(|excl| action_matches(excl.trim(), &kv_pat))
         })
     }
 
@@ -223,28 +251,29 @@ fn same_origin(management_url: &str, link: &str) -> bool {
     {
         return false;
     }
-    if let Some((_, after_scheme)) = link.split_once("://") {
-        let raw_path = after_scheme
-            .find(['/', '?', '#'])
-            .map(|i| &after_scheme[i..])
-            .unwrap_or_default()
-            .split(['?', '#'])
-            .next()
-            .unwrap_or_default();
-        if raw_path.split('/').any(|seg| seg == "." || seg == "..")
-            || raw_path
-                .as_bytes()
-                .windows(3)
-                .any(|w| w[0] == b'%' && w[1] == b'2' && (w[2] == b'e' || w[2] == b'E'))
-        {
-            return false;
-        }
+    let Some((scheme, after_scheme)) = link.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
     }
-    true
+    let raw_path = after_scheme
+        .find(['/', '?', '#'])
+        .map(|i| &after_scheme[i..])
+        .unwrap_or_default()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    !(raw_path.split('/').any(|seg| seg == "." || seg == "..")
+        || raw_path
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1] == b'2' && (w[2] == b'e' || w[2] == b'E')))
 }
 
 /// GET `first` and follow `nextLink` on the same origin, up to
-/// [`MAX_PAGES`], rejecting repeated links so cycles terminate immediately.
+/// [`MAX_PAGES`], returning [`AzureError::Unreadable`] on a cycle or rejected
+/// continuation link so callers do not mistake truncated ARM results for complete.
 pub(crate) async fn list_all<T: DeserializeOwned>(
     azure: &AzureClient,
     session: &Session,
@@ -257,15 +286,15 @@ pub(crate) async fn list_all<T: DeserializeOwned>(
     for _ in 0..MAX_PAGES {
         if !seen.insert(url.clone()) {
             tracing::warn!("ARM nextLink cycled, not followed");
-            return Ok(out);
+            return Err(AzureError::Unreadable);
         }
         let page: ListPage<T> = azure.get_json(session, Resource::Management, &url).await?;
         out.extend(page.value);
         match page.next_link.filter(|l| !l.is_empty()) {
             Some(next) if same_origin(management_url, &next) => url = next,
             Some(_) => {
-                tracing::warn!("ARM nextLink on another host, not followed");
-                return Ok(out);
+                tracing::warn!("ARM nextLink rejected, not followed");
+                return Err(AzureError::Unreadable);
             }
             None => return Ok(out),
         }
@@ -328,6 +357,12 @@ pub async fn role_definition(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleDefinitions/{role_guid}?api-version={AUTHORIZATION_API}"
     );
     let reply: DefinitionReply = azure.get_json(session, Resource::Management, &url).await?;
+    let mut data_actions = Vec::new();
+    let mut not_data_actions = Vec::new();
+    for p in reply.properties.permissions {
+        data_actions.extend(p.data_actions);
+        not_data_actions.extend(p.not_data_actions);
+    }
     Ok(RoleDefinition {
         name: if reply.name.is_empty() {
             role_guid.to_owned()
@@ -335,12 +370,8 @@ pub async fn role_definition(
             reply.name
         },
         role_name: reply.properties.role_name,
-        data_actions: reply
-            .properties
-            .permissions
-            .into_iter()
-            .flat_map(|p| p.data_actions)
-            .collect(),
+        data_actions,
+        not_data_actions,
     })
 }
 
@@ -582,6 +613,7 @@ mod tests {
             name: name.into(),
             role_name: String::new(),
             data_actions: actions.iter().map(|a| (*a).into()).collect(),
+            not_data_actions: Vec::new(),
         };
         let secrets_user = def(
             "4633458b-17de-408a-b874-0445c86b69e6",

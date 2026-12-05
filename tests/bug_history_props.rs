@@ -906,22 +906,32 @@ fn prop_rbac_scope_boundaries_and_wildcard_roles() {
     }
 
     // Any wildcard that matches a Key Vault secret/key/cert data action is
-    // flagged by RoleDefinition::has_key_vault_data_actions.
+    // flagged by RoleDefinition::has_key_vault_data_actions, unless completely
+    // excluded by not_data_actions.
     for pat in [
         "*",
         "*/*",
         "Microsoft.KeyVault*",
         "*/vaults/secrets/*",
         "*/vaults/keys/read",
+        "*/vaults/keys/sign/action",
         "*/vaults/certificates/read",
     ] {
         let def = RoleDefinition {
             name: "00000000-0000-0000-0000-000000000001".into(),
             role_name: "Wild".into(),
             data_actions: vec![pat.into()],
+            not_data_actions: Vec::new(),
         };
         assert!(def.has_key_vault_data_actions(), "missed {pat:?}");
     }
+    let excluded = RoleDefinition {
+        name: "00000000-0000-0000-0000-000000000002".into(),
+        role_name: "Excluded".into(),
+        data_actions: vec!["*/vaults/keys/read".into()],
+        not_data_actions: vec!["Microsoft.KeyVault/vaults/keys/read".into()],
+    };
+    assert!(!excluded.has_key_vault_data_actions());
 }
 
 // ---------------------------------------------------------------------------
@@ -983,4 +993,79 @@ async fn prop_audit_sink_anonymous_flood_never_evicts_protected_band() {
         }
         sink.shutdown().await;
     }
+
+    // Deterministic content verification: at cap=10 (anon_limit=9), enqueueing
+    // a signed-in event first followed by 15 anonymous events must keep the
+    // signed-in event intact and drop the incoming anonymous events past slot 9.
+    let delivered = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let delivered_c = delivered.clone();
+    let app = axum::Router::new()
+        .route(
+            "/token",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::OK,
+                    [("content-type", "application/json")],
+                    r#"{"access_token":"tok","expires_on":"4102444800"}"#,
+                )
+            }),
+        )
+        .route(
+            "/ingest",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let delivered = delivered_c.clone();
+                async move {
+                    let mut dec = flate2::read::GzDecoder::new(body.as_ref());
+                    let mut json_str = String::new();
+                    std::io::Read::read_to_string(&mut dec, &mut json_str).unwrap();
+                    let rows: Vec<serde_json::Value> = serde_json::from_str(&json_str).unwrap();
+                    let mut out = delivered.lock().unwrap();
+                    for r in rows {
+                        if let Some(n) = r.get("ItemName").and_then(|v| v.as_str()) {
+                            out.push(n.to_owned());
+                        }
+                    }
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let real_id = Arc::new(ManagedIdentityTokens::new(
+        format!("http://{addr}/token"),
+        keyring::secret::Secret::new("hdr"),
+        "cid".into(),
+        http.clone(),
+    ));
+    let sink = AuditSink::start(
+        format!("http://{addr}/ingest"),
+        Tuning {
+            queue_capacity: 10,
+            batch_max: 50,
+            flush_every: Duration::from_secs(3600),
+            shutdown_grace: Duration::from_secs(2),
+            ..Default::default()
+        },
+        real_id,
+        http,
+    );
+    let mut signed = AuditEvent::new(Action::SecretReveal, Outcome::Success);
+    signed.session_ref = Some("sess-keep".into());
+    signed.item_name = Some("signed-in-front".into());
+    sink.enqueue(&signed);
+    for i in 0..15 {
+        let mut anon = AuditEvent::new(Action::SecretReveal, Outcome::Success);
+        anon.item_name = Some(format!("anon-{i}"));
+        sink.enqueue(&anon);
+    }
+    sink.shutdown().await;
+    srv.abort();
+    let rows = delivered.lock().unwrap().clone();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[0], "signed-in-front");
+    assert!(
+        !rows.iter().any(|n| n == "anon-8" || n == "anon-14"),
+        "overflowing anonymous events must be dropped, not evict earlier rows: {rows:?}"
+    );
 }

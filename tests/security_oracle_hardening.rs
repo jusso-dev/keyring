@@ -214,12 +214,12 @@ async fn audit_sink_shutdown_preserves_fifo_order_and_honors_retry_after() {
             backoff_first: Duration::from_millis(20),
             backoff_max: Duration::from_millis(100),
         },
-        tokens,
+        tokens.clone(),
         keyring::http::client(false).unwrap(),
     );
 
-    // First batch receives 429 with Retry-After: 5s (exceeds 300ms shutdown grace).
-    // Second call would return 200 if attempted out of order!
+    // Case 1: Shutdown interrupts an active 5s Retry-After backoff (300ms grace).
+    // Script ONLY ONE 429; any early retry inside the 5s window would hit 200 and fail!
     ingest
         .state
         .script
@@ -233,11 +233,7 @@ async fn audit_sink_shutdown_preserves_fifo_order_and_honors_retry_after() {
         ev.item_name = Some(name.into());
         ev
     };
-    // Queue 3 events while sender is busy or before shutdown; with batch_max=1,
-    // first batch triggers flush on wake, hits 429 Retry-After: 5s, and shutdown
-    // arrives while waiting or before flush.
     sink.enqueue(&make_ev("first"));
-    // Wait until the first 429 attempt lands so the sender is in backoff.
     let start = Instant::now();
     while *ingest.state.attempts.lock().unwrap() < 1 {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -245,27 +241,61 @@ async fn audit_sink_shutdown_preserves_fifo_order_and_honors_retry_after() {
     }
     sink.enqueue(&make_ev("second"));
     sink.enqueue(&make_ev("third"));
-    // Script another 429 Retry-After: 5s for the shutdown flush of "first".
-    ingest
-        .state
-        .script
-        .lock()
-        .unwrap()
-        .push_back((429, Some(5)));
 
     sink.shutdown().await;
 
-    // "second" and "third" must NEVER have been delivered out of order after
-    // "first" could not be delivered inside the shutdown grace.
+    assert_eq!(
+        *ingest.state.attempts.lock().unwrap(),
+        1,
+        "shutdown must not retry inside an active Retry-After window"
+    );
     assert!(
         ingest.state.rows().is_empty(),
-        "later batches were delivered out of order after earlier batch dropped: {:?}",
+        "no rows may be delivered inside an active Retry-After window: {:?}",
         ingest.state.rows()
     );
     let h = sink.health();
     assert_eq!(h.sent, 0);
     assert_eq!(h.dropped_at_shutdown, 3);
     assert_eq!(h.queued, 0);
+
+    // Case 2: First 429 Retry-After: 5s happens *during* shutdown flush with 2
+    // batches queued; batch 2 must never be sent out of FIFO order.
+    let ingest2 = ingestion::start().await;
+    let url2 = format!(
+        "{}/dataCollectionRules/{DCR_ID}/streams/{STREAM}?api-version=2023-01-01",
+        ingest2.url()
+    );
+    let sink2 = AuditSink::start(
+        url2,
+        Tuning {
+            queue_capacity: 100,
+            batch_max: 2,
+            flush_every: Duration::from_secs(3600),
+            max_body_bytes: 1_000_000,
+            degraded_after: Duration::from_secs(60),
+            shutdown_grace: Duration::from_millis(300),
+            backoff_first: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(100),
+        },
+        tokens,
+        keyring::http::client(false).unwrap(),
+    );
+    ingest2
+        .state
+        .script
+        .lock()
+        .unwrap()
+        .push_back((429, Some(5)));
+    // Enqueue 3 events -> 2 batches during shutdown (first 2, then 1). Only the
+    // first batch is attempted and gets 429 Retry-After: 5s.
+    sink2.enqueue(&make_ev("b1-a"));
+    sink2.enqueue(&make_ev("b1-b"));
+    sink2.enqueue(&make_ev("b2-a"));
+    sink2.shutdown().await;
+    assert_eq!(*ingest2.state.attempts.lock().unwrap(), 1);
+    assert!(ingest2.state.rows().is_empty());
+    assert_eq!(sink2.health().dropped_at_shutdown, 3);
 }
 
 #[tokio::test]
@@ -561,18 +591,22 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
     )
     .await;
 
-    // Source has 2 versions tied at the same newest second: v1 has
-    // `keyring-reveal=copy-only`, v2 has none. Copy must still preserve `copy-only`.
+    // Source has 3 versions tied at the same newest second: ONLY the middle
+    // version carries `keyring-reveal=copy-only`, so neither the first metadata
+    // row (v1) nor the last current-value read (v3) supplies it. Copy must scan
+    // all tied heads and preserve `copy-only`.
     w.kv.state.put("tied-secret", "v1-val");
     w.kv.state.put("tied-secret", "v2-val");
+    w.kv.state.put("tied-secret", "v3-val");
     {
         let mut secrets = w.kv.state.secrets.lock().unwrap();
         let s = secrets.get_mut("tied-secret").unwrap();
         s.versions[0].created = 1_790_000_500;
-        s.versions[0]
+        s.versions[1].created = 1_790_000_500;
+        s.versions[1]
             .tags
             .insert("keyring-reveal".into(), "copy-only".into());
-        s.versions[1].created = 1_790_000_500;
+        s.versions[2].created = 1_790_000_500;
     }
 
     let res = w
@@ -965,14 +999,20 @@ async fn arm_rbac_pagination_blocks_cycles_and_malicious_next_links() {
                     let m = *mode.lock().unwrap();
                     let next = match m {
                         "cycle" => {
-                            let step = q.get("step").map(String::as_str).unwrap_or("1");
-                            let next_step = if step == "1" { "2" } else { "1" };
+                            let step = q.get("step").map(String::as_str);
+                            let next_step = match step {
+                                None | Some("1") => "2",
+                                _ => "1",
+                            };
                             Some(format!(
                                 "http://{host}/subscriptions/s1/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&step={next_step}"
                             ))
                         }
                         "traversal" => Some(format!(
                             "http://{host}/subscriptions/s1/../evil/roleAssignments"
+                        )),
+                        "no_slashes_traversal" => Some(format!(
+                            "http:{host}/subscriptions/s1/../evil/roleAssignments"
                         )),
                         "backslash" => Some(format!(
                             "http://{host}/subscriptions/s1\\evil"
@@ -1010,23 +1050,40 @@ async fn arm_rbac_pagination_blocks_cycles_and_malicious_next_links() {
     let mgmt = format!("http://{addr}");
     let scope = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv";
 
-    // 2-step cycle terminates immediately (<= 3 requests, NOT MAX_PAGES=20).
+    // Cycle mode follows initial -> step=2 -> step=1 (3 requests), then rejects
+    // the repeated step=2 link with AzureError::Unreadable instead of truncating.
+    let err = keyring::azure::authz::role_assignments(&w.state.azure, &session, &mgmt, scope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, keyring::azure::AzureError::Unreadable),
+        "expected Unreadable on cycle, got {err:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    // Dot-segment traversal (with or without `://`) and backslashes are rejected
+    // with AzureError::Unreadable after 1 request.
+    for m in ["traversal", "no_slashes_traversal", "backslash"] {
+        calls.store(0, Ordering::SeqCst);
+        *mode.lock().unwrap() = m;
+        let err = keyring::azure::authz::role_assignments(&w.state.azure, &session, &mgmt, scope)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, keyring::azure::AzureError::Unreadable),
+            "expected Unreadable for {m}, got {err:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "must not follow {m}");
+    }
+
+    // Empty nextLink is treated as normal completion.
+    calls.store(0, Ordering::SeqCst);
+    *mode.lock().unwrap() = "empty";
     let rows = keyring::azure::authz::role_assignments(&w.state.azure, &session, &mgmt, scope)
         .await
         .unwrap();
-    assert!(calls.load(Ordering::SeqCst) <= 3);
-    assert!(rows.len() <= 3);
-
-    // Dot-segment traversal, backslash, and empty nextLink are never followed.
-    for m in ["traversal", "backslash", "empty"] {
-        calls.store(0, Ordering::SeqCst);
-        *mode.lock().unwrap() = m;
-        let rows = keyring::azure::authz::role_assignments(&w.state.azure, &session, &mgmt, scope)
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "must not follow {m}");
-        assert_eq!(rows.len(), 1);
-    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rows.len(), 1);
 
     server.abort();
 }
@@ -1059,10 +1116,11 @@ fn rbac_boundaries_and_wildcard_data_actions() {
     ));
 
     // Wildcard custom roles covering Key Vault data actions must be detected.
-    let def = |actions: &[&str]| RoleDefinition {
+    let def = |actions: &[&str], not_actions: &[&str]| RoleDefinition {
         name: "11111111-1111-1111-1111-111111111111".into(),
         role_name: "Custom".into(),
         data_actions: actions.iter().map(|s| (*s).to_owned()).collect(),
+        not_data_actions: not_actions.iter().map(|s| (*s).to_owned()).collect(),
     };
     for wildcard in [
         "*",
@@ -1071,22 +1129,41 @@ fn rbac_boundaries_and_wildcard_data_actions() {
         "Microsoft.KeyVault/vaults/secrets/*",
         "*/vaults/secrets/getSecret/action",
         "*/vaults/keys/read",
+        "*/vaults/keys/sign/action",
     ] {
         assert!(
-            def(&[wildcard]).has_key_vault_data_actions(),
+            def(&[wildcard], &[]).has_key_vault_data_actions(),
             "wildcard {wildcard:?} grants Key Vault data access"
         );
     }
     for unrelated in [
         "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+        "*/storageAccounts/blobServices/containers/blobs/read",
         "Microsoft.Sql/servers/databases/*",
         "",
     ] {
         assert!(
-            !def(&[unrelated]).has_key_vault_data_actions(),
+            !def(&[unrelated], &[]).has_key_vault_data_actions(),
             "unrelated {unrelated:?} must not match Key Vault"
         );
     }
+    // Wildcard role whose Key Vault access is completely excluded by notDataActions
+    // must NOT be classified as having Key Vault data actions.
+    assert!(
+        !def(
+            &["*/vaults/keys/read"],
+            &["Microsoft.KeyVault/vaults/keys/read"]
+        )
+        .has_key_vault_data_actions()
+    );
+    // Partial exclusion still leaves remaining Key Vault actions active.
+    assert!(
+        def(
+            &["Microsoft.KeyVault/vaults/secrets/*"],
+            &["Microsoft.KeyVault/vaults/secrets/getSecret/action"]
+        )
+        .has_key_vault_data_actions()
+    );
 
     // notDataActions narrows only its own role set, never another role set.
     let get = "Microsoft.KeyVault/vaults/secrets/getSecret/action";

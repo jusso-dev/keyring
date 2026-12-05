@@ -289,6 +289,9 @@ impl SecretsApi<'_> {
                 items.extend(rows);
                 next = more;
             }
+            if next.as_ref().is_some_and(|link| seen.contains(link)) {
+                return Err(AzureError::Unreadable);
+            }
             {
                 let mut starts = cache.starts.lock().unwrap();
                 match &next {
