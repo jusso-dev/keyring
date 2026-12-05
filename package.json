@@ -1,0 +1,17 @@
+{
+  "name": "keyring-oracles",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:oracles": "vitest run --config vitest.config.mts",
+    "lint:oracles": "eslint -c eslint.oracle.config.mjs tests/oracles static"
+  },
+  "devDependencies": {
+    "@tanstack/eslint-plugin-oracles": "^0.0.1",
+    "@tanstack/oracles": "^0.0.1",
+    "@typescript-eslint/parser": "^8.74.0",
+    "eslint": "^9.39.5",
+    "fast-check": "^4.11.0",
+    "vitest": "^4.1.12"
+  }
+}

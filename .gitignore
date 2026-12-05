@@ -33,6 +33,9 @@ website/node_modules
 website/build
 website/.docusaurus
 
+# Oracle test packages at the repository root.
+/node_modules
+
 # Python bytecode from helper scripts in tools/.
 __pycache__/
 *.pyc

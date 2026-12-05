@@ -93,11 +93,14 @@
     var secs = panel.querySelector("[data-countdown-secs]");
     var announce = panel.querySelector("[data-countdown-announce]");
     var hideLink = panel.querySelector("[data-hide-link]");
-    var delay = parseInt(panel.getAttribute("data-clear-after"), 10) || 30;
+    var delay = parseInt(panel.getAttribute("data-clear-after"), 10);
+    if (!(delay > 0)) delay = 30;
     var value = field.value;
     var deadline = 0;
     var warned = false;
     var copied = false; // We wrote the value and haven't cleared it yet.
+    var pending = 0;
+    var copyWait = Promise.resolve();
     var clearing = null;
     var gone = false;
     // Count from a fixed deadline, because background tabs slow timers.
@@ -160,21 +163,17 @@
           hideLink.focus();
         }
       }
-      if (!copied) {
-        say(status, message);
-        return Promise.resolve();
-      }
+      if (pending) return copyWait.then(function () { return copied ? clearClipboard(message) : say(status, message); });
+      if (!copied) { say(status, message); return Promise.resolve(); }
       return clearClipboard(message);
     }
     function tick() {
       var left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       secs.textContent = String(left);
-      if (left <= 20 && !warned) {
+      if (left <= 0) hide();
+      else if (left <= 20 && !warned) {
         warned = true;
-        say(announce, "Hiding in " + left + " seconds. Choose Show for longer to keep it.");
-      }
-      if (left <= 0) {
-        hide();
+        say(announce, "Hiding in " + left + " seconds." + (extend ? " Choose Show for longer to keep it." : ""));
       }
     }
     restart();
@@ -198,14 +197,19 @@
       copy.hidden = false;
       copy.addEventListener("click", function () {
         var next = own.value; // Kept only once copied: a failed copy leaves the old one.
-        navigator.clipboard.writeText(next).then(function () {
+        pending++;
+        var done = navigator.clipboard.writeText(next).then(function () {
+          pending--;
           value = next;
           copied = true;
+          if (gone) return clearClipboard("Value hidden.");
           restart();
           say(status, "Copied. Keyring will try to clear the clipboard in " + delay + " seconds.");
         }, function () {
-          say(status, "Couldn't copy. Select the value and copy it yourself.");
+          pending--;
+          if (!gone) say(status, "Couldn't copy. Select the value and copy it yourself.");
         });
+        copyWait = copyWait.then(function () { return done; });
       });
     });
     // From the generator, opened by a secret form: hand the value back.
@@ -230,30 +234,25 @@
           return;
         }
         target.value = value;
-        hide("Added to the secret form.").then(function () {
-          window.close();
-        });
+        waitClear("Added to the secret form.", function () { window.close(); });
       });
     }
     // After a copy, any way off the page in this tab (Hide, Back, the nav,
     // Sign out) clears the clipboard first, then leaves: once the clear is
     // done, or after 1.5 s if the browser waits on a paste prompt. A clear
     // started on `pagehide` is too late, since nothing waits for it.
-    function leaveAfterClear(event, go) {
-      if (!copied) {
-        hide();
-        return;
-      }
-      event.preventDefault();
+    function waitClear(message, go) {
       var left = false;
       var once = function () {
-        if (!left) {
-          left = true;
-          go();
-        }
+        if (!left) { left = true; go(); }
       };
-      hide().then(once);
+      hide(message).then(once);
       setTimeout(once, 1500);
+    }
+    function leaveAfterClear(event, go) {
+      if (!copied && !pending) { hide(); return; }
+      event.preventDefault();
+      waitClear(null, go);
     }
     document.querySelectorAll("a[href]").forEach(function (link) {
       // A new tab or a jump within the page leaves this page where it is.
@@ -264,19 +263,15 @@
       link.addEventListener("click", function (event) {
         var newTab = event.ctrlKey || event.metaKey || event.shiftKey ||
           event.altKey || (event.button !== undefined && event.button !== 0);
-        if (link === hideLink || (copied && !newTab)) {
-          leaveAfterClear(event, function () {
-            window.location.assign(link.href);
-          });
+        if (!newTab && (link === hideLink || copied || pending)) {
+          leaveAfterClear(event, function () { window.location.assign(link.href); });
         }
       });
     });
     document.querySelectorAll("form").forEach(function (form) {
       form.addEventListener("submit", function (event) {
-        if (copied && !panel.contains(form)) {
-          leaveAfterClear(event, function () {
-            form.submit();
-          });
+        if ((copied || pending) && !panel.contains(form)) {
+          leaveAfterClear(event, function () { form.submit(); });
         }
       });
     });
