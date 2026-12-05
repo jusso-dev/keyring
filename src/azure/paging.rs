@@ -19,10 +19,26 @@ pub const MAX_RESULTS: u32 = 25;
 /// `https://kv.vault.azure.net/secrets/db/abc` gives `db` for 0 and `abc`
 /// for 1, with `collection` set to `secrets`.
 pub fn id_part<'a>(id: &'a str, collection: &str, idx: usize) -> &'a str {
-    id.split_once(&format!("/{collection}/"))
-        .map(|(_, rest)| rest)
-        .and_then(|rest| rest.split('/').nth(idx))
-        .unwrap_or_default()
+    let bytes = id.as_bytes();
+    let needle = collection.as_bytes();
+    let nlen = needle.len();
+    let mut pos = 0;
+    while let Some(slash) = bytes[pos..].iter().position(|&b| b == b'/') {
+        let start = pos + slash + 1;
+        let end = start + nlen;
+        if end < bytes.len() && &bytes[start..end] == needle && bytes[end] == b'/' {
+            return id[end + 1..].split('/').nth(idx).unwrap_or_default();
+        }
+        pos = start;
+    }
+    ""
+}
+
+/// Zero-allocation ASCII case-insensitive ordering for sorting names/vaults.
+pub(crate) fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|x| x.to_ascii_lowercase())
+        .cmp(b.bytes().map(|x| x.to_ascii_lowercase()))
 }
 
 #[derive(Deserialize)]
@@ -34,42 +50,49 @@ struct Page<T> {
     next_link: Option<String>,
 }
 
-/// Split `scheme://host[:port]/path...` into (scheme, host, port, rest).
-fn parts(url: &str) -> Option<(String, String, u16, &str)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    let (authority, path) = match rest.find(['/', '?', '#']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    if authority.contains('@') || authority.is_empty() {
-        return None;
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().ok()?),
-        None => (authority, if scheme == "https" { 443 } else { 80 }),
-    };
-    Some((scheme, host.to_ascii_lowercase(), port, path))
-}
-
 /// True when `link` points at the same vault as `vault_url`: same scheme,
 /// host (any case) and port (`:443` written or not), and a path under the
-/// vault's. Key Vault writes `https://<vault>.vault.azure.net:443/...` in
-/// its `nextLink`s, so a plain prefix check isn't enough.
+/// vault's. Uses WHATWG `url::Url` (the same parser `reqwest` uses) and
+/// rejects backslashes, ASCII control chars, userinfo, and dot segments so
+/// `link` cannot traverse out of `vault_url`'s path.
 pub fn same_vault(vault_url: &str, link: &str) -> bool {
-    match (parts(vault_url), parts(link)) {
-        (Some((s1, h1, p1, path1)), Some((s2, h2, p2, path2))) => {
-            let base = path1.trim_end_matches('/');
-            // The HTTP client resolves `..` and `%2e`, so refuse them rather
-            // than compare a path that isn't the one that will be fetched.
-            let path_only = path2.split(['?', '#']).next().unwrap_or_default();
-            let lower = path_only.to_ascii_lowercase();
-            let dots =
-                path_only.split('/').any(|seg| seg == "." || seg == "..") || lower.contains("%2e");
-            s1 == s2 && h1 == h2 && p1 == p2 && !dots && path2.starts_with(&format!("{base}/"))
-        }
-        _ => false,
+    if link.contains('\\') || link.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
     }
+    let (Ok(base_u), Ok(link_u)) = (url::Url::parse(vault_url), url::Url::parse(link)) else {
+        return false;
+    };
+    if !base_u.username().is_empty()
+        || base_u.password().is_some()
+        || !link_u.username().is_empty()
+        || link_u.password().is_some()
+        || !matches!(base_u.scheme(), "http" | "https")
+        || base_u.origin() != link_u.origin()
+    {
+        return false;
+    }
+    // Check raw path before URL normalization too, so `..` / `%2e` segments
+    // in the raw link are refused rather than silently normalized.
+    if let Some((_, after_scheme)) = link.split_once("://") {
+        let raw_path = after_scheme
+            .find(['/', '?', '#'])
+            .map(|i| &after_scheme[i..])
+            .unwrap_or_default()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default();
+        if raw_path.split('/').any(|seg| seg == "." || seg == "..")
+            || raw_path
+                .as_bytes()
+                .windows(3)
+                .any(|w| w[0] == b'%' && w[1] == b'2' && (w[2] == b'e' || w[2] == b'E'))
+        {
+            return false;
+        }
+    }
+    let base = base_u.path().trim_end_matches('/');
+    let path = link_u.path();
+    path.starts_with(base) && path.as_bytes().get(base.len()) == Some(&b'/')
 }
 
 /// GET `first`, then follow `nextLink`s on the same vault.
@@ -80,25 +103,37 @@ pub async fn collect<T: DeserializeOwned>(
     first: String,
 ) -> Result<Vec<T>, AzureError> {
     let mut out = Vec::new();
-    let mut next = Some(first);
-    for page_no in 0.. {
-        let Some(url) = next.take() else { break };
-        if page_no >= MAX_PAGES {
-            tracing::warn!(pages = MAX_PAGES, "Key Vault paging stopped at the limit");
-            break;
+    let mut url = first;
+    for _ in 0..MAX_PAGES {
+        let (items, next) = read_page(azure, session, vault_url, &url).await?;
+        out.extend(items);
+        match next {
+            Some(link) => url = link,
+            None => return Ok(out),
         }
-        let page: Page<T> = azure.get_json(session, Resource::KeyVault, &url).await?;
-        out.extend(page.value);
-        next = match page.next_link.filter(|l| !l.is_empty()) {
-            Some(l) if same_vault(vault_url, &l) => Some(l),
-            Some(_) => {
-                tracing::warn!("ignored a nextLink that pointed somewhere other than this vault");
-                None
-            }
-            None => None,
-        };
     }
-    Ok(out)
+    tracing::warn!(pages = MAX_PAGES, "Key Vault inventory is incomplete");
+    Err(AzureError::Unreadable)
+}
+
+pub(super) async fn read_page<T: DeserializeOwned>(
+    azure: &AzureClient,
+    session: &Session,
+    vault_url: &str,
+    url: &str,
+) -> Result<(Vec<T>, Option<String>), AzureError> {
+    if !same_vault(vault_url, url) {
+        return Err(AzureError::Unreadable);
+    }
+    let page: Page<T> = azure.get_json(session, Resource::KeyVault, url).await?;
+    let next = page.next_link.filter(|l| !l.is_empty());
+    if next
+        .as_ref()
+        .is_some_and(|l| !same_vault(vault_url, l) || l == url || l.len() > 8192)
+    {
+        return Err(AzureError::Unreadable);
+    }
+    Ok((page.value, next))
 }
 
 #[cfg(test)]

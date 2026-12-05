@@ -6,9 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use askama::Template;
 use axum::extract::{Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -22,7 +20,6 @@ use crate::defender::{
 };
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -252,15 +249,8 @@ pub(super) async fn csv(
             )));
         }
     }
-    let mut res: Response = (StatusCode::OK, body).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    h.insert(
-        CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"keyring-defender-alerts.csv\""),
-    );
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        "keyring-defender-alerts.csv",
+        body,
+    ))
 }

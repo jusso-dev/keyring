@@ -218,6 +218,8 @@ impl CertBundle {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Operation {
     #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
     pub status_details: Option<String>,
@@ -225,6 +227,16 @@ pub struct Operation {
     pub error: Option<OperationError>,
     #[serde(default)]
     pub issuer: Option<IssuerProps>,
+}
+
+impl Operation {
+    pub(crate) fn terminal(&self) -> bool {
+        self.status.as_deref().is_some_and(|status| {
+            ["completed", "failed", "canceled", "cancelled"]
+                .iter()
+                .any(|s| status.eq_ignore_ascii_case(s))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -324,7 +336,7 @@ impl CertsApi<'_> {
     pub async fn list(&self) -> Result<Vec<CertItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/certificates"));
         let mut items: Vec<CertItem> = self.collect(first).await?;
-        items.sort_by_key(|c| c.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
@@ -372,26 +384,41 @@ impl CertsApi<'_> {
         );
         let mut items: Vec<IssuerItem> = self.collect(first).await?;
         items.retain(|i| crate::routes::vault_ctx::is_valid_object_name(i.name()));
-        items.sort_by_key(|i| i.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
     /// Ask Key Vault to stop a pending request, then remove the request.
     /// Key Vault's reference: "Update Certificate Operation" (PATCH with
     /// `cancellation_requested`) and "Delete Certificate Operation".
-    pub async fn cancel_pending(&self, name: &str) -> Result<(), AzureError> {
+    pub async fn cancel_pending(&self, name: &str) -> Result<bool, AzureError> {
         let path = format!("/certificates/{name}/pending");
-        let _: Operation = self
+        let op: Operation = self
             .send(
                 Method::PATCH,
                 &path,
                 &serde_json::json!({ "cancellation_requested": true }),
             )
             .await?;
-        match self.call(Method::DELETE, &path).await {
-            // Already gone once cancelled is fine.
-            Err(AzureError::Status { status: 404, .. }) => Ok(()),
-            other => other,
+        let mut url = reqwest::Url::parse(&self.url(&path)).map_err(|_| AzureError::Unreadable)?;
+        if let Some(id) = op.request_id {
+            url.query_pairs_mut().append_pair("request_id", &id);
+        }
+        match self
+            .azure
+            .send(
+                self.session,
+                Resource::KeyVault,
+                Method::DELETE,
+                url.as_str(),
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            // Already gone is fine for the UI, but cannot confirm this write's outcome.
+            Err(AzureError::Status { status: 404, .. }) => Ok(false),
+            Err(err) => Err(err),
         }
     }
 
@@ -468,7 +495,7 @@ impl CertsApi<'_> {
             self.url("/deletedcertificates")
         );
         let mut items: Vec<DeletedCertItem> = self.collect(first).await?;
-        items.sort_by_key(|c| c.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 

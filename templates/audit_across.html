@@ -47,7 +47,7 @@
 
 {% if !workspaces_not_read.is_empty() %}
 <div class="notice notice-warn">
-  <p><strong>Some Log Analytics workspaces couldn't be read</strong>, so their vaults' events are missing:</p>
+  <p><strong>Some Log Analytics workspaces returned incomplete or unavailable results</strong>. Events from these vaults may be missing.</p>
   <ul>{% for w in workspaces_not_read %}<li><span class="item-name">{{ w.name }}</span> (for <span class="item-name">{{ w.vaults }}</span>): {{ w.reason }}.</li>{% endfor %}</ul>
 </div>
 {% endif %}

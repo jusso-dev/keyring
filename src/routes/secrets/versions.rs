@@ -255,6 +255,7 @@ pub(crate) async fn rollback(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, items) = fetch_versions(&state, &session, shell, &vault, &name).await?;
     if items[0].managed.unwrap_or(false) {
         return Err(crate::routes::secrets::reveal::managed_problem(
@@ -281,6 +282,7 @@ pub(crate) async fn rollback(
     // dates and tags come from the current version, so rolling back a
     // value doesn't also turn a disabled secret back on or bring back an
     // old expiry date. The confirm page says so.
+    let tags = crate::routes::reveal_limit::carry_current(tags, &items);
     let current = &items[0].attributes;
     let body = SetSecret {
         value: old.value,
@@ -293,7 +295,7 @@ pub(crate) async fn rollback(
         },
         tags: (items[0].tags.is_some() || !tags.is_empty()).then_some(tags),
     };
-    match secrets.set(&name, &body).await {
+    match guard.write(secrets.set(&name, &body)).await {
         Ok(new) => {
             // The version restored from. The new version is in Key
             // Vault's own log, joined by kv_request_id.

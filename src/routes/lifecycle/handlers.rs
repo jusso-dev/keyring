@@ -164,9 +164,13 @@ pub(crate) async fn delete<L: Lifecycle>(
         shell,
         super::delete_view(L::KIND, &vault, &name),
     )?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, recovery) =
         L::check_delete(&state, &session, &vault, &name, shell, Stage::Submit).await?;
-    match L::delete(&state, &session, &vault, &name).await {
+    match guard
+        .write(L::delete(&state, &session, &vault, &name))
+        .await
+    {
         Ok(()) => Ok(super::redirect_with(
             &state,
             &L::KIND.list_url(&vault),
@@ -242,7 +246,11 @@ pub(crate) async fn recover<L: Lifecycle>(
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &form.csrf, shell)?;
-    match L::recover(&state, &session, &vault, &name).await {
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    match guard
+        .write(L::recover(&state, &session, &vault, &name))
+        .await
+    {
         Ok(()) => Ok(super::recovered(&state, L::KIND, &vault, &name)),
         Err(e) => Err(azure_problem(
             shell,
@@ -308,8 +316,9 @@ pub(crate) async fn purge<L: Lifecycle>(
         super::purge_view(L::KIND, &vault, &name),
     )?;
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let shell = L::check_purge(&state, &session, &vault, &name, shell).await?;
-    match L::purge(&state, &session, &vault, &name).await {
+    match guard.write(L::purge(&state, &session, &vault, &name)).await {
         Ok(()) => Ok(super::redirect_with(
             &state,
             &L::KIND.deleted_list_url(&vault),

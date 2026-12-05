@@ -335,11 +335,14 @@ fn met(w: &World) {
         });
 }
 
-fn edit_fields<'a>(w: &'a World, reveal: Option<&'a str>) -> Vec<(&'a str, String)> {
+async fn edit_fields<'a>(w: &'a World, reveal: Option<&'a str>) -> Vec<(&'a str, String)> {
     let cur = w.kv.state.current("db-password").unwrap();
     let mut f = vec![
         ("version", cur.version.clone()),
-        ("updated", cur.updated.to_string()),
+        (
+            "updated",
+            support::hidden_value(&w.page(&format!("{SECRET}/edit")).await.1, "updated").unwrap(),
+        ),
         ("enabled", "on".to_owned()),
         ("tag-rows", "1".to_owned()),
         ("tag-name-1", "env".to_owned()),
@@ -365,11 +368,11 @@ async fn edit_details_keeps_the_limit_unless_changed_and_loosening_steps_up() {
     )
     .await;
     // A form without the control (from before the upgrade) keeps it.
-    let (s, html) = post_owned(&w, &format!("{SECRET}/edit"), &edit_fields(&w, None)).await;
+    let (s, html) = post_owned(&w, &format!("{SECRET}/edit"), &edit_fields(&w, None).await).await;
     assert!(s == StatusCode::SEE_OTHER, "{html}");
     assert_eq!(current_tags(&w)["keyring-reveal"], "none");
     // A tag row can't set or remove it.
-    let mut f = edit_fields(&w, Some("none"));
+    let mut f = edit_fields(&w, Some("none")).await;
     f.extend([
         ("tag-name-2", "keyring-reveal".to_owned()),
         ("tag-value-2", "".to_owned()),
@@ -378,7 +381,12 @@ async fn edit_details_keeps_the_limit_unless_changed_and_loosening_steps_up() {
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("Reveal limit control"), "{html}");
     // Loosening without step-up: refused, nothing changed.
-    let (s, html) = post_owned(&w, &format!("{SECRET}/edit"), &edit_fields(&w, Some(""))).await;
+    let (s, html) = post_owned(
+        &w,
+        &format!("{SECRET}/edit"),
+        &edit_fields(&w, Some("")).await,
+    )
+    .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
     assert!(html.contains("Confirm it"));
     assert_eq!(current_tags(&w)["keyring-reveal"], "none");
@@ -387,12 +395,17 @@ async fn edit_details_keeps_the_limit_unless_changed_and_loosening_steps_up() {
     let (s, _) = post_owned(
         &w,
         &format!("{SECRET}/edit"),
-        &edit_fields(&w, Some("copy-only")),
+        &edit_fields(&w, Some("copy-only")).await,
     )
     .await;
     assert_eq!(s, StatusCode::SEE_OTHER);
     assert_eq!(current_tags(&w)["keyring-reveal"], "copy-only");
-    let (s, _) = post_owned(&w, &format!("{SECRET}/edit"), &edit_fields(&w, Some(""))).await;
+    let (s, _) = post_owned(
+        &w,
+        &format!("{SECRET}/edit"),
+        &edit_fields(&w, Some("")).await,
+    )
+    .await;
     assert_eq!(s, StatusCode::SEE_OTHER);
     assert!(!current_tags(&w).contains_key("keyring-reveal"));
 }
@@ -410,17 +423,22 @@ async fn strengthening_needs_no_step_up_and_loosening_asks_a_reason() {
     let (s, html) = post_owned(
         &w,
         &format!("{SECRET}/edit"),
-        &edit_fields(&w, Some("none")),
+        &edit_fields(&w, Some("none")).await,
     )
     .await;
     assert_eq!(s, StatusCode::SEE_OTHER, "{html}");
     assert_eq!(current_tags(&w)["keyring-reveal"], "none");
     met(&w);
-    let (s, html) = post_owned(&w, &format!("{SECRET}/edit"), &edit_fields(&w, Some(""))).await;
+    let (s, html) = post_owned(
+        &w,
+        &format!("{SECRET}/edit"),
+        &edit_fields(&w, Some("")).await,
+    )
+    .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
     assert!(html.contains("Loosening the reveal limit needs a reason"));
     assert_eq!(current_tags(&w)["keyring-reveal"], "none");
-    let mut f = edit_fields(&w, Some(""));
+    let mut f = edit_fields(&w, Some("")).await;
     f.push(("reason", "Moving to copy via CLI only".into()));
     let (s, html) = post_owned(&w, &format!("{SECRET}/edit"), &f).await;
     assert_eq!(s, StatusCode::SEE_OTHER, "{html}");

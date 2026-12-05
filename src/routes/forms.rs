@@ -1,10 +1,28 @@
 //! Form pieces shared by the secrets, certificates and keys pages: the
 //! posted bodies that carry only a token, field errors, and name checks.
 
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::routes::lifecycle::Kind;
+use crate::routes::secrets::reveal::no_store;
 use crate::routes::vault_ctx::is_valid_object_name;
+
+/// Standard CSV download response (`text/csv; charset=utf-8`, `attachment`, `no-store`).
+pub(crate) fn csv_response(filename: &str, body: String) -> Response {
+    let mut res: Response = (StatusCode::OK, body).into_response();
+    let h = res.headers_mut();
+    h.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        h.insert(CONTENT_DISPOSITION, v);
+    }
+    no_store(res)
+}
 
 /// A form that posts only its token, such as recover, rotate or cancel.
 #[derive(Deserialize)]

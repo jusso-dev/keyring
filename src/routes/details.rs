@@ -87,10 +87,7 @@ pub(crate) struct Current {
 
 impl Current {
     fn updated(&self) -> String {
-        self.attributes
-            .updated
-            .map(|t| t.to_string())
-            .unwrap_or_default()
+        crate::azure::secrets::edit_stamp(&self.attributes, &self.tags, None)
     }
 }
 
@@ -406,6 +403,7 @@ pub(crate) async fn save<E: Editable>(
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
     if f.version != current.version || f.updated != current.updated() {
         return Err(changed_problem(shell, &vault, E::KIND, &name));
@@ -468,7 +466,17 @@ pub(crate) async fn save<E: Editable>(
             suggest,
         ));
     }
-    match E::write(&state, &session, &vault, &name, &current.version, tags).await {
+    match guard
+        .write(E::write(
+            &state,
+            &session,
+            &vault,
+            &name,
+            &current.version,
+            tags,
+        ))
+        .await
+    {
         Ok(()) => Ok(redirect_with(
             &state,
             &item,

@@ -577,13 +577,19 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
                 }
                 '"' => {
                     quoted = false;
-                    match chars.peek() {
-                        None | Some(',' | '\n' | '\r') => {}
-                        Some(_) => {
-                            return Err(format!(
-                                "Line {line} has text straight after a closing quote. Inside quotes, write a quote as two quotes (\"\")."
-                            ));
+                    let ok = match chars.peek() {
+                        None | Some(',' | '\n') => true,
+                        Some('\r') => {
+                            let mut next = chars.clone();
+                            next.next();
+                            matches!(next.peek(), None | Some('\n'))
                         }
+                        Some(_) => false,
+                    };
+                    if !ok {
+                        return Err(format!(
+                            "Line {line} has text straight after a closing quote. Inside quotes, write a quote as two quotes (\"\")."
+                        ));
                     }
                 }
                 '\n' => {

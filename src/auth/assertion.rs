@@ -3,12 +3,10 @@
 //!
 //! Keyring has at most one managed identity of its own
 //! (`KEYRING_MANAGED_IDENTITY_CLIENT_ID`). [`ManagedIdentityTokens`] gets its
-//! tokens from the platform's local token service, one cache per resource.
-//! Two resources are ever asked for: [`ASSERTION_AUDIENCE`], sent to Entra
-//! as `client_assertion` in place of a client secret, and
-//! [`crate::audit::sink::MONITOR_RESOURCE`], for writing audit rows. No
-//! token from here ever reads or changes a person's vault, ARM or Log
-//! Analytics data: that is always the person's own on-behalf-of token.
+//! tokens from the platform's local token service, cached by resource for
+//! federation, audit ingestion, notifications and shared write coordination.
+//! Calls to a person's vault, ARM and Log Analytics data still use their
+//! on-behalf-of token.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;

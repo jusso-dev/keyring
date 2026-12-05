@@ -187,13 +187,6 @@ async fn upload_page(
     )
 }
 
-/// Drop any file waiting in this session. `take_pending_upload` removes
-/// the upload whatever ID it's given, and an upload ID is never empty, so
-/// this always drops it and never returns it.
-fn forget_pending_upload(session: &CurrentSession) {
-    drop(session.0.take_pending_upload(""));
-}
-
 fn too_big_message() -> String {
     format!(
         "That file is over {} KB. Certificate files are usually much smaller; check it's the right one.",
@@ -209,7 +202,7 @@ pub(crate) async fn form(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // A fresh form means any file waiting from before isn't wanted.
-    forget_pending_upload(&session);
+    session.0.forget_pending_upload();
     Ok(upload_page(
         Some((&state, &session)),
         shell,
@@ -240,7 +233,7 @@ pub(crate) async fn cancel(
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    forget_pending_upload(&session);
+    session.0.forget_pending_upload();
     let mut res = Redirect::to(&vault_path(&vault, "/certificates/-/upload")).into_response();
     flash::set(
         &state,
@@ -650,13 +643,9 @@ pub(crate) async fn confirm(
     // The token is checked before the upload is taken, so a forged post
     // can't throw away someone's waiting file.
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(up) = session
-        .0
-        .take_pending_upload(&f.upload_id)
-        .filter(|u| u.vault == vault)
-    else {
-        return Err(PageError::new(
-            shell,
+    let expired = || -> crate::routes::error::Halt {
+        PageError::new(
+            shell.clone(),
             Problem::new(
                 StatusCode::GONE,
                 "That upload has expired",
@@ -664,8 +653,17 @@ pub(crate) async fn confirm(
             )
             .returning_to(&vault_path(&vault, "/certificates/-/upload")),
         )
-        .into());
+        .into()
     };
+    let name = session
+        .0
+        .pending_upload_name(&vault, &f.upload_id)
+        .ok_or_else(expired)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let up = session
+        .0
+        .take_pending_upload(&vault, &f.upload_id)
+        .ok_or_else(expired)?;
     let is_pfx = up.content_type == PFX;
     let view = UploadView {
         name: up.name.clone(),
@@ -696,7 +694,6 @@ pub(crate) async fn confirm(
         },
         tags: Some(up.tags),
     };
-    let name = up.name;
     // Uploading onto an existing certificate adds its new current version
     // with these tags. Its reveal limit is read again now and carried, so
     // an upload is no way to drop `keyring-reveal`.
@@ -718,7 +715,7 @@ pub(crate) async fn confirm(
         }
     }
     crate::audit::note_item(&name);
-    match api(&state, &session, &vault).import(&name, &body).await {
+    match guard.write(api(&state, &session, &vault).import(&name, &body)).await {
         Ok(_) => {
             let mut res = Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
             flash::set(&state, &mut res, &Flash::success(format!("Uploaded {name}.")));

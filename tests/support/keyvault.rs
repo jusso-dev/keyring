@@ -76,6 +76,7 @@ pub(crate) struct KvState {
     pub unavailable_next: Mutex<u32>,
     /// Wait this long before answering each request, as a slow vault does.
     pub delay: Mutex<std::time::Duration>,
+    pub pause_patch: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// Whether the vault allows HSM keys.
     pub premium: Mutex<bool>,
     /// The vault's recovery level and retention days, as Key Vault reports
@@ -537,6 +538,13 @@ async fn record(
         .map(|(_, _, st, code)| (*st, *code));
     if let Some((status, code)) = each {
         return err(status, code);
+    }
+    if req.method() == Method::PATCH {
+        let pause = s.pause_patch.lock().unwrap().take();
+        if let Some((started, resume)) = pause {
+            started.notify_one();
+            resume.notified().await;
+        }
     }
     let delay = *s.delay.lock().unwrap();
     if !delay.is_zero() {

@@ -32,8 +32,6 @@ pub mod share;
 
 use std::fmt;
 
-use askama::Template;
-
 /// Subject prefix, so mail rules can route Keyring's notices.
 pub const SUBJECT_PREFIX: &str = "[Keyring]";
 
@@ -197,7 +195,12 @@ impl Address {
     /// email. Mail is still sent to the address as given.
     pub fn mailbox_key(&self) -> String {
         let (local, domain) = self.0.rsplit_once('@').unwrap_or((&self.0, ""));
-        let local = local.split_once('+').map_or(local, |(l, _)| l);
+        // Only strip a `+tag` suffix when there is a non-empty base mailbox before `+`,
+        // so `+foo@example.com` and `+bar@example.com` don't collapse onto `@example.com`.
+        let local = match local.split_once('+') {
+            Some((l, _)) if !l.is_empty() => l,
+            _ => local,
+        };
         format!("{}@{domain}", local.to_ascii_lowercase())
     }
 }
@@ -437,45 +440,82 @@ impl Notice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/notice.txt")]
-struct NoticeText<'a> {
-    n: &'a Notice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
+macro_rules! email_templates {
+    (ctx $ty:ty, $txt:literal, $html:literal) => {
+        #[derive(askama::Template)]
+        #[template(path = $txt)]
+        struct EmailText<'a> {
+            n: &'a $ty,
+            item: Option<&'a crate::notify::ItemRef>,
+            link: Option<&'a str>,
+            kind: &'a str,
+        }
 
-#[derive(Template)]
-#[template(path = "notify/notice.html")]
-struct NoticeHtml<'a> {
-    n: &'a Notice,
-    item: Option<&'a ItemRef>,
-    link: Option<&'a str>,
-    kind: &'a str,
-}
+        #[derive(askama::Template)]
+        #[template(path = $html)]
+        struct EmailHtml<'a> {
+            n: &'a $ty,
+            item: Option<&'a crate::notify::ItemRef>,
+            link: Option<&'a str>,
+            kind: &'a str,
+        }
 
-impl EmailBody for Notice {
-    fn render(&self, ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        let kind = ctx.kind.as_str();
-        Ok(Rendered {
-            text: NoticeText {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
+        impl crate::notify::EmailBody for $ty {
+            fn render(
+                &self,
+                ctx: &crate::notify::EmailContext<'_>,
+            ) -> Result<crate::notify::Rendered, askama::Error> {
+                use askama::Template;
+                let kind = ctx.kind.as_str();
+                Ok(crate::notify::Rendered {
+                    text: EmailText {
+                        n: self,
+                        item: ctx.item,
+                        link: ctx.link,
+                        kind,
+                    }
+                    .render()?,
+                    html: EmailHtml {
+                        n: self,
+                        item: ctx.item,
+                        link: ctx.link,
+                        kind,
+                    }
+                    .render()?,
+                })
             }
-            .render()?,
-            html: NoticeHtml {
-                n: self,
-                item: ctx.item,
-                link: ctx.link,
-                kind,
+        }
+    };
+    (plain $ty:ty, $txt:literal, $html:literal) => {
+        #[derive(askama::Template)]
+        #[template(path = $txt)]
+        struct EmailText<'a> {
+            n: &'a $ty,
+        }
+
+        #[derive(askama::Template)]
+        #[template(path = $html)]
+        struct EmailHtml<'a> {
+            n: &'a $ty,
+        }
+
+        impl crate::notify::EmailBody for $ty {
+            fn render(
+                &self,
+                _ctx: &crate::notify::EmailContext<'_>,
+            ) -> Result<crate::notify::Rendered, askama::Error> {
+                use askama::Template;
+                Ok(crate::notify::Rendered {
+                    text: EmailText { n: self }.render()?,
+                    html: EmailHtml { n: self }.render()?,
+                })
             }
-            .render()?,
-        })
-    }
+        }
+    };
 }
+pub(crate) use email_templates;
+
+email_templates!(ctx Notice, "notify/notice.txt", "notify/notice.html");
 
 /// What [`sender::Notifier::enqueue`] did with a notification. Never an
 /// error for the request that raised it.

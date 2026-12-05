@@ -839,3 +839,43 @@ async fn an_import_row_the_password_policy_refuses_has_its_own_refused_row() {
     }
     assert!(w.kv.state.current("WEAK").is_none());
 }
+
+#[tokio::test]
+async fn required_reveal_is_reserved_and_survives_queue_pressure() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            queue_capacity: 8,
+            batch_max: 50,
+            flush_every: Duration::from_secs(120),
+            ..quick()
+        };
+    })
+    .await;
+    w.kv.state.put("db-password", "fixture");
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    let path = "/v/kv-test/secrets/db-password/reveal";
+    assert_eq!(w.post(path, &[]).await.status(), StatusCode::OK);
+    for i in 0..20 {
+        let mut ordinary = event(i);
+        ordinary.session_ref = Some("signed-in".into());
+        sink.enqueue(&ordinary);
+    }
+    let reads = w.kv.state.value_reads().len();
+    assert_eq!(
+        w.post(path, &[]).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(w.kv.state.value_reads().len(), reads);
+    sink.shutdown().await;
+    assert!(
+        ingest
+            .state
+            .rows()
+            .iter()
+            .any(|r| r["ItemName"] == "db-password" && r["Outcome"] == "success")
+    );
+}

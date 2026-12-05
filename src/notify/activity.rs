@@ -36,14 +36,9 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use askama::Template;
-
 use super::health::Clock;
 use super::sender::Notifier;
-use super::{
-    Address, EmailBody, EmailContext, ItemKind, ItemRef, Notification, NotifyType, Rendered,
-    clean_line,
-};
+use super::{Address, ItemKind, ItemRef, Notification, NotifyType, clean_line};
 use crate::audit::{Action, AuditEvent, Facts, Observe, Outcome};
 use crate::auth::session::Session;
 use crate::azure::AzureClient;
@@ -670,30 +665,12 @@ impl ActivityNotice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/activity.txt")]
-struct ActivityText<'a> {
-    n: &'a ActivityNotice,
-}
-
-#[derive(Template)]
-#[template(path = "notify/activity.html")]
-struct ActivityHtml<'a> {
-    n: &'a ActivityNotice,
-}
-
-impl EmailBody for ActivityNotice {
-    fn render(&self, _ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        Ok(Rendered {
-            text: ActivityText { n: self }.render()?,
-            html: ActivityHtml { n: self }.render()?,
-        })
-    }
-}
+super::email_templates!(plain ActivityNotice, "notify/activity.txt", "notify/activity.html");
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::{EmailBody, EmailContext};
 
     fn a(s: &str) -> Address {
         Address::parse(s).unwrap()

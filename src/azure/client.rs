@@ -119,11 +119,16 @@ pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
 pub struct AzureClient {
     http: reqwest::Client,
     broker: Arc<TokenBroker>,
+    pub(crate) writes: Arc<super::write_lock::WriteLocks>,
 }
 
 impl AzureClient {
     pub fn new(http: reqwest::Client, broker: Arc<TokenBroker>) -> Self {
-        Self { http, broker }
+        Self {
+            http,
+            broker,
+            writes: Arc::default(),
+        }
     }
 
     pub fn broker(&self) -> &TokenBroker {

@@ -4,7 +4,8 @@
 //! Running more than one copy needs sticky sessions.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::auth::crypto::{constant_time_eq, random_token};
@@ -121,8 +122,8 @@ pub struct PendingSecret {
     pub content_type: Option<String>,
     pub expires: Option<i64>,
     pub tags: std::collections::BTreeMap<String, String>,
-    /// The name already has a secret, so this adds a version.
-    pub exists: bool,
+    /// Fingerprint of the reviewed current versions. None means the name was absent.
+    pub expected: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for PendingImport {
@@ -216,7 +217,16 @@ fn valid_claims(claims: &str) -> bool {
         && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(claims).is_ok()
 }
 
+/// One short-lived inventory per session. Writes detach in-flight readers
+/// from the cache before they can publish stale checkpoints.
+struct BrowseCache {
+    vault: String,
+    since: Instant,
+    state: Arc<crate::azure::secrets::Browse>,
+}
+
 pub struct Session {
+    browse: Mutex<Option<BrowseCache>>,
     pub user: User,
     /// A keyed hash of the session ID, written on Keyring's audit events so
     /// one session's events join up without the log holding the cookie
@@ -224,7 +234,10 @@ pub struct Session {
     pub audit_ref: String,
     /// Per-session key for form tokens. Never sent to the browser; forms
     /// carry a token derived from it and the chosen vault.
+    #[cfg(test)]
     csrf: Secret,
+    /// Pre-derived HMAC-SHA256 key schedule for form tokens.
+    csrf_key: ring::hmac::Key,
     /// Tokens for Azure APIs, exchanged on behalf of this user.
     pub azure_tokens: TokenCache,
     /// Vault picked in the header. Lives only as long as the session.
@@ -240,7 +253,7 @@ pub struct Session {
     /// from the sealed login cookie, never from the request; cleared by the
     /// first exchange that works. While set, an MFA refusal shows a page
     /// instead of looping.
-    mfa_asked: std::sync::atomic::AtomicBool,
+    mfa_asked: AtomicBool,
     /// `acrs` and `auth_time` from the verified ID token, for step-up. See
     /// [`crate::auth::step_up`].
     sign_in: Mutex<SignInFacts>,
@@ -255,10 +268,11 @@ pub struct Session {
     permissions: Mutex<HashMap<String, CachedPermissions>>,
     /// Goes up each time the permissions are dropped, so a read that
     /// started before can't put its stale answer back.
-    permissions_generation: std::sync::atomic::AtomicU64,
+    permissions_generation: AtomicU64,
     tokens: Mutex<UserTokens>,
     created: Instant,
-    last_seen: Mutex<Instant>,
+    /// Nanoseconds since [`created`](Self::created) when last touched.
+    last_seen_ns: AtomicU64,
 }
 
 impl Session {
@@ -341,13 +355,31 @@ impl Session {
         *lock(&self.pending_upload) = Some(upload);
     }
 
-    /// Take the pending upload if it's for this ID and not too old. It's
-    /// removed either way, so a file is only ever imported once.
-    pub fn take_pending_upload(&self, id: &str) -> Option<PendingUpload> {
-        let upload = lock(&self.pending_upload).take()?;
-        (crate::auth::crypto::constant_time_eq(upload.id.as_bytes(), id.as_bytes())
-            && upload.created.elapsed() < PENDING_UPLOAD_TTL)
-            .then_some(upload)
+    pub fn forget_pending_upload(&self) {
+        lock(&self.pending_upload).take();
+    }
+
+    fn matching_upload<'a>(
+        slot: &'a mut Option<PendingUpload>,
+        vault: &str,
+        id: &str,
+    ) -> Option<&'a PendingUpload> {
+        slot.take_if(|u| u.created.elapsed() >= PENDING_UPLOAD_TTL);
+        slot.as_ref().filter(|u| {
+            u.vault == vault
+                && crate::auth::crypto::constant_time_eq(u.id.as_bytes(), id.as_bytes())
+        })
+    }
+
+    /// Peek only at the name so a busy write claim leaves the file available.
+    pub fn pending_upload_name(&self, vault: &str, id: &str) -> Option<String> {
+        Self::matching_upload(&mut lock(&self.pending_upload), vault, id).map(|u| u.name.clone())
+    }
+
+    pub fn take_pending_upload(&self, vault: &str, id: &str) -> Option<PendingUpload> {
+        let mut slot = lock(&self.pending_upload);
+        Self::matching_upload(&mut slot, vault, id)?;
+        slot.take()
     }
 
     /// The pending import slot's generation. A preview reads it before it
@@ -397,7 +429,8 @@ impl Session {
 
     /// Remember the chosen vault. The caller checks the name is valid.
     pub fn select_vault(&self, name: String) {
-        *lock(&self.selected_vault) = Some(name);
+        let mut selected = lock(&self.selected_vault);
+        *selected = Some(name);
         *lock(&self.selected_vault_id) = None;
     }
 
@@ -453,32 +486,56 @@ impl Session {
         vault: &str,
         now: Instant,
     ) -> Option<Arc<Vec<crate::expiry::Item>>> {
+        let key = vault.to_ascii_lowercase();
         lock(&self.lists)
-            .get(vault)
+            .get(&key)
             .filter(|c| now.saturating_duration_since(c.read_at) < LIST_TTL)
             .map(|c| c.items.clone())
     }
 
-    /// Keep a vault's list, read in full just now. Only names and
-    /// properties: [`crate::expiry::Item`] has no field for a value.
-    pub(crate) fn keep_list(&self, vault: &str, items: Vec<crate::expiry::Item>) {
-        self.keep_list_at(vault, items, Instant::now());
-    }
-
-    pub(crate) fn keep_list_at(&self, vault: &str, items: Vec<crate::expiry::Item>, now: Instant) {
+    /// Keep a pre-wrapped `Arc<Vec<Item>>` without cloning its items.
+    pub(crate) fn keep_list_arc(
+        &self,
+        vault: &str,
+        items: Arc<Vec<crate::expiry::Item>>,
+        now: Instant,
+    ) {
         lock(&self.lists).insert(
-            vault.to_owned(),
+            vault.to_ascii_lowercase(),
             CachedList {
                 read_at: now,
-                items: Arc::new(items),
+                items,
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_list_at(&self, vault: &str, items: Vec<crate::expiry::Item>, now: Instant) {
+        self.keep_list_arc(vault, Arc::new(items), now);
+    }
+
+    pub(crate) fn secret_browse(&self, vault: &str) -> Arc<crate::azure::secrets::Browse> {
+        let mut cache = lock(&self.browse);
+        if let Some(c) = cache.as_mut()
+            && c.vault.eq_ignore_ascii_case(vault)
+        {
+            c.since = Instant::now();
+            return c.state.clone();
+        }
+        let state = Arc::new(crate::azure::secrets::Browse::default());
+        *cache = Some(BrowseCache {
+            vault: vault.to_owned(),
+            since: Instant::now(),
+            state: state.clone(),
+        });
+        state
     }
 
     /// Forget the list kept for `vault`, because something in it is about
     /// to change.
     pub fn forget_list(&self, vault: &str) {
-        lock(&self.lists).remove(vault);
+        lock(&self.lists).remove(&vault.to_ascii_lowercase());
+        lock(&self.browse).take_if(|c| c.vault.eq_ignore_ascii_case(vault));
     }
 
     /// The permissions read at `scope` within the last
@@ -541,12 +598,33 @@ impl Session {
 
     /// Drop lists older than [`LIST_TTL`].
     fn drop_stale_lists(&self, now: Instant) {
+        let mut browse = lock(&self.browse);
+        if let Some(cache) = browse.as_ref() {
+            cache.state.expire_inventory(now);
+        }
+        browse.take_if(|c| now.saturating_duration_since(c.since) >= IDLE_TIMEOUT);
         lock(&self.lists).retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
+    }
+
+    fn last_seen(&self) -> Instant {
+        self.created + Duration::from_nanos(self.last_seen_ns.load(Ordering::Relaxed))
+    }
+
+    fn touch(&self, now: Instant) {
+        let ns = now
+            .saturating_duration_since(self.created)
+            .as_nanos()
+            .min(u64::MAX as u128) as u64;
+        self.last_seen_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    fn earliest_expiry(&self) -> Instant {
+        (self.created + ABSOLUTE_TIMEOUT).min(self.last_seen() + IDLE_TIMEOUT)
     }
 
     fn expired_at(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.created) >= ABSOLUTE_TIMEOUT
-            || now.saturating_duration_since(*lock(&self.last_seen)) >= IDLE_TIMEOUT
+            || now.saturating_duration_since(self.last_seen()) >= IDLE_TIMEOUT
     }
 
     /// Drop a pending upload or import nobody confirmed in time.
@@ -584,8 +662,10 @@ impl Session {
 
     fn csrf_mac(&self, vault: &str) -> String {
         use base64::Engine;
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, self.csrf.expose().as_bytes());
-        let tag = ring::hmac::sign(&key, format!("keyring form v1\0{vault}").as_bytes());
+        let mut ctx = ring::hmac::Context::with_key(&self.csrf_key);
+        ctx.update(b"keyring form v1\0");
+        ctx.update(vault.as_bytes());
+        let tag = ctx.sign();
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag.as_ref())
     }
 
@@ -640,38 +720,99 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// Take expired sessions out of the map. Their audit events are written by
-/// the caller once the lock is released, so a burst of expiries doesn't
-/// hold up every request's session lookup.
-fn take_expired(map: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
-    let mut gone = Vec::new();
-    map.retain(|_, s| {
-        let expired = s.expired_at(now);
-        if expired {
-            gone.push(s.clone());
-        }
-        !expired
-    });
-    gone
-}
+type OwnerKey = (bool, String);
 
 /// Who a session belongs to, for [`MAX_SESSIONS_PER_USER`].
-fn owner(user: &User) -> (&str, &str) {
+fn owner_key(user: &User) -> OwnerKey {
     match &user.subject.oid {
-        Some(oid) => ("oid", oid.as_str()),
-        None => ("sub", user.subject.sub.as_str()),
+        Some(oid) => (true, oid.clone()),
+        None => (false, user.subject.sub.clone()),
     }
 }
 
-/// The ID of the session idle the longest among those `keep` selects.
-fn longest_idle(
-    map: &HashMap<String, Arc<Session>>,
-    keep: impl Fn(&Session) -> bool,
-) -> Option<String> {
-    map.iter()
-        .filter(|(_, s)| keep(s))
-        .min_by_key(|(_, s)| *lock(&s.last_seen))
-        .map(|(id, _)| id.clone())
+#[derive(Default)]
+struct SessionIndex {
+    map: HashMap<String, Arc<Session>>,
+    by_owner: HashMap<OwnerKey, Vec<String>>,
+    /// Conservative lower bound on the earliest expiry across all live sessions.
+    /// Whenever `now < min_expiry_bound`, no session in `map` can be expired.
+    min_expiry_bound: Option<Instant>,
+}
+
+impl SessionIndex {
+    fn insert(&mut self, id: String, session: Arc<Session>) {
+        let bound = session.created + IDLE_TIMEOUT;
+        self.min_expiry_bound = Some(match self.min_expiry_bound {
+            Some(prev) => prev.min(bound),
+            None => bound,
+        });
+        let owner = owner_key(&session.user);
+        self.by_owner.entry(owner).or_default().push(id.clone());
+        self.map.insert(id, session);
+    }
+
+    fn remove(&mut self, id: &str) -> Option<Arc<Session>> {
+        let session = self.map.remove(id)?;
+        let owner = owner_key(&session.user);
+        if let Some(ids) = self.by_owner.get_mut(&owner) {
+            ids.retain(|x| x != id);
+            if ids.is_empty() {
+                self.by_owner.remove(&owner);
+            }
+        }
+        if self.map.is_empty() {
+            self.min_expiry_bound = None;
+        }
+        Some(session)
+    }
+
+    /// Take expired sessions out of the index, skipping the scan in O(1) when
+    /// `now < min_expiry_bound`.
+    fn take_expired(&mut self, now: Instant) -> Vec<Arc<Session>> {
+        if self.min_expiry_bound.is_none_or(|b| now < b) {
+            return Vec::new();
+        }
+        let mut gone = Vec::new();
+        let mut next_bound: Option<Instant> = None;
+        self.map.retain(|id, s| {
+            if s.expired_at(now) {
+                let owner = owner_key(&s.user);
+                if let Some(ids) = self.by_owner.get_mut(&owner) {
+                    ids.retain(|x| x != id);
+                    if ids.is_empty() {
+                        self.by_owner.remove(&owner);
+                    }
+                }
+                gone.push(s.clone());
+                false
+            } else {
+                let b = s.earliest_expiry();
+                next_bound = Some(match next_bound {
+                    Some(prev) => prev.min(b),
+                    None => b,
+                });
+                true
+            }
+        });
+        self.min_expiry_bound = next_bound;
+        gone
+    }
+
+    fn longest_idle_for(&self, owner: &OwnerKey) -> Option<String> {
+        self.by_owner.get(owner).and_then(|ids| {
+            ids.iter()
+                .filter_map(|id| self.map.get(id).map(|s| (id, s.last_seen())))
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(id, _)| id.clone())
+        })
+    }
+
+    fn longest_idle_global(&self) -> Option<String> {
+        self.map
+            .iter()
+            .min_by_key(|(_, s)| s.last_seen())
+            .map(|(id, _)| id.clone())
+    }
 }
 
 fn record_expired(session: &Session, sink: Option<&crate::audit::sink::AuditSink>) {
@@ -687,9 +828,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn rlock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn wlock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// All live sessions, keyed by the random ID in the session cookie.
 pub struct SessionStore {
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    sessions: RwLock<SessionIndex>,
     /// Keys each session's [`Session::audit_ref`].
     audit_key: ring::hmac::Key,
     /// The audit sink, for session expiry events, when it is set.
@@ -738,7 +887,7 @@ impl SessionStore {
             .expand(&info, ring::hmac::HMAC_SHA256)
             .expect("valid HKDF length");
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::from(okm),
             audit_sink: std::sync::OnceLock::new(),
         }
@@ -746,7 +895,7 @@ impl SessionStore {
 
     fn with_audit_key(key: &[u8]) -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
             audit_sink: std::sync::OnceLock::new(),
         }
@@ -777,42 +926,49 @@ impl SessionStore {
 
     pub fn create_at(&self, user: User, tokens: UserTokens, now: Instant) -> String {
         let id = random_token(32);
+        let csrf = Secret::new(random_token(32));
+        let csrf_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, csrf.expose().as_bytes());
         let session = Arc::new(Session {
             audit_ref: self.audit_ref(&id),
             user,
-            csrf: Secret::new(random_token(32)),
+            #[cfg(test)]
+            csrf,
+            csrf_key,
             azure_tokens: TokenCache::default(),
             selected_vault: Mutex::new(None),
             selected_vault_id: Mutex::new(None),
             recovery: Mutex::new(None),
-            mfa_asked: std::sync::atomic::AtomicBool::new(false),
+            mfa_asked: AtomicBool::new(false),
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),
             lists: Mutex::new(HashMap::new()),
+            browse: Mutex::new(None),
             permissions: Mutex::new(HashMap::new()),
-            permissions_generation: std::sync::atomic::AtomicU64::new(0),
+            permissions_generation: AtomicU64::new(0),
             tokens: Mutex::new(tokens),
             created: now,
-            last_seen: Mutex::new(now),
+            last_seen_ns: AtomicU64::new(0),
         });
         let (expired, evicted) = {
-            let mut map = lock(&self.sessions);
-            let expired = take_expired(&mut map, now);
+            let mut idx = wlock(&self.sessions);
+            let expired = idx.take_expired(now);
             let mut evicted = Vec::new();
-            let me = owner(&session.user);
-            let mine = map.values().filter(|s| owner(&s.user) == me).count();
-            if mine >= MAX_SESSIONS_PER_USER
-                && let Some(old) = longest_idle(&map, |s| owner(&s.user) == me)
+            let me = owner_key(&session.user);
+            if idx
+                .by_owner
+                .get(&me)
+                .is_some_and(|v| v.len() >= MAX_SESSIONS_PER_USER)
+                && let Some(old) = idx.longest_idle_for(&me)
             {
-                evicted.extend(map.remove(&old));
+                evicted.extend(idx.remove(&old));
             }
-            if map.len() >= MAX_SESSIONS
-                && let Some(old) = longest_idle(&map, |_| true)
+            if idx.map.len() >= MAX_SESSIONS
+                && let Some(old) = idx.longest_idle_global()
             {
-                evicted.extend(map.remove(&old));
+                evicted.extend(idx.remove(&old));
             }
-            map.insert(id.clone(), session);
+            idx.insert(id.clone(), session);
             (expired, evicted)
         };
         for s in expired.iter().chain(&evicted) {
@@ -833,22 +989,22 @@ impl SessionStore {
     }
 
     pub fn get_at(&self, id: &str, now: Instant) -> Option<Arc<Session>> {
-        let mut map = lock(&self.sessions);
-        let session = map.get(id)?.clone();
+        let session = rlock(&self.sessions).map.get(id)?.clone();
         if session.expired_at(now) {
-            map.remove(id);
-            drop(map);
-            // Found by the browser that holds it, so its details belong.
-            use crate::audit::{Action, AuditEvent, Outcome, from_this_browser, record};
-            record(
-                from_this_browser(
-                    AuditEvent::new(Action::SessionExpired, Outcome::Success).by(&session),
-                ),
-                self.sink(),
-            );
+            let removed = wlock(&self.sessions).remove(id);
+            if let Some(session) = removed {
+                // Found by the browser that holds it, so its details belong.
+                use crate::audit::{Action, AuditEvent, Outcome, from_this_browser, record};
+                record(
+                    from_this_browser(
+                        AuditEvent::new(Action::SessionExpired, Outcome::Success).by(&session),
+                    ),
+                    self.sink(),
+                );
+            }
             return None;
         }
-        *lock(&session.last_seen) = now;
+        session.touch(now);
         Some(session)
     }
 
@@ -857,27 +1013,29 @@ impl SessionStore {
     /// permissions older than [`PERMISSIONS_TTL`] in
     /// the sessions that are left.
     pub fn sweep_at(&self, now: Instant) {
-        let expired = {
-            let mut map = lock(&self.sessions);
-            let expired = take_expired(&mut map, now);
-            for s in map.values() {
-                s.drop_stale_upload(now);
-                s.drop_stale_lists(now);
-                s.drop_stale_permissions(now);
-            }
-            expired
+        let (expired, live) = {
+            let mut idx = wlock(&self.sessions);
+            let expired = idx.take_expired(now);
+            let live: Vec<Arc<Session>> = idx.map.values().cloned().collect();
+            (expired, live)
         };
+        // Sweep inner caches outside the global session store lock.
+        for s in &live {
+            s.drop_stale_upload(now);
+            s.drop_stale_lists(now);
+            s.drop_stale_permissions(now);
+        }
         for s in &expired {
             record_expired(s, self.sink());
         }
     }
 
     pub fn remove(&self, id: &str) -> Option<Arc<Session>> {
-        lock(&self.sessions).remove(id)
+        wlock(&self.sessions).remove(id)
     }
 
     pub fn len(&self) -> usize {
-        lock(&self.sessions).len()
+        rlock(&self.sessions).map.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1050,7 +1208,7 @@ pub(crate) mod tests {
                 content_type: None,
                 expires: None,
                 tags: Default::default(),
-                exists: false,
+                expected: None,
             }],
             skipped: Vec::new(),
             created,

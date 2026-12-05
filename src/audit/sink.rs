@@ -18,7 +18,7 @@
 //!   batch any other 4xx refuses (or a redirect) is dropped and counted.
 //!   The sink is degraded once retries have gone on for
 //!   [`Tuning::degraded_after`] with no success. The queue is
-//!   bounded and drops the oldest event when full. Every event has already
+//!   bounded. Reserved rows survive queue pressure; ordinary rows may be evicted. Every event has already
 //!   gone to standard output, so the platform's console log still has it.
 //! - **Shutdown.** [`AuditSink::shutdown`] sends what is queued, for up to
 //!   [`Tuning::shutdown_grace`].
@@ -32,7 +32,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
-use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
 
 use super::{AuditEvent, KEYRING_VERSION, SCHEMA_VERSION, instance};
@@ -48,7 +47,7 @@ pub const API_VERSION: &str = "2023-01-01";
 /// Batching, retry and failure timings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
-    /// Most events waiting to be sent. Past this the oldest is dropped.
+    /// Maximum queued rows and outstanding protected reservations.
     pub queue_capacity: usize,
     /// Most events in one call.
     pub batch_max: usize,
@@ -158,58 +157,66 @@ pub const COLUMNS: &[Column] = &[
     col("KeyringVersion", "string", "keyring_version"),
 ];
 
-/// The value of one column for an event. `None` leaves it out of the row.
-fn value(ev: &AuditEvent, field: &str, writer: &str) -> Option<Value> {
-    let s = |v: &Option<String>| v.clone().map(Value::String);
-    match field {
-        "time" => Some(ev.time.clone().into()),
-        "event_id" => Some(ev.event_id.clone().into()),
-        "schema_version" => Some(SCHEMA_VERSION.into()),
-        "action" => Some(ev.action.as_str().into()),
-        "outcome" => Some(ev.outcome.as_str().into()),
-        "reason_code" => s(&ev.reason_code),
-        "actor_oid" => s(&ev.actor_oid),
-        "actor_tid" => s(&ev.actor_tid),
-        "actor_upn" => s(&ev.actor_upn),
-        "session_ref" => s(&ev.session_ref),
-        "client_ip" => s(&ev.client_ip),
-        "user_agent" => s(&ev.user_agent),
-        "vault" => s(&ev.vault),
-        "item_kind" => ev.item_kind.map(Value::from),
-        "item_name" => s(&ev.item_name),
-        "item_version" => s(&ev.item_version),
-        "kv_request_id" => s(&ev.kv_request_id),
-        "reason" => s(&ev.reason),
-        "ticket" => s(&ev.ticket),
-        "role" => s(&ev.role),
-        "role_scope" => s(&ev.role_scope),
-        "role_duration" => s(&ev.role_duration),
-        "notify_type" => ev.notify_type.map(Value::from),
-        "notify_recipient_count" => ev.notify_recipient_count.map(Value::from),
-        "notify_recipients" => s(&ev.notify_recipients),
-        "notify_event_count" => ev.notify_event_count.map(Value::from),
-        "reveal_limit_from" => ev.reveal_limit_from.map(Value::from),
-        "reveal_limit_to" => ev.reveal_limit_to.map(Value::from),
-        "share_principal_id" => s(&ev.share_principal_id),
-        "share_principal_type" => ev.share_principal_type.map(Value::from),
-        "share_until" => s(&ev.share_until),
-        "share_path" => ev.share_path.map(Value::from),
-        "instance" => Some(instance().into()),
-        "keyring_version" => Some(KEYRING_VERSION.into()),
-        WRITER => Some(writer.into()),
-        other => unreachable!("column for unknown field {other}"),
+struct StreamRow<'a> {
+    ev: &'a AuditEvent,
+    writer: &'a str,
+}
+
+impl serde::Serialize for StreamRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let ev = self.ev;
+        let mut m = serializer.serialize_map(None)?;
+        macro_rules! opt {
+            ($k:literal, $v:expr) => {
+                if let Some(v) = $v {
+                    m.serialize_entry($k, &v)?;
+                }
+            };
+        }
+        m.serialize_entry("time", &ev.time)?;
+        m.serialize_entry("EventId", &ev.event_id)?;
+        m.serialize_entry("SchemaVersion", &SCHEMA_VERSION)?;
+        m.serialize_entry("Action", ev.action.as_str())?;
+        m.serialize_entry("Outcome", ev.outcome.as_str())?;
+        opt!("ReasonCode", ev.reason_code.as_deref());
+        opt!("ActorObjectId", ev.actor_oid.as_deref());
+        opt!("ActorTenantId", ev.actor_tid.as_deref());
+        opt!("ActorUpn", ev.actor_upn.as_deref());
+        opt!("SessionRef", ev.session_ref.as_deref());
+        opt!("ClientIp", ev.client_ip.as_deref());
+        opt!("UserAgent", ev.user_agent.as_deref());
+        opt!("Vault", ev.vault.as_deref());
+        opt!("ItemKind", ev.item_kind);
+        opt!("ItemName", ev.item_name.as_deref());
+        opt!("ItemVersion", ev.item_version.as_deref());
+        opt!("KvRequestId", ev.kv_request_id.as_deref());
+        opt!("Reason", ev.reason.as_deref());
+        opt!("Ticket", ev.ticket.as_deref());
+        opt!("Role", ev.role.as_deref());
+        opt!("RoleScope", ev.role_scope.as_deref());
+        opt!("RoleDuration", ev.role_duration.as_deref());
+        opt!("NotifyType", ev.notify_type);
+        opt!("NotifyRecipientCount", ev.notify_recipient_count);
+        opt!("NotifyRecipients", ev.notify_recipients.as_deref());
+        opt!("NotifyEventCount", ev.notify_event_count);
+        opt!("RevealLimitFrom", ev.reveal_limit_from);
+        opt!("RevealLimitTo", ev.reveal_limit_to);
+        opt!("SharePrincipalId", ev.share_principal_id.as_deref());
+        opt!("SharePrincipalType", ev.share_principal_type);
+        opt!("ShareUntil", ev.share_until.as_deref());
+        opt!("SharePath", ev.share_path);
+        m.serialize_entry("WriterIdentityClientId", self.writer)?;
+        m.serialize_entry("KeyringInstance", instance())?;
+        m.serialize_entry("KeyringVersion", KEYRING_VERSION)?;
+        m.end()
     }
 }
 
-/// One event as a row of the stream, JSON.
+/// One event as a row of the stream, JSON (serialized directly without an
+/// intermediate `serde_json::Map`).
 pub fn row(ev: &AuditEvent, writer: &str) -> Vec<u8> {
-    let mut m = Map::new();
-    for c in COLUMNS {
-        if let Some(v) = value(ev, c.field, writer) {
-            m.insert(c.stream.to_owned(), v);
-        }
-    }
-    serde_json::to_vec(&Value::Object(m)).unwrap_or_default()
+    serde_json::to_vec(&StreamRow { ev, writer }).unwrap_or_default()
 }
 
 /// Counts since start, for `/healthz/audit`.
@@ -235,12 +242,45 @@ pub struct Health {
 }
 
 /// The running sink. Shared by the app state and the session store.
+#[derive(Default)]
+struct Queue {
+    // Protected events keep their slot until the sender takes them.
+    rows: VecDeque<(bool, Vec<u8>)>,
+    reservations: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct Reservation {
+    sink: Option<Arc<AuditSink>>,
+}
+
+impl Reservation {
+    pub(crate) fn commit(mut self, ev: &AuditEvent) {
+        let sink = self.sink.take().expect("uncommitted audit reservation");
+        let row = row(ev, sink.identity.client_id());
+        let mut q = lock(&sink.queue);
+        q.reservations -= 1;
+        q.rows.push_back((true, row));
+        if q.rows.len() >= sink.tuning.batch_max {
+            sink.wake.notify_one();
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(sink) = &self.sink {
+            lock(&sink.queue).reservations -= 1;
+        }
+    }
+}
+
 pub struct AuditSink {
     url: String,
     tuning: Tuning,
     identity: Arc<ManagedIdentityTokens>,
     http: reqwest::Client,
-    queue: Mutex<VecDeque<Vec<u8>>>,
+    queue: Mutex<Queue>,
     /// Wakes the sender when a batch is full.
     wake: Notify,
     counts: Counts,
@@ -288,7 +328,7 @@ impl AuditSink {
             tuning,
             identity,
             http,
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(Queue::default()),
             wake: Notify::new(),
             counts: Counts::default(),
             failing_since: Mutex::new(None),
@@ -301,8 +341,23 @@ impl AuditSink {
         sink
     }
 
+    pub(crate) fn reserve(self: &Arc<Self>) -> Option<Reservation> {
+        let mut q = lock(&self.queue);
+        if q.rows.len() + q.reservations >= self.tuning.queue_capacity
+            || self.degraded_sender()
+            || *self.stop.borrow()
+            || self.stop.is_closed()
+        {
+            return None;
+        }
+        q.reservations += 1;
+        Some(Reservation {
+            sink: Some(self.clone()),
+        })
+    }
+
     /// Queue an event. Never blocks on the network. When the queue is full
-    /// the oldest event is dropped and counted.
+    /// the oldest unprotected row or the incoming event is dropped and counted.
     ///
     /// An event with no session (a refused request nobody signed in for, a
     /// failed sign-in) can't take the last tenth of the queue: past that it
@@ -314,20 +369,26 @@ impl AuditSink {
         let len = {
             let mut q = lock(&self.queue);
             let cap = self.tuning.queue_capacity;
-            if anonymous && q.len() >= cap - cap / 10 {
+            let occupied = q.rows.len() + q.reservations;
+            if anonymous && occupied >= cap - cap / 10 {
                 self.counts
                     .dropped_queue_full
                     .fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            if q.len() >= cap {
-                q.pop_front();
+            if occupied >= cap {
                 self.counts
                     .dropped_queue_full
                     .fetch_add(1, Ordering::Relaxed);
+                // Preserve FIFO and keep the admission path constant-time when
+                // a long run of protected records is waiting at the front.
+                if q.rows.front().is_none_or(|(protected, _)| *protected) {
+                    return;
+                }
+                q.rows.pop_front();
             }
-            q.push_back(row);
-            q.len()
+            q.rows.push_back((false, row));
+            q.rows.len()
         };
         if len >= self.tuning.batch_max {
             self.wake.notify_one();
@@ -337,6 +398,11 @@ impl AuditSink {
     /// True once sending has failed for longer than
     /// [`Tuning::degraded_after`] with no success since.
     pub fn degraded(&self) -> bool {
+        let q = lock(&self.queue);
+        q.rows.len() + q.reservations >= self.tuning.queue_capacity || self.degraded_sender()
+    }
+
+    fn degraded_sender(&self) -> bool {
         lock(&self.failing_since).is_some_and(|t| t.elapsed() >= self.tuning.degraded_after)
     }
 
@@ -344,7 +410,7 @@ impl AuditSink {
         let c = &self.counts;
         Health {
             degraded: self.degraded(),
-            queued: lock(&self.queue).len(),
+            queued: lock(&self.queue).rows.len(),
             sent: c.sent.load(Ordering::Relaxed),
             dropped_queue_full: c.dropped_queue_full.load(Ordering::Relaxed),
             dropped_rejected: c.dropped_rejected.load(Ordering::Relaxed),
@@ -365,7 +431,7 @@ impl AuditSink {
         {
             task.abort();
             // The batch being sent when the task was stopped is lost too.
-            let left = std::mem::take(&mut *lock(&self.queue)).len()
+            let left = std::mem::take(&mut lock(&self.queue).rows).len()
                 + self.in_flight.swap(0, Ordering::Relaxed) as usize;
             self.count_shutdown_drop(left);
             tracing::warn!(
@@ -385,7 +451,7 @@ impl AuditSink {
                 _ = stop.wait_for(|s| *s) => break,
             };
             loop {
-                if !timed && lock(&self.queue).len() < self.tuning.batch_max {
+                if !timed && lock(&self.queue).rows.len() < self.tuning.batch_max {
                     break;
                 }
                 let Some(batch) = self.next_batch() else {
@@ -423,9 +489,9 @@ impl AuditSink {
         let mut batch = Vec::new();
         // `[` and `]`.
         let mut size = 2;
-        while let Some(row) = q.front() {
+        while let Some((_, row)) = q.rows.front() {
             if row.len() + 2 > self.tuning.max_body_bytes {
-                q.pop_front();
+                q.rows.pop_front();
                 self.counts.dropped_rejected.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!("audit sink: an event too large to send was dropped");
                 continue;
@@ -435,7 +501,7 @@ impl AuditSink {
                 break;
             }
             size += add;
-            batch.push(q.pop_front().unwrap_or_default());
+            batch.push(q.rows.pop_front().expect("row at front").1);
         }
         (!batch.is_empty()).then_some(batch)
     }
@@ -464,13 +530,19 @@ impl AuditSink {
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
     ) -> bool {
-        let body = match gzip_array(&batch) {
-            Ok(b) => b,
-            Err(_) => {
+        let batch_len = batch.len();
+        let (batch, body) = match tokio::task::spawn_blocking(move || {
+            let res = gzip_array(&batch);
+            (batch, res)
+        })
+        .await
+        {
+            Ok((batch, Ok(b))) => (batch, b),
+            _ => {
                 tracing::warn!("audit sink: could not compress a batch");
                 self.counts
                     .dropped_rejected
-                    .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    .fetch_add(batch_len as u64, Ordering::Relaxed);
                 return true;
             }
         };
@@ -528,7 +600,7 @@ impl AuditSink {
                                     // shutdown flush.
                                     let mut q = lock(&self.queue);
                                     for row in batch.into_iter().rev() {
-                                        q.push_front(row);
+                                        q.rows.push_front((true, row));
                                     }
                                     return false;
                                 }
@@ -620,6 +692,7 @@ fn gzip_array(rows: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::audit::{Action, Outcome};
+    use serde_json::Value;
 
     fn full_event() -> AuditEvent {
         let mut ev = AuditEvent::new(Action::SecretReveal, Outcome::Success);
@@ -654,6 +727,45 @@ mod tests {
         ev.reveal_limit_from = Some("unset");
         ev.reveal_limit_to = Some("none");
         ev
+    }
+
+    #[tokio::test]
+    async fn outstanding_reservations_share_capacity_with_queued_events() {
+        let http = crate::http::local_client().unwrap();
+        let identity = Arc::new(ManagedIdentityTokens::new_imds(
+            String::new(),
+            "fixture".into(),
+            http.clone(),
+        ));
+        let sink = AuditSink::start(
+            String::new(),
+            Tuning {
+                queue_capacity: 3,
+                ..Default::default()
+            },
+            identity,
+            http,
+        );
+        let in_flight = sink.reserve().unwrap();
+        let unused = sink.reserve().unwrap();
+        let mut ev = full_event();
+        sink.enqueue(&ev);
+        sink.enqueue(&ev);
+        assert_eq!(sink.health().queued, 1);
+        assert!(sink.reserve().is_none());
+        drop(unused);
+        let restored = sink
+            .reserve()
+            .expect("dropping a reservation frees its slot");
+        assert!(sink.reserve().is_none());
+        drop(restored);
+        ev.item_name = Some("protected".into());
+        in_flight.commit(&ev);
+        let batch = sink.next_batch().unwrap();
+        assert_eq!(batch.len(), 2);
+        let protected: Value = serde_json::from_slice(&batch[1]).unwrap();
+        assert_eq!(protected["ItemName"], "protected");
+        sink.shutdown().await;
     }
 
     #[test]

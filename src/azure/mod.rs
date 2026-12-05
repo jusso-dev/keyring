@@ -18,6 +18,7 @@ pub mod share;
 pub mod token;
 pub mod used_by;
 pub mod vaults;
+pub(crate) mod write_lock;
 
 pub use client::{AzureClient, AzureError};
 pub use token::{Resource, TokenBroker, TokenError};

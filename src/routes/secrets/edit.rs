@@ -120,12 +120,8 @@ impl FormView {
     }
 }
 
-/// A version's `updated` time as the edit form carries it.
 fn updated_stamp(item: &SecretItem) -> String {
-    item.attributes
-        .updated
-        .map(|t| t.to_string())
-        .unwrap_or_default()
+    crate::azure::secrets::edit_stamp(&item.attributes, item.tags(), item.content_type.as_deref())
 }
 
 #[derive(Template)]
@@ -406,6 +402,7 @@ pub(crate) async fn create(
             ));
         }
     };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let api = api(&state, &session, &vault);
 
     // Setting a value on an existing name would silently add a version.
@@ -442,7 +439,7 @@ pub(crate) async fn create(
         }
     }
 
-    match api.set(&name, &body).await {
+    match guard.write(api.set(&name, &body)).await {
         Ok(_) => Ok(saved(
             &state,
             &vault_path(&vault, &format!("/secrets/{name}")),
@@ -493,6 +490,41 @@ async fn fetch(
     }
 }
 
+/// Latest metadata for a new version. Resolve the strictest reveal limit
+/// across all heads tied at Key Vault's one-second timestamp precision.
+async fn fetch_for_value(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    name: &str,
+) -> Result<(Shell, SecretItem), Halt> {
+    let versions = api(state, session, vault)
+        .versions(name)
+        .await
+        .map_err(|err| {
+            azure_problem(
+                shell.clone(),
+                &err,
+                Need::ManageSecrets,
+                &vault_path(vault, &format!("/secrets/{name}")),
+            )
+        })?;
+    let Some(mut item) = versions.first().cloned() else {
+        return Err(PageError::new(shell, Problem::not_found()).into());
+    };
+    if versions.iter().any(|v| v.managed == Some(true)) {
+        return Err(crate::routes::secrets::reveal::managed_problem(
+            shell, vault, name,
+        ));
+    }
+    item.tags = Some(crate::routes::reveal_limit::carry_current(
+        item.tags().clone(),
+        &versions,
+    ));
+    Ok((shell, item))
+}
+
 pub(crate) async fn value_form(
     State(state): State<AppState>,
     session: CurrentSession,
@@ -504,7 +536,7 @@ pub(crate) async fn value_form(
     // Who used it loads beside the secret, within its own time limit.
     // So do the tag suggestions.
     let (fetched, used_by, suggest) = tokio::join!(
-        fetch(&state, &session, shell, &vault, &name),
+        fetch_for_value(&state, &session, shell, &vault, &name),
         used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
         tag_rows::for_vault(&state, &session, &vault),
     );
@@ -531,18 +563,12 @@ pub(crate) async fn set_value(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     // Refuse a certificate's backing secret, and refuse if we can't tell.
-    let item = match api(&state, &session, &vault).properties(&name).await {
-        Ok(item) if item.managed.unwrap_or(false) => {
-            return Err(crate::routes::secrets::reveal::managed_problem(
-                shell, &vault, &name,
-            ));
-        }
-        Ok(item) => item,
-        Err(err) => {
-            let path = vault_path(&vault, &format!("/secrets/{name}"));
-            return Err(azure_problem(shell, &err, Need::ManageSecrets, &path));
-        }
-    };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let (shell, item) = fetch_for_value(&state, &session, shell, &vault, &name).await?;
+    let reviewed = !f.version.is_empty() || !f.updated.is_empty();
+    if reviewed && (f.version != item.version() || f.updated != updated_stamp(&item)) {
+        return Err(changed_problem(shell, &vault, &name, "value"));
+    }
     f.name = name.clone();
     let body = match form::for_new_value(
         &f,
@@ -568,6 +594,14 @@ pub(crate) async fn set_value(
     };
     let form_url = vault_path(&vault, &format!("/secrets/{name}/value"));
     let empty = BTreeMap::new();
+    // Older forms carry no edit token. They may save a value while
+    // preserving or strengthening the current policy.
+    if !reviewed
+        && crate::reveal_limit::of(body.tags.as_ref().unwrap_or(&empty))
+            < crate::reveal_limit::of(item.tags())
+    {
+        return Err(changed_problem(shell, &vault, &name, "value"));
+    }
     let (shell, errors) = crate::routes::reveal_limit::loosening(
         &state,
         &session,
@@ -592,7 +626,10 @@ pub(crate) async fn set_value(
             None,
         ));
     }
-    match api(&state, &session, &vault).set(&name, &body).await {
+    match guard
+        .write(api(&state, &session, &vault).set(&name, &body))
+        .await
+    {
         Ok(_) => Ok(saved(
             &state,
             &vault_path(&vault, &format!("/secrets/{name}")),
@@ -641,11 +678,12 @@ pub(crate) async fn update(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
     // The whole form is written back, so refuse if someone else saved a
     // new version or changed this one since the form was opened.
     if f.version != item.version() || f.updated != updated_stamp(&item) {
-        return Err(changed_problem(shell, &vault, &name));
+        return Err(changed_problem(shell, &vault, &name, "edit"));
     }
     f.name = item.name().to_owned();
     f.value = None;
@@ -690,7 +728,7 @@ pub(crate) async fn update(
             None,
         ));
     }
-    update_current(&state, &session, shell, &vault, &item, &body).await?;
+    update_current(guard, &state, &session, shell, &vault, &item, &body).await?;
     let name = item.name();
     Ok(saved(
         &state,
@@ -700,7 +738,7 @@ pub(crate) async fn update(
 }
 
 /// The page for an edit form that is out of date.
-fn changed_problem(shell: Shell, vault: &str, name: &str) -> Halt {
+fn changed_problem(shell: Shell, vault: &str, name: &str, form: &str) -> Halt {
     PageError::new(
         shell,
         Problem::new(
@@ -710,13 +748,14 @@ fn changed_problem(shell: Shell, vault: &str, name: &str) -> Halt {
                 "Someone saved a change to {name} after you opened the form, so nothing was saved. Open the form again to see the latest details, then make your change."
             ),
         )
-        .returning_to(&vault_path(vault, &format!("/secrets/{name}/edit"))),
+        .returning_to(&vault_path(vault, &format!("/secrets/{name}/{form}"))),
     )
     .into()
 }
 
 /// Save `body` onto the current version. The caller logs and redirects.
 async fn update_current(
+    guard: crate::azure::write_lock::WriteGuard,
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
@@ -725,8 +764,8 @@ async fn update_current(
     body: &UpdateSecret,
 ) -> Result<(), Halt> {
     let name = item.name();
-    api(state, session, vault)
-        .update(name, item.version(), body)
+    guard
+        .write(api(state, session, vault).update(name, item.version(), body))
         .await
         .map(|_| ())
         .map_err(|err| {
@@ -776,6 +815,7 @@ pub(crate) async fn toggle(
     let Some(enable) = f.enable() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
     // Only `enabled` is sent. Key Vault keeps everything else.
     let body = UpdateSecret {
@@ -786,7 +826,7 @@ pub(crate) async fn toggle(
         },
         tags: None,
     };
-    update_current(&state, &session, shell, &vault, &item, &body).await?;
+    update_current(guard, &state, &session, shell, &vault, &item, &body).await?;
     let name = item.name();
     let done = if enable { "Enabled" } else { "Disabled" };
     Ok(saved(

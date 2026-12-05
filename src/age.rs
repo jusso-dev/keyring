@@ -10,7 +10,7 @@
 #[cfg(test)]
 use crate::config::DEFAULT_STALE_AFTER_DAYS;
 use crate::dates;
-use crate::expiry::{Item, csv_field};
+use crate::expiry::Item;
 
 const DAY: i64 = 86_400;
 
@@ -154,39 +154,33 @@ const CSV_COLUMNS: usize = 11;
 /// goes through [`csv_field`], which stops a spreadsheet reading it as a
 /// formula.
 pub(crate) fn to_csv(items: &[Item], now: i64) -> String {
-    let mut out = String::from(CSV_HEADER);
+    let mut w = crate::expiry::CsvWriter::with_header(CSV_HEADER, items.len() * 128);
     for i in items {
-        let row = [
-            csv_field(&i.vault),
-            i.kind.label().to_owned(),
-            csv_field(&i.name),
-            if i.enabled { "Yes" } else { "No" }.to_owned(),
-            i.created.map(dates::iso_date).unwrap_or_default(),
-            i.created
-                .map(|c| days_since(c, now).to_string())
-                .unwrap_or_default(),
-            Band::of(i.created, now).label().to_owned(),
-            csv_field(i.description()),
-            csv_field(i.owner()),
-            csv_field(i.notify()),
-            csv_field(&i.tags_text()),
-        ];
-        out.push_str(&row.join(","));
-        out.push_str("\r\n");
+        w.field(&i.vault);
+        w.raw(i.kind.label());
+        w.field(&i.name);
+        w.raw(if i.enabled { "Yes" } else { "No" });
+        if let Some(c) = i.created {
+            w.raw(&dates::iso_date(c));
+            w.raw(&days_since(c, now).to_string());
+        } else {
+            w.raw("");
+            w.raw("");
+        }
+        w.raw(Band::of(i.created, now).label());
+        w.field(i.description());
+        w.field(i.owner());
+        w.field(i.notify());
+        w.field(&i.tags_text());
+        w.end_row();
     }
-    out
+    w.into_string()
 }
 
 /// A row for a vault that isn't in the export: the vault, `NOT READ` in
 /// the Type column and the reason in the Name column.
 pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
-    let mut row = vec![String::new(); CSV_COLUMNS];
-    row[0] = csv_field(vault);
-    row[1] = "NOT READ".to_owned();
-    row[2] = csv_field(reason);
-    let mut out = row.join(",");
-    out.push_str("\r\n");
-    out
+    crate::expiry::not_read_csv_row(vault, reason, CSV_COLUMNS)
 }
 
 #[cfg(test)]

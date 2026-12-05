@@ -112,6 +112,22 @@ pub(crate) fn of_versions(items: &[SecretItem], version: Option<&str>) -> Limit 
     reveal_limit::strictest(current.chain(asked))
 }
 
+/// Preserve the original spelling of the strictest limit in a tied newest second.
+pub(crate) fn carry_current(
+    mut tags: std::collections::BTreeMap<String, String>,
+    versions: &[SecretItem],
+) -> std::collections::BTreeMap<String, String> {
+    if let Some(first) = versions.first() {
+        for v in versions
+            .iter()
+            .take_while(|v| v.attributes.created == first.attributes.created)
+        {
+            tags = reveal_limit::carry(&tags, v.tags());
+        }
+    }
+    tags
+}
+
 /// The limit on a certificate, from its current version's tags.
 pub(crate) async fn of_certificate(api: &CertsApi<'_>, name: &str) -> Result<Limit, AzureError> {
     let b = api.get_cert(name, None).await?;

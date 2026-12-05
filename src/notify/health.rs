@@ -34,14 +34,10 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use askama::Template;
 use tokio::sync::watch;
 
 use super::sender::Notifier;
-use super::{
-    Address, EmailBody, EmailContext, MAX_LINE_CHARS, Notification, NotifyType, Rendered,
-    clean_line,
-};
+use super::{Address, MAX_LINE_CHARS, Notification, NotifyType, clean_line};
 use crate::audit::sink::{AuditSink, Health as SinkHealth};
 use crate::audit::{Action, AuditEvent, Observe, Outcome};
 
@@ -684,30 +680,12 @@ impl HealthNotice {
     }
 }
 
-#[derive(Template)]
-#[template(path = "notify/health.txt")]
-struct HealthText<'a> {
-    n: &'a HealthNotice,
-}
-
-#[derive(Template)]
-#[template(path = "notify/health.html")]
-struct HealthHtml<'a> {
-    n: &'a HealthNotice,
-}
-
-impl EmailBody for HealthNotice {
-    fn render(&self, _ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
-        Ok(Rendered {
-            text: HealthText { n: self }.render()?,
-            html: HealthHtml { n: self }.render()?,
-        })
-    }
-}
+super::email_templates!(plain HealthNotice, "notify/health.txt", "notify/health.html");
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::{EmailBody, EmailContext};
 
     fn h(degraded: bool, dropped: u64) -> SinkHealth {
         SinkHealth {

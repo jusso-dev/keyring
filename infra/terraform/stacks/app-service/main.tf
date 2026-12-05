@@ -31,7 +31,8 @@ locals {
       KEYRING_ALLOW_PURGE                = tostring(var.allow_purge)
       KEYRING_TRUSTED_PROXY_HOPS         = tostring(var.trusted_proxy_hops)
     },
-    var.use_federated_credential || local.use_audit_sink || local.use_notify ? {
+    var.write_lock_account != "" ? { KEYRING_WRITE_LOCK_ACCOUNT = var.write_lock_account } : {},
+    var.use_federated_credential || local.use_audit_sink || local.use_notify || var.write_lock_account != "" ? {
       KEYRING_MANAGED_IDENTITY_CLIENT_ID = module.config_vault.identity_client_id
     } : {},
     var.use_federated_credential ? {} : { ENTRA_CLIENT_SECRET = local.client_secret_ref },
@@ -172,6 +173,10 @@ resource "azurerm_linux_web_app" "this" {
   app_settings = local.app_settings
 
   lifecycle {
+    precondition {
+      condition     = var.replicas == 1 || var.write_lock_account != ""
+      error_message = "Multiple replicas require write_lock_account."
+    }
     precondition {
       condition     = var.config_vault_private_endpoint_subnet_id == "" || (var.vnet_integration_subnet_id != "" && var.vault_private_dns_zone_id != "")
       error_message = "Private config vault requires vnet_integration_subnet_id and vault_private_dns_zone_id."

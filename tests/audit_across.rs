@@ -172,7 +172,9 @@ async fn a_forbidden_workspace_is_listed_and_the_rest_still_show() {
     let (status, html) = w.page("/audit?report=reads").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("api-token"), "shared workspace still read");
-    assert!(html.contains("Some Log Analytics workspaces couldn't be read"));
+    assert!(
+        html.contains("Some Log Analytics workspaces returned incomplete or unavailable results")
+    );
     assert!(html.contains(
         "<span class=\"item-name\">own</span> (for <span class=\"item-name\">kv-c</span>): You don&#39;t have the Log Analytics Reader role on it."
     ), "{html}");
@@ -474,4 +476,19 @@ async fn reports_use_the_same_outcome_rule() {
             && k.contains("ResultCode in (401, 403)")),
         "{q:?}"
     );
+}
+
+#[tokio::test]
+async fn partial_workspace_keeps_events_and_marks_page_and_export() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.audit_partial.lock().unwrap() = true;
+    for path in ["/audit?report=reads", "/audit.csv?report=reads"] {
+        let (status, body) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("api-token") && body.contains("partial results"),
+            "{body}"
+        );
+    }
 }

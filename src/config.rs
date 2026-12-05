@@ -23,6 +23,7 @@ pub struct Config {
     /// The one managed identity Keyring uses for its own Azure calls: the
     /// federated credential and the audit sink. Nothing else.
     pub managed_identity: Option<ManagedIdentity>,
+    pub write_lock_account: Option<String>,
     /// Where Keyring's own audit events are also sent, if anywhere.
     pub audit_sink: Option<AuditSinkSettings>,
     /// `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads
@@ -369,14 +370,19 @@ impl Config {
             None => ClientCredential::ManagedIdentity,
         };
 
+        let write_lock_account = get("KEYRING_WRITE_LOCK_ACCOUNT");
+        if let Some(account) = &write_lock_account
+            && (managed_identity.is_none()
+                || !(3..=24).contains(&account.len())
+                || !account
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        {
+            return Err(ConfigError::Invalid { name: "KEYRING_WRITE_LOCK_ACCOUNT",
+                reason: "requires a managed identity and a 3–24 character lowercase storage account name".into() });
+        }
         let audit_sink = audit_sink(&get, managed_identity.is_some())?;
-        let audit_required = match get("KEYRING_AUDIT_REQUIRED").as_deref() {
-            None => false,
-            Some(v) => parse_bool(v).ok_or_else(|| ConfigError::Invalid {
-                name: "KEYRING_AUDIT_REQUIRED",
-                reason: "use true or false".into(),
-            })?,
-        };
+        let audit_required = bool_var(&get, "KEYRING_AUDIT_REQUIRED")?;
         if audit_required && audit_sink.is_none() {
             return Err(ConfigError::Invalid {
                 name: "KEYRING_AUDIT_REQUIRED",
@@ -433,13 +439,7 @@ impl Config {
             });
         }
 
-        let allow_purge = match get("KEYRING_ALLOW_PURGE").as_deref() {
-            None => false,
-            Some(v) => parse_bool(v).ok_or_else(|| ConfigError::Invalid {
-                name: "KEYRING_ALLOW_PURGE",
-                reason: "use true or false".into(),
-            })?,
-        };
+        let allow_purge = bool_var(&get, "KEYRING_ALLOW_PURGE")?;
 
         let listen = get("KEYRING_LISTEN")
             .unwrap_or_else(|| "0.0.0.0:3000".into())
@@ -449,28 +449,17 @@ impl Config {
                 reason: "expected an address and port such as 127.0.0.1:3000".into(),
             })?;
 
-        let management_url = checked_origin(
-            "KEYRING_TEST_MANAGEMENT_URL",
-            &get("KEYRING_TEST_MANAGEMENT_URL").unwrap_or_else(|| DEFAULT_MANAGEMENT_URL.into()),
-        )?;
-        let loganalytics_url = checked_origin(
+        let management_url =
+            default_origin(&get, "KEYRING_TEST_MANAGEMENT_URL", DEFAULT_MANAGEMENT_URL)?;
+        let loganalytics_url = default_origin(
+            &get,
             "KEYRING_TEST_LOGANALYTICS_URL",
-            &get("KEYRING_TEST_LOGANALYTICS_URL")
-                .unwrap_or_else(|| DEFAULT_LOGANALYTICS_URL.into()),
+            DEFAULT_LOGANALYTICS_URL,
         )?;
-        let graph_url = checked_origin(
-            "KEYRING_TEST_GRAPH_URL",
-            &get("KEYRING_TEST_GRAPH_URL").unwrap_or_else(|| DEFAULT_GRAPH_URL.into()),
-        )?;
-        let audit_ingestion_test_url = get("KEYRING_TEST_AUDIT_INGESTION_URL")
-            .map(|v| checked_origin("KEYRING_TEST_AUDIT_INGESTION_URL", &v))
-            .transpose()?;
-        let notify_acs_test_url = get("KEYRING_TEST_NOTIFY_ACS_URL")
-            .map(|v| checked_origin("KEYRING_TEST_NOTIFY_ACS_URL", &v))
-            .transpose()?;
-        let keyvault_test_base = get("KEYRING_TEST_KEYVAULT_URL")
-            .map(|v| checked_origin("KEYRING_TEST_KEYVAULT_URL", &v))
-            .transpose()?;
+        let graph_url = default_origin(&get, "KEYRING_TEST_GRAPH_URL", DEFAULT_GRAPH_URL)?;
+        let audit_ingestion_test_url = opt_origin(&get, "KEYRING_TEST_AUDIT_INGESTION_URL")?;
+        let notify_acs_test_url = opt_origin(&get, "KEYRING_TEST_NOTIFY_ACS_URL")?;
+        let keyvault_test_base = opt_origin(&get, "KEYRING_TEST_KEYVAULT_URL")?;
 
         let log_level = match get("KEYRING_LOG_LEVEL") {
             None => "info".to_owned(),
@@ -526,56 +515,29 @@ impl Config {
             })?,
         };
 
-        let require_owner = match get("KEYRING_REQUIRE_OWNER").as_deref() {
-            None => false,
-            Some(v) => parse_bool(v).ok_or_else(|| ConfigError::Invalid {
-                name: "KEYRING_REQUIRE_OWNER",
-                reason: "use true or false".into(),
-            })?,
-        };
-
-        let sharing = match get("KEYRING_SHARING").as_deref() {
-            None => false,
-            Some(v) => parse_bool(v).ok_or_else(|| ConfigError::Invalid {
-                name: "KEYRING_SHARING",
-                reason: "use true or false".into(),
-            })?,
-        };
-        let share_max_days = match get("KEYRING_SHARE_MAX_DAYS") {
-            None => DEFAULT_SHARE_MAX_DAYS,
-            Some(v) => v
-                .parse::<u32>()
-                .ok()
-                .filter(|d| (1..=MAX_SHARE_MAX_DAYS).contains(d))
-                .ok_or_else(|| ConfigError::Invalid {
-                    name: "KEYRING_SHARE_MAX_DAYS",
-                    reason: format!("use a whole number of days from 1 to {MAX_SHARE_MAX_DAYS}"),
-                })?,
-        };
-
-        let stale_after_days = match get("KEYRING_STALE_AFTER_DAYS") {
-            None => DEFAULT_STALE_AFTER_DAYS,
-            Some(v) => v
-                .parse::<u32>()
-                .ok()
-                .filter(|d| (1..=MAX_STALE_AFTER_DAYS).contains(d))
-                .ok_or_else(|| ConfigError::Invalid {
-                    name: "KEYRING_STALE_AFTER_DAYS",
-                    reason: format!("use a whole number of days from 1 to {MAX_STALE_AFTER_DAYS}"),
-                })?,
-        };
-
-        let expiry_warn_days = match get("KEYRING_EXPIRY_WARN_DAYS") {
-            None => DEFAULT_EXPIRY_WARN_DAYS,
-            Some(v) => v
-                .parse::<u32>()
-                .ok()
-                .filter(|d| (1..=MAX_EXPIRY_WARN_DAYS).contains(d))
-                .ok_or_else(|| ConfigError::Invalid {
-                    name: "KEYRING_EXPIRY_WARN_DAYS",
-                    reason: format!("use a whole number of days from 1 to {MAX_EXPIRY_WARN_DAYS}"),
-                })?,
-        };
+        let require_owner = bool_var(&get, "KEYRING_REQUIRE_OWNER")?;
+        let sharing = bool_var(&get, "KEYRING_SHARING")?;
+        let share_max_days = u32_range(
+            &get,
+            "KEYRING_SHARE_MAX_DAYS",
+            DEFAULT_SHARE_MAX_DAYS,
+            MAX_SHARE_MAX_DAYS,
+            " of days",
+        )?;
+        let stale_after_days = u32_range(
+            &get,
+            "KEYRING_STALE_AFTER_DAYS",
+            DEFAULT_STALE_AFTER_DAYS,
+            MAX_STALE_AFTER_DAYS,
+            " of days",
+        )?;
+        let expiry_warn_days = u32_range(
+            &get,
+            "KEYRING_EXPIRY_WARN_DAYS",
+            DEFAULT_EXPIRY_WARN_DAYS,
+            MAX_EXPIRY_WARN_DAYS,
+            " of days",
+        )?;
 
         Ok(Self {
             stale_after_days,
@@ -602,6 +564,7 @@ impl Config {
             api_scope,
             credential,
             managed_identity,
+            write_lock_account,
             audit_sink,
             audit_required,
             audit_workspace_id,
@@ -948,24 +911,14 @@ fn notify_settings(
             )
         })?,
     };
-    let owner_on_read = match get("KEYRING_NOTIFY_OWNER_ON_READ").as_deref() {
-        None => false,
-        Some(v) => parse_bool(v)
-            .ok_or_else(|| invalid("KEYRING_NOTIFY_OWNER_ON_READ", "use true or false".into()))?,
-    };
-    let per_hour = match get("KEYRING_NOTIFY_RATE_PER_HOUR") {
-        None => crate::notify::rate::DEFAULT_PER_HOUR,
-        Some(v) => v
-            .parse::<u32>()
-            .ok()
-            .filter(|n| (1..=MAX_NOTIFY_PER_HOUR).contains(n))
-            .ok_or_else(|| {
-                invalid(
-                    "KEYRING_NOTIFY_RATE_PER_HOUR",
-                    format!("use a whole number from 1 to {MAX_NOTIFY_PER_HOUR}"),
-                )
-            })?,
-    };
+    let owner_on_read = bool_var(get, "KEYRING_NOTIFY_OWNER_ON_READ")?;
+    let per_hour = u32_range(
+        get,
+        "KEYRING_NOTIFY_RATE_PER_HOUR",
+        crate::notify::rate::DEFAULT_PER_HOUR,
+        MAX_NOTIFY_PER_HOUR,
+        "",
+    )?;
     let eventgrid_audience = get("KEYRING_EVENTGRID_AUDIENCE")
         .map(|v| checked_audience(&v))
         .transpose()
@@ -986,22 +939,13 @@ fn notify_settings(
             "is only used with expiry in KEYRING_NOTIFY_TYPES".into(),
         ));
     }
-    let burst_threshold = match get("KEYRING_NOTIFY_BURST_THRESHOLD") {
-        None => crate::notify::health::DEFAULT_BURST_THRESHOLD,
-        Some(v) => v
-            .parse::<u32>()
-            .ok()
-            .filter(|n| (1..=crate::notify::health::MAX_BURST_THRESHOLD).contains(n))
-            .ok_or_else(|| {
-                invalid(
-                    "KEYRING_NOTIFY_BURST_THRESHOLD",
-                    format!(
-                        "use a whole number from 1 to {}",
-                        crate::notify::health::MAX_BURST_THRESHOLD
-                    ),
-                )
-            })?,
-    };
+    let burst_threshold = u32_range(
+        get,
+        "KEYRING_NOTIFY_BURST_THRESHOLD",
+        crate::notify::health::DEFAULT_BURST_THRESHOLD,
+        crate::notify::health::MAX_BURST_THRESHOLD,
+        "",
+    )?;
     Ok(Some(NotifySettings {
         eventgrid_audience,
         eventgrid_subscriptions,
@@ -1062,23 +1006,74 @@ pub fn checked_audience(raw: &str) -> Result<String, String> {
     }
 }
 
-/// Check the ACS endpoint is `https://<name>.communication.azure.com` (one
-/// label before the suffix, which is how ACS names its endpoints, with an
-/// optional region label such as `<name>.australia`), with no port, user
-/// name, path, query or fragment, and return it in normal form.
-pub fn checked_acs_endpoint(raw: &str) -> Result<String, String> {
-    let rule = "must be the Communication Services resource's endpoint, https://<resource>.<geography>.communication.azure.com, with nothing after the host";
+fn bool_var(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+) -> Result<bool, ConfigError> {
+    match get(name).as_deref() {
+        None => Ok(false),
+        Some(v) => parse_bool(v).ok_or_else(|| ConfigError::Invalid {
+            name,
+            reason: "use true or false".into(),
+        }),
+    }
+}
+
+fn u32_range(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: u32,
+    max: u32,
+    unit: &str,
+) -> Result<u32, ConfigError> {
+    match get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| ConfigError::Invalid {
+                name,
+                reason: format!("use a whole number{unit} from 1 to {max}"),
+            }),
+    }
+}
+
+fn opt_origin(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+) -> Result<Option<String>, ConfigError> {
+    get(name).map(|v| checked_origin(name, &v)).transpose()
+}
+
+fn default_origin(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: &str,
+) -> Result<String, ConfigError> {
+    checked_origin(name, &get(name).unwrap_or_else(|| default.to_owned()))
+}
+
+fn checked_azure_endpoint(
+    raw: &str,
+    suffix: &str,
+    max_labels: Option<usize>,
+    strict_dns_label: bool,
+    rule: &str,
+) -> Result<String, String> {
     let url = url::Url::parse(raw.trim()).map_err(|_| rule.to_owned())?;
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let label = host.strip_suffix(".communication.azure.com").unwrap_or("");
+    let label = host.strip_suffix(suffix).unwrap_or("");
     let ok_host = !label.is_empty()
-        && matches!(url.host(), Some(url::Host::Domain(_)))
-        && label.split('.').count() <= 2
+        && (!strict_dns_label || matches!(url.host(), Some(url::Host::Domain(_))))
+        && max_labels.is_none_or(|m| label.split('.').count() <= m)
         && label.split('.').all(|l| {
-            (1..=63).contains(&l.len())
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            let len_ok = if strict_dns_label {
+                (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-')
+            } else {
+                !l.is_empty()
+            };
+            len_ok && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     if url.scheme() != "https"
         || !ok_host
@@ -1092,6 +1087,20 @@ pub fn checked_acs_endpoint(raw: &str) -> Result<String, String> {
         return Err(rule.to_owned());
     }
     Ok(format!("https://{host}"))
+}
+
+/// Check the ACS endpoint is `https://<name>.communication.azure.com` (one
+/// label before the suffix, which is how ACS names its endpoints, with an
+/// optional region label such as `<name>.australia`), with no port, user
+/// name, path, query or fragment, and return it in normal form.
+pub fn checked_acs_endpoint(raw: &str) -> Result<String, String> {
+    checked_azure_endpoint(
+        raw,
+        ".communication.azure.com",
+        Some(2),
+        true,
+        "must be the Communication Services resource's endpoint, https://<resource>.<geography>.communication.azure.com, with nothing after the host",
+    )
 }
 
 /// Check `KEYRING_AUDIT_WORKSPACE_ID` is a Log Analytics workspace's ARM
@@ -1120,26 +1129,13 @@ fn checked_workspace_id(raw: &str) -> Result<String, ConfigError> {
 /// `ingest.monitor.azure.com`, with nothing after the host, and return it
 /// in normal form.
 pub fn checked_ingestion_endpoint(raw: &str) -> Result<String, String> {
-    let rule = "must be the rule's logs ingestion endpoint, https://<name>.<region>.ingest.monitor.azure.com";
-    let url = url::Url::parse(raw.trim()).map_err(|_| rule.to_owned())?;
-    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let label = host.strip_suffix(".ingest.monitor.azure.com").unwrap_or("");
-    let ok_host = !label.is_empty()
-        && label
-            .split('.')
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    if url.scheme() != "https"
-        || !ok_host
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(rule.to_owned());
-    }
-    Ok(format!("https://{host}"))
+    checked_azure_endpoint(
+        raw,
+        ".ingest.monitor.azure.com",
+        None,
+        false,
+        "must be the rule's logs ingestion endpoint, https://<name>.<region>.ingest.monitor.azure.com",
+    )
 }
 
 fn is_dcr_id(v: &str) -> bool {
@@ -1753,6 +1749,21 @@ pub(crate) mod tests {
         );
         env.insert("IDENTITY_HEADER", "header-value-from-platform".into());
         env
+    }
+
+    #[test]
+    fn shared_write_claims_require_a_storage_account_and_identity() {
+        let mut env = sample_env();
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "locks123".into());
+        assert!(load(&env).is_err());
+        let mut env = identity_env();
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "locks123".into());
+        assert_eq!(
+            load(&env).unwrap().write_lock_account.as_deref(),
+            Some("locks123")
+        );
+        env.insert("KEYRING_WRITE_LOCK_ACCOUNT", "invalid.example".into());
+        assert!(load(&env).is_err());
     }
 
     #[test]

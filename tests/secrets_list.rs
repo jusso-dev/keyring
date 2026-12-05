@@ -117,8 +117,8 @@ async fn pages_through_many_secrets() {
         w.kv.state.put(&format!("s{i:04}"), "x");
     }
     let (_, html) = w.page("/v/kv-test/secrets").await;
-    assert!(html.contains("260 secrets"));
-    // Key Vault pages of 25 were all followed.
+    assert!(html.contains("100 secrets on this page"));
+    // Four pages of 25 cover the first visible page.
     let lists =
         w.kv.state
             .log
@@ -127,11 +127,27 @@ async fn pages_through_many_secrets() {
             .iter()
             .filter(|l| l.as_str() == "GET /kv-test/secrets")
             .count();
-    assert_eq!(lists, 11);
-    assert!(html.contains("Page 1 of 3"));
+    assert_eq!(lists, 4);
+    assert!(html.contains("Page 1</span>"));
     assert!(html.contains(">s0000<") && !html.contains(">s0100<"));
+    let (_, html) = w.page("/v/kv-test/secrets?page=2").await;
+    assert!(html.contains(">s0100<") && !html.contains(">s0099<"));
     let (_, html) = w.page("/v/kv-test/secrets?page=3").await;
     assert!(html.contains(">s0259<"));
+    let calls =
+        w.kv.state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.as_str() == "GET /kv-test/secrets")
+            .count();
+    assert_eq!(
+        calls, 11,
+        "each upstream page was fetched once across three views"
+    );
+    let (_, html) = w.page("/v/kv-test/secrets?q=s0259").await;
+    assert!(html.contains(">s0259<") && !html.contains(">s0000<"));
 }
 
 #[tokio::test]
@@ -248,4 +264,32 @@ async fn fixed_pages_answer_beside_a_secret_called_new() {
     let (status, html) = w.page("/v/kv-test/secrets/-/deleted").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Deleted secrets"));
+}
+
+#[tokio::test]
+async fn missing_checkpoint_redirects_to_a_repeatable_page() {
+    let mut w = support::world().await;
+    for i in 0..600 {
+        w.kv.state.put(&format!("s{i:04}"), "fixture");
+    }
+    let res = w.get("/v/kv-test/secrets?page=50").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let url = support::location(&res);
+    assert!(url.ends_with("page=2"));
+    let flash = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|h| h.to_str().ok()?.split(';').next())
+        .find(|s| s.starts_with("keyring_flash="))
+        .unwrap();
+    let session_cookie = w.cookie.clone();
+    w.cookie = format!("{session_cookie}; {flash}");
+    for first_visit in [true, false] {
+        let (status, html) = w.page(&url).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html.contains("Continue from page 2."), first_visit);
+        w.cookie.clone_from(&session_cookie);
+        assert!(html.contains(">s0100<") && !html.contains(">s0200<"));
+    }
 }

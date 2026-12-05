@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -292,7 +291,12 @@ impl MatrixPage {
     }
 }
 
-async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+async fn load_matrix_filtered(
+    state: &AppState,
+    session: &CurrentSession,
+    selected: &[EnvVault],
+    only_secret: Option<&str>,
+) -> Matrix {
     let wanted: Vec<String> = selected.iter().map(|v| v.vault.name.clone()).collect();
     let fanned = every_vault::read_secrets(state, session, wanted).await;
     let skipped_map: BTreeMap<String, String> = fanned
@@ -303,7 +307,17 @@ async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[Env
     let items_map: BTreeMap<String, Vec<crate::expiry::Item>> = fanned
         .read
         .into_iter()
-        .map(|(v, items)| (v, (*items).clone()))
+        .map(|(v, items)| {
+            let kept = match only_secret {
+                Some(target) => items
+                    .iter()
+                    .filter(|i| i.name.eq_ignore_ascii_case(target))
+                    .cloned()
+                    .collect(),
+                None => (*items).clone(),
+            };
+            (v, kept)
+        })
         .collect();
 
     let columns: Vec<MatrixColumn> = selected
@@ -318,6 +332,10 @@ async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[Env
         .collect();
 
     Matrix::build(columns, &items_map, now_ts(), state.config.stale_after_days)
+}
+
+async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+    load_matrix_filtered(state, session, selected, None).await
 }
 
 pub(super) async fn page(
@@ -471,22 +489,9 @@ pub(super) async fn csv(
     let upn = session.0.user.username.clone();
     matrix.rows.retain(|r| query.matches(r, upn.as_deref()));
 
-    let body = matrix.to_csv();
-    Ok(no_store(
-        (
-            [
-                (
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("text/csv; charset=utf-8"),
-                ),
-                (
-                    CONTENT_DISPOSITION,
-                    HeaderValue::from_static("attachment; filename=\"keyring-environments.csv\""),
-                ),
-            ],
-            body,
-        )
-            .into_response(),
+    Ok(crate::routes::forms::csv_response(
+        "keyring-environments.csv",
+        matrix.to_csv(),
     ))
 }
 
@@ -569,7 +574,7 @@ pub(crate) async fn siblings_for_secret(
         env_vaults = kept;
     }
 
-    let matrix = load_matrix(state, session, &env_vaults).await;
+    let matrix = load_matrix_filtered(state, session, &env_vaults, Some(name)).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -791,7 +796,7 @@ pub(super) async fn set_form(
     let mut existing_notes: BTreeMap<String, String> = BTreeMap::new();
     let mut tag_suggest = Suggestions::default();
     if !safe_name.is_empty() {
-        let matrix = load_matrix(&state, &session, &sel.selected).await;
+        let matrix = load_matrix_filtered(&state, &session, &sel.selected, Some(&safe_name)).await;
         let row = matrix
             .rows
             .iter()
@@ -1285,6 +1290,25 @@ pub(super) async fn apply(
         // secrets, structured typed secrets, soft-deleted names, and any vault
         // whose existing version metadata cannot be verified (so an existing
         // `keyring-reveal` limit can never be silently lowered).
+        let guard = match state
+            .azure
+            .writes
+            .acquire(&api.vault_url, &trimmed_name)
+            .await
+        {
+            Ok(guard) => guard,
+            Err(_) => {
+                all_denied = false;
+                rows.push(EnvResultRow {
+                    vault: vault_name.clone(),
+                    env: ev.env.clone(),
+                    status: EnvWriteStatus::Failed,
+                    version: String::new(),
+                    why: "Could not claim this item for writing. Try again.".into(),
+                });
+                continue;
+            }
+        };
         let existing_versions = match api.versions(&trimmed_name).await {
             Ok(v) => v,
             Err(AzureError::Status { status: 404, .. }) => Vec::new(),
@@ -1374,10 +1398,8 @@ pub(super) async fn apply(
         }
 
         let existed = !existing_versions.is_empty();
-        let carried_tags = match existing_versions.first() {
-            Some(cur) => reveal_limit::carry(&base_tags, cur.tags()),
-            None => base_tags.clone(),
-        };
+        let carried_tags =
+            crate::routes::reveal_limit::carry_current(base_tags.clone(), &existing_versions);
         if carried_tags.len() > MAX_TAGS {
             all_denied = false;
             ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
@@ -1416,7 +1438,7 @@ pub(super) async fn apply(
         let events = ItemEvents::for_request(action, state.audit_sink.clone()).in_vault(vault_name);
         let result = events
             .run(&trimmed_name, async {
-                let res = api.set(&trimmed_name, &req_body).await;
+                let res = guard.write(api.set(&trimmed_name, &req_body)).await;
                 if let Ok(ref item) = res {
                     crate::audit::note_version(item.version());
                 }

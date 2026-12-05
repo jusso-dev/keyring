@@ -588,94 +588,58 @@ pub(crate) fn outcome_kql() -> String {
 }
 
 #[derive(Deserialize)]
-struct QueryResult {
+pub(crate) struct QueryResult {
     #[serde(default)]
-    tables: Vec<Table>,
+    pub(crate) error: Option<Value>,
+    #[serde(default)]
+    pub(crate) tables: Vec<Table>,
 }
 
 #[derive(Deserialize)]
-struct Table {
+pub(crate) struct Table {
     #[serde(default)]
-    columns: Vec<Column>,
+    pub(crate) columns: Vec<Column>,
     #[serde(default)]
-    rows: Vec<Vec<Value>>,
+    pub(crate) rows: Vec<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
-struct Column {
-    name: String,
+pub(crate) struct Column {
+    pub(crate) name: String,
 }
 
-fn parse_events(result: QueryResult) -> Vec<Event> {
-    let Some(t) = result.tables.into_iter().next() else {
-        return Vec::new();
-    };
-    let idx = |name: &str| t.columns.iter().position(|c| c.name == name);
-    let (ti, wi, oi, ii, ri, ci) = (
-        idx("TimeGenerated"),
-        idx("Who"),
-        idx("OperationName"),
-        idx("Item"),
-        idx("ResultSignature"),
-        idx("CallerIpAddress"),
-    );
-    let (si, yi) = (idx("Status"), idx("ResultType"));
-    let get = |row: &Vec<Value>, i: Option<usize>| -> String {
-        i.and_then(|i| row.get(i))
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default()
-    };
-    t.rows
-        .iter()
-        .map(|r| Event {
-            time: get(r, ti),
-            who: get(r, wi),
-            operation: get(r, oi),
-            item: get(r, ii),
-            result: get(r, ri),
-            client_ip: get(r, ci),
-            status: status(si.and_then(|i| r.get(i))),
-            result_type: get(r, yi),
-        })
-        .collect()
-}
-
-/// An HTTP status from a query result cell: a number, or a string of one.
-/// Null, empty or anything else is `None`.
-pub(crate) fn status(v: Option<&Value>) -> Option<u16> {
-    match v? {
-        Value::Number(n) => n
-            .as_u64()
-            .or_else(|| n.as_f64().map(|f| f as u64))
-            .and_then(|n| u16::try_from(n).ok()),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
+impl Table {
+    pub(crate) fn col(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|c| c.name == name)
     }
 }
 
-/// Run the query against a workspace, as the user.
-pub async fn query(
+pub(crate) fn cell_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+pub(crate) fn row_text(row: &[Value], idx: Option<usize>) -> String {
+    cell_text(idx.and_then(|i| row.get(i)))
+}
+
+pub(crate) async fn run_kql(
     azure: &AzureClient,
     session: &Session,
     loganalytics_url: &str,
-    workspace: &Workspace,
-    q: &AuditQuery,
-) -> Result<Vec<Event>, AzureError> {
-    // The resource-centric endpoint takes the workspace's ARM ID, so no
-    // separate workspace GUID lookup is needed.
-    if !is_safe_resource_id(&workspace.resource_id) {
+    workspace_id: &str,
+    query: String,
+    timespan: &str,
+) -> Result<QueryResult, AzureError> {
+    if !is_safe_resource_id(workspace_id) {
         return Err(AzureError::Unreadable);
     }
-    let url = format!("{loganalytics_url}/v1{}/query", workspace.resource_id);
-    let body = serde_json::json!({
-        "query": q.kql(workspace.resource_specific),
-        "timespan": q.range.iso(),
-    });
-    let result: QueryResult = azure
+    let url = format!("{loganalytics_url}/v1{workspace_id}/query");
+    let body = serde_json::json!({ "query": query, "timespan": timespan });
+    azure
         .send_json(
             session,
             Resource::LogAnalytics,
@@ -683,8 +647,81 @@ pub async fn query(
             &url,
             &body,
         )
-        .await?;
-    Ok(parse_events(result))
+        .await
+}
+
+fn parse_events(result: QueryResult) -> Vec<Event> {
+    let Some(t) = result.tables.into_iter().next() else {
+        return Vec::new();
+    };
+    let (ti, wi, oi, ii, ri, ci) = (
+        t.col("TimeGenerated"),
+        t.col("Who"),
+        t.col("OperationName"),
+        t.col("Item"),
+        t.col("ResultSignature"),
+        t.col("CallerIpAddress"),
+    );
+    let (si, yi) = (t.col("Status"), t.col("ResultType"));
+    t.rows
+        .iter()
+        .map(|r| Event {
+            time: row_text(r, ti),
+            who: row_text(r, wi),
+            operation: row_text(r, oi),
+            item: row_text(r, ii),
+            result: row_text(r, ri),
+            client_ip: row_text(r, ci),
+            status: status(si.and_then(|i| r.get(i))),
+            result_type: row_text(r, yi),
+        })
+        .collect()
+}
+
+/// An HTTP status from a query result cell: a number, or a string of one.
+/// Null, empty or anything else is `None`.
+pub(crate) fn status(v: Option<&Value>) -> Option<u16> {
+    let code = match v? {
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f <= 65535.0)
+                    .map(|f| f as u64)
+            })
+            .and_then(|n| u16::try_from(n).ok()),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }?;
+    (100..=599).contains(&code).then_some(code)
+}
+
+/// Rows returned by Log Analytics, including incomplete successful responses.
+pub struct QueryRows<T> {
+    pub rows: T,
+    pub partial: bool,
+}
+
+pub async fn query(
+    azure: &AzureClient,
+    session: &Session,
+    loganalytics_url: &str,
+    workspace: &Workspace,
+    q: &AuditQuery,
+) -> Result<QueryRows<Vec<Event>>, AzureError> {
+    let result = run_kql(
+        azure,
+        session,
+        loganalytics_url,
+        &workspace.resource_id,
+        q.kql(workspace.resource_specific),
+        q.range.iso(),
+    )
+    .await?;
+    Ok(QueryRows {
+        partial: result.error.is_some(),
+        rows: parse_events(result),
+    })
 }
 
 #[cfg(test)]

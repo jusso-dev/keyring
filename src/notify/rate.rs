@@ -7,7 +7,9 @@
 //! full a new recipient is refused (counted as limited) rather than an old
 //! one forgotten, so filling the map can't reset someone's limit.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,14 +21,97 @@ pub const DEFAULT_PER_HOUR: u32 = 20;
 /// Most recipient and type pairs tracked at once.
 pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
 
+/// Bounded fixed-window TTL map with amortized O(1) expiration via a FIFO queue.
+///
+/// Since every entry shares the same window duration `W`, timestamps enter
+/// `order` in non-decreasing order: once the front is unexpired, no remaining
+/// entry can be expired, avoiding O(M) full-map scans under load.
+#[derive(Debug)]
+pub(crate) struct BoundedWindowMap<K, V> {
+    map: HashMap<K, (Instant, V)>,
+    order: VecDeque<(Instant, K)>,
+    max_entries: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedWindowMap<K, V> {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.map.len() >= self.max_entries
+    }
+
+    pub(crate) fn get<Q: ?Sized + Eq + Hash>(&self, key: &Q) -> Option<&(Instant, V)>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.get(key)
+    }
+
+    pub(crate) fn get_mut<Q: ?Sized + Eq + Hash>(&mut self, key: &Q) -> Option<&mut (Instant, V)>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.get_mut(key)
+    }
+
+    /// Evict all expired entries from the front of the FIFO queue. O(1) when
+    /// nothing is expired; O(1) amortized across insertions.
+    pub(crate) fn expire(
+        &mut self,
+        now: Instant,
+        window: Duration,
+        mut on_remove: impl FnMut(&K, V),
+    ) {
+        while let Some((ts, _)) = self.order.front() {
+            if now.saturating_duration_since(*ts) < window {
+                break;
+            }
+            let (ts, key) = self.order.pop_front().unwrap();
+            if self.map.get(&key).is_some_and(|(cur, _)| *cur == ts)
+                && let Some((_, val)) = self.map.remove(&key)
+            {
+                on_remove(&key, val);
+            }
+        }
+    }
+
+    /// Insert or replace `key` with timestamp `now`.
+    pub(crate) fn insert(&mut self, key: K, now: Instant, val: V) {
+        self.order.push_back((now, key.clone()));
+        self.map.insert(key, (now, val));
+        let limit = self.max_entries.saturating_mul(4).max(64);
+        if self.order.len() > limit {
+            let map = &self.map;
+            self.order
+                .retain(|(ts, k)| map.get(k).is_some_and(|(cur, _)| cur == ts));
+        }
+    }
+
+    pub(crate) fn remove<Q: ?Sized + Eq + Hash>(&mut self, key: &Q) -> Option<(Instant, V)>
+    where
+        K: Borrow<Q>,
+    {
+        self.map.remove(key)
+    }
+}
+
 /// A fixed one-hour window per recipient and type.
 pub struct RateLimit {
     per_window: u32,
     window: Duration,
-    max_entries: usize,
     /// Keyed by [`Address::mailbox_key`], so a change of case or a `+tag`
     /// doesn't get a mailbox a second limit or a second place in the map.
-    seen: Mutex<HashMap<(NotifyType, String), (Instant, u32)>>,
+    seen: Mutex<BoundedWindowMap<(NotifyType, String), u32>>,
 }
 
 impl std::fmt::Debug for RateLimit {
@@ -43,8 +128,7 @@ impl RateLimit {
         Self {
             per_window,
             window,
-            max_entries: max_entries.max(1),
-            seen: Mutex::new(HashMap::new()),
+            seen: Mutex::new(BoundedWindowMap::new(max_entries)),
         }
     }
 
@@ -59,26 +143,30 @@ impl RateLimit {
     }
 
     fn allow_at(&self, kind: NotifyType, to: &Address, now: Instant) -> bool {
+        if self.per_window == 0 {
+            return false;
+        }
         let mut seen = self
             .seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        seen.expire(now, self.window, |_, _| {});
         let key = (kind, to.mailbox_key());
-        if !seen.contains_key(&key) && seen.len() >= self.max_entries {
-            let window = self.window;
-            seen.retain(|_, (start, _)| now.duration_since(*start) < window);
-            if seen.len() >= self.max_entries {
+        if let Some(entry) = seen.get_mut(&key) {
+            if now.saturating_duration_since(entry.0) >= self.window {
+                seen.insert(key, now, 1);
+                return true;
+            }
+            if entry.1 >= self.per_window {
                 return false;
             }
+            entry.1 += 1;
+            return true;
         }
-        let entry = seen.entry(key).or_insert((now, 0));
-        if now.duration_since(entry.0) >= self.window {
-            *entry = (now, 0);
-        }
-        if entry.1 >= self.per_window {
+        if seen.is_full() {
             return false;
         }
-        entry.1 += 1;
+        seen.insert(key, now, 1);
         true
     }
 
@@ -91,7 +179,7 @@ impl RateLimit {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = seen.get_mut(&(kind, to.mailbox_key()))
-            && Instant::now().duration_since(entry.0) < self.window
+            && Instant::now().saturating_duration_since(entry.0) < self.window
         {
             entry.1 = entry.1.saturating_sub(1);
         }

@@ -369,33 +369,54 @@ impl Permissions {
     }
 }
 
+/// Zero-allocation ASCII case-insensitive substring search on byte slices.
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let max_i = haystack.len() - needle.len();
+    for i in 0..=max_i {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// True when the action `pattern` from a role covers `action`. Both are
 /// compared without regard to case, and `*` stands for any run of
 /// characters, `/` included, wherever it appears
 /// (`Microsoft.KeyVault/vaults/secrets/*`, `Microsoft.KeyVault/vaults/*/read`
 /// or `*` on its own).
 pub fn action_matches(pattern: &str, action: &str) -> bool {
-    let p = pattern.trim().to_ascii_lowercase();
-    let a = action.trim().to_ascii_lowercase();
-    let mut parts = p.split('*');
+    let p = pattern.trim().as_bytes();
+    let a = action.trim().as_bytes();
+    let mut parts = p.split(|&b| b == b'*');
     let Some(first) = parts.next() else {
         return false;
     };
-    let Some(mut rest) = a.strip_prefix(first) else {
+    if a.len() < first.len() || !a[..first.len()].eq_ignore_ascii_case(first) {
         return false;
-    };
-    let tail: Vec<&str> = parts.collect();
-    let Some((last, middle)) = tail.split_last() else {
+    }
+    let mut rest = &a[first.len()..];
+    let Some(mut prev) = parts.next() else {
         // No `*`: the whole action must match.
         return rest.is_empty();
     };
-    for piece in middle {
-        match rest.find(piece) {
-            Some(i) => rest = &rest[i + piece.len()..],
+    for next in parts {
+        match find_ascii_ci(rest, prev) {
+            Some(i) => rest = &rest[i + prev.len()..],
             None => return false,
         }
+        prev = next;
     }
-    rest.ends_with(last)
+    rest.len() >= prev.len() && rest[rest.len() - prev.len()..].eq_ignore_ascii_case(prev)
 }
 
 /// The signed-in person's own permissions at `scope`: the vault's ARM ID,
@@ -426,12 +447,15 @@ pub fn item_scope(vault_id: &str, collection: &str, name: &str) -> String {
 /// scope or one above it. Management groups and the root (`/`) are above
 /// every subscription the person can see.
 pub fn applies_at(assigned: &str, target: &str) -> bool {
+    if assigned.is_empty() {
+        return false;
+    }
     let a = assigned.trim_end_matches('/').to_ascii_lowercase();
     let t = target.trim_end_matches('/').to_ascii_lowercase();
     a.is_empty()
         || a.starts_with("/providers/microsoft.management/managementgroups/")
         || a == t
-        || t.starts_with(&format!("{a}/"))
+        || (t.starts_with(&a) && t.as_bytes().get(a.len()) == Some(&b'/'))
 }
 
 /// The GUID at the end of a role definition ID, if it is one.

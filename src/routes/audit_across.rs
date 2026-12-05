@@ -18,9 +18,8 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::{Query, Request, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -37,7 +36,6 @@ use crate::routes::assets::render;
 use crate::routes::audit::EventRow;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
-use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{is_valid_object_name, vault_path};
 
@@ -98,6 +96,7 @@ pub(super) struct NotRead {
 
 /// A workspace that couldn't be read, the vaults it covers, and why.
 pub(super) struct WorkspaceNotRead {
+    pub partial: bool,
     pub name: String,
     pub vaults: String,
     pub reason: String,
@@ -263,13 +262,22 @@ async fn load(
         match result {
             Ok(a) => {
                 vaults_read += group.vault_ids.len();
-                ok.push(a);
+                if a.partial {
+                    workspaces_not_read.push(WorkspaceNotRead {
+                        partial: true,
+                        name: last_segment(&group.workspace.resource_id).to_owned(),
+                        vaults: vault_list(group),
+                        reason: "Azure returned partial results. Some events may be missing".into(),
+                    });
+                }
+                ok.push(a.rows);
             }
             Err(e) => {
                 if !matches!(e, AzureError::Status { status: 403, .. }) {
                     tracing::warn!(error = %e, "audit workspace query failed");
                 }
                 workspaces_not_read.push(WorkspaceNotRead {
+                    partial: false,
                     name: last_segment(&group.workspace.resource_id).to_owned(),
                     vaults: vault_list(group),
                     reason: workspace_reason(&e),
@@ -283,6 +291,7 @@ async fn load(
             continue;
         };
         workspaces_not_read.push(WorkspaceNotRead {
+            partial: false,
             name: last_segment(&group.workspace.resource_id).to_owned(),
             vaults: vault_list(group),
             reason: if s.reason == fanout::OUT_OF_TIME {
@@ -581,8 +590,8 @@ fn need_for(e: &AzureError) -> Need {
 /// the file can't pass for a full report.
 fn to_csv(loaded: &Loaded, range: Range) -> String {
     let mut out = String::new();
-    let not_read = |out: &mut String, cols: usize, what: &str, why: &str| {
-        let mut row = vec![csv_field(what), "NOT READ".to_owned(), csv_field(why)];
+    let note = |out: &mut String, cols: usize, status: &str, what: &str, why: &str| {
+        let mut row = vec![csv_field(what), status.to_owned(), csv_field(why)];
         row.resize(cols, String::new());
         out.push_str(&row.join(","));
         out.push_str("\r\n");
@@ -625,28 +634,31 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         }
     };
     for v in &loaded.no_logging {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             v,
             "Doesn't send its audit logs to a Log Analytics workspace",
         );
     }
     for v in &loaded.settings_not_read {
-        not_read(&mut out, cols, &v.name, &v.reason);
+        note(&mut out, cols, "NOT READ", &v.name, &v.reason);
     }
     for w in &loaded.workspaces_not_read {
-        not_read(
+        note(
             &mut out,
             cols,
+            if w.partial { "PARTIAL" } else { "NOT READ" },
             &w.vaults,
             &format!("Workspace {}: {}", w.name, w.reason),
         );
     }
     if loaded.capped_vaults {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             "",
             &format!(
                 "Only the first {MAX_VAULTS} of {} vaults by name were read",
@@ -655,9 +667,10 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         );
     }
     if loaded.capped {
-        not_read(
+        note(
             &mut out,
             cols,
+            "NOT READ",
             "",
             &format!(
                 "Only the first {} rows are included. Use a shorter time range",
@@ -705,19 +718,10 @@ pub(super) async fn csv(
             .into());
         }
     };
-    let mut res: Response = (StatusCode::OK, to_csv(&loaded, range)).into_response();
-    let h = res.headers_mut();
-    h.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"keyring-audit-{}.csv\"",
-        report.slug()
-    )) {
-        h.insert(CONTENT_DISPOSITION, v);
-    }
-    Ok(no_store(res))
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-audit-{}.csv", report.slug()),
+        to_csv(&loaded, range),
+    ))
 }
 
 #[cfg(test)]

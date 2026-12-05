@@ -526,7 +526,7 @@ impl KeysApi<'_> {
     pub async fn list(&self) -> Result<Vec<KeyItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/keys"));
         let mut items: Vec<KeyItem> = self.collect(first).await?;
-        items.sort_by_key(|k| k.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
@@ -660,7 +660,7 @@ impl KeysApi<'_> {
     pub async fn list_deleted(&self) -> Result<Vec<DeletedKeyItem>, AzureError> {
         let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/deletedkeys"));
         let mut items: Vec<DeletedKeyItem> = self.collect(first).await?;
-        items.sort_by_key(|k| k.name().to_ascii_lowercase());
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 

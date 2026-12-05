@@ -11,13 +11,12 @@
 //! value is checked against a strict pattern, then written as a KQL string
 //! literal in a `let` line at the top.
 
-use serde::Deserialize;
 use serde_json::Value;
 
-use super::audit::{BadFilter, MAX_ROWS, Range, is_person, is_safe_resource_id, kql_string};
+use super::audit::{BadFilter, MAX_ROWS, Range, is_person, kql_string};
 use crate::audit::Action;
 use crate::auth::session::Session;
-use crate::azure::{AzureClient, AzureError, Resource};
+use crate::azure::{AzureClient, AzureError};
 
 /// The table the audit sink writes.
 pub const TABLE: &str = "KeyringAudit_CL";
@@ -129,16 +128,7 @@ pub struct KeyringEvent {
     pub ticket: String,
 }
 
-#[derive(Deserialize)]
-struct QueryResult {
-    #[serde(default)]
-    tables: Vec<Table>,
-    /// Log Analytics can answer 200 with some rows and an error, such as
-    /// `PartialError` when a query hits a limit. Only its presence is
-    /// kept: Azure's message is never shown or logged.
-    #[serde(default)]
-    error: Option<Value>,
-}
+use super::audit::{QueryResult, row_text};
 
 /// What a query gave back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,35 +139,12 @@ pub struct KeyringResult {
     pub partial: bool,
 }
 
-#[derive(Deserialize)]
-struct Table {
-    #[serde(default)]
-    columns: Vec<Column>,
-    #[serde(default)]
-    rows: Vec<Vec<Value>>,
-}
-
-#[derive(Deserialize)]
-struct Column {
-    name: String,
-}
-
 fn parse(result: QueryResult) -> Vec<KeyringEvent> {
     let Some(t) = result.tables.into_iter().next() else {
         return Vec::new();
     };
-    let idx = |name: &str| t.columns.iter().position(|c| c.name == name);
-    let at: Vec<Option<usize>> = COLUMNS_READ.iter().map(|c| idx(c)).collect();
-    let get = |row: &[Value], i: usize| -> String {
-        at[i]
-            .and_then(|i| row.get(i))
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default()
-    };
+    let at: Vec<Option<usize>> = COLUMNS_READ.iter().map(|c| t.col(c)).collect();
+    let get = |row: &[Value], i: usize| row_text(row, at[i]);
     t.rows
         .iter()
         .take(MAX_ROWS as usize)
@@ -206,23 +173,15 @@ pub async fn query(
     workspace_id: &str,
     q: &KeyringQuery,
 ) -> Result<KeyringResult, AzureError> {
-    if !is_safe_resource_id(workspace_id) {
-        return Err(AzureError::Unreadable);
-    }
-    let url = format!("{loganalytics_url}/v1{workspace_id}/query");
-    let body = serde_json::json!({
-        "query": q.kql(),
-        "timespan": q.range.iso(),
-    });
-    let result: QueryResult = azure
-        .send_json(
-            session,
-            Resource::LogAnalytics,
-            reqwest::Method::POST,
-            &url,
-            &body,
-        )
-        .await?;
+    let result = super::audit::run_kql(
+        azure,
+        session,
+        loganalytics_url,
+        workspace_id,
+        q.kql(),
+        q.range.iso(),
+    )
+    .await?;
     let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
     Ok(KeyringResult {
         events: parse(result),

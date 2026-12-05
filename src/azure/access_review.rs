@@ -15,13 +15,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::auth::session::Session;
-use crate::azure::audit::{BadFilter, Workspace, is_safe_resource_id, kql_string, outcome_kql};
+use crate::azure::audit::{BadFilter, Workspace, kql_string, outcome_kql};
 use crate::azure::used_by::{Caller, KEY_OPERATIONS};
-use crate::azure::{AzureClient, AzureError, Resource};
+use crate::azure::{AzureClient, AzureError};
 
 /// Days looked back. The report's own: "Used by" keeps its 30.
 pub const DAYS: u32 = 90;
@@ -161,35 +160,7 @@ impl Answer {
     }
 }
 
-#[derive(Deserialize)]
-struct QueryResult {
-    #[serde(default)]
-    tables: Vec<Table>,
-    /// Set on a 200 when Log Analytics gave only part of the answer.
-    #[serde(default)]
-    error: Option<Value>,
-}
-
-#[derive(Deserialize)]
-struct Table {
-    #[serde(default)]
-    columns: Vec<Column>,
-    #[serde(default)]
-    rows: Vec<Vec<Value>>,
-}
-
-#[derive(Deserialize)]
-struct Column {
-    name: String,
-}
-
-fn text(v: Option<&Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
+use super::audit::{QueryResult, row_text};
 
 fn parse(result: QueryResult) -> Answer {
     let incomplete = result.error.is_some();
@@ -199,8 +170,8 @@ fn parse(result: QueryResult) -> Answer {
             ..Answer::default()
         };
     };
-    let idx = |name: &str| t.columns.iter().position(|c| c.name == name);
-    let get = |row: &Vec<Value>, i: Option<usize>| text(i.and_then(|i| row.get(i)));
+    let idx = |name: &str| t.col(name);
+    let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
     let (vi, ni) = (idx("VaultEvents"), idx("Newest"));
     let summary = |r: &Vec<Value>| !get(r, vi).is_empty();
     let (vault_events, newest) = t
@@ -281,23 +252,15 @@ pub async fn query(
     workspace: &Workspace,
     q: &ReviewQuery,
 ) -> Result<Answer, AzureError> {
-    if !is_safe_resource_id(&workspace.resource_id) {
-        return Err(AzureError::Unreadable);
-    }
-    let url = format!("{loganalytics_url}/v1{}/query", workspace.resource_id);
-    let body = serde_json::json!({
-        "query": q.kql(workspace.resource_specific),
-        "timespan": format!("P{DAYS}D"),
-    });
-    let result: QueryResult = azure
-        .send_json(
-            session,
-            Resource::LogAnalytics,
-            reqwest::Method::POST,
-            &url,
-            &body,
-        )
-        .await?;
+    let result = super::audit::run_kql(
+        azure,
+        session,
+        loganalytics_url,
+        &workspace.resource_id,
+        q.kql(workspace.resource_specific),
+        &format!("P{DAYS}D"),
+    )
+    .await?;
     Ok(parse(result))
 }
 
