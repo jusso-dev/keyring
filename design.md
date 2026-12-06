@@ -7,7 +7,10 @@ stylesheet. Don't restyle a single page on its own.
 Direction, chosen by the owner: **operational console + audit ledger**. A calm,
 cool console for the shell and most pages; crisp ledger tables wherever rows of
 names, dates and counts are read. Function carries every page. There is no
-decoration: no illustrations, gradients, background art, charts or scores.
+decoration: no illustrations, gradients or background art. Operational pages
+(lists, expiry, vault health, audit and access) stay chart-free and score-free;
+server-rendered inline SVG charts and the aggregate posture summary appear only
+on the Home overview (`/`) and in Executive reports (`/reports/executive`).
 
 ## Genre and structure
 
@@ -43,6 +46,9 @@ decoration: no illustrations, gradients, background art, charts or scores.
     sign-in, signed out, errors): one narrow panel that ends in its action.
   - **Ledger pages** (audit, expiry, vault health, access): the table is the page.
     Fully ledger-style.
+
+- **Executive reports and Home overview** (`/`, `/reports/executive`): see
+  [Home overview and Executive reports](#home-overview-and-executive-reports).
 
 ## Colour
 
@@ -762,6 +768,25 @@ Read as "make a new version". The primary button is the accent, never danger.
   non-empty.
 - The card's last line, muted, says the list is kept in this browser only
   and is cleared on sign-out, with a **Clear** text button.
+
+### Home overview and Executive reports
+
+- **Home (`/`)** presents an organisation-wide operational snapshot over
+  metadata already read from Resource Graph and Key Vault list calls: a six-card
+  KPI grid (including an aggregate security posture ring and percentage, vaults,
+  managed credentials, expiring items, stale/no-expiry items, and open Defender
+  alerts) followed by four inline server-rendered SVG charts (credential health
+  donut, security posture control bars, expiry/renewal horizon bars, and estate
+  by environment bars). Every SVG is `aria-hidden="true" focusable="false"` and
+  paired with plain text legends, counts, percentages, and drill-down links so
+  neither colour nor geometry carries information alone, with zero JavaScript.
+- **Executive reports (`/reports/executive`)** is a stateless, URL-driven report
+  builder with live preview and HTML/PDF, CSV, and JSON exports. It supports
+  white-labelling (hiding Keyring branding) and six fixed `ReportTheme` accent
+  palettes (`cobalt`, `navy`, `emerald`, `slate`, `burgundy`, `teal`) selected
+  from a fixed enum (`src/executive.rs`) and styled via static `.report-theme-*`
+  classes in `static/style.css` (and fixed hex constants in the standalone HTML
+  export) so no untrusted colour or inline style can reach a page or export.
 
 ### Share picker
 
