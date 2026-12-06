@@ -516,12 +516,23 @@ fn readme_names_every_keyring_setting() {
         "expected the KEYRING_* settings from src/config.rs, found {settings:?}"
     );
     let missing: Vec<&str> = settings
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|name| !README.contains(&format!("| `{name}` |")))
         .collect();
     assert!(
         missing.is_empty(),
         "README's Configuration tables should have a row for: {missing:?}"
+    );
+    const ENV_EXAMPLE: &str = include_str!("../.env.example");
+    let missing_env: Vec<&str> = settings
+        .into_iter()
+        .filter(|name| *name != "KEYRING_FEDERATED_IDENTITY_CLIENT_ID")
+        .filter(|name| !ENV_EXAMPLE.contains(&format!("{name}=")))
+        .collect();
+    assert!(
+        missing_env.is_empty(),
+        ".env.example should document every active KEYRING_* setting: {missing_env:?}"
     );
 }
 

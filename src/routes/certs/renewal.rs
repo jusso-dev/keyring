@@ -126,12 +126,6 @@ struct RenewalPage {
     azure_message: Option<String>,
 }
 
-impl RenewalPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 fn renewal_page(
     shell: Shell,
     vault: String,

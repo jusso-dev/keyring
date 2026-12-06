@@ -357,9 +357,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     /// A problem with the tags, so the options open to show it.
     fn tags_error(&self) -> bool {
         self.errors.iter().any(|e| e.field.starts_with("tag"))

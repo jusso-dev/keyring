@@ -85,12 +85,6 @@ struct UploadPage {
     azure_message: Option<String>,
 }
 
-impl UploadPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 pub(crate) struct PreviewCert {
     pub subject: String,
     pub issuer: String,

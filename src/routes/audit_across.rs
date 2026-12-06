@@ -469,10 +469,6 @@ struct AcrossPage {
 }
 
 impl AcrossPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn is_report(&self, r: &Report) -> bool {
         self.report == Some(*r)
     }

@@ -34,7 +34,7 @@
 
   {% if show_duplicate_confirm || form.allow_duplicate %}
   <div class="checkbox">
-    <input id="allow_duplicate" name="allow_duplicate" type="checkbox" value="1"{% if form.allow_duplicate %} checked{% endif %} aria-describedby="allow_duplicate-help{% if error_for("allow_duplicate").is_some() %} allow_duplicate-error{% endif %}">
+    <input id="allow_duplicate" name="allow_duplicate" type="checkbox" value="1"{% if form.allow_duplicate %} checked{% endif %} aria-describedby="allow_duplicate-help{% if errors.error_for("allow_duplicate").is_some() %} allow_duplicate-error{% endif %}">
     <label for="allow_duplicate">Allow the same value in more than one environment</label>
   </div>
   <p class="field-help" id="allow_duplicate-help">Keyring warns when two environments are given identical values so non-production secrets aren't reused in production by mistake.</p>

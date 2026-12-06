@@ -205,10 +205,6 @@ struct AuditPage {
 }
 
 impl AuditPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     /// Link back to the item this view is filtered to, if we know its kind.
     fn back_url(&self) -> Option<String> {
         let base = match self.filter.from.as_str() {

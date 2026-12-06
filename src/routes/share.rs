@@ -245,12 +245,6 @@ struct SharePage {
     picker_url: String,
 }
 
-impl SharePage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 fn page_for(
     state: &AppState,
     shell: Shell,

@@ -145,6 +145,62 @@ define_actions! {
     NotifyWebhook => ("notify.webhook", "Event Grid delivery"),
 }
 
+impl Action {
+    /// True when the action's form carries secret material (`value`, typed
+    /// secret fields, etc.). The reason gate refuses to echo those fields back
+    /// into a prompt page and sends the person back to the form instead.
+    /// Exhaustive on purpose so adding a new `Action` forces an explicit choice.
+    pub fn holds_secret_material(self) -> bool {
+        match self {
+            Self::SecretCreate | Self::SecretSet | Self::SecretMultiEnvSet => true,
+            Self::SecretReveal
+            | Self::SecretUpdate
+            | Self::SecretEnabledSet
+            | Self::SecretRollback
+            | Self::SecretDelete
+            | Self::SecretRecover
+            | Self::SecretPurge
+            | Self::SecretImport
+            | Self::SecretBulkUpdate
+            | Self::SecretCopyRead
+            | Self::SecretCopyWrite
+            | Self::CertificateDownloadPrivateKey
+            | Self::CertificateUpload
+            | Self::CertificateCreate
+            | Self::CertificatePendingCancel
+            | Self::CertificateRenewalSet
+            | Self::CertificateEnabledSet
+            | Self::CertificateUpdate
+            | Self::CertificateDelete
+            | Self::CertificateRecover
+            | Self::CertificatePurge
+            | Self::CertificateBulkUpdate
+            | Self::KeyCreate
+            | Self::KeyRotate
+            | Self::KeyRotationPolicySet
+            | Self::KeyEnabledSet
+            | Self::KeyUpdate
+            | Self::KeyDelete
+            | Self::KeyRecover
+            | Self::KeyPurge
+            | Self::KeyBulkUpdate
+            | Self::RoleActivate
+            | Self::RoleDeactivate
+            | Self::AccessRequest
+            | Self::ShareGrant
+            | Self::ShareRevoke
+            | Self::SessionSignIn
+            | Self::SessionSignInFailed
+            | Self::SessionSignOut
+            | Self::SessionExpired
+            | Self::RequestRefused
+            | Self::NotifySent
+            | Self::NotifyFailed
+            | Self::NotifyWebhook => false,
+        }
+    }
+}
+
 impl std::fmt::Display for Action {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())

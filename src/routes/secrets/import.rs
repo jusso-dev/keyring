@@ -57,12 +57,6 @@ struct ImportPage {
     max_rows: usize,
 }
 
-impl ImportPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 /// What will happen to one row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plan {

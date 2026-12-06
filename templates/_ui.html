@@ -1,5 +1,5 @@
 {#- Shared pieces for every page. Import with {% import "_ui.html" as ui %}.
-    Macros that mention error_for only work in templates that have it. -#}
+    Macros that check field errors work in templates with an `errors: FieldErrors` field. -#}
 
 {#- For a field that holds a name, a value or a tag: no autofill, and no
     capital letters, corrections or spellcheck from a phone keyboard. -#}
@@ -8,7 +8,7 @@
 {#- aria-describedby (help text, then the error) and aria-invalid for one
     form field. `help` is the id of its help text, if it has one. -#}
 {%- macro aria(field, help = "") -%}
-{%- if let Some(_m) = error_for(field) %} aria-describedby="{% if !help.is_empty() %}{{ help }} {% endif %}{{ field }}-error" aria-invalid="true"
+{%- if let Some(_m) = errors.error_for(field) %} aria-describedby="{% if !help.is_empty() %}{{ help }} {% endif %}{{ field }}-error" aria-invalid="true"
 {%- elif !help.is_empty() %} aria-describedby="{{ help }}"
 {%- endif -%}
 {%- endmacro -%}
@@ -58,13 +58,6 @@
 {%- elif r.is_failed() %}<span class="badge badge-muted">Failed ({{ r.result }})</span>
 {%- else %}<span class="muted">Unknown</span>{% if !r.result.is_empty() %} <span class="muted small">({{ r.result }})</span>{% endif %}
 {%- endif -%}
-{%- endmacro -%}
-
-{#- Free text in a table cell, on one line, cut with an ellipsis at the
-    column's width (sm, md or lg). The whole text stays in the page, so a
-    screen reader reads it all; the item's own page shows it in full. -#}
-{%- macro clip(text, size = "md") -%}
-<span class="clip clip-{{ size }}">{{ text }}</span>
 {%- endmacro -%}
 
 {#- Text in a cell that may be longer than the column: shown whole when
@@ -250,12 +243,12 @@
       <div>
         <label for="{{ r.name_id }}">Tag {{ r.n }} name</label>
         <input id="{{ r.name_id }}" name="{{ r.name_id }}" type="text" value="{{ r.name }}" maxlength="512" list="tag-names" data-tag-name{% call ident() %}{% endcall %}{% call aria(r.name_id) %}{% endcall %}>
-        {%- if let Some(msg) = error_for(r.name_id) %}<p class="field-error" id="{{ r.name_id }}-error">{{ msg }}</p>{% endif %}
+        {%- if let Some(msg) = errors.error_for(r.name_id) %}<p class="field-error" id="{{ r.name_id }}-error">{{ msg }}</p>{% endif %}
       </div>
       <div>
         <label for="{{ r.value_id }}">Tag {{ r.n }} value</label>
         <input id="{{ r.value_id }}" name="{{ r.value_id }}" type="text" value="{{ r.value }}" maxlength="256" list="{{ t.suggest.list_for(r.name) }}" data-tag-value{% call ident() %}{% endcall %}{% call aria(r.value_id) %}{% endcall %}>
-        {%- if let Some(msg) = error_for(r.value_id) %}<p class="field-error" id="{{ r.value_id }}-error">{{ msg }}</p>{% endif %}
+        {%- if let Some(msg) = errors.error_for(r.value_id) %}<p class="field-error" id="{{ r.value_id }}-error">{{ msg }}</p>{% endif %}
       </div>
     </div>
     {%- endfor %}
@@ -351,7 +344,6 @@
 {%- elif name == "edit" %}<path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/>
 {%- elif name == "versions" %}<path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.5H5M8 5v3l2 1.25"/>
 {%- elif name == "share" %}<circle cx="4" cy="8" r="1.75"/><circle cx="12" cy="4" r="1.75"/><circle cx="12" cy="12" r="1.75"/><path d="M5.6 7.2l4.8-2.4M5.6 8.8l4.8 2.4"/>
-{%- elif name == "activity" %}<path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>
 {%- elif name == "download" %}<path d="M8 2.5v8M4.75 7.25L8 10.5l3.25-3.25M2.5 13.5h11"/>
 {%- elif name == "upload" %}<path d="M8 10.5v-8M4.75 5.75L8 2.5l3.25 3.25M2.5 13.5h11"/>
 {%- elif name == "rotate" %}<path d="M13.5 8A5.5 5.5 0 1 1 12 4.2"/><path d="M13.5 2v3h-3"/>
@@ -359,7 +351,6 @@
 {%- elif name == "deleted" %}<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.75 9h5.5l.75-9"/>
 {%- elif name == "copy" %}<rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/>
 {%- elif name == "csv" %}<path d="M3 2.5h7l3 3v8H3z"/><path d="M8 7v4.5M6 9.75l2 1.75 2-1.75"/>
-{%- elif name == "refresh" %}<path d="M13.5 8A5.5 5.5 0 1 1 12 4.2"/><path d="M13.5 2v3h-3"/>
 {%- else %}<circle cx="8" cy="8" r="5"/>
 {%- endif %}</svg>
 {%- endmacro -%}

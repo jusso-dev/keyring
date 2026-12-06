@@ -110,12 +110,6 @@ struct CopyPage {
     errors: FieldErrors,
 }
 
-impl CopyPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 /// What the review found at the target name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AtTarget {

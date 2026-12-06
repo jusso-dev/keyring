@@ -96,12 +96,6 @@ struct KeyringPage {
     errors: FieldErrors,
 }
 
-impl KeyringPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,

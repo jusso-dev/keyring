@@ -699,10 +699,6 @@ struct SetPage {
 }
 
 impl SetPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn policy_help(&self) -> String {
         if !self.shell.password_policy.is_on() {
             return String::new();

@@ -227,9 +227,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     fn key_types(&self) -> &'static [(&'static str, &'static str)] {
         &KEY_TYPES
     }
@@ -482,9 +479,6 @@ struct RotationPage {
 }
 
 impl RotationPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     fn rotate_before_expiry(&self) -> bool {
         self.form.rotate_when == "expiry"
     }

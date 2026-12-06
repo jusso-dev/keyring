@@ -393,10 +393,6 @@ impl ActivatePage<'_> {
         scope_words(self.ready.origin, &self.vault)
     }
 
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn is_selected(&self, minutes: &u32) -> bool {
         self.form.minutes == minutes.to_string()
     }

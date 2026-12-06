@@ -160,12 +160,6 @@ struct FormPage {
     errors: FieldErrors,
 }
 
-impl FormPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 #[derive(Template)]
 #[template(path = "access_request/sent.html")]
 struct SentPage {
