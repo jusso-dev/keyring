@@ -232,12 +232,13 @@ impl Shell {
     }
 
     /// Where a nav link goes. The vault-scoped sections go to the vault
-    /// last used, or to their bare address (which asks for a vault) when
-    /// there isn't one.
+    /// last used, or to `/vaults` to choose one when none is selected yet
+    /// (`Audit` falls back to the across-vaults `/audit` page).
     pub fn nav_path(&self, section: &Section) -> String {
         let bare = section.path();
         match (&self.vault, section.is_vault_scoped()) {
             (Some(v), true) => format!("/v/{}{bare}", v.name),
+            (None, true) if *section != Section::Audit => "/vaults".to_owned(),
             _ => bare.to_owned(),
         }
     }

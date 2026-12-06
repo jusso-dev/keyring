@@ -336,7 +336,6 @@ pub(super) async fn detail(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    uri: axum::http::Uri,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -352,11 +351,6 @@ pub(super) async fn detail(
     let bundle = match bundle {
         Ok(b) => b,
         Err(e) => {
-            if let Some(res) =
-                crate::routes::moved::missing_item(&vault, Kind::Key, &name, &e, &uri)
-            {
-                return Ok(res);
-            }
             return Err(azure_problem(
                 shell,
                 &e,

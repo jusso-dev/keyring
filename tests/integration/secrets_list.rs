@@ -12,22 +12,6 @@ fn now() -> i64 {
 }
 
 #[tokio::test]
-async fn needs_a_vault_first() {
-    let w = support::world().await;
-    let id = w.cookie.split('=').nth(1).unwrap();
-    // A fresh session with no vault picked.
-    let fresh = w.state.sessions.create(
-        w.state.sessions.get(id).unwrap().user.clone(),
-        w.state.sessions.get(id).unwrap().tokens(),
-    );
-    let mut w2 = w;
-    w2.cookie = format!("keyring_session={fresh}");
-    let (status, html) = w2.page("/secrets").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Choose a vault first"));
-}
-
-#[tokio::test]
 async fn lists_properties_without_reading_values() {
     let w = support::world().await;
     w.kv.state.put_with("db-password", "s3cret-db", |v| {

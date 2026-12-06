@@ -37,7 +37,6 @@ mod generator;
 mod hardening;
 mod hints;
 mod keys;
-mod moved_pages;
 mod notify;
 mod obo;
 mod one_line_rows;

@@ -194,20 +194,6 @@ async fn item_history_and_csv_match() {
 }
 
 #[tokio::test]
-async fn needs_a_vault() {
-    let w = support::world().await;
-    let id = w.cookie.split('=').nth(1).unwrap();
-    let s = w.state.sessions.get(id).unwrap();
-    let fresh = w.state.sessions.create(s.user.clone(), s.tokens());
-    let mut w = w;
-    w.cookie = format!("keyring_session={fresh}");
-    // An old per-vault address asks for a vault. Bare `/audit` is the
-    // page across vaults (tests/audit_across.rs).
-    let (_, html) = w.page("/audit?item=db").await;
-    assert!(html.contains("Choose a vault first"));
-}
-
-#[tokio::test]
 async fn item_history_links_back_to_the_item() {
     let w = support::world().await;
     setup(&w);
@@ -322,19 +308,6 @@ async fn filter_form_keeps_the_way_back() {
     assert!(html.contains("<input type=\"hidden\" name=\"from\" value=\"secret\">"));
     let (_, html) = w.page("/v/kv-test/audit").await;
     assert!(!html.contains("name=\"from\""));
-}
-
-#[tokio::test]
-async fn no_vault_page_has_its_own_words_for_audit() {
-    let w = support::world().await;
-    let id = w.cookie.split('=').nth(1).unwrap();
-    let s = w.state.sessions.get(id).unwrap();
-    let fresh = w.state.sessions.create(s.user.clone(), s.tokens());
-    let mut w = w;
-    w.cookie = format!("keyring_session={fresh}");
-    let (_, html) = w.page("/audit?item=db&from=secret").await;
-    assert!(!html.contains("Secrets live in a vault"));
-    assert!(html.contains("The audit view shows who used one vault"));
 }
 
 /// The session keeps one vault's ARM ID. Opening another vault's audit page

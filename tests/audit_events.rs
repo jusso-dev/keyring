@@ -56,42 +56,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "/v/{vault}/keys/-/bulk",
         "bulk change review: lists names and properties only; nothing written",
     ),
-    (
-        "/v/{vault}/secrets/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/v/{vault}/certificates/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/v/{vault}/keys/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/secrets",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/secrets/{*rest}",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/certificates",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/certificates/{*rest}",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/keys",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/keys/{*rest}",
-        "old address: only redirects to the vault's own address",
-    ),
 ];
 
 /// POST routes that write their own audit event instead of going through

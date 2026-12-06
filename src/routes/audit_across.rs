@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -76,16 +76,6 @@ impl ReportFilter {
             Range::parse(&self.range)
         }
     }
-}
-
-/// True for a query without a report: the per-vault audit page's filters
-/// from before the vault was in the path (`/audit?item=db&from=secret`),
-/// so the old bookmark still goes to the last vault used. Bare `/audit` is
-/// the page across vaults.
-fn is_old_vault_query(query: Option<&str>) -> bool {
-    query.is_some_and(|q| {
-        !q.is_empty() && !q.split('&').any(|p| p.split('=').next() == Some("report"))
-    })
 }
 
 /// A vault that couldn't be covered, and why in plain words.
@@ -519,18 +509,13 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
 
 const PERSON_HELP: &str = "Search for a person by part of their sign-in name, email or ID: letters, numbers, @, dots, _ and - only.";
 
-/// `/audit`. An old per-vault bookmark goes to the last vault used, as
-/// before; anything else is the page across vaults.
+/// `/audit`: audit reports across vaults.
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
-    req: Request,
+    Query(filter): Query<ReportFilter>,
 ) -> PageResult {
-    if is_old_vault_query(req.uri().query()) {
-        return Ok(super::moved::legacy(session, shell, req).await);
-    }
-    let Query(filter) = Query::<ReportFilter>::try_from_uri(req.uri()).unwrap_or_default();
     let report = Report::parse(&filter.report);
     let mut page = empty_page(shell, filter.clone(), report);
     let Some(report) = report else {
@@ -664,17 +649,15 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
     w.into_string()
 }
 
-/// `/audit.csv`. Without a report, an old per-vault address, sent to the
-/// last vault used as before.
+/// `/audit.csv`: CSV export for an across-vaults audit report.
 pub(super) async fn csv(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
-    req: Request,
+    Query(filter): Query<ReportFilter>,
 ) -> PageResult {
-    let Query(filter) = Query::<ReportFilter>::try_from_uri(req.uri()).unwrap_or_default();
     let Some(report) = Report::parse(&filter.report) else {
-        return Ok(super::moved::legacy(session, shell, req).await);
+        return Err(PageError::new(shell.at(Section::Audit), Problem::not_found()).into());
     };
     let range = filter.range(report);
     let q = match ReportQuery::new(report, range, &filter.person) {
@@ -727,19 +710,6 @@ mod tests {
             deadline: Duration::from_secs(2),
         });
         assert_eq!(quick.vault_timeout, Duration::from_secs(1));
-    }
-
-    #[test]
-    fn old_vault_bookmarks_are_recognised() {
-        assert!(is_old_vault_query(Some("item=db&from=secret")));
-        assert!(is_old_vault_query(Some("range=7d&operation=SecretGet")));
-        assert!(is_old_vault_query(Some("person=alex")));
-        assert!(!is_old_vault_query(Some("report=reads&range=7d")));
-        assert!(!is_old_vault_query(Some(
-            "range=7d&report=person&person=alex"
-        )));
-        assert!(!is_old_vault_query(Some("")));
-        assert!(!is_old_vault_query(None));
     }
 
     #[test]

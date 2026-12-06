@@ -242,14 +242,10 @@ async fn every_mutating_route_refuses_cross_site_posts() {
 async fn mutating_routes_list_is_complete() {
     // Any new POST route must be added to MUTATING above.
     let src = include_str!("../../src/routes/mod.rs");
-    // The posts on item pages only redirect old form addresses (#99) and
-    // change nothing; `tests/moved_pages.rs` covers them.
-    let redirects = src.matches("post(moved::post_item)").count();
-    assert_eq!(redirects, 3);
     // `audited(...)` is a POST route that writes an audit event; the one
     // `post(handler)` inside its definition isn't a route.
     let audited = src.matches("audited(").count();
-    let posts = src.matches("post(").count() - redirects - 1 + audited;
+    let posts = src.matches("post(").count() - 1 + audited;
     assert_eq!(
         posts,
         MUTATING.len(),

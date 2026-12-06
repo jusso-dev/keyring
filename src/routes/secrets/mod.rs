@@ -407,7 +407,6 @@ pub(super) async fn detail(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    uri: axum::http::Uri,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -422,11 +421,6 @@ pub(super) async fn detail(
     let item = match item {
         Ok(item) => item,
         Err(err) => {
-            if let Some(res) =
-                crate::routes::moved::missing_item(&vault, Kind::Secret, &name, &err, &uri)
-            {
-                return Ok(res);
-            }
             let path = vault_path(&vault, &format!("/secrets/{name}"));
             return Err(azure_problem(shell, &err, Need::ReadSecrets, &path));
         }

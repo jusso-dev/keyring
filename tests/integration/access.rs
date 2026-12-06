@@ -333,11 +333,10 @@ async fn csv_lists_the_vaults_access_with_formula_guarding() {
 }
 
 #[tokio::test]
-async fn bare_access_address_goes_to_the_vault_last_used() {
+async fn bad_vault_access_address_is_not_found() {
     let w = world(true).await;
     let res = w.get("/access").await;
-    assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
-    assert_eq!(support::location(&res), "/v/kv-test/access");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let (status, _) = page(&w, "/v/bad..name/access").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

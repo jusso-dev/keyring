@@ -48,16 +48,13 @@ async fn shell_has_nav_vault_picker_and_no_scripts() {
 }
 
 #[tokio::test]
-async fn every_section_has_a_page_with_an_empty_state() {
+async fn top_level_sections_render_with_current_nav() {
     let (_, app, cookie) = support::signed_in_app(support::config());
-    for path in ["/secrets", "/certificates", "/keys", "/audit", "/access"] {
-        // With no vault chosen, each says to choose one.
-        let res = get(&app, path, Some(&cookie)).await;
-        assert_eq!(res.status(), StatusCode::OK, "{path}");
-        let html = text(res).await;
-        assert!(html.contains("aria-current=\"page\""), "{path}");
-        assert!(html.contains("class=\"empty-state\""), "{path}");
-    }
+    let res = get(&app, "/audit", Some(&cookie)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("aria-current=\"page\""));
+    assert!(html.contains("class=\"empty-state\""));
     // The generator needs no vault and has no empty state.
     let res = get(&app, "/generator", Some(&cookie)).await;
     assert_eq!(res.status(), StatusCode::OK);

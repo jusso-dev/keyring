@@ -181,7 +181,7 @@ async fn picking_rejects_bad_names_and_forged_forms() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let res = h.post("/vaults/select", "csrf=forged&name=kv-prod").await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let html = text(h.get("/secrets").await).await;
+    let html = text(h.get("/vaults").await).await;
     assert!(html.contains("Choose a vault"));
 }
 
@@ -196,6 +196,9 @@ async fn picking_a_vault_not_in_the_list_is_refused() {
     let html = text(res).await;
     assert!(html.contains("That vault isn"));
     assert!(html.contains("href=\"/vaults\">Choose a vault</a>"));
-    let html = text(h.get("/secrets").await).await;
-    assert!(html.contains("Choose a vault first"), "nothing was stored");
+    let html = text(h.get("/vaults").await).await;
+    assert!(
+        html.contains("Choose a vault") && !html.contains("kv-gone"),
+        "nothing was stored"
+    );
 }

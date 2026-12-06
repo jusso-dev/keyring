@@ -3,7 +3,7 @@
 use crate::support;
 
 use axum::http::StatusCode;
-use support::{RawEvent, body_text, location, settings_to, vault_row};
+use support::{RawEvent, body_text, settings_to, vault_row};
 
 /// kv-a and kv-b log to `shared` (AZKVAuditLogs), kv-c to `own`
 /// (AzureDiagnostics), kv-quiet logs nowhere.
@@ -357,24 +357,10 @@ async fn the_page_lists_the_reports_as_fixed_links() {
 }
 
 #[tokio::test]
-async fn old_per_vault_addresses_still_go_to_the_last_vault() {
+async fn audit_csv_without_report_is_not_found() {
     let w = support::world().await;
-    for (old, new) in [
-        (
-            "/audit?item=db&from=secret",
-            "/v/kv-test/audit?item=db&from=secret",
-        ),
-        (
-            "/audit?range=7d&operation=SecretGet",
-            "/v/kv-test/audit?range=7d&operation=SecretGet",
-        ),
-        ("/audit.csv", "/v/kv-test/audit.csv"),
-        ("/audit.csv?item=db", "/v/kv-test/audit.csv?item=db"),
-    ] {
-        let res = w.get(old).await;
-        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
-        assert_eq!(location(&res), new, "{old}");
-    }
+    let res = w.get("/audit.csv").await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -167,54 +167,47 @@ async fn a_bad_vault_name_is_not_found_and_reaches_nothing() {
 }
 
 #[tokio::test]
-async fn old_addresses_go_to_the_last_used_vault() {
+async fn an_item_called_new_opens() {
     let w = support::world().await;
-    w.kv.state.put("db", "x");
-    for (old, new) in [
-        ("/secrets/db", "/v/kv-test/secrets/db"),
-        ("/secrets", "/v/kv-test/secrets"),
-        ("/secrets?show=expired", "/v/kv-test/secrets?show=expired"),
-        ("/certificates/-/new", "/v/kv-test/certificates/-/new"),
-        ("/keys/app-key/rotate", "/v/kv-test/keys/app-key/rotate"),
-        (
-            "/audit?item=db&from=secret",
-            "/v/kv-test/audit?item=db&from=secret",
-        ),
-        ("/audit.csv", "/v/kv-test/audit.csv"),
-    ] {
-        let res = w.get(old).await;
-        assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
-        assert_eq!(location(&res), new, "{old}");
+    w.kv.state.put("new", "x");
+    w.kv.state.put("deleted", "x");
+    for name in ["new", "deleted"] {
+        let (status, html) = w.page(&format!("/v/kv-test/secrets/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert!(
+            html.contains(&format!("data-pin-name=\"{name}\">{name}</h1>")),
+            "{name}"
+        );
     }
-    // With nothing chosen, the old address asks for a vault.
-    let w = without_a_vault(w);
-    let (status, html) = w.page("/secrets/db").await;
+    let (status, _) = w.page("/v/kv-test/secrets/deleted/delete").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Choose a vault first"));
+    let (status, _) = w.page("/v/kv-test/secrets/new/edit").await;
+    assert_eq!(status, StatusCode::OK);
 }
 
-/// A stale form post to the old address keeps its method and body, and
-/// still meets the check for the vault it was rendered for.
 #[tokio::test]
-async fn an_old_form_post_is_sent_on_and_still_checked() {
+async fn fixed_pages_answer_and_reject_bare_hyphen() {
     let w = support::world().await;
-    w.kv.state.put("db", "x");
-    let res = w.post("/secrets/db/reveal", &[]).await;
-    assert_eq!(res.status(), StatusCode::PERMANENT_REDIRECT);
-    assert_eq!(location(&res), "/v/kv-test/secrets/db/reveal");
-    // Following it with the same form works.
-    let res = w.post(&location(&res), &[]).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    // A form rendered for another vault is refused after the redirect.
-    let mut w = w;
-    w.csrf = w
-        .state
-        .sessions
-        .get(w.cookie.split('=').nth(1).unwrap())
-        .unwrap()
-        .csrf_for(Some("kv-other"));
-    let res = w.post("/v/kv-test/secrets/db/reveal", &[]).await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    for path in [
+        "/v/kv-test/secrets/-/new",
+        "/v/kv-test/secrets/-/deleted",
+        "/v/kv-test/certificates/-/new",
+        "/v/kv-test/certificates/-/upload",
+        "/v/kv-test/certificates/-/deleted",
+        "/v/kv-test/keys/-/new",
+        "/v/kv-test/keys/-/deleted",
+    ] {
+        let (status, _) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    // `-` is never an item name, and posting to an item page is 405.
+    let (status, _) = w.page("/v/kv-test/secrets/-").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let res = w.post("/v/kv-test/secrets/db", &[]).await;
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    // Retired pre-1.0 paths without `/v/{vault}` return 404.
+    let (status, _) = w.page("/secrets/db").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -254,9 +247,11 @@ async fn the_nav_follows_the_last_used_vault() {
     assert!(html.contains("<a href=\"/expiry\""));
     assert!(html.contains("<a href=\"/generator\""));
     assert!(html.contains("<a href=\"/vaults\""));
-    // With no vault chosen, the nav goes to the bare addresses.
+    // With no vault chosen, vault-scoped nav links point to `/vaults` and
+    // Audit points to `/audit`.
     let w = without_a_vault(w);
     let (_, html) = w.page("/vaults").await;
-    assert!(html.contains("<a href=\"/secrets\""));
+    assert!(html.contains("<a href=\"/audit\""));
     assert!(!html.contains("href=\"/v/"));
+    assert!(!html.contains("href=\"/secrets\""));
 }
