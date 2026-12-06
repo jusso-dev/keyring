@@ -40,9 +40,7 @@ use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
 use crate::routes::assets::render;
 use crate::routes::shell::{Section, Shell};
-use crate::routes::used_by::{
-    CallerRow, HINT_ARRIVED, HINT_CONSENT, HINT_LOGGING, HINT_READER, HINT_WORKSPACE,
-};
+use crate::routes::used_by::{CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE};
 use crate::routes::vault_ctx;
 
 /// Most access entries in one CSV cell, before "and N more".
@@ -75,27 +73,12 @@ impl Usage {
 
     /// What was looked at, when the workspaces are known.
     pub(crate) fn coverage(&self) -> Option<String> {
-        if self.workspaces == 0 {
-            return None;
-        }
-        let noun = if self.workspaces == 1 {
-            "workspace"
-        } else {
-            "workspaces"
-        };
-        let mut s = format!(
-            "Looked at: the last {} days in {} of {} Log Analytics {noun} this vault logs to.",
+        crate::routes::used_by::coverage_text(
             review::DAYS,
             self.answered,
-            self.workspaces
-        );
-        if !self.newest.is_empty() {
-            s.push_str(&format!(
-                " Newest event from this vault: {}.",
-                crate::routes::used_by::time(&self.newest)
-            ));
-        }
-        Some(s)
+            self.workspaces,
+            &self.newest,
+        )
     }
 
     pub(crate) fn limits(&self) -> &'static str {
@@ -230,8 +213,6 @@ pub(crate) struct Row {
     pub stale: String,
     pub used: UseCell,
     pub access: AccessCell,
-    /// Everything that reaches the item, for the CSV, complete per row.
-    pub access_all: String,
     pub rotation: Option<Rotation>,
     pub open_url: String,
 }
@@ -344,12 +325,11 @@ impl AccessIndex {
         }
     }
 
-    fn access_all(&self, kind: ItemType, name: &str) -> String {
+    fn access_all(&self, kind: ItemType, own: &[Entry]) -> String {
         if self.unavailable {
             return "NOT KNOWN: see the notes at the end".into();
         }
         let policies = self.policies(kind);
-        let own = self.own(kind, name);
         let total = policies.len() + self.vault_wide_entries.len() + own.len();
         let mut out = String::new();
         let mut written = 0usize;
@@ -405,7 +385,8 @@ impl AccessIndex {
 
 #[cfg(test)]
 fn access_all(access: &Access, kind: ItemType, name: &str) -> String {
-    AccessIndex::build(access).access_all(kind, name)
+    let idx = AccessIndex::build(access);
+    idx.access_all(kind, idx.own(kind, name))
 }
 
 #[cfg(test)]
@@ -452,20 +433,8 @@ fn policy_text(p: &PolicyRow, kind: ItemType) -> Option<String> {
 /// Plain words for an error that stopped the whole "used by" read, as the
 /// panel says them.
 fn usage_failed(u: Usage, e: &AzureError) -> Usage {
-    match e {
-        AzureError::Token(crate::azure::TokenError::ConsentNeeded) => u.unavailable(
-            "Keyring isn't allowed to read Log Analytics for you yet, so it can't tell who used these items.",
-            HINT_CONSENT,
-        ),
-        AzureError::Status { status: 403, .. } => u.unavailable(
-            "You don't have access to this vault's audit log, so Keyring can't tell who used these items.",
-            HINT_WORKSPACE,
-        ),
-        _ => u.unavailable(
-            "Azure didn't answer or returned an error, so Keyring can't tell who used these items. Refresh the page to try again.",
-            "",
-        ),
-    }
+    let (why, hint) = crate::routes::used_by::failure_reason(e, "these items");
+    u.unavailable(why, hint)
 }
 
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace in the last 90 days, so Keyring can't tell who used these items. A diagnostic setting that was just turned on can take a while to send its first events.";
@@ -690,7 +659,6 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
             stale: age::stale_badge(i.created, i.managed, after, now),
             used: usage.of(i.kind, &i.name),
             access: access_idx.access_cell(i.kind, &i.name),
-            access_all: access_idx.access_all(i.kind, &i.name),
             rotation: Rotation::from_tags(&i.tags),
             open_url: vault_ctx::vault_path(vault, &format!("{}/{}", i.kind.path(), i.name)),
         })
@@ -709,21 +677,19 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
 const CSV_HEADER: &str = "Vault,Type,Name,Enabled,Expires (UTC),Owner,Notify,Description,Value changed (UTC),Days since,Band,Used by (last 90 days),Access on this item,Who has access,Rotation status,Rotated by,Last rotation\r\n";
 const CSV_COLUMNS: usize = 17;
 
-/// A row for something the report couldn't read: the vault, `NOT READ` in
-/// the Type column and the reason in the Name column, as the other exports.
-fn not_read_row(vault: &str, reason: &str) -> String {
-    crate::expiry::not_read_csv_row(vault, reason, CSV_COLUMNS)
-}
-
 /// The report as CSV. Every free-text field is formula-guarded.
 /// Notes on what wasn't read come last, one row each.
 pub(crate) fn to_csv(r: &Report) -> String {
+    let access_idx = AccessIndex::build(&r.access);
     let mut w = CsvWriter::with_header(CSV_HEADER, r.rows.len() * 256 + 256);
     for row in &r.rows {
-        let own = match &row.access {
-            AccessCell::NotKnown => "NOT KNOWN: see the notes at the end".to_owned(),
-            AccessCell::AsVault => "As the vault".to_owned(),
-            AccessCell::Own(list) => list.iter().map(entry_text).collect::<Vec<_>>().join("; "),
+        let (own, own_entries): (String, &[Entry]) = match &row.access {
+            AccessCell::NotKnown => ("NOT KNOWN: see the notes at the end".to_owned(), &[]),
+            AccessCell::AsVault => ("As the vault".to_owned(), &[]),
+            AccessCell::Own(list) => (
+                list.iter().map(entry_text).collect::<Vec<_>>().join("; "),
+                list.as_slice(),
+            ),
         };
         let (status, by, last) = match &row.rotation {
             Some(rot) => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
@@ -742,17 +708,16 @@ pub(crate) fn to_csv(r: &Report) -> String {
         w.raw(row.band.label());
         w.field(&row.used.csv());
         w.field(&own);
-        w.field(&row.access_all);
+        w.field(&access_idx.access_all(row.kind, own_entries));
         w.raw(status);
         w.field(by);
         w.field(last);
         w.end_row();
     }
-    let mut out = w.into_string();
     for n in notes(r) {
-        out.push_str(&not_read_row(&r.vault, &n));
+        w.not_read(&r.vault, &n, CSV_COLUMNS);
     }
-    out
+    w.into_string()
 }
 
 /// Everything the report couldn't read, in plain words, for the CSV.
@@ -932,7 +897,7 @@ mod tests {
     fn csv_rows_line_up_with_the_header() {
         assert_eq!(CSV_HEADER.trim_end().split(',').count(), CSV_COLUMNS);
         assert_eq!(
-            not_read_row("kv", "why, then")
+            crate::csv::not_read_csv_row("kv", "why, then", CSV_COLUMNS)
                 .trim_end()
                 .matches(',')
                 .count(),

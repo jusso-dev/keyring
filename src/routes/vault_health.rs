@@ -133,49 +133,97 @@ async fn read_vault(
     thresholds: Thresholds,
 ) -> (Reads, Option<String>) {
     let (management_url, vault_url, vault_id) = urls;
-    let (sinks, lists) = tokio::join!(
-        audit::audit_sinks(&azure, &session, &management_url, &vault_id),
-        every_vault::read_lists(&azure, &session, vault_url.clone()),
-    );
-    let audit = sinks.map_err(|e| arm_reason(&e));
-    let secrets_without_expiry = match &lists.secrets {
-        Ok(list) => Count::all_read(
-            list.iter()
-                .filter(|s| !s.managed.unwrap_or(false))
-                .filter(|s| s.attributes.is_enabled() && s.attributes.expires.is_none())
-                .count(),
-        ),
-        Err(e) => Count::Failed(reason(e)),
-    };
-    let (items, failed) = every_vault::items_of(&vault, &lists);
-    let lifecycle = if failed.len() == 3 {
-        Err(reason(failed[0].1))
+    let cached = session.cached_list(&vault);
+    let (sinks, lists) = if cached.is_some() {
+        (
+            audit::audit_sinks(&azure, &session, &management_url, &vault_id).await,
+            None,
+        )
     } else {
-        let partly = (!failed.is_empty()).then(|| {
-            let kinds: Vec<&str> = failed.iter().map(|(k, _)| *k).collect();
-            format!(
-                "Its {} couldn't be read: {}",
-                kinds.join(" and "),
-                lower_first(&reason(failed[0].1))
-            )
-        });
-        Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
+        let (sinks, lists) = tokio::join!(
+            audit::audit_sinks(&azure, &session, &management_url, &vault_id),
+            every_vault::read_lists(&azure, &session, vault_url.clone()),
+        );
+        (sinks, Some(lists))
+    };
+    let audit = sinks.map_err(|e| arm_reason(&e));
+    let (secrets_without_expiry, lifecycle, cert_names, key_names) = if let Some(items) = cached {
+        let no_exp = items
+            .iter()
+            .filter(|i| {
+                i.kind == crate::expiry::ItemType::Secret
+                    && !i.managed
+                    && i.enabled
+                    && i.expires.is_none()
+            })
+            .count();
+        let lifecycle = Ok(Lifecycle::of(&items, thresholds, None, now_ts()));
+        let certs = Ok(items
+            .iter()
+            .filter(|i| i.kind == crate::expiry::ItemType::Certificate && i.enabled)
+            .map(|i| i.name.clone())
+            .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+            .collect::<Vec<_>>());
+        let keys = Ok(items
+            .iter()
+            .filter(|i| i.kind == crate::expiry::ItemType::Key && !i.managed && i.enabled)
+            .map(|i| i.name.clone())
+            .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+            .collect::<Vec<_>>());
+        (Count::all_read(no_exp), lifecycle, certs, keys)
+    } else {
+        let lists = lists.expect("fetched when uncached");
+        let secrets_without_expiry = match &lists.secrets {
+            Ok(list) => Count::all_read(
+                list.iter()
+                    .filter(|s| !s.managed.unwrap_or(false))
+                    .filter(|s| s.attributes.is_enabled() && s.attributes.expires.is_none())
+                    .count(),
+            ),
+            Err(e) => Count::Failed(reason(e)),
+        };
+        let (items, failed) = every_vault::items_of(&vault, &lists);
+        let lifecycle = if failed.len() == 3 {
+            Err(reason(failed[0].1))
+        } else {
+            let partly = (!failed.is_empty()).then(|| {
+                let kinds: Vec<&str> = failed.iter().map(|(k, _)| *k).collect();
+                format!(
+                    "Its {} couldn't be read: {}",
+                    kinds.join(" and "),
+                    lower_first(&reason(failed[0].1))
+                )
+            });
+            Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
+        };
+        if failed.is_empty() {
+            session.keep_list_arc(&vault, Arc::new(items), std::time::Instant::now());
+        }
+        let cert_names = lists
+            .certs
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|c| c.attributes.is_enabled())
+                    .map(|c| c.name().to_owned())
+                    .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+                    .collect::<Vec<_>>()
+            })
+            .map_err(reason);
+        let key_names = lists
+            .keys
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
+                    .map(|k| k.name().to_owned())
+                    .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+                    .collect::<Vec<_>>()
+            })
+            .map_err(reason);
+        (secrets_without_expiry, lifecycle, cert_names, key_names)
     };
     let (certs_not_renewing, keys_without_rotation) = if per_item_checks {
-        let cert_names = lists.certs.as_ref().map(|list| {
-            list.iter()
-                .filter(|c| c.attributes.is_enabled())
-                .map(|c| c.name().to_owned())
-                .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-                .collect::<Vec<_>>()
-        });
-        let key_names = lists.keys.as_ref().map(|list| {
-            list.iter()
-                .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
-                .map(|k| k.name().to_owned())
-                .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-                .collect::<Vec<_>>()
-        });
         tokio::join!(
             certs_not_renewing(
                 azure.clone(),
@@ -208,11 +256,11 @@ async fn certs_not_renewing(
     azure: AzureClient,
     session: Arc<Session>,
     vault_url: String,
-    names: Result<Vec<String>, &AzureError>,
+    names: Result<Vec<String>, String>,
 ) -> Count {
     let names = match names {
         Ok(n) => n,
-        Err(e) => return Count::Failed(reason(e)),
+        Err(why) => return Count::Failed(why),
     };
     per_item(names, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
@@ -237,11 +285,11 @@ async fn keys_without_rotation(
     azure: AzureClient,
     session: Arc<Session>,
     vault_url: String,
-    names: Result<Vec<String>, &AzureError>,
+    names: Result<Vec<String>, String>,
 ) -> Count {
     let names = match names {
         Ok(n) => n,
-        Err(e) => return Count::Failed(reason(e)),
+        Err(why) => return Count::Failed(why),
     };
     per_item(names, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
@@ -299,21 +347,25 @@ async fn load(
         .collect();
     let thresholds = state.config.thresholds();
     let (read, defender) = tokio::join!(
-        fanout::read_each(wanted.clone(), |vault| {
-            let urls = (
-                state.config.management_url.clone(),
-                state.config.vault_url(&vault),
-                ids.get(&vault).cloned().unwrap_or_default(),
-            );
-            read_vault(
-                state.azure.clone(),
-                session.0.clone(),
-                vault,
-                urls,
-                per_item_checks,
-                thresholds,
-            )
-        }),
+        fanout::read_each_within(
+            wanted.clone(),
+            |vault| {
+                let urls = (
+                    state.config.management_url.clone(),
+                    state.config.vault_url(&vault),
+                    ids.get(&vault).cloned().unwrap_or_default(),
+                );
+                read_vault(
+                    state.azure.clone(),
+                    session.0.clone(),
+                    vault,
+                    urls,
+                    per_item_checks,
+                    thresholds,
+                )
+            },
+            state.fanout,
+        ),
         azure_defender::read(&state.azure, &session.0, &state.config.management_url),
     );
     let mut reads: HashMap<String, Reads> = read.read.into_iter().collect();

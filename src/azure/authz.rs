@@ -69,8 +69,10 @@ struct AssignmentProps {
 }
 
 #[derive(Deserialize)]
-struct Wrapped<P> {
-    properties: P,
+pub(crate) struct Wrapped<P> {
+    #[serde(default)]
+    pub(crate) name: String,
+    pub(crate) properties: P,
 }
 
 impl From<AssignmentProps> for RoleAssignment {

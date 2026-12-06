@@ -510,25 +510,22 @@ pub struct OrgSnapshot {
     pub defender: DefenderSummary,
 }
 
-fn is_network_restricted(v: &Vault) -> bool {
-    let public_off = v
-        .health
-        .public_access
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("Disabled"));
-    let default_deny = v
-        .health
-        .default_action
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("Deny"));
-    public_off || default_deny
+#[derive(Default, Clone, Copy)]
+struct VaultItemCounts {
+    secrets: usize,
+    certs: usize,
+    keys: usize,
+    expired: usize,
+    expiring_30: usize,
+    expiring_warn: usize,
+    stale: usize,
+    no_expiry: usize,
 }
 
-fn has_private_endpoint(v: &Vault) -> bool {
-    v.health
-        .private_endpoints
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case("Approved"))
+impl VaultItemCounts {
+    fn total(self) -> usize {
+        self.secrets + self.certs + self.keys
+    }
 }
 
 fn pct(part: usize, total: usize) -> u32 {
@@ -601,8 +598,8 @@ impl OrgSnapshot {
             }
         }
 
-        // Index non-managed items by vault.
-        let mut by_vault: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+        // Single-pass aggregation of global and per-vault item counts.
+        let mut by_vault: BTreeMap<&str, VaultItemCounts> = BTreeMap::new();
         let mut secrets_count = 0usize;
         let mut certs_count = 0usize;
         let mut keys_count = 0usize;
@@ -625,11 +622,20 @@ impl OrgSnapshot {
         let stale_secs = i64::from(stale_after_days) * DAY;
 
         for item in items.iter().filter(|i| !i.managed) {
-            by_vault.entry(item.vault.as_str()).or_default().push(item);
+            let vc = by_vault.entry(item.vault.as_str()).or_default();
             match item.kind {
-                ItemType::Secret => secrets_count += 1,
-                ItemType::Certificate => certs_count += 1,
-                ItemType::Key => keys_count += 1,
+                ItemType::Secret => {
+                    secrets_count += 1;
+                    vc.secrets += 1;
+                }
+                ItemType::Certificate => {
+                    certs_count += 1;
+                    vc.certs += 1;
+                }
+                ItemType::Key => {
+                    keys_count += 1;
+                    vc.keys += 1;
+                }
             }
             let has_owner = item
                 .tags
@@ -648,6 +654,7 @@ impl OrgSnapshot {
             let is_stale = item.created.is_some_and(|c| now - c > stale_secs);
             if is_stale {
                 stale += 1;
+                vc.stale += 1;
             } else {
                 enabled_fresh += 1;
             }
@@ -657,16 +664,20 @@ impl OrgSnapshot {
                 .is_some_and(|e| e > now && e - now <= warn_secs)
             {
                 expiring_warn += 1;
+                vc.expiring_warn += 1;
             }
             match item.expires {
                 None => {
                     no_expiry += 1;
+                    vc.no_expiry += 1;
                 }
                 Some(exp) if exp <= now => {
                     expired += 1;
+                    vc.expired += 1;
                 }
                 Some(exp) if exp - now <= 30 * DAY => {
                     expiring_30 += 1;
+                    vc.expiring_30 += 1;
                     enabled_with_valid_expiry += 1;
                 }
                 Some(exp) if exp - now <= 90 * DAY => {
@@ -714,8 +725,8 @@ impl OrgSnapshot {
             let is_prod = env.is_production();
 
             let soft_del = v.health.soft_delete.unwrap_or(v.soft_delete);
-            let net_ok = is_network_restricted(v);
-            let pe_ok = has_private_endpoint(v);
+            let net_ok = v.health.is_network_restricted();
+            let pe_ok = v.health.has_approved_private_endpoint();
             let owners_ok = !owner::vault_owners(&v.tags).is_empty();
 
             if v.rbac {
@@ -756,38 +767,15 @@ impl OrgSnapshot {
                 vaults_alerts_unread += 1;
             }
 
-            let v_items = by_vault.get(v.name.as_str()).map_or(&[][..], Vec::as_slice);
-            let mut v_sec = 0usize;
-            let mut v_cert = 0usize;
-            let mut v_key = 0usize;
-            let mut v_expired = 0usize;
-            let mut v_exp30 = 0usize;
-            let mut v_stale = 0usize;
-            let mut v_no_exp = 0usize;
-            let mut v_warn = 0usize;
-
-            for it in v_items {
-                match it.kind {
-                    ItemType::Secret => v_sec += 1,
-                    ItemType::Certificate => v_cert += 1,
-                    ItemType::Key => v_key += 1,
-                }
-                if !it.enabled {
-                    continue;
-                }
-                if it.created.is_some_and(|c| now - c > stale_secs) {
-                    v_stale += 1;
-                }
-                if it.expires.is_some_and(|e| e > now && e - now <= warn_secs) {
-                    v_warn += 1;
-                }
-                match it.expires {
-                    None => v_no_exp += 1,
-                    Some(e) if e <= now => v_expired += 1,
-                    Some(e) if e - now <= 30 * DAY => v_exp30 += 1,
-                    _ => {}
-                }
-            }
+            let vc = by_vault.get(v.name.as_str()).copied().unwrap_or_default();
+            let (v_sec, v_cert, v_key) = (vc.secrets, vc.certs, vc.keys);
+            let (v_expired, v_exp30, v_stale, v_no_exp, v_warn) = (
+                vc.expired,
+                vc.expiring_30,
+                vc.stale,
+                vc.no_expiry,
+                vc.expiring_warn,
+            );
 
             let entry = env_buckets
                 .entry((env.rank(), env_name.clone(), is_prod))
@@ -870,7 +858,7 @@ impl OrgSnapshot {
                     v.subscription_name.clone()
                 },
                 location: v.location.clone(),
-                total_items: v_items.len(),
+                total_items: vc.total(),
                 expired: v_expired,
                 expiring_30: v_exp30,
                 stale: v_stale,
@@ -1112,12 +1100,9 @@ impl OrgSnapshot {
                 let mut g_urgent = 0usize;
                 let names: Vec<String> = g.vaults.iter().map(|ev| ev.vault.name.clone()).collect();
                 for vn in &names {
-                    if let Some(list) = by_vault.get(vn.as_str()) {
-                        g_items += list.len();
-                        g_urgent += list
-                            .iter()
-                            .filter(|i| i.enabled && i.expires.is_some_and(|e| e - now <= 30 * DAY))
-                            .count();
+                    if let Some(vc) = by_vault.get(vn.as_str()) {
+                        g_items += vc.total();
+                        g_urgent += vc.expired + vc.expiring_30;
                     }
                 }
                 EnvGroupSummary {

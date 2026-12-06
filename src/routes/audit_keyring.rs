@@ -151,9 +151,9 @@ pub(super) async fn page(
     .await
     {
         Ok(result) => {
-            page.capped = result.events.len() >= MAX_ROWS as usize;
+            page.capped = result.rows.len() >= MAX_ROWS as usize;
             page.partial = result.partial;
-            page.rows = result.events.iter().map(Row::from).collect();
+            page.rows = result.rows.iter().map(Row::from).collect();
         }
         Err(AzureError::Status { status: 403, .. }) => page.no_access = true,
         Err(e) => {

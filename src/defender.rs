@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::azure::vaults::is_valid_vault_name;
 use crate::csv::CsvWriter;
@@ -150,18 +150,33 @@ pub struct Alert {
     pub portal_url: Option<String>,
 }
 
+fn null_as_empty<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 /// What Resource Graph sent for one alert, before cleaning.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RawAlert {
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub subscription_id: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub alert_type: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub display_name: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub severity: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub status: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub time_generated: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub intent: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub compromised_entity: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub alert_uri: String,
+    #[serde(default)]
     pub resource_identifiers: Option<serde_json::Value>,
 }
 

@@ -513,11 +513,8 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
         )
     });
 
-    out.push(network(
-        h.public_access.as_deref(),
-        h.default_action.as_deref(),
-    ));
-    out.push(private_endpoint(&h.private_endpoints));
+    out.push(network(h));
+    out.push(private_endpoint(h));
 
     out.push(count_check(
         Kind::SecretExpiry,
@@ -606,11 +603,13 @@ fn owners(tags: &std::collections::BTreeMap<String, String>) -> Finding {
 }
 
 /// Public network access off, or the firewall denying by default, passes.
-fn network(public_access: Option<&str>, default_action: Option<&str>) -> Finding {
-    let eq = |a: Option<&str>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-    if eq(public_access, "Disabled") || eq(default_action, "Deny") {
+fn network(h: &crate::azure::vaults::HealthProps) -> Finding {
+    if h.is_network_restricted() {
         return Finding::pass(Kind::Network);
     }
+    let public_access = h.public_access.as_deref();
+    let default_action = h.default_action.as_deref();
+    let eq = |a: Option<&str>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
     // Azure's defaults: public access is Enabled and the firewall allows
     // everything when the vault doesn't say otherwise.
     let public_known = public_access.is_none() || eq(public_access, "Enabled");
@@ -632,10 +631,11 @@ fn network(public_access: Option<&str>, default_action: Option<&str>) -> Finding
     )
 }
 
-fn private_endpoint(statuses: &[String]) -> Finding {
-    if statuses.iter().any(|s| s.eq_ignore_ascii_case("Approved")) {
+fn private_endpoint(h: &crate::azure::vaults::HealthProps) -> Finding {
+    if h.has_approved_private_endpoint() {
         return Finding::pass(Kind::PrivateEndpoint);
     }
+    let statuses = &h.private_endpoints;
     if statuses.is_empty() {
         return Finding::warn(
             Kind::PrivateEndpoint,
@@ -843,7 +843,12 @@ mod tests {
 
     #[test]
     fn network_access() {
-        let s = |p: Option<&str>, d: Option<&str>| network(p, d).status;
+        let hp = |p: Option<&str>, d: Option<&str>| crate::azure::vaults::HealthProps {
+            public_access: p.map(str::to_owned),
+            default_action: d.map(str::to_owned),
+            ..Default::default()
+        };
+        let s = |p: Option<&str>, d: Option<&str>| network(&hp(p, d)).status;
         assert_eq!(s(Some("Disabled"), None), Status::Pass);
         assert_eq!(s(Some("Enabled"), Some("Deny")), Status::Pass);
         assert_eq!(s(None, Some("deny")), Status::Pass);
@@ -851,7 +856,7 @@ mod tests {
         assert_eq!(s(None, None), Status::Warn, "Azure's default is open");
         assert_eq!(s(Some("SecuredByPerimeter"), None), Status::Unknown);
         assert!(
-            network(Some("SecuredByPerimeter"), None)
+            network(&hp(Some("SecuredByPerimeter"), None))
                 .detail
                 .contains("SecuredByPerimeter")
         );
@@ -859,14 +864,16 @@ mod tests {
 
     #[test]
     fn private_endpoints() {
-        let s = |v: &[&str]| {
-            private_endpoint(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).status
+        let hp = |v: &[&str]| crate::azure::vaults::HealthProps {
+            private_endpoints: v.iter().map(|s| (*s).to_owned()).collect(),
+            ..Default::default()
         };
+        let s = |v: &[&str]| private_endpoint(&hp(v)).status;
         assert_eq!(s(&["Pending", "Approved"]), Status::Pass);
         assert_eq!(s(&[]), Status::Warn);
         assert_eq!(s(&["Pending", ""]), Status::Warn);
         assert!(
-            private_endpoint(&["Rejected".into()])
+            private_endpoint(&hp(&["Rejected"]))
                 .detail
                 .contains("Rejected")
         );

@@ -1,17 +1,143 @@
 //! Following Key Vault's `nextLink` paging, shared by secrets,
 //! certificates and keys.
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use reqwest::Method;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::{AzureClient, AzureError, Resource};
+
+/// Key Vault data-plane REST API version shared by secrets, certificates and keys.
+pub const API_VERSION: &str = "7.5";
+
+/// Shared empty tag map returned by `tags()` accessors when Azure omits `tags`.
+pub(crate) static EMPTY_TAGS: BTreeMap<String, String> = BTreeMap::new();
 
 /// Follow at most this many pages (25,000 items).
 pub const MAX_PAGES: usize = 1000;
 
 /// Page size for list calls. 25 is Key Vault's maximum.
 pub const MAX_RESULTS: u32 = 25;
+
+/// Shared Key Vault data-plane request helper used by `SecretsApi`, `CertsApi`
+/// and `KeysApi`.
+pub(crate) struct VaultClient<'a> {
+    pub(crate) azure: &'a AzureClient,
+    pub(crate) session: &'a Session,
+    pub(crate) vault_url: &'a str,
+}
+
+impl VaultClient<'_> {
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("{}{path}?api-version={API_VERSION}", self.vault_url)
+    }
+
+    pub(crate) async fn collect<T: DeserializeOwned>(
+        &self,
+        first: String,
+    ) -> Result<Vec<T>, AzureError> {
+        collect(self.azure, self.session, self.vault_url, first).await
+    }
+
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, AzureError> {
+        self.azure
+            .get_json(self.session, Resource::KeyVault, &self.url(path))
+            .await
+    }
+
+    pub(crate) async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, AzureError> {
+        self.azure
+            .send_json(
+                self.session,
+                Resource::KeyVault,
+                method,
+                &self.url(path),
+                body,
+            )
+            .await
+    }
+
+    pub(crate) async fn call(&self, method: Method, path: &str) -> Result<(), AzureError> {
+        self.azure
+            .send(
+                self.session,
+                Resource::KeyVault,
+                method,
+                &self.url(path),
+                None,
+            )
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn list_sorted<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        name: impl Fn(&T) -> &str,
+    ) -> Result<Vec<T>, AzureError> {
+        let first = format!("{}&maxresults={MAX_RESULTS}", self.url(path));
+        let mut items: Vec<T> = self.collect(first).await?;
+        items.sort_by(|a, b| cmp_ascii_ci(name(a), name(b)));
+        Ok(items)
+    }
+
+    pub(crate) async fn versions<T: DeserializeOwned>(
+        &self,
+        collection: &str,
+        name: &str,
+        created: impl Fn(&T) -> Option<i64>,
+    ) -> Result<Vec<T>, AzureError> {
+        let first = format!(
+            "{}&maxresults={MAX_RESULTS}",
+            self.url(&format!("/{collection}/{name}/versions"))
+        );
+        let mut items: Vec<T> = self.collect(first).await?;
+        items.sort_by_key(|item| std::cmp::Reverse(created(item)));
+        Ok(items)
+    }
+
+    pub(crate) async fn delete(&self, collection: &str, name: &str) -> Result<(), AzureError> {
+        self.call(Method::DELETE, &format!("/{collection}/{name}"))
+            .await
+    }
+
+    pub(crate) async fn get_deleted<T: DeserializeOwned>(
+        &self,
+        deleted_collection: &str,
+        name: &str,
+    ) -> Result<T, AzureError> {
+        self.get(&format!("/{deleted_collection}/{name}")).await
+    }
+
+    pub(crate) async fn recover(
+        &self,
+        deleted_collection: &str,
+        name: &str,
+    ) -> Result<(), AzureError> {
+        self.call(
+            Method::POST,
+            &format!("/{deleted_collection}/{name}/recover"),
+        )
+        .await
+    }
+
+    pub(crate) async fn purge(
+        &self,
+        deleted_collection: &str,
+        name: &str,
+    ) -> Result<(), AzureError> {
+        self.call(Method::DELETE, &format!("/{deleted_collection}/{name}"))
+            .await
+    }
+}
 
 /// Part `idx` of an object ID after `/<collection>/`: 0 is the name, 1 the
 /// version. Empty when the ID doesn't have that part.

@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::auth::session::Session;
 use crate::azure::audit::{
     BadFilter, Event, MAX_ROWS, Outcome, Range, Workspace, is_person, is_safe_resource_id,
-    kql_string, outcome_kql, status,
+    kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
 };
 use crate::azure::{AzureClient, AzureError};
 
@@ -201,39 +201,13 @@ impl ReportQuery {
         ));
         let range = self.range.kql();
         let vaults = names.join(", ");
-        if resource_specific {
-            q.push_str(&format!(
-                "let audit = AZKVAuditLogs\n\
-                 | where TimeGenerated > ago({range})\n\
-                 | where _ResourceId in~ ({vaults})\n\
-                 | extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])\n\
-                 | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
-                 | extend Who = coalesce(\n\
-                     tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
-                     tostring(Claims.upn),\n\
-                     tostring(Claims.appid),\n\
-                     tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
-                     tostring(Claims.oid))\n\
-                 | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
-                 | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n"
-            ));
-        } else {
-            q.push_str(&format!(
-                "let audit = AzureDiagnostics\n\
-                 | where TimeGenerated > ago({range})\n\
-                 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
-                 | where _ResourceId in~ ({vaults})\n\
-                 | extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])\n\
-                 | extend Who = coalesce(\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                     tostring(column_ifexists('identity_claim_upn_s', '')),\n\
-                     tostring(column_ifexists('identity_claim_appid_g', '')),\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                     tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-                 | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
-                 | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n"
-            ));
-        }
+        q.push_str(&kv_source_kql(
+            "let audit = ",
+            resource_specific,
+            range,
+            &format!("_ResourceId in~ ({vaults})"),
+        ));
+        q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&outcome_kql());
         q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
         q.push_str(&self.report.body());
@@ -324,29 +298,13 @@ fn parse(result: QueryResult, grouped: bool) -> Answer {
                 .collect(),
         );
     }
-    let (ti, oi, ii, ri, pi) = (
-        idx("TimeGenerated"),
-        idx("OperationName"),
-        idx("Item"),
-        idx("ResultSignature"),
-        idx("CallerIpAddress"),
-    );
-    let (si, yi) = (idx("Status"), idx("ResultType"));
+    let cols = t.event_cols();
     Answer::Events(
         t.rows
             .iter()
             .map(|r| VaultEvent {
                 vault_id: get(r, vi),
-                event: Event {
-                    time: get(r, ti),
-                    who: get(r, wi),
-                    operation: get(r, oi),
-                    item: get(r, ii),
-                    result: get(r, ri),
-                    client_ip: get(r, pi),
-                    status: status(si.and_then(|i| r.get(i))),
-                    result_type: get(r, yi),
-                },
+                event: cols.row(r),
             })
             .collect(),
     )

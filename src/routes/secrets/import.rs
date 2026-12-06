@@ -660,7 +660,7 @@ pub(crate) async fn confirm(
     let events = ItemEvents::for_request(Action::SecretImport, state.audit_sink.clone());
     for s in &skipped {
         if let Some(r) = s.refusal {
-            events.refused(&s.name, r).await;
+            events.refused(&s.name, r);
         }
     }
     let names: Vec<(String, String)> = rows

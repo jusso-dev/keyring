@@ -141,10 +141,7 @@ pub const MAX_APPROVER_CHARS: usize = 80;
 /// Most approvers shown.
 pub const MAX_APPROVERS: usize = 10;
 
-#[derive(Deserialize)]
-struct Wrapped<P> {
-    properties: P,
-}
+use crate::azure::authz::Wrapped;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

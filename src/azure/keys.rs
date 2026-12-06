@@ -11,11 +11,11 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
-use crate::azure::paging::{MAX_RESULTS, id_part};
+use crate::azure::paging::{EMPTY_TAGS, VaultClient, id_part};
 use crate::azure::secrets::{Attributes, Timestamp};
-use crate::azure::{AzureClient, AzureError, Resource};
+use crate::azure::{AzureClient, AzureError};
 
-pub const API_VERSION: &str = "7.5";
+pub use crate::azure::paging::API_VERSION;
 
 /// Public key in JWK form. Private fields (`d`, `p`, `q`, `dp`, `dq`,
 /// `qi`, `k`) are deliberately not here, so even if Key Vault sent them
@@ -178,8 +178,7 @@ impl KeyItem {
         id_part(&self.kid, "keys", 1)
     }
     pub fn tags(&self) -> &BTreeMap<String, String> {
-        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
-        self.tags.as_ref().unwrap_or(&EMPTY)
+        self.tags.as_ref().unwrap_or(&EMPTY_TAGS)
     }
 }
 
@@ -512,32 +511,22 @@ pub struct KeysApi<'a> {
 }
 
 impl KeysApi<'_> {
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}?api-version={API_VERSION}", self.vault_url)
-    }
-
-    async fn collect<T: serde::de::DeserializeOwned>(
-        &self,
-        first: String,
-    ) -> Result<Vec<T>, AzureError> {
-        crate::azure::paging::collect(self.azure, self.session, &self.vault_url, first).await
+    fn client(&self) -> VaultClient<'_> {
+        VaultClient {
+            azure: self.azure,
+            session: self.session,
+            vault_url: &self.vault_url,
+        }
     }
 
     pub async fn list(&self) -> Result<Vec<KeyItem>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/keys"));
-        let mut items: Vec<KeyItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client().list_sorted("/keys", KeyItem::name).await
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<KeyItem>, AzureError> {
-        let first = format!(
-            "{}&maxresults={MAX_RESULTS}",
-            self.url(&format!("/keys/{name}/versions"))
-        );
-        let mut items: Vec<KeyItem> = self.collect(first).await?;
-        items.sort_by_key(|k| std::cmp::Reverse(k.attributes.created));
-        Ok(items)
+        self.client()
+            .versions("keys", name, |k: &KeyItem| k.attributes.created)
+            .await
     }
 
     /// Public key and properties. `GET /keys/{name}` never returns private
@@ -547,50 +536,22 @@ impl KeysApi<'_> {
             Some(v) => format!("/keys/{name}/{v}"),
             None => format!("/keys/{name}"),
         };
-        self.azure
-            .get_json(self.session, Resource::KeyVault, &self.url(&path))
-            .await
+        self.client().get(&path).await
     }
 
     pub async fn create(&self, name: &str, body: &CreateKey) -> Result<KeyBundle, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::POST,
-                &self.url(&format!("/keys/{name}/create")),
-                body,
-            )
+        self.client()
+            .send(Method::POST, &format!("/keys/{name}/create"), body)
             .await
     }
 
     /// Make a new version now.
     pub async fn rotate(&self, name: &str) -> Result<KeyBundle, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
+        self.client()
+            .send(
                 Method::POST,
-                &self.url(&format!("/keys/{name}/rotate")),
+                &format!("/keys/{name}/rotate"),
                 &serde_json::json!({}),
-            )
-            .await
-    }
-
-    /// Turn a key version on or off. Only `enabled` is sent.
-    pub async fn set_enabled(
-        &self,
-        name: &str,
-        version: &str,
-        enabled: bool,
-    ) -> Result<KeyBundle, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::PATCH,
-                &self.url(&format!("/keys/{name}/{version}")),
-                &serde_json::json!({ "attributes": { "enabled": enabled } }),
             )
             .await
     }
@@ -603,24 +564,14 @@ impl KeysApi<'_> {
         version: &str,
         body: &crate::azure::secrets::UpdateProperties,
     ) -> Result<KeyBundle, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::PATCH,
-                &self.url(&format!("/keys/{name}/{version}")),
-                body,
-            )
+        self.client()
+            .send(Method::PATCH, &format!("/keys/{name}/{version}"), body)
             .await
     }
 
     pub async fn rotation_policy(&self, name: &str) -> Result<RotationPolicy, AzureError> {
-        self.azure
-            .get_json(
-                self.session,
-                Resource::KeyVault,
-                &self.url(&format!("/keys/{name}/rotationpolicy")),
-            )
+        self.client()
+            .get(&format!("/keys/{name}/rotationpolicy"))
             .await
     }
 
@@ -629,59 +580,31 @@ impl KeysApi<'_> {
         name: &str,
         policy: &RotationPolicy,
     ) -> Result<RotationPolicy, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::PUT,
-                &self.url(&format!("/keys/{name}/rotationpolicy")),
-                policy,
-            )
+        self.client()
+            .send(Method::PUT, &format!("/keys/{name}/rotationpolicy"), policy)
             .await
-    }
-
-    async fn call(&self, method: Method, path: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                method,
-                &self.url(path),
-                None,
-            )
-            .await
-            .map(|_| ())
     }
 
     pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/keys/{name}")).await
+        self.client().delete("keys", name).await
     }
 
     pub async fn list_deleted(&self) -> Result<Vec<DeletedKeyItem>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/deletedkeys"));
-        let mut items: Vec<DeletedKeyItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client()
+            .list_sorted("/deletedkeys", DeletedKeyItem::name)
+            .await
     }
 
     pub async fn get_deleted(&self, name: &str) -> Result<DeletedKeyItem, AzureError> {
-        self.azure
-            .get_json(
-                self.session,
-                Resource::KeyVault,
-                &self.url(&format!("/deletedkeys/{name}")),
-            )
-            .await
+        self.client().get_deleted("deletedkeys", name).await
     }
 
     pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.call(Method::POST, &format!("/deletedkeys/{name}/recover"))
-            .await
+        self.client().recover("deletedkeys", name).await
     }
 
     pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/deletedkeys/{name}"))
-            .await
+        self.client().purge("deletedkeys", name).await
     }
 }
 

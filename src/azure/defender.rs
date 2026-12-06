@@ -68,48 +68,6 @@ struct PlanRow {
     pricing_tier: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AlertRow {
-    #[serde(default)]
-    subscription_id: Option<String>,
-    #[serde(default)]
-    alert_type: Option<String>,
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    severity: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    time_generated: Option<String>,
-    #[serde(default)]
-    intent: Option<String>,
-    #[serde(default)]
-    compromised_entity: Option<String>,
-    #[serde(default)]
-    alert_uri: Option<String>,
-    #[serde(default)]
-    resource_identifiers: Option<serde_json::Value>,
-}
-
-impl From<AlertRow> for RawAlert {
-    fn from(r: AlertRow) -> Self {
-        Self {
-            subscription_id: r.subscription_id.unwrap_or_default(),
-            alert_type: r.alert_type.unwrap_or_default(),
-            display_name: r.display_name.unwrap_or_default(),
-            severity: r.severity.unwrap_or_default(),
-            status: r.status.unwrap_or_default(),
-            time_generated: r.time_generated.unwrap_or_default(),
-            intent: r.intent.unwrap_or_default(),
-            compromised_entity: r.compromised_entity.unwrap_or_default(),
-            alert_uri: r.alert_uri.unwrap_or_default(),
-            resource_identifiers: r.resource_identifiers,
-        }
-    }
-}
-
 /// Plain words for a failed Resource Graph read of Defender's tables.
 pub fn reason(e: &AzureError) -> String {
     match e {
@@ -135,11 +93,8 @@ pub async fn run_alerts_query(
     management_url: &str,
     query: &str,
 ) -> Result<Vec<crate::defender::Alert>, AzureError> {
-    let rows = run_query::<AlertRow>(azure, session, management_url, query).await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| crate::defender::Alert::from_raw(&RawAlert::from(r)))
-        .collect())
+    let rows = run_query::<RawAlert>(azure, session, management_url, query).await?;
+    Ok(rows.iter().map(crate::defender::Alert::from_raw).collect())
 }
 
 /// Defender plans and alerts, each kept or failed on its own.
@@ -147,7 +102,7 @@ pub async fn read(azure: &AzureClient, session: &Session, management_url: &str) 
     let alerts_q = alerts_query();
     let (plans, alerts) = tokio::join!(
         run_query::<PlanRow>(azure, session, management_url, PLANS_QUERY),
-        run_query::<AlertRow>(azure, session, management_url, &alerts_q),
+        run_query::<RawAlert>(azure, session, management_url, &alerts_q),
     );
     let plans = plans
         .map(|rows| {
@@ -156,9 +111,7 @@ pub async fn read(azure: &AzureClient, session: &Session, management_url: &str) 
                 .collect()
         })
         .map_err(|e| reason(&e));
-    let alerts = alerts
-        .map(|rows| rows.into_iter().map(RawAlert::from).collect())
-        .map_err(|e| reason(&e));
+    let alerts = alerts.map_err(|e| reason(&e));
     Defender::from_rows(plans, alerts)
 }
 
@@ -170,7 +123,7 @@ mod tests {
     /// (PascalCase properties), after the query's projection.
     #[test]
     fn projected_rows_parse_into_alerts() {
-        let row: AlertRow = serde_json::from_value(serde_json::json!({
+        let row: RawAlert = serde_json::from_value(serde_json::json!({
             "subscriptionId": "sub-a",
             "alertType": "KV_SuspiciousIPAccess",
             "displayName": "Access from a suspicious IP address to a key vault",
@@ -183,7 +136,7 @@ mod tests {
             "resourceIdentifiers": [{"Type": "AzureResource", "AzureResourceId": "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-prod"}]
         }))
         .unwrap();
-        let a = crate::defender::Alert::from_raw(&RawAlert::from(row));
+        let a = crate::defender::Alert::from_raw(&row);
         assert_eq!(a.vault.as_deref(), Some("kv-prod"));
         assert_eq!(a.severity, crate::defender::Severity::Medium);
         assert_eq!(a.time.iso.as_deref(), Some("2026-11-20T03:04:05.000Z"));

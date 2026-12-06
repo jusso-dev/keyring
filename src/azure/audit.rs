@@ -226,12 +226,7 @@ impl Range {
     }
     /// KQL timespan. A fixed constant, never user text.
     pub(crate) fn kql(self) -> &'static str {
-        match self {
-            Self::Hour => "1h",
-            Self::Day => "24h",
-            Self::Week => "7d",
-            Self::Month => "30d",
-        }
+        self.slug()
     }
     /// ISO 8601 duration for the API's `timespan` parameter.
     pub fn iso(self) -> &'static str {
@@ -308,51 +303,147 @@ impl AuditQuery {
         q.push_str(&format!("let itemName = {};\n", lit(&self.item)));
         q.push_str(&format!("let op = {};\n", lit(&self.operation)));
         q.push_str(&format!("let who = {};\n", lit(&self.person)));
-        if resource_specific {
-            q.push_str(&format!(
-                "AZKVAuditLogs\n\
-                 | where TimeGenerated > ago({range})\n\
-                 | where _ResourceId endswith strcat('/vaults/', tolower(vaultName))\n\
-                 | extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])\n\
-                 | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
-                 | extend Who = coalesce(\n\
-                     tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
-                     tostring(Claims.upn),\n\
-                     tostring(Claims.appid),\n\
-                     tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
-                     tostring(Claims.oid))\n\
-                 | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
-                 | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n\
-                 | project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n",
-                range = self.range.kql()
-            ));
+        let vault_filter = if resource_specific {
+            "_ResourceId endswith strcat('/vaults/', tolower(vaultName))"
         } else {
-            // AzureDiagnostics only has a column once data with it has
-            // arrived, so every optional column goes through column_ifexists.
-            q.push_str(&format!(
-                "AzureDiagnostics\n\
-                 | where TimeGenerated > ago({range})\n\
-                 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
-                 | where Resource =~ vaultName\n\
-                 | extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])\n\
-                 | extend Who = coalesce(\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                     tostring(column_ifexists('identity_claim_upn_s', '')),\n\
-                     tostring(column_ifexists('identity_claim_appid_g', '')),\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                     tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-                 | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
-                 | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-                 | project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n",
-                range = self.range.kql()
-            ));
-        }
+            "Resource =~ vaultName"
+        };
+        q.push_str(&kv_source_kql(
+            "",
+            resource_specific,
+            self.range.kql(),
+            vault_filter,
+        ));
+        q.push_str(kv_event_fields_kql(resource_specific));
+        q.push_str("| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n");
         q.push_str("| where isempty(itemName) or Item =~ itemName\n");
         q.push_str("| where isempty(op) or OperationName == op\n");
         q.push_str("| where isempty(who) or Who contains who\n");
         q.push_str(&format!("| order by TimeGenerated desc\n| take {MAX_ROWS}"));
         q
     }
+}
+
+/// Shared KQL source header for Key Vault audit tables (`AZKVAuditLogs` or
+/// `AzureDiagnostics`). `prefix` is empty or `let <name> = `.
+pub(crate) fn kv_source_kql(
+    prefix: &str,
+    resource_specific: bool,
+    range: &str,
+    vault_filter: &str,
+) -> String {
+    if resource_specific {
+        format!(
+            "{prefix}AZKVAuditLogs\n\
+             | where TimeGenerated > ago({range})\n\
+             | where {vault_filter}\n"
+        )
+    } else {
+        format!(
+            "{prefix}AzureDiagnostics\n\
+             | where TimeGenerated > ago({range})\n\
+             | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
+             | where {vault_filter}\n"
+        )
+    }
+}
+
+/// Shared KQL column extraction (`Item`, `Who`, `Client`, `Status`) for
+/// `audit` and `audit_across`.
+pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
+    if resource_specific {
+        "| extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])\n\
+         | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
+         | extend Who = coalesce(\n\
+             tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
+             tostring(Claims.upn),\n\
+             tostring(Claims.appid),\n\
+             tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
+             tostring(Claims.oid))\n\
+         | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
+         | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n"
+    } else {
+        "| extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])\n\
+         | extend Who = coalesce(\n\
+             tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
+             tostring(column_ifexists('identity_claim_upn_s', '')),\n\
+             tostring(column_ifexists('identity_claim_appid_g', '')),\n\
+             tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
+             tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+         | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
+         | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n"
+    }
+}
+
+/// Shared KQL caller-claims extraction for `used_by` and `access_review`.
+pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool) -> &'static str {
+    match (resource_specific, with_client_ip) {
+        (true, true) => {
+            "| extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n\
+             | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
+             | extend Upn = coalesce(\n\
+                 tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
+                 tostring(Claims.upn))\n\
+             | extend AppId = tostring(Claims.appid)\n\
+             | extend ObjectId = coalesce(\n\
+                 tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
+                 tostring(Claims.oid))\n\
+             | extend ManagedId = tostring(Claims.xms_mirid)\n\
+             | extend ClientInfo = tostring(column_ifexists('ClientInfo', ''))\n\
+             | extend CallerIp = tostring(column_ifexists('CallerIpAddress', ''))\n"
+        }
+        (true, false) => {
+            "| extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n\
+             | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
+             | extend Upn = coalesce(\n\
+                 tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
+                 tostring(Claims.upn))\n\
+             | extend AppId = tostring(Claims.appid)\n\
+             | extend ObjectId = coalesce(\n\
+                 tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
+                 tostring(Claims.oid))\n\
+             | extend ManagedId = tostring(Claims.xms_mirid)\n"
+        }
+        (false, true) => {
+            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
+             | extend Upn = coalesce(\n\
+                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
+                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
+             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
+             | extend ObjectId = coalesce(\n\
+                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
+                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n\
+             | extend ClientInfo = tostring(column_ifexists('clientInfo_s', ''))\n\
+             | extend CallerIp = tostring(column_ifexists('CallerIPAddress', ''))\n"
+        }
+        (false, false) => {
+            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
+             | extend Upn = coalesce(\n\
+                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
+                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
+             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
+             | extend ObjectId = coalesce(\n\
+                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
+                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n"
+        }
+    }
+}
+
+/// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller queries.
+pub(crate) fn kv_vault_events_kql(resource_specific: bool, days: u32) -> String {
+    let vault_filter = if resource_specific {
+        "_ResourceId endswith strcat('/vaults/', tolower(vaultName));"
+    } else {
+        "Resource =~ vaultName;"
+    };
+    kv_source_kql(
+        "let vaultEvents = ",
+        resource_specific,
+        &format!("{days}d"),
+        vault_filter,
+    )
 }
 
 /// A KQL string literal. Double-quoted, with `\` and `"` escaped and any
@@ -612,6 +703,57 @@ impl Table {
     pub(crate) fn col(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == name)
     }
+
+    pub(crate) fn event_cols(&self) -> EventCols {
+        EventCols {
+            time: self.col("TimeGenerated"),
+            who: self.col("Who"),
+            operation: self.col("OperationName"),
+            item: self.col("Item"),
+            result: self.col("ResultSignature"),
+            client_ip: self.col("CallerIpAddress"),
+            status: self.col("Status"),
+            result_type: self.col("ResultType"),
+        }
+    }
+
+    /// Extract the `VaultEvents` / `Newest` summary row from a union table.
+    pub(crate) fn vault_summary(&self) -> (Option<usize>, u64, String) {
+        let (vi, ni) = (self.col("VaultEvents"), self.col("Newest"));
+        let (events, newest) = self
+            .rows
+            .iter()
+            .find(|r| !row_text(r, vi).is_empty())
+            .map(|r| (row_text(r, vi).parse().unwrap_or(0), row_text(r, ni)))
+            .unwrap_or_default();
+        (vi, events, newest)
+    }
+}
+
+pub(crate) struct EventCols {
+    time: Option<usize>,
+    who: Option<usize>,
+    operation: Option<usize>,
+    item: Option<usize>,
+    result: Option<usize>,
+    client_ip: Option<usize>,
+    status: Option<usize>,
+    result_type: Option<usize>,
+}
+
+impl EventCols {
+    pub(crate) fn row(&self, r: &[Value]) -> Event {
+        Event {
+            time: row_text(r, self.time),
+            who: row_text(r, self.who),
+            operation: row_text(r, self.operation),
+            item: row_text(r, self.item),
+            result: row_text(r, self.result),
+            client_ip: row_text(r, self.client_ip),
+            status: status(self.status.and_then(|i| r.get(i))),
+            result_type: row_text(r, self.result_type),
+        }
+    }
 }
 
 pub(crate) fn cell_text(v: Option<&Value>) -> String {
@@ -654,28 +796,8 @@ fn parse_events(result: QueryResult) -> Vec<Event> {
     let Some(t) = result.tables.into_iter().next() else {
         return Vec::new();
     };
-    let (ti, wi, oi, ii, ri, ci) = (
-        t.col("TimeGenerated"),
-        t.col("Who"),
-        t.col("OperationName"),
-        t.col("Item"),
-        t.col("ResultSignature"),
-        t.col("CallerIpAddress"),
-    );
-    let (si, yi) = (t.col("Status"), t.col("ResultType"));
-    t.rows
-        .iter()
-        .map(|r| Event {
-            time: row_text(r, ti),
-            who: row_text(r, wi),
-            operation: row_text(r, oi),
-            item: row_text(r, ii),
-            result: row_text(r, ri),
-            client_ip: row_text(r, ci),
-            status: status(si.and_then(|i| r.get(i))),
-            result_type: row_text(r, yi),
-        })
-        .collect()
+    let cols = t.event_cols();
+    t.rows.iter().map(|r| cols.row(r)).collect()
 }
 
 /// An HTTP status from a query result cell: a number, or a string of one.

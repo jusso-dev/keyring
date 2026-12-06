@@ -128,16 +128,7 @@ pub struct KeyringEvent {
     pub ticket: String,
 }
 
-use super::audit::{QueryResult, row_text};
-
-/// What a query gave back.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KeyringResult {
-    pub events: Vec<KeyringEvent>,
-    /// Log Analytics answered with an error beside the rows, so some may be
-    /// missing.
-    pub partial: bool,
-}
+use super::audit::{QueryResult, QueryRows, row_text};
 
 fn parse(result: QueryResult) -> Vec<KeyringEvent> {
     let Some(t) = result.tables.into_iter().next() else {
@@ -172,7 +163,7 @@ pub async fn query(
     loganalytics_url: &str,
     workspace_id: &str,
     q: &KeyringQuery,
-) -> Result<KeyringResult, AzureError> {
+) -> Result<QueryRows<Vec<KeyringEvent>>, AzureError> {
     let result = super::audit::run_kql(
         azure,
         session,
@@ -183,8 +174,8 @@ pub async fn query(
     )
     .await?;
     let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
-    Ok(KeyringResult {
-        events: parse(result),
+    Ok(QueryRows {
+        rows: parse(result),
         partial,
     })
 }

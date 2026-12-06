@@ -1313,8 +1313,7 @@ pub(super) async fn apply(
             }) => {
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1328,8 +1327,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1346,8 +1344,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::ManagedItem)
-                    .await;
+                    .refused(&trimmed_name, Refusal::ManagedItem);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1364,8 +1361,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1379,8 +1375,7 @@ pub(super) async fn apply(
             all_denied = false;
             ItemEvents::for_request(Action::SecretCreate, state.audit_sink.clone())
                 .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::InvalidRequest)
-                .await;
+                .refused(&trimmed_name, Refusal::InvalidRequest);
             rows.push(EnvResultRow {
                 vault: vault_name.clone(),
                 env: ev.env.clone(),
@@ -1400,8 +1395,7 @@ pub(super) async fn apply(
             all_denied = false;
             ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                 .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::TagLimit)
-                .await;
+                .refused(&trimmed_name, Refusal::TagLimit);
             rows.push(EnvResultRow {
                 vault: vault_name.clone(),
                 env: ev.env.clone(),

@@ -495,8 +495,9 @@ pub(super) async fn toggle(
     let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (bundle, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let path = vault_path(&vault, &format!("/keys/{name}"));
+    let body = crate::azure::secrets::UpdateProperties::enabled(enable);
     match guard
-        .write(api(&state, &session, &vault).set_enabled(&name, bundle.version(), enable))
+        .write(api(&state, &session, &vault).update(&name, bundle.version(), &body))
         .await
     {
         Ok(_) => {

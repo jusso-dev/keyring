@@ -142,9 +142,7 @@ impl AzureClient {
         resource: Resource,
         url: &str,
     ) -> Result<T, AzureError> {
-        let body = self.send(session, resource, Method::GET, url, None).await?;
-        serde_json::from_slice(&body)
-            .map_err(|_| unreadable(resource, &method_path(&Method::GET, url)))
+        self.get_json_with(session, resource, url, &[]).await
     }
 
     /// GET with extra request headers (fixed names and values from

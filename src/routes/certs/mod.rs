@@ -601,8 +601,9 @@ pub(super) async fn toggle(
         Ok(b) => b,
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
+    let body = crate::azure::secrets::UpdateProperties::enabled(enable);
     match guard
-        .write(certs.set_enabled(&name, bundle.version(), enable))
+        .write(certs.update(&name, bundle.version(), &body))
         .await
     {
         Ok(_) => {

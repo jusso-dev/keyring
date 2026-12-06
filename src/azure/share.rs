@@ -365,12 +365,7 @@ pub struct Assignment {
     pub keyring: Option<(String, i64)>,
 }
 
-#[derive(Deserialize)]
-struct Wrapped<P> {
-    #[serde(default)]
-    name: String,
-    properties: P,
-}
+use crate::azure::authz::Wrapped;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

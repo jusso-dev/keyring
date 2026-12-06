@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::auth::session::Session;
-use crate::azure::audit::{BadFilter, Workspace, kql_string, outcome_kql};
+use crate::azure::audit::{
+    BadFilter, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql, outcome_kql,
+};
 use crate::azure::used_by::{Caller, KEY_OPERATIONS};
 use crate::azure::{AzureClient, AzureError};
 
@@ -63,47 +65,18 @@ impl ReviewQuery {
             .map(|o| format!("'{o}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        if resource_specific {
-            q.push_str(&format!(
-                "let vaultEvents = AZKVAuditLogs\n\
-                 | where TimeGenerated > ago({DAYS}d)\n\
-                 | where _ResourceId endswith strcat('/vaults/', tolower(vaultName));\n\
-                 let callers = vaultEvents\n\
-                 | where OperationName in ({ops})\n\
-                 | extend Item = tolower(tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2]))\n\
-                 | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n\
-                 | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
-                 | extend Upn = coalesce(\n\
-                     tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
-                     tostring(Claims.upn))\n\
-                 | extend AppId = tostring(Claims.appid)\n\
-                 | extend ObjectId = coalesce(\n\
-                     tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
-                     tostring(Claims.oid))\n\
-                 | extend ManagedId = tostring(Claims.xms_mirid)\n"
-            ));
+        q.push_str(&kv_vault_events_kql(resource_specific, DAYS));
+        let item_expr = if resource_specific {
+            "tolower(tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2]))"
         } else {
-            // AzureDiagnostics only has a column once data with it has
-            // arrived, so every optional column goes through column_ifexists.
-            q.push_str(&format!(
-                "let vaultEvents = AzureDiagnostics\n\
-                 | where TimeGenerated > ago({DAYS}d)\n\
-                 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
-                 | where Resource =~ vaultName;\n\
-                 let callers = vaultEvents\n\
-                 | where OperationName in ({ops})\n\
-                 | extend Item = tolower(tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2]))\n\
-                 | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-                 | extend Upn = coalesce(\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                     tostring(column_ifexists('identity_claim_upn_s', '')))\n\
-                 | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
-                 | extend ObjectId = coalesce(\n\
-                     tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                     tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-                 | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n"
-            ));
-        }
+            "tolower(tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2]))"
+        };
+        q.push_str(&format!(
+            "let callers = vaultEvents\n\
+             | where OperationName in ({ops})\n\
+             | extend Item = {item_expr}\n"
+        ));
+        q.push_str(kv_caller_claims_kql(resource_specific, false));
         q.push_str("| where isnotempty(Item)\n");
         q.push_str(&format!(
             "| extend Use = iff(OperationName == 'SecretGet', '{SECRET}', '{KEY}')\n"
@@ -172,14 +145,8 @@ fn parse(result: QueryResult) -> Answer {
     };
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let (vi, ni) = (idx("VaultEvents"), idx("Newest"));
+    let (vi, vault_events, newest) = t.vault_summary();
     let summary = |r: &Vec<Value>| !get(r, vi).is_empty();
-    let (vault_events, newest) = t
-        .rows
-        .iter()
-        .find(|r| summary(r))
-        .map(|r| (get(r, vi).parse().unwrap_or(0), get(r, ni)))
-        .unwrap_or_default();
     let (usei, ii, oi, ai, ui, ci, li, mi) = (
         idx("Use"),
         idx("Item"),
