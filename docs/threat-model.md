@@ -1,6 +1,6 @@
 # Threat model
 
-What Keyring protects, who from, where the trust boundaries are, and what stops each threat. This page is the overview for reviewers. The full register, with the mitigation and residual risk for every threat in detail, is in the [design document](Keyring-Design-Document.pdf) (chapter 8, "STRIDE threat model"), and the engineering notes are in [architecture.md](architecture.md#threat-model). The C-numbers are controls: [Security architecture and controls](security/01-security.md) gives each one's source files and tests, and the design document's chapter 8 lists them all, C29 (Defender alerts) included.
+What Keyring protects, who from, where the trust boundaries are, and what stops each threat. This page is the overview for reviewers. The full register, with the mitigation and residual risk for every threat in detail, is in the [design overview](design-overview.md) (`docs/design/08-security-design.md`, chapter 8, "STRIDE threat model"), and the engineering notes are in [architecture.md](architecture.md#threat-model). The C-numbers are controls: [Security architecture and controls](security/01-security.md) gives each one's source files and tests, and the design document's chapter 8 lists them all, C29 (Defender alerts) included.
 
 This is a summary of what is built and tested, not a guarantee. Some controls are still to be confirmed on a real tenant: see [real-vault-checklist.md](real-vault-checklist.md).
 

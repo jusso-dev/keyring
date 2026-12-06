@@ -2,7 +2,7 @@
 
 This guide explains how the Keyring repository is laid out, how to build and test it locally, how Keyring's automated security and documentation checks work, how to add a new route, setting or audit action, how to run the local end-to-end demo and screenshot suite, and how to build the PDF and Word documentation pack.
 
-Architecture and threat details are in [docs/architecture.md](../architecture.md) and [docs/Keyring-Design-Document.pdf](../Keyring-Design-Document.pdf). Deployment is in [docs/deploy.md](../deploy.md) and day-to-day operations are in [administrator SOPs](admin-sops.md).
+Architecture and threat details are in [docs/architecture.md](../architecture.md) and [docs/design-overview.md](../design-overview.md). Deployment is in [docs/deploy.md](../deploy.md) and day-to-day operations are in [administrator SOPs](admin-sops.md).
 
 ## Document control
 
@@ -195,4 +195,4 @@ python3 tools/docs/build-admin-docs.py
 python3 tools/docs/build-guides.py
 ```
 
-Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Commit the Markdown sources and rebuilt PDF/DOCX deliverables together.
+Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Generated PDF and DOCX deliverables are ignored by git and built on demand or in release workflows rather than committed to the repository.

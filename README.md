@@ -120,14 +120,14 @@ Keyring is for people. Apps, services and pipelines should read Key Vault direct
 ## Documentation
 
 - [Documentation site](https://jusso-dev.github.io/keyring/): these docs as a website.
-- [Enterprise comparison and migration guide](docs/Keyring-Enterprise-Comparison.pdf) ([Word](docs/Keyring-Enterprise-Comparison.docx), [Markdown](docs/comparison/01-enterprise-comparison.md)): comparing Keyring + Azure Key Vault against Delinea Secret Server, CyberArk, HashiCorp Vault, 1Password/Bitwarden, Infisical/Doppler and the Azure portal, with a five-phase migration playbook.
-- [Security architecture and controls](docs/Keyring-Security.pdf) ([Word](docs/Keyring-Security.docx), [Markdown](docs/security/01-security.md)): trust boundaries, controls C1 to C29 with source and test proofs, STRIDE threat summary and ISM / Essential Eight / NIST SP 800-53 mapping.
+- [Enterprise comparison and migration guide](docs/comparison/01-enterprise-comparison.md): comparing Keyring + Azure Key Vault against Delinea Secret Server, CyberArk, HashiCorp Vault, 1Password/Bitwarden, Infisical/Doppler and the Azure portal, with a five-phase migration playbook.
+- [Security architecture and controls](docs/security/01-security.md): trust boundaries, controls C1 to C29 with source and test proofs, STRIDE threat summary and ISM / Essential Eight / NIST SP 800-53 mapping.
 - [Threat model](docs/threat-model.md): trust boundaries, a diagram of where each threat is stopped, and all 39 STRIDE threats with what is left.
-- [Design document](docs/Keyring-Design-Document.pdf) ([Word](docs/Keyring-Design-Document.docx)): the formal solution design.
-- [Deployment guide](docs/Keyring-Deployment-Guide.pdf) ([Word](docs/Keyring-Deployment-Guide.docx), [Markdown](docs/deploy.md)): step-by-step Azure deployment, hardening, monitoring and upgrades.
-- [Walkthrough guides](docs/guides/00-about.md) ([PDF](docs/Keyring-Walkthrough-Guides.pdf), [Word](docs/Keyring-Walkthrough-Guides.docx)): each page, step by step, for people using Keyring.
-- [Administrator SOPs](docs/admin/admin-sops.md) ([PDF](docs/Keyring-Admin-SOPs.pdf), [Word](docs/Keyring-Admin-SOPs.docx)): procedures for the people who run Keyring.
-- [Developer guide](docs/admin/developer-guide.md) ([PDF](docs/Keyring-Developer-Guide.pdf), [Word](docs/Keyring-Developer-Guide.docx)): repository layout, checks, invariants, local end-to-end demo and documentation builds.
+- [Design document](docs/design-overview.md): the formal solution design overview and chapter sources in `docs/design/`.
+- [Deployment guide](docs/deploy.md): step-by-step Azure deployment, hardening, monitoring and upgrades.
+- [Walkthrough guides](docs/guides/00-about.md): each page, step by step, for people using Keyring.
+- [Administrator SOPs](docs/admin/admin-sops.md): procedures for the people who run Keyring.
+- [Developer guide](docs/admin/developer-guide.md): repository layout, checks, invariants, local end-to-end demo and PDF/Word documentation builds.
 - [docs/architecture.md](docs/architecture.md): engineering reference.
 
 ## Screenshots
