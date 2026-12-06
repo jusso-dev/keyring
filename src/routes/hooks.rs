@@ -50,8 +50,7 @@ use crate::AppState;
 use crate::audit::{self, Action, Outcome};
 use crate::auth::eventgrid;
 use crate::notify::expiry::{
-    self, Delivery, ExpiryNotice, MAX_BODY_BYTES, MAX_HEADER_RECIPIENTS, RECIPIENT_HEADER, Seen,
-    Unauth,
+    self, Delivery, MAX_BODY_BYTES, MAX_HEADER_RECIPIENTS, RECIPIENT_HEADER, Seen, Unauth,
 };
 use crate::notify::{Address, Enqueued, Notification, NotifyType};
 
@@ -222,7 +221,7 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
             kind: NotifyType::Expiry,
             to: to.clone(),
             item: Some(e.item.clone()),
-            data: ExpiryNotice::new(e, now, &hook.base_url),
+            data: expiry::notice(e, now, &hook.base_url),
         };
         match notifier.enqueue(n) {
             Enqueued::Queued { .. } => queued += 1,

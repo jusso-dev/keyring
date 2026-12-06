@@ -42,7 +42,7 @@ use crate::azure::graph::{self, GraphProblem, Principal};
 use crate::azure::pim::Outcome;
 use crate::azure::secrets::now_ts;
 use crate::azure::share::{self, Path as SharePath};
-use crate::notify::share::{ShareNotice, Side};
+use crate::notify::share::{self as share_notify, Side};
 use crate::notify::{Address, ItemKind, ItemRef, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
@@ -628,7 +628,13 @@ async fn send_emails(
             kind: NotifyType::Shares,
             to: vec![addr],
             item: Some(item.clone()),
-            data: ShareNotice::new(Side::Recipient, &session.0.user.name, until, by_azure),
+            data: share_notify::notice(
+                Side::Recipient,
+                &item,
+                &session.0.user.name,
+                until,
+                by_azure,
+            ),
         });
     }
     // The sharer's own address, from Graph `mail` like any recipient's.
@@ -639,11 +645,12 @@ async fn send_emails(
         } else {
             &to.display_name
         };
+        let data = share_notify::notice(Side::Sharer, &item, other, until, by_azure);
         let _ = n.enqueue(Notification {
             kind: NotifyType::Shares,
             to: vec![addr],
             item: Some(item),
-            data: ShareNotice::new(Side::Sharer, other, until, by_azure),
+            data,
         });
     }
 }

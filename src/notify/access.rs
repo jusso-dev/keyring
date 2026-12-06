@@ -125,14 +125,7 @@ pub fn ticket_is_quotable(ticket: &str, pattern_set: bool) -> bool {
     shape && is_quotable(ticket)
 }
 
-/// The access request email.
-#[derive(Debug, Clone)]
-pub struct AccessRequestNotice {
-    heading: String,
-    lines: Vec<String>,
-    facts: Vec<(&'static str, String)>,
-    links: Vec<(String, &'static str)>,
-}
+const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The vault's owners are asked, and the person who asked gets their own copy. Keyring never puts a secret value in an email.";
 
 /// What an access request email is about. Every field must already be
 /// checked: see the module notes.
@@ -163,82 +156,68 @@ pub struct Request<'a> {
 /// Said in place of a reason or ticket that isn't quoted.
 const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person at the time above.";
 
-impl AccessRequestNotice {
-    pub fn new(r: &Request<'_>) -> Self {
-        let mut facts: Vec<(&'static str, String)> = vec![
-            ("Asked by", clean_line(r.requester, 254)),
-            ("Role", r.role.to_owned()),
-            ("Vault", r.vault.to_owned()),
-            (
-                "Scope",
-                match r.item {
-                    Some((kind, name)) => format!("{kind} {name}"),
-                    None => "The whole vault".to_owned(),
-                },
-            ),
-        ];
-        let reason = clean_line(r.reason, crate::reason::MAX_REASON_CHARS);
-        facts.push((
-            "Reason",
-            if is_quotable(&reason) {
-                reason
+/// Build the access request notice for the vault's owners (or admins).
+pub fn notice(r: &Request<'_>) -> super::Notice {
+    let mut n = super::Notice::plain("Someone asked for access to a vault")
+        .line("A person was refused by Key Vault in Keyring and asked for the role below. You get this because the vault's keyring-owners tag names you, or, when it names nobody, because you are one of Keyring's admins.")
+        .line("Keyring can't grant access itself and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope below or the smallest scope that will do. If it isn't, there is nothing to do.")
+        .fact("Asked by", clean_line(r.requester, 254))
+        .fact("Role", r.role)
+        .fact("Vault", r.vault)
+        .fact(
+            "Scope",
+            match r.item {
+                Some((kind, name)) => format!("{kind} {name}"),
+                None => "The whole vault".to_owned(),
+            },
+        );
+    let reason = clean_line(r.reason, crate::reason::MAX_REASON_CHARS);
+    n = n.fact(
+        "Reason",
+        if is_quotable(&reason) {
+            reason
+        } else {
+            WITHHELD.to_owned()
+        },
+    );
+    if let Some(t) = r.ticket {
+        let t = clean_line(t, crate::reason::MAX_TICKET_CHARS);
+        n = n.fact(
+            "Ticket",
+            if ticket_is_quotable(&t, r.ticket_pattern) {
+                t
             } else {
                 WITHHELD.to_owned()
             },
-        ));
-        if let Some(t) = r.ticket {
-            let t = clean_line(t, crate::reason::MAX_TICKET_CHARS);
-            facts.push((
-                "Ticket",
-                if ticket_is_quotable(&t, r.ticket_pattern) {
-                    t
-                } else {
-                    WITHHELD.to_owned()
-                },
-            ));
-        }
-        facts.push(("When", clean_line(r.when, 64)));
-        let portal = match r.vault_id {
-            Some(id) => format!("{PORTAL}/#resource{id}/users"),
-            None => PORTAL_VAULTS.to_owned(),
-        };
-        Self {
-            heading: "Someone asked for access to a vault".to_owned(),
-            lines: vec![
-                "A person was refused by Key Vault in Keyring and asked for the role below. You get this because the vault's keyring-owners tag names you, or, when it names nobody, because you are one of Keyring's admins.".to_owned(),
-                "Keyring can't grant access itself and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope below or the smallest scope that will do. If it isn't, there is nothing to do.".to_owned(),
-            ],
-            facts,
-            links: vec![
-                (portal, "Open the vault's Access control in the Azure portal"),
-                (
-                    format!("{}/v/{}/access", r.base_url, r.vault),
-                    "See who has access in Keyring",
-                ),
-            ],
-        }
+        );
     }
+    let portal = match r.vault_id {
+        Some(id) => format!("{PORTAL}/#resource{id}/users"),
+        None => PORTAL_VAULTS.to_owned(),
+    };
+    n.fact("When", clean_line(r.when, 64))
+        .link(
+            portal,
+            "Open the vault's Access control in the Azure portal",
+        )
+        .link(
+            format!("{}/v/{}/access", r.base_url, r.vault),
+            "See who has access in Keyring",
+        )
+        .footer(ACCESS_FOOTER)
 }
 
-impl AccessRequestNotice {
-    /// The requester's own copy: the same fields, said to them, with no
-    /// links. Sent on its own, so it never shows who else was asked.
-    #[must_use]
-    pub fn for_requester(mut self) -> Self {
-        self.heading = "Your access request was sent".to_owned();
-        self.lines = vec![
-            "This is a copy of the access request you sent from Keyring. Keyring can't grant access itself and keeps no request. If the request is granted, the role is given in Azure, and Keyring won't tell you.".to_owned(),
-        ];
-        self.links.clear();
-        self
-    }
+/// The requester's own copy: the same fields, said to them, with no links.
+/// Sent on its own, so it never shows who else was asked.
+#[must_use]
+pub fn for_requester(mut n: super::Notice) -> super::Notice {
+    n.heading = "Your access request was sent".to_owned();
+    n.lines = vec![
+        "This is a copy of the access request you sent from Keyring. Keyring can't grant access itself and keeps no request. If the request is granted, the role is given in Azure, and Keyring won't tell you.".to_owned(),
+    ];
+    n.links.clear();
+    n
 }
-
-super::email_templates!(
-    plain AccessRequestNotice,
-    "notify/access_request.txt",
-    "notify/access_request.html"
-);
 
 /// Most requests one person can have live at once, across every vault and
 /// role, so one person can't fill the map or use up an owner's mail.
@@ -444,7 +423,7 @@ mod tests {
     }
 
     fn body(r: &Request<'_>) -> Rendered {
-        AccessRequestNotice::new(r)
+        notice(r)
             .render(&EmailContext {
                 kind: super::super::NotifyType::AccessRequests,
                 item: None,

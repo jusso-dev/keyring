@@ -30,7 +30,7 @@ use crate::audit::{Outcome as AuditOutcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::azure::authz::is_guid;
-use crate::notify::access::{AccessRequestNotice, Request};
+use crate::notify::access::{self, Request};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, PageError, PageResult, Problem};
@@ -440,7 +440,7 @@ pub(super) async fn send(
     });
     crate::audit::note_access_request(n.role, scope.as_deref(), kind, Some(&given));
     let when = crate::dates::format_datetime(crate::azure::secrets::now_ts());
-    let notice = AccessRequestNotice::new(&Request {
+    let notice = access::notice(&Request {
         requester: if upn.is_empty() {
             "an unnamed person"
         } else {
@@ -461,7 +461,7 @@ pub(super) async fn send(
     let copy = Address::parse(&upn)
         .ok()
         .filter(|me| !to.iter().any(|a| a.mailbox_key() == me.mailbox_key()))
-        .map(|me| (me, notice.clone().for_requester()));
+        .map(|me| (me, access::for_requester(notice.clone())));
     let queued = notifier.enqueue(Notification {
         kind: NotifyType::AccessRequests,
         to,

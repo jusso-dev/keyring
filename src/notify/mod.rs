@@ -398,124 +398,152 @@ pub struct Notification<B> {
     pub data: B,
 }
 
-/// The built-in notice: a heading, a few lines of fixed text, and the
-/// item with a link. Copy it for a new kind of notice.
-#[derive(Debug, Clone, Default)]
+/// One email notice: a heading, paragraphs, labelled facts, optional item
+/// list, links, and footer. Every notification kind renders through this one
+/// struct and template pair (`templates/notify/notice.{txt,html}`).
+///
+/// `Debug` prints only the heading and counts so personal data (sign-in names,
+/// display names, addresses in facts) never reaches logs.
+#[derive(Clone)]
 pub struct Notice {
-    heading: String,
-    lines: Vec<String>,
-    /// Who did it, by sign-in name, when someone did.
-    actor: Option<String>,
-    /// When, already formatted, such as `17 Nov 2026, 09:30 UTC`.
-    when: Option<String>,
+    pub(crate) heading: String,
+    pub(crate) lines: Vec<String>,
+    pub(crate) facts: Vec<(&'static str, String)>,
+    pub(crate) items: Vec<String>,
+    pub(crate) more: usize,
+    pub(crate) links: Vec<(String, &'static str)>,
+    pub(crate) show_ctx_item: bool,
+    pub(crate) show_ctx_link: bool,
+    pub(crate) footer: Option<&'static str>,
+}
+
+impl fmt::Debug for Notice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Notice")
+            .field("heading", &self.heading)
+            .field("lines", &self.lines.len())
+            .field("facts", &self.facts.len())
+            .field("items", &self.items.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Notice {
+    /// A notice that renders the context `item` and `link` ("Open it in Keyring")
+    /// automatically when present.
     pub fn new(heading: &str) -> Self {
         Self {
             heading: clean_line(heading, MAX_LINE_CHARS),
-            ..Self::default()
+            lines: Vec::new(),
+            facts: Vec::new(),
+            items: Vec::new(),
+            more: 0,
+            links: Vec::new(),
+            show_ctx_item: true,
+            show_ctx_link: true,
+            footer: None,
+        }
+    }
+
+    /// A notice whose facts and links are supplied explicitly (does not
+    /// auto-emit context `item` or `link`).
+    pub(crate) fn plain(heading: &str) -> Self {
+        Self {
+            show_ctx_item: false,
+            show_ctx_link: false,
+            ..Self::new(heading)
         }
     }
 
     /// Add a line of text. Control and invisible characters are taken out.
     pub fn line(mut self, text: &str) -> Self {
-        let l = clean_line(text, MAX_LINE_CHARS);
+        let l = clean_line(text, MAX_LINE_CHARS * 2);
         if !l.is_empty() {
             self.lines.push(l);
         }
         self
     }
 
-    pub fn actor(mut self, upn: &str) -> Self {
+    /// Add a labelled fact row, cleaning its value.
+    pub(crate) fn fact(mut self, label: &'static str, value: impl AsRef<str>) -> Self {
+        self.facts.push((label, clean_line(value.as_ref(), 1100)));
+        self
+    }
+
+    pub fn actor(self, upn: &str) -> Self {
         let a = clean_line(upn, 254);
-        self.actor = (!a.is_empty()).then_some(a);
-        self
+        if a.is_empty() {
+            self
+        } else {
+            self.fact("By", a)
+        }
     }
 
-    pub fn when(mut self, when: &str) -> Self {
+    pub fn when(self, when: &str) -> Self {
         let w = clean_line(when, 64);
-        self.when = (!w.is_empty()).then_some(w);
+        if w.is_empty() {
+            self
+        } else {
+            self.fact("When", w)
+        }
+    }
+
+    pub(crate) fn link(mut self, url: String, label: &'static str) -> Self {
+        self.links.push((url, label));
+        self
+    }
+
+    pub(crate) fn with_ctx_link(mut self, show: bool) -> Self {
+        self.show_ctx_link = show;
+        self
+    }
+
+    pub(crate) fn footer(mut self, text: &'static str) -> Self {
+        self.footer = Some(text);
         self
     }
 }
 
-macro_rules! email_templates {
-    (ctx $ty:ty, $txt:literal, $html:literal) => {
-        #[derive(askama::Template)]
-        #[template(path = $txt)]
-        struct EmailText<'a> {
-            n: &'a $ty,
-            item: Option<&'a crate::notify::ItemRef>,
-            link: Option<&'a str>,
-            kind: &'a str,
-        }
-
-        #[derive(askama::Template)]
-        #[template(path = $html)]
-        struct EmailHtml<'a> {
-            n: &'a $ty,
-            item: Option<&'a crate::notify::ItemRef>,
-            link: Option<&'a str>,
-            kind: &'a str,
-        }
-
-        impl crate::notify::EmailBody for $ty {
-            fn render(
-                &self,
-                ctx: &crate::notify::EmailContext<'_>,
-            ) -> Result<crate::notify::Rendered, askama::Error> {
-                use askama::Template;
-                let kind = ctx.kind.as_str();
-                Ok(crate::notify::Rendered {
-                    text: EmailText {
-                        n: self,
-                        item: ctx.item,
-                        link: ctx.link,
-                        kind,
-                    }
-                    .render()?,
-                    html: EmailHtml {
-                        n: self,
-                        item: ctx.item,
-                        link: ctx.link,
-                        kind,
-                    }
-                    .render()?,
-                })
-            }
-        }
-    };
-    (plain $ty:ty, $txt:literal, $html:literal) => {
-        #[derive(askama::Template)]
-        #[template(path = $txt)]
-        struct EmailText<'a> {
-            n: &'a $ty,
-        }
-
-        #[derive(askama::Template)]
-        #[template(path = $html)]
-        struct EmailHtml<'a> {
-            n: &'a $ty,
-        }
-
-        impl crate::notify::EmailBody for $ty {
-            fn render(
-                &self,
-                _ctx: &crate::notify::EmailContext<'_>,
-            ) -> Result<crate::notify::Rendered, askama::Error> {
-                use askama::Template;
-                Ok(crate::notify::Rendered {
-                    text: EmailText { n: self }.render()?,
-                    html: EmailHtml { n: self }.render()?,
-                })
-            }
-        }
-    };
+#[derive(askama::Template)]
+#[template(path = "notify/notice.txt")]
+struct EmailText<'a> {
+    n: &'a Notice,
+    item: Option<&'a ItemRef>,
+    link: Option<&'a str>,
+    kind: &'a str,
 }
-pub(crate) use email_templates;
 
-email_templates!(ctx Notice, "notify/notice.txt", "notify/notice.html");
+#[derive(askama::Template)]
+#[template(path = "notify/notice.html")]
+struct EmailHtml<'a> {
+    n: &'a Notice,
+    item: Option<&'a ItemRef>,
+    link: Option<&'a str>,
+    kind: &'a str,
+}
+
+impl EmailBody for Notice {
+    fn render(&self, ctx: &EmailContext<'_>) -> Result<Rendered, askama::Error> {
+        use askama::Template;
+        let kind = ctx.kind.as_str();
+        Ok(Rendered {
+            text: EmailText {
+                n: self,
+                item: ctx.item,
+                link: ctx.link,
+                kind,
+            }
+            .render()?,
+            html: EmailHtml {
+                n: self,
+                item: ctx.item,
+                link: ctx.link,
+                kind,
+            }
+            .render()?,
+        })
+    }
+}
 
 /// What [`sender::Notifier::enqueue`] did with a notification. Never an
 /// error for the request that raised it.

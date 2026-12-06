@@ -2,18 +2,26 @@
 {% for l in n.lines %}
 {{ l }}
 {%- endfor %}
-{% if let Some(i) = item %}
+{%- if n.show_ctx_item %}{% if let Some(i) = item %}
 Item: {{ i.kind().as_str() }} {{ i.name() }}
 Vault: {{ i.vault() }}
-{%- endif %}
-{%- if let Some(a) = n.actor %}
-By: {{ a }}
-{%- endif %}
-{%- if let Some(w) = n.when %}
-When: {{ w }}
-{%- endif %}
-{% if let Some(l) = link %}
-Open it in Keyring: {{ l }}
+{%- endif %}{% endif %}
+{%- for (label, value) in n.facts %}
+{{ label }}: {{ value }}
+{%- endfor %}
+{%- if !n.items.is_empty() %}
+Items changed:
+{% for i in n.items %}- {{ i }}
+{% endfor %}
+{%- if n.more > 0 %}and {{ n.more }} more
 {% endif %}
+{%- endif %}
+{%- if n.show_ctx_link %}{% if let Some(l) = link %}
+Open it in Keyring: {{ l }}
+{%- endif %}{% endif %}
+{%- for (url, label) in n.links %}
+{{ label }}: {{ url }}
+{%- endfor %}
+
 --
-Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.
+{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}
