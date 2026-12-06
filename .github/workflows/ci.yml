@@ -74,6 +74,30 @@ jobs:
       - name: Browser script tests
         run: node --test tests/js/*.test.mjs
 
+  oracles:
+    name: oracle tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install oracle dev dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Lint oracles and owned browser code
+        run: npm run lint:oracles
+
+      - name: Run oracle gap check
+        run: npm run test:oracles
+
   supply-chain:
     name: cargo-deny, cargo-audit
     runs-on: ubuntu-24.04

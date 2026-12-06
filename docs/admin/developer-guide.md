@@ -61,6 +61,8 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node --test tests/js/*.test.mjs
+npm run lint:oracles
+npm run test:oracles
 cargo deny --locked check
 cargo audit --deny warnings
 ```
@@ -168,7 +170,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 ## 7. Continuous integration and release provenance
 
-- `.github/workflows/ci.yml` runs six jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests, release build), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
+- `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
 - `.github/workflows/release.yml` builds signed multi-arch / `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 
