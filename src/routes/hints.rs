@@ -97,27 +97,27 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    /// Every data action the action needs. All must be allowed.
-    pub(crate) fn data_actions(self) -> &'static [&'static str] {
+    /// The Key Vault data action this action needs.
+    pub(crate) fn data_action(self) -> &'static str {
         match self {
-            Self::RevealSecret => &["Microsoft.KeyVault/vaults/secrets/getSecret/action"],
-            Self::SetSecret => &["Microsoft.KeyVault/vaults/secrets/setSecret/action"],
-            Self::UpdateSecret => &["Microsoft.KeyVault/vaults/secrets/update/action"],
-            Self::DeleteSecret => &["Microsoft.KeyVault/vaults/secrets/delete"],
-            Self::RecoverSecret => &["Microsoft.KeyVault/vaults/secrets/recover/action"],
-            Self::PurgeSecret => &["Microsoft.KeyVault/vaults/secrets/purge/action"],
-            Self::CreateCertificate => &["Microsoft.KeyVault/vaults/certificates/create/action"],
-            Self::ImportCertificate => &["Microsoft.KeyVault/vaults/certificates/import/action"],
-            Self::UpdateCertificate => &["Microsoft.KeyVault/vaults/certificates/update/action"],
-            Self::DeleteCertificate => &["Microsoft.KeyVault/vaults/certificates/delete"],
-            Self::RecoverCertificate => &["Microsoft.KeyVault/vaults/certificates/recover/action"],
-            Self::PurgeCertificate => &["Microsoft.KeyVault/vaults/certificates/purge/action"],
-            Self::CreateKey => &["Microsoft.KeyVault/vaults/keys/create/action"],
-            Self::RotateKey => &["Microsoft.KeyVault/vaults/keys/rotate/action"],
-            Self::UpdateKey => &["Microsoft.KeyVault/vaults/keys/update/action"],
-            Self::DeleteKey => &["Microsoft.KeyVault/vaults/keys/delete"],
-            Self::RecoverKey => &["Microsoft.KeyVault/vaults/keys/recover/action"],
-            Self::PurgeKey => &["Microsoft.KeyVault/vaults/keys/purge/action"],
+            Self::RevealSecret => "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+            Self::SetSecret => "Microsoft.KeyVault/vaults/secrets/setSecret/action",
+            Self::UpdateSecret => "Microsoft.KeyVault/vaults/secrets/update/action",
+            Self::DeleteSecret => "Microsoft.KeyVault/vaults/secrets/delete",
+            Self::RecoverSecret => "Microsoft.KeyVault/vaults/secrets/recover/action",
+            Self::PurgeSecret => "Microsoft.KeyVault/vaults/secrets/purge/action",
+            Self::CreateCertificate => "Microsoft.KeyVault/vaults/certificates/create/action",
+            Self::ImportCertificate => "Microsoft.KeyVault/vaults/certificates/import/action",
+            Self::UpdateCertificate => "Microsoft.KeyVault/vaults/certificates/update/action",
+            Self::DeleteCertificate => "Microsoft.KeyVault/vaults/certificates/delete",
+            Self::RecoverCertificate => "Microsoft.KeyVault/vaults/certificates/recover/action",
+            Self::PurgeCertificate => "Microsoft.KeyVault/vaults/certificates/purge/action",
+            Self::CreateKey => "Microsoft.KeyVault/vaults/keys/create/action",
+            Self::RotateKey => "Microsoft.KeyVault/vaults/keys/rotate/action",
+            Self::UpdateKey => "Microsoft.KeyVault/vaults/keys/update/action",
+            Self::DeleteKey => "Microsoft.KeyVault/vaults/keys/delete",
+            Self::RecoverKey => "Microsoft.KeyVault/vaults/keys/recover/action",
+            Self::PurgeKey => "Microsoft.KeyVault/vaults/keys/purge/action",
         }
     }
 
@@ -177,11 +177,7 @@ impl Hints {
     /// person's roles allows every data action `action` needs.
     pub(crate) fn needs(&self, action: Action) -> Option<&'static str> {
         let perms = self.perms.as_ref()?;
-        let allowed = action
-            .data_actions()
-            .iter()
-            .all(|a| perms.allows_data_action(a));
-        (!allowed).then(|| action.need().role())
+        (!perms.allows_data_action(action.data_action())).then(|| action.need().role())
     }
 }
 
@@ -417,14 +413,13 @@ mod tests {
     #[test]
     fn every_action_is_a_key_vault_data_action() {
         for a in ALL {
-            for d in a.data_actions() {
-                assert!(d.starts_with("Microsoft.KeyVault/vaults/"), "{d}");
-                assert!(!d.contains('*'), "{d}");
-            }
+            let d = a.data_action();
+            assert!(d.starts_with("Microsoft.KeyVault/vaults/"), "{d}");
+            assert!(!d.contains('*'), "{d}");
         }
         for k in [Kind::Secret, Kind::Certificate, Kind::Key] {
-            assert!(Action::recover(k).data_actions()[0].contains(k.plural()));
-            assert!(Action::purge(k).data_actions()[0].ends_with("/purge/action"));
+            assert!(Action::recover(k).data_action().contains(k.plural()));
+            assert!(Action::purge(k).data_action().ends_with("/purge/action"));
         }
     }
 }

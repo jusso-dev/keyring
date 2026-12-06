@@ -14,9 +14,9 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome};
@@ -28,7 +28,7 @@ use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
-use crate::routes::flash::{self, Flash};
+use crate::routes::flash;
 use crate::routes::forms::FieldErrors;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
@@ -189,19 +189,13 @@ pub(crate) async fn form(
     Ok(import_page(shell, vault, FieldErrors::new()))
 }
 
-#[derive(Deserialize)]
-pub(crate) struct CancelForm {
-    #[serde(default)]
-    csrf: String,
-}
-
 /// "Start again" on the preview: drop the waiting secrets and go back.
 pub(crate) async fn cancel(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(f): Form<CancelForm>,
+    Form(f): Form<crate::routes::forms::CsrfForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // Dropping the waiting import is safe whichever vault the form was for.
@@ -209,13 +203,11 @@ pub(crate) async fn cancel(
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
     session.0.forget_pending_import();
-    let mut res = Redirect::to(&vault_path(&vault, IMPORT_PATH)).into_response();
-    flash::set(
+    Ok(flash::redirect_success(
         &state,
-        &mut res,
-        &Flash::success("Keyring has forgotten that file. Nothing was imported."),
-    );
-    Ok(res)
+        &vault_path(&vault, IMPORT_PATH),
+        "Keyring has forgotten that file. Nothing was imported.",
+    ))
 }
 
 /// The posted form. The file is wiped when dropped.
@@ -255,31 +247,12 @@ async fn read_multipart(mut mp: Multipart, p: &mut Posted) -> Result<(), ReadErr
                 }
                 seen_file = true;
                 p.file_name = field.file_name().unwrap_or_default().to_owned();
-                // Zeroising from the start, so a read that fails part way
-                // still wipes what came before it.
-                let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
-                while let Some(chunk) = field.chunk().await? {
-                    if p.too_big || buf.len() + chunk.len() > MAX_FILE_BYTES {
-                        p.too_big = true;
-                        buf.zeroize();
-                        buf.clear();
-                        continue;
-                    }
-                    if buf.capacity() < buf.len() + chunk.len() {
-                        // Grow by hand, so the old allocation is wiped
-                        // rather than left behind by a reallocation.
-                        let mut bigger = Zeroizing::new(Vec::with_capacity(
-                            (buf.len() + chunk.len())
-                                .max(buf.capacity() * 2)
-                                .min(MAX_FILE_BYTES),
-                        ));
-                        bigger.extend_from_slice(&buf);
-                        buf = bigger;
-                    }
-                    buf.extend_from_slice(&chunk);
-                }
-                if !buf.is_empty() {
-                    p.file = Some(buf);
+                match crate::routes::forms::read_bounded_secret_part(&mut field, MAX_FILE_BYTES)
+                    .await?
+                {
+                    crate::routes::forms::SecretPart::Bytes(buf) => p.file = Some(buf),
+                    crate::routes::forms::SecretPart::TooBig => p.too_big = true,
+                    crate::routes::forms::SecretPart::Empty => {}
                 }
             }
             "csrf" => p.csrf = field.text().await?,

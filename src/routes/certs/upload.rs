@@ -208,19 +208,13 @@ pub(crate) async fn form(
     .await)
 }
 
-#[derive(Deserialize)]
-pub(crate) struct CancelForm {
-    #[serde(default)]
-    csrf: String,
-}
-
 /// "Start again" on the preview: drop the waiting file and go back.
 pub(crate) async fn cancel(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(f): Form<CancelForm>,
+    Form(f): Form<crate::routes::forms::CsrfForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // Dropping the waiting file is safe whichever vault the form was for.
@@ -228,16 +222,15 @@ pub(crate) async fn cancel(
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
     session.0.forget_pending_upload();
-    let mut res = Redirect::to(&vault_path(&vault, "/certificates/-/upload")).into_response();
-    flash::set(
+    Ok(flash::redirect_success(
         &state,
-        &mut res,
-        &Flash::success("Keyring has forgotten that file. Nothing was uploaded."),
-    );
-    Ok(res)
+        &vault_path(&vault, "/certificates/-/upload"),
+        "Keyring has forgotten that file. Nothing was uploaded.",
+    ))
 }
 
-/// The posted form, gathered from multipart fields.
+/// The posted form, gathered from multipart fields. The file buffer is wiped
+/// when dropped so uploaded `.pfx`/`.pem` private keys don't linger in memory.
 #[derive(Default)]
 struct Posted {
     csrf: String,
@@ -249,7 +242,7 @@ struct Posted {
     enabled: bool,
     exportable: bool,
     password: Option<Secret>,
-    file: Option<Vec<u8>>,
+    file: Option<zeroize::Zeroizing<Vec<u8>>>,
     file_name: String,
     too_big: bool,
 }
@@ -274,22 +267,22 @@ impl From<axum::extract::multipart::MultipartError> for ReadError {
 /// Read every field. A file over the limit is drained and dropped, so the
 /// fields after it in the body are still read.
 async fn read_multipart(mut mp: Multipart, p: &mut Posted) -> Result<(), ReadError> {
+    let mut seen_file = false;
     while let Some(mut field) = mp.next_field().await? {
         let name = field.name().unwrap_or_default().to_owned();
         match name.as_str() {
             "file" => {
-                p.file_name = field.file_name().unwrap_or_default().to_owned();
-                let mut buf = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if p.too_big || buf.len() + chunk.len() > MAX_FILE_BYTES {
-                        p.too_big = true;
-                        buf.clear();
-                        continue;
-                    }
-                    buf.extend_from_slice(&chunk);
+                if seen_file {
+                    return Err(ReadError::Broken);
                 }
-                if !buf.is_empty() {
-                    p.file = Some(buf);
+                seen_file = true;
+                p.file_name = field.file_name().unwrap_or_default().to_owned();
+                match crate::routes::forms::read_bounded_secret_part(&mut field, MAX_FILE_BYTES)
+                    .await?
+                {
+                    crate::routes::forms::SecretPart::Bytes(buf) => p.file = Some(buf),
+                    crate::routes::forms::SecretPart::TooBig => p.too_big = true,
+                    crate::routes::forms::SecretPart::Empty => {}
                 }
             }
             "password" => {
@@ -571,7 +564,7 @@ pub(crate) async fn preview(
         Parsed::Pem { certs, key } => (
             ".pem",
             PEM,
-            String::from_utf8(bytes).unwrap_or_default(),
+            std::str::from_utf8(&bytes).unwrap_or_default().to_owned(),
             describe(&certs, key.as_deref(), now),
             false,
         ),

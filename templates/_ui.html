@@ -81,6 +81,25 @@
 {%- if r.system %}<span class="nowrap">Keyring <span class="badge badge-muted">System</span></span>{% else %}<span class="clip clip-lg">{{ r.who }}</span>{% endif -%}
 {%- endmacro -%}
 
+{#- Search and Tag filter pills shared by vault item lists. -#}
+{%- macro list_search_and_tag(common, options) -%}
+<div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ common.q }}"{% call ident() %}{% endcall %}></div>
+  {% call tag_filter(common.tag, options) %}{% endcall %}
+{%- endmacro -%}
+
+{#- Owner-related filter pills shared by vault item lists. -#}
+{%- macro list_owner_filters(common) -%}
+{% call mine_filter(common.mine()) %}{% endcall %}
+{%- endmacro -%}
+
+{#- Apply button and Clear link shared by vault item lists. -#}
+{%- macro list_filter_submit(clear_href, is_empty) -%}
+<div class="filters-submit">
+    <button type="submit" class="button-secondary">Apply</button>
+    {% if !is_empty %}<a href="{{ clear_href }}">Clear</a>{% endif %}
+  </div>
+{%- endmacro -%}
+
 {#- The Tag filter as a pill: the label as a prefix, the syntax kept
     visible after the box, and suggestions from the items read. -#}
 {%- macro tag_filter(value, options) -%}

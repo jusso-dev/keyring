@@ -107,41 +107,16 @@ fn tag_pair_contains_ci(k: &str, v: &str, needle_lc: &str, ascii: bool) -> bool 
     if contains_ci(k, needle_lc, ascii) || contains_ci(v, needle_lc, ascii) {
         return true;
     }
-    if ascii {
-        let n = needle_lc.as_bytes();
-        let kb = k.as_bytes();
-        let vb = v.as_bytes();
-        if n.len() > kb.len() + 1 + vb.len() {
-            return false;
-        }
-        // Only matches that straddle the `=` separator remain.
-        let eq_pos = kb.len();
-        let start = eq_pos.saturating_sub(n.len() - 1);
-        let end = eq_pos.min(kb.len() + 1 + vb.len() - n.len());
-        for s in start..=end {
-            let mut matched = true;
-            for (j, &nb) in n.iter().enumerate() {
-                let p = s + j;
-                let hb = if p < eq_pos {
-                    kb[p]
-                } else if p == eq_pos {
-                    b'='
-                } else {
-                    vb[p - eq_pos - 1]
-                };
-                if hb.to_ascii_lowercase() != nb {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return true;
-            }
-        }
-        false
-    } else {
-        format!("{k}={v}").to_lowercase().contains(needle_lc)
+    if !ascii {
+        return format!("{k}={v}").to_lowercase().contains(needle_lc);
     }
+    needle_lc.split_once('=').is_some_and(|(lk, lv)| {
+        let (kb, vb) = (k.as_bytes(), v.as_bytes());
+        kb.len() >= lk.len()
+            && vb.len() >= lv.len()
+            && kb[kb.len() - lk.len()..].eq_ignore_ascii_case(lk.as_bytes())
+            && vb[..lv.len()].eq_ignore_ascii_case(lv.as_bytes())
+    })
 }
 
 impl SearchQuery {

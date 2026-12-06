@@ -28,6 +28,7 @@ mod health;
 pub(crate) mod hints;
 mod home;
 mod hooks;
+pub(crate) mod items;
 mod keys;
 pub(crate) mod lifecycle;
 mod moved;

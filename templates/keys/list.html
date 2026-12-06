@@ -22,13 +22,9 @@
 </div>
 {% else %}
 <form class="filters" method="get" action="{{ shell.vault_prefix() }}/keys" role="search" data-live-filter="key-table">
-  <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ filter.q }}"{% call ui::ident() %}{% endcall %}></div>
-  {% call ui::tag_filter(filter.tag, tag_options) %}{% endcall %}
-  {% call ui::mine_filter(filter.mine()) %}{% endcall %}
-  <div class="filters-submit">
-    <button type="submit" class="button-secondary">Apply</button>
-    {% if !filter.is_empty() %}<a href="{{ shell.vault_prefix() }}/keys">Clear</a>{% endif %}
-  </div>
+  {% call ui::list_search_and_tag(filter.common, tag_options) %}{% endcall %}
+  {% call ui::list_owner_filters(filter.common) %}{% endcall %}
+  {% call ui::list_filter_submit("{}/keys"|format(shell.vault_prefix()), filter.is_empty()) %}{% endcall %}
 </form>
 <p class="toolbar-meta"><strong>{{ total }} key{% if total != 1 %}s{% endif %}</strong></p>
 {% if rows.is_empty() %}

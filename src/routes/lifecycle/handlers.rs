@@ -85,16 +85,6 @@ pub(crate) trait Lifecycle: Send + Sync + 'static {
             Self::KIND.plural()
         )
     }
-
-    /// The page for a failed purge.
-    fn purge_error(shell: Shell, err: &AzureError, vault: &str, name: &str) -> Halt {
-        azure_problem(
-            shell,
-            err,
-            Self::MANAGE,
-            &Self::KIND.deleted_url(vault, name),
-        )
-    }
 }
 
 /// The deleted list and deleted item page, for kinds that use the shared
@@ -324,6 +314,13 @@ pub(crate) async fn purge<L: Lifecycle>(
             &L::KIND.deleted_list_url(&vault),
             format!("Permanently deleted {name}."),
         )),
-        Err(e) => Err(L::purge_error(shell, &e, &vault, &name)),
+        Err(e) => Err(super::purge_problem(
+            shell,
+            &e,
+            L::KIND,
+            &vault,
+            &name,
+            L::MANAGE,
+        )),
     }
 }

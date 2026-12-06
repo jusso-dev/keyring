@@ -22,6 +22,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageResult};
 use crate::routes::hints::Action;
+use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
 use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
@@ -65,16 +66,7 @@ pub(super) struct SecretRow {
 impl SecretRow {
     pub(super) fn from_item(item: &SecretItem, now: i64) -> Self {
         let a = &item.attributes;
-        let tags: Vec<(String, String)> = crate::owner::without_fields(item.tags())
-            .into_iter()
-            .collect();
-        let owners = crate::owner::OfItem::of(item.tags());
-        let description = crate::description::of(item.tags())
-            .unwrap_or_default()
-            .to_owned();
-        let filter_tags = crate::routes::tag_rows::filter_tags(item.tags());
-        let filter_text =
-            crate::routes::tag_rows::filter_text(item.name(), &filter_tags, &description);
+        let meta = ItemMeta::from_item(item.name(), item.tags());
         Self {
             name: item.name().to_owned(),
             enabled: a.is_enabled(),
@@ -93,14 +85,14 @@ impl SecretRow {
                 .unwrap_or_default(),
             expiry: a.expiry_state(now),
             not_yet_valid: a.not_yet_valid(now),
-            tags,
-            description,
-            owners,
+            tags: meta.tags,
+            description: meta.description,
+            owners: meta.owners,
             managed: item.managed.unwrap_or(false),
             limit: crate::reveal_limit::of(item.tags()),
             limit_odd: crate::reveal_limit::Field::of(item.tags()).odd,
-            filter_tags,
-            filter_text,
+            filter_tags: meta.filter_tags,
+            filter_text: meta.filter_text,
         }
     }
 
@@ -147,11 +139,8 @@ const MAX_OLDER_DAYS: u32 = 36_500;
 /// List filters. All optional.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub(super) struct SecretFilter {
-    #[serde(default)]
-    pub q: String,
-    /// `key` or `key=value`.
-    #[serde(default)]
-    pub tag: String,
+    #[serde(flatten)]
+    pub common: CommonListFilter,
     /// `expiring` (within 30 days, not yet expired), `expired` or
     /// `disabled`.
     #[serde(default)]
@@ -159,25 +148,13 @@ pub(super) struct SecretFilter {
     /// "Not changed in over N days": a whole number of days, or empty.
     #[serde(default)]
     pub older: String,
-    /// "Owned by me": any value turns it on. Matched against the signed-in
-    /// person's UPN, never a posted address.
-    #[serde(default)]
-    pub mine: String,
     #[serde(default)]
     pub page: Option<usize>,
 }
 
 impl SecretFilter {
     pub(super) fn is_empty(&self) -> bool {
-        self.q.trim().is_empty()
-            && self.tag.trim().is_empty()
-            && self.show.is_empty()
-            && self.older.trim().is_empty()
-            && !self.mine()
-    }
-
-    pub(super) fn mine(&self) -> bool {
-        crate::owner::mine_on(&self.mine)
+        self.common.is_empty() && self.show.is_empty() && self.older.trim().is_empty()
     }
 
     /// The days in the "Not changed in over" filter. `Ok(None)` when it is
@@ -196,21 +173,15 @@ impl SecretFilter {
     }
 
     pub(super) fn matches(&self, row: &SecretRow, now: i64, upn: Option<&str>) -> bool {
-        if self.mine() && !row.owners.names(upn) {
-            return false;
-        }
         if let Ok(Some(days)) = self.older_days()
             && !row.older_than(days, now)
         {
             return false;
         }
-        // The same text the browser's live filter searches: the name and
-        // every tag as `key=value`.
-        let q = self.q.trim().to_lowercase();
-        if !q.is_empty() && !row.filter_text.contains(&q) {
-            return false;
-        }
-        if !crate::routes::tag_rows::matches_filter(&self.tag, &row.filter_tags) {
+        if !self
+            .common
+            .matches(&row.filter_text, &row.filter_tags, &row.owners, None, upn)
+        {
             return false;
         }
         match self.show.as_str() {
@@ -223,24 +194,9 @@ impl SecretFilter {
 
     fn page_url(&self, vault: &str, page: usize) -> String {
         let enc = crate::auth::return_to::encode;
-        vault_path(
-            vault,
-            &format!(
-                "/secrets?q={}&tag={}&show={}&older={}{}&page={page}",
-                enc(&self.q),
-                enc(&self.tag),
-                enc(&self.show),
-                enc(self.older.trim()),
-                if self.mine() { "&mine=1" } else { "" }
-            ),
-        )
+        let extra = format!("&show={}&older={}", enc(&self.show), enc(self.older.trim()));
+        self.common.page_url(vault, "/secrets", &extra, page)
     }
-}
-
-pub(super) struct ShowOption {
-    pub value: &'static str,
-    pub label: &'static str,
-    pub selected: bool,
 }
 
 #[derive(Template)]
@@ -362,19 +318,10 @@ pub(super) async fn list(
     let expired_count = all.iter().filter(|r| r.is_expired()).count();
     let expiring_count = all.iter().filter(|r| r.is_expiring()).count();
     let disabled_count = all.iter().filter(|r| !r.enabled).count();
-    let tag_suggest = crate::routes::tag_rows::Suggestions::from_sets(
-        // The owner is suggested in the bulk change's owner field.
-        all.iter().map(|r| {
-            r.tags
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .chain(std::iter::once((
-                    crate::owner::OWNER_TAG,
-                    r.owners.owner.as_str(),
-                )))
-        }),
+    let (tag_suggest, tag_options) = tag_suggestions(
+        all.iter()
+            .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
     );
-    let tag_options = tag_suggest.filter_options();
 
     let upn = session.0.user.username.clone();
     let matching: Vec<SecretRow> = all
@@ -399,19 +346,15 @@ pub(super) async fn list(
     };
     let page_counts = window.is_some_and(|(p, more)| p > 1 || more);
 
-    let show_options = [
-        ("", "All secrets"),
-        ("expiring", "Expiring within 30 days"),
-        ("expired", "Expired"),
-        ("disabled", "Disabled"),
-    ]
-    .into_iter()
-    .map(|(value, label)| ShowOption {
-        value,
-        label,
-        selected: filter.show == value,
-    })
-    .collect();
+    let show_options = ShowOption::list(
+        &[
+            ("", "All secrets"),
+            ("expiring", "Expiring within 30 days"),
+            ("expired", "Expired"),
+            ("disabled", "Disabled"),
+        ],
+        &filter.show,
+    );
 
     Ok(render(&ListPage {
         hints,
@@ -566,11 +509,13 @@ mod tests {
 
     fn f(q: &str, tag: &str, show: &str) -> SecretFilter {
         SecretFilter {
-            q: q.into(),
-            tag: tag.into(),
+            common: CommonListFilter {
+                q: q.into(),
+                tag: tag.into(),
+                mine: String::new(),
+            },
             show: show.into(),
             older: String::new(),
-            mine: String::new(),
             page: None,
         }
     }
@@ -623,7 +568,10 @@ mod tests {
             notify: "sam@example.com, ALEX@example.com".into(),
         };
         let mine = SecretFilter {
-            mine: "1".into(),
+            common: CommonListFilter {
+                mine: "1".into(),
+                ..CommonListFilter::default()
+            },
             ..f("", "", "")
         };
         assert!(mine.matches(&r, 0, Some("alex@example.com")));
