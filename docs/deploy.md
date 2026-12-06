@@ -720,21 +720,22 @@ allow HTTPS access from each replica. Vault requests still use the signed-in
 person's identity. Drain old writers before enabling the new version.
 Other tools that write directly to Azure Key Vault bypass these claims.
 
-Certificate creation keeps the name claimed while Azure processes issuance.
-Opening the certificate detail page checks the operation as the viewer and
-releases the claim once Azure reports completion, failure or cancellation.
-Cancelling through Keyring also releases the claim when Key Vault confirms deletion
-of the pending operation. If the operation disappears before a terminal status can be confirmed, use
-the reconciliation procedure below.
+Certificate creation keeps the name claimed while Azure processes issuance
+(up to 1 hour). Opening the certificate detail page checks the operation as the
+viewer and releases the claim early once Azure reports completion, failure or
+cancellation. Cancelling through Keyring also releases the claim when Key Vault
+confirms deletion of the pending operation.
 
 A write keeps running when the browser disconnects, and releases its claim
 when Key Vault answers. A write whose outcome is unknown (a Key Vault server
-error, a network failure, or a write Keyring stopped at the 90 second request
-limit or a bulk change's deadline) keeps its item blocked, because Key Vault
-may still apply it. Stop or drain all writers,
-check Key Vault's latest versions, tags and diagnostics for the item, then
-delete only its claim. The blob name is lowercase hex SHA-256 of the UTF-8
-lowercase string `https://<vault>.vault.azure.net/<item>`. Do not configure
-a lifecycle expiration rule on the container. For an in-memory claim, restart
-the single process after reconciling. A submit from a previously opened edit
-form may require reopening it after an upgrade.
+error, a network failure, a crashed replica, or a write Keyring stopped at the
+90 second request limit or a bulk change's deadline) keeps its item blocked for
+a bounded 5 minute TTL (`x-ms-meta-expires_at` on shared blobs) so in-flight
+requests cannot overlap, then self-heals automatically on the next write
+attempt via an atomic `If-Match` takeover. To unblock an item sooner after
+checking Key Vault's latest versions, tags and diagnostics, delete only its
+claim blob. The blob name is lowercase hex SHA-256 of the UTF-8 lowercase
+string `https://<vault>.vault.azure.net/<item>`. Legacy blobs without an
+`x-ms-meta-expires_at` metadata value still fail closed until deleted manually.
+A submit from a previously opened edit form may require reopening it after an
+upgrade.
