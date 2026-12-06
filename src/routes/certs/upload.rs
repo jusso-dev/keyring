@@ -646,7 +646,9 @@ pub(crate) async fn confirm(
         .0
         .pending_upload_name(&vault, &f.upload_id)
         .ok_or_else(expired)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
+            .await?;
     let up = session
         .0
         .take_pending_upload(&vault, &f.upload_id)
@@ -685,11 +687,29 @@ pub(crate) async fn confirm(
     // with these tags. Its reveal limit is read again now and carried, so
     // an upload is no way to drop `keyring-reveal`.
     let mut body = body;
+    crate::audit::note_item(&name);
     match api(&state, &session, &vault).get_cert(&name, None).await {
         Ok(b) => {
             let cur = b.tags.unwrap_or_default();
             let tags = body.tags.take().unwrap_or_default();
-            body.tags = Some(crate::reveal_limit::carry(&tags, &cur));
+            let carried = crate::reveal_limit::carry(&tags, &cur);
+            if carried.len() > crate::routes::secrets::form::MAX_TAGS {
+                crate::audit::refuse(crate::audit::Refusal::TagLimit);
+                return Err(PageError::new(
+                    shell,
+                    Problem::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Too many tags",
+                        format!(
+                            "Carrying {name}'s reveal limit would pass Key Vault's {} tags. Remove a tag and upload again. Nothing was uploaded.",
+                            crate::routes::secrets::form::MAX_TAGS
+                        ),
+                    )
+                    .returning_to(&vault_path(&vault, "/certificates/-/upload")),
+                )
+                .into());
+            }
+            body.tags = Some(carried);
         }
         Err(AzureError::Status { status: 404, .. }) => {}
         Err(err) => {
@@ -701,7 +721,6 @@ pub(crate) async fn confirm(
             ));
         }
     }
-    crate::audit::note_item(&name);
     match guard.write(api(&state, &session, &vault).import(&name, &body)).await {
         Ok(_) => {
             let mut res = Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();

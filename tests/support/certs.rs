@@ -669,10 +669,11 @@ async fn delete(
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedCert) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedCert, retention: (&str, u32)) -> Value {
     let v = d.cert.versions.last().unwrap();
     let mut out = item(b, name, v, false);
-    out["attributes"]["recoverableDays"] = json!(90);
+    out["attributes"]["recoveryLevel"] = json!(retention.0);
+    out["attributes"]["recoverableDays"] = json!(retention.1);
     out["recoveryId"] = json!(format!("{b}/deletedcertificates/{name}"));
     out["deletedDate"] = json!(d.deleted);
     out["scheduledPurgeDate"] = json!(d.purge);
@@ -687,12 +688,13 @@ async fn list_deleted(
     uri: Uri,
 ) -> Response {
     let b = base(&headers, &vault);
+    let r = s.retention();
     let items = s
         .deleted_certs
         .lock()
         .unwrap()
         .iter()
-        .map(|(n, d)| deleted_item(&b, n, d))
+        .map(|(n, d)| deleted_item(&b, n, d, r))
         .collect();
     page(items, &q, &uri, &b)
 }
@@ -703,8 +705,9 @@ async fn get_deleted(
     headers: HeaderMap,
 ) -> Response {
     let b = base(&headers, &vault);
+    let r = s.retention();
     match s.deleted_certs.lock().unwrap().get(&name) {
-        Some(d) => json_response(StatusCode::OK, deleted_item(&b, &name, d)),
+        Some(d) => json_response(StatusCode::OK, deleted_item(&b, &name, d, r)),
         None => err(404, "CertificateNotFound"),
     }
 }
@@ -724,6 +727,13 @@ async fn purge(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if !s.retention().0.contains("Purgeable") && s.deleted_certs.lock().unwrap().contains_key(&name)
+    {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
+        );
+    }
     match s.deleted_certs.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "CertificateNotFound"),

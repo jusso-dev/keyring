@@ -221,7 +221,9 @@ pub fn same_vault(vault_url: &str, link: &str) -> bool {
     path.starts_with(base) && path.as_bytes().get(base.len()) == Some(&b'/')
 }
 
-/// GET `first`, then follow `nextLink`s on the same vault.
+/// GET `first`, then follow `nextLink`s on the same vault. Rejects any cycle
+/// across pages immediately so a hostile or broken `nextLink` loop never burns
+/// up to [`MAX_PAGES`] requests.
 pub async fn collect<T: DeserializeOwned>(
     azure: &AzureClient,
     session: &Session,
@@ -229,8 +231,12 @@ pub async fn collect<T: DeserializeOwned>(
     first: String,
 ) -> Result<Vec<T>, AzureError> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut url = first;
     for _ in 0..MAX_PAGES {
+        if !seen.insert(url.clone()) {
+            return Err(AzureError::Unreadable);
+        }
         let (items, next) = read_page(azure, session, vault_url, &url).await?;
         out.extend(items);
         match next {

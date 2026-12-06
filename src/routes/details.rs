@@ -397,7 +397,12 @@ pub(crate) async fn save<E: Editable>(
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = if E::KIND == Kind::Certificate {
+        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
+            .await?
+    } else {
+        crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?
+    };
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
     if f.version != current.version || f.updated != current.updated() {
         return Err(changed_problem(shell, &vault, E::KIND, &name));

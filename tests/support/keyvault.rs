@@ -100,7 +100,7 @@ pub(crate) struct KvState {
 pub(crate) const BASE_TIME: i64 = 1_790_000_000;
 
 impl KvState {
-    fn retention(&self) -> (&'static str, u32) {
+    pub(crate) fn retention(&self) -> (&'static str, u32) {
         self.retention
             .lock()
             .unwrap()

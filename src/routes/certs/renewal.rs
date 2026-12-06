@@ -196,6 +196,9 @@ pub(crate) async fn save(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let guard =
+        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
+            .await?;
     let certs = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/certificates/{name}/renewal"));
     // Read the policy as it is now: the validity sets the limit on days, and
@@ -235,7 +238,10 @@ pub(crate) async fn save(
             shell, vault, name, form, current, errors, None,
         ));
     }
-    match certs.update_lifetime_actions(&name, &actions).await {
+    match guard
+        .write(certs.update_lifetime_actions(&name, &actions))
+        .await
+    {
         // Key Vault answered, but its policy doesn't show what was sent. It
         // has kept values it was asked to change before (dates sent as null,
         // #187, and an empty action list), so say nothing changed rather than

@@ -727,6 +727,7 @@ pub(crate) async fn save_rotation(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let keys = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/keys/{name}/rotation"));
@@ -751,7 +752,7 @@ pub(crate) async fn save_rotation(
             ));
         }
     };
-    match keys.set_rotation_policy(&name, &policy).await {
+    match guard.write(keys.set_rotation_policy(&name, &policy)).await {
         Ok(_) => Ok(redirect_with(
             &state,
             &vault_path(&vault, &format!("/keys/{name}")),

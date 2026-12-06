@@ -1326,7 +1326,7 @@ pub(super) async fn apply(
         };
 
         if let Some(cur) = existing_versions.first() {
-            if cur.managed.unwrap_or(false) {
+            if existing_versions.iter().any(|v| v.managed == Some(true)) {
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)

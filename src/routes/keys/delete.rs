@@ -6,10 +6,15 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::routes::error::{Halt, Need};
 use crate::routes::lifecycle::handlers::{DeletedPages, Lifecycle, Stage};
-use crate::routes::lifecycle::{DeletedRow, Kind, Recovery};
+use crate::routes::lifecycle::{self, DeletedRow, Kind, Recovery};
 use crate::routes::shell::Shell;
+use crate::routes::vault_ctx::azure_problem;
 
 use super::{api, unmanaged_key};
+
+fn recovery_of(a: &crate::azure::secrets::Attributes) -> Recovery {
+    Recovery::new(a.recovery_level.as_deref(), a.recoverable_days)
+}
 
 /// Keys, for the shared lifecycle handlers.
 pub(crate) struct Keys;
@@ -56,6 +61,28 @@ impl Lifecycle for Keys {
     ) -> Result<(Shell, Recovery), Halt> {
         let (_, shell) = unmanaged_key(state, session, vault, name, shell).await?;
         Ok((shell, Recovery::default()))
+    }
+
+    /// Refuse early when the deleted key says the vault has purge protection.
+    async fn check_purge(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        shell: Shell,
+    ) -> Result<Shell, Halt> {
+        let item = api(state, session, vault)
+            .get_deleted(name)
+            .await
+            .map_err(|err| {
+                azure_problem(
+                    shell.clone(),
+                    &err,
+                    Need::ManageKeys,
+                    &Kind::Key.deleted_list_url(vault),
+                )
+            })?;
+        lifecycle::purge_not_protected(shell, Kind::Key, vault, name, recovery_of(&item.attributes))
     }
 }
 
