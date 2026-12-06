@@ -87,12 +87,12 @@ impl Rotation {
     }
 }
 
-/// Drop control and direction-changing characters, trim, and cut to
+/// Drop control and invisible/bidi characters, trim, and cut to
 /// [`MAX_NAME_CHARS`] with an ellipsis.
 fn clean(s: &str) -> String {
     let kept: String = s
         .chars()
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .filter(|c| !crate::reason::is_unsafe(*c))
         .collect();
     let kept = kept.trim();
     if kept.chars().count() <= MAX_NAME_CHARS {
@@ -103,65 +103,13 @@ fn clean(s: &str) -> String {
     out
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
 /// `YYYY-MM-DD`, or an RFC 3339 date-time such as `2026-11-02T03:00:00Z`
 /// or `2026-11-02T13:00:00+10:00`, to a Unix time. `None` for anything else.
 fn parse_last(s: &str) -> Option<i64> {
     if s.len() == 10 {
         return dates::parse_iso_date(s);
     }
-    if s.len() > 64 || !s.is_ascii() {
-        return None;
-    }
-    let (date, rest) = (s.get(..10)?, s.get(10..)?);
-    let day = dates::parse_iso_date(date)?;
-    let rest = rest.strip_prefix(['T', 't'])?;
-    let (h, m, sec) = (
-        num(rest.get(0..2)?)?,
-        num(rest.get(3..5)?)?,
-        num(rest.get(6..8)?)?,
-    );
-    if rest.get(2..3)? != ":" || rest.get(5..6)? != ":" || h > 23 || m > 59 || sec > 60 {
-        return None;
-    }
-    let mut zone = rest.get(8..)?;
-    if let Some(frac) = zone.strip_prefix('.') {
-        let digits = frac.chars().take_while(char::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        zone = &frac[digits..];
-    }
-    let offset = match zone {
-        "Z" | "z" => 0,
-        _ => {
-            let sign = match zone.get(0..1)? {
-                "+" => 1,
-                "-" => -1,
-                _ => return None,
-            };
-            if zone.len() != 6 || zone.get(3..4)? != ":" {
-                return None;
-            }
-            let (oh, om) = (num(zone.get(1..3)?)?, num(zone.get(4..6)?)?);
-            if oh > 23 || om > 59 {
-                return None;
-            }
-            sign * (oh * 3600 + om * 60)
-        }
-    };
-    Some(day + h * 3600 + m * 60 + sec.min(59) - offset)
-}
-
-fn num(s: &str) -> Option<i64> {
-    if s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()) {
-        s.parse().ok()
-    } else {
-        None
-    }
+    dates::parse_rfc3339(s, false)
 }
 
 #[cfg(test)]

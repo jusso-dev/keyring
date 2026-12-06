@@ -258,10 +258,7 @@ impl SecretsApi<'_> {
         per_page: usize,
     ) -> Result<SecretPage, AzureError> {
         let cache = self.session.secret_browse(vault);
-        let (mut page, mut url) = cache
-            .starts
-            .lock()
-            .unwrap()
+        let (mut page, mut url) = crate::lock(&cache.starts)
             .range(..=requested)
             .next_back()
             .map(|(p, u)| (*p, u.clone()))
@@ -286,7 +283,7 @@ impl SecretsApi<'_> {
                 next = more;
             }
             if let Some(link) = &next {
-                let mut starts = cache.starts.lock().unwrap();
+                let mut starts = crate::lock(&cache.starts);
                 if starts.len() >= 256 && !starts.contains_key(&(page + 1)) {
                     starts.pop_first();
                 }

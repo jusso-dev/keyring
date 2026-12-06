@@ -790,34 +790,7 @@ pub fn iso_duration(minutes: u32) -> String {
 
 /// `2026-11-17T09:30:05.91Z` or with an offset, to Unix seconds.
 pub fn parse_time(s: &str) -> Option<i64> {
-    let s = s.trim();
-    if s.len() < 19 || !s.is_ascii() {
-        return None;
-    }
-    let date = crate::dates::parse_iso_date(&s[..10])?;
-    if &s[10..11] != "T" && &s[10..11] != "t" {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| s[r].parse::<i64>().ok();
-    let (h, m, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if &s[13..14] != ":" || &s[16..17] != ":" || h > 23 || m > 59 || sec > 60 {
-        return None;
-    }
-    let mut rest = &s[19..];
-    if let Some(r) = rest.strip_prefix('.') {
-        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    let offset = match rest {
-        "Z" | "z" | "" => 0,
-        o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && &o[3..4] == ":" => {
-            let oh: i64 = o[1..3].parse().ok()?;
-            let om: i64 = o[4..6].parse().ok()?;
-            let v = oh * 3600 + om * 60;
-            if o.starts_with('+') { v } else { -v }
-        }
-        _ => return None,
-    };
-    Some(date + h * 3600 + m * 60 + sec - offset)
+    crate::dates::parse_rfc3339(s, true)
 }
 
 /// Letters and digits only, up to 64: ARM's enum values.

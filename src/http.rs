@@ -91,6 +91,23 @@ pub fn error_chain(err: &dyn std::error::Error) -> String {
     out
 }
 
+/// Parse a numeric `Retry-After` header value (seconds), capped at `max`.
+pub(crate) fn parse_retry_after_value(
+    value: &reqwest::header::HeaderValue,
+    max: Duration,
+) -> Option<Duration> {
+    let secs: u64 = value.to_str().ok()?.trim().parse().ok()?;
+    Some(Duration::from_secs(secs).min(max))
+}
+
+/// Parse a numeric `Retry-After` header (seconds), capped at `max`.
+pub(crate) fn parse_retry_after(
+    headers: &reqwest::header::HeaderMap,
+    max: Duration,
+) -> Option<Duration> {
+    parse_retry_after_value(headers.get(reqwest::header::RETRY_AFTER)?, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

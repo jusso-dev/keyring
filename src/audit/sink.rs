@@ -28,14 +28,15 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
 use tokio::sync::{Notify, watch};
 
 use super::{AuditEvent, KEYRING_VERSION, SCHEMA_VERSION, instance};
 use crate::auth::assertion::ManagedIdentityTokens;
+use crate::lock;
 
 /// The resource the managed identity's token is asked for. The bearer
 /// token's scope is `https://monitor.azure.com/.default`.
@@ -298,10 +299,6 @@ impl std::fmt::Debug for AuditSink {
             .field("health", &self.health())
             .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// How one call ended.
@@ -654,7 +651,10 @@ impl AuditSink {
             }
             408 | 429 | 500..=599 => {
                 tracing::warn!(status, "audit sink: ingestion busy or failing; will retry");
-                Sent::Retry(retry_after(res.headers()))
+                Sent::Retry(
+                    crate::http::parse_retry_after(res.headers(), MAX_RETRY_AFTER)
+                        .unwrap_or_default(),
+                )
             }
             _ => {
                 tracing::warn!(status, "audit sink: ingestion refused a batch; dropped");
@@ -662,16 +662,6 @@ impl AuditSink {
             }
         }
     }
-}
-
-/// `Retry-After` in seconds, capped. Zero when absent or unreadable.
-fn retry_after(h: &reqwest::header::HeaderMap) -> Duration {
-    h.get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or_default()
-        .min(MAX_RETRY_AFTER)
 }
 
 /// The rows as one gzipped JSON array.
@@ -794,17 +784,21 @@ mod tests {
 
     #[test]
     fn retry_after_is_read_and_capped() {
+        use reqwest::header::RETRY_AFTER;
+        let parse = |h: &reqwest::header::HeaderMap| {
+            crate::http::parse_retry_after(h, MAX_RETRY_AFTER).unwrap_or_default()
+        };
         let mut h = reqwest::header::HeaderMap::new();
-        assert_eq!(retry_after(&h), Duration::ZERO);
+        assert_eq!(parse(&h), Duration::ZERO);
         h.insert(RETRY_AFTER, "7".parse().unwrap());
-        assert_eq!(retry_after(&h), Duration::from_secs(7));
+        assert_eq!(parse(&h), Duration::from_secs(7));
         h.insert(RETRY_AFTER, "99999".parse().unwrap());
-        assert_eq!(retry_after(&h), MAX_RETRY_AFTER);
+        assert_eq!(parse(&h), MAX_RETRY_AFTER);
         h.insert(
             RETRY_AFTER,
             "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
         );
-        assert_eq!(retry_after(&h), Duration::ZERO);
+        assert_eq!(parse(&h), Duration::ZERO);
     }
 
     #[test]

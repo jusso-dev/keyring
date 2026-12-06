@@ -7,8 +7,9 @@
 use crate::azure::audit::AuditSinks;
 use crate::azure::vaults::Vault;
 use crate::config::Thresholds;
+use crate::csv::CsvWriter;
 use crate::defender::{PlanState, VaultDefender};
-use crate::expiry::{Item, csv_field};
+use crate::expiry::Item;
 
 const DAY: i64 = 86_400;
 
@@ -723,11 +724,16 @@ fn owners_text(r: &Row) -> String {
 /// A line for something the export leaves out, so it can't pass for a
 /// full report. `NOT READ` sits in the Result column.
 pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
-    format!(
-        "{},,,,,NOT READ,{},\r\n",
-        csv_field(vault),
-        csv_field(reason)
-    )
+    let mut w = CsvWriter::with_header("", vault.len() + reason.len() + 24);
+    w.field(vault);
+    for _ in 0..4 {
+        w.raw("");
+    }
+    w.raw("NOT READ");
+    w.field(reason);
+    w.raw("");
+    w.end_row();
+    w.into_string()
 }
 
 #[cfg(test)]

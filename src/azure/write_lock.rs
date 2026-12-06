@@ -111,7 +111,7 @@ impl WriteLocks {
         let key = item_key(vault, name);
         {
             use std::collections::hash_map::Entry;
-            let mut active = self.active.lock().unwrap();
+            let mut active = crate::lock(&self.active);
             let Entry::Vacant(slot) = active.entry(key.clone()) else {
                 return Err(unavailable());
             };
@@ -176,9 +176,7 @@ impl WriteLocks {
                 etag: res.headers().get(ETAG)?.clone(),
             }));
         }
-        self.active
-            .lock()
-            .unwrap()
+        crate::lock(&self.active)
             .get(key)
             .filter(|flag| flag.load(Ordering::Acquire))
             .cloned()
@@ -225,7 +223,7 @@ impl WriteLocks {
         match claim {
             PendingClaim::Shared(claim) => claim.release().await,
             PendingClaim::Local(flag) => {
-                let mut active = self.active.lock().unwrap();
+                let mut active = crate::lock(&self.active);
                 if active
                     .get(key)
                     .is_some_and(|current| Arc::ptr_eq(current, &flag))
@@ -291,7 +289,7 @@ impl WriteGuard {
                         self.phase = Phase::PendingCertificate;
                     }
                 } else {
-                    self.locks.active.lock().unwrap()[&self.key].store(true, Ordering::Release);
+                    crate::lock(&self.locks.active)[&self.key].store(true, Ordering::Release);
                     self.phase = Phase::PendingCertificate;
                 }
             }
@@ -319,14 +317,14 @@ impl Drop for WriteGuard {
             // With shared storage, the durable claim alone blocks every
             // replica until completion or operator reconciliation.
             if self.remote.is_some() {
-                self.locks.active.lock().unwrap().remove(&self.key);
+                crate::lock(&self.locks.active).remove(&self.key);
             }
             return;
         }
         if let Some(claim) = self.remote.take() {
             tokio::spawn(claim.release());
         }
-        self.locks.active.lock().unwrap().remove(&self.key);
+        crate::lock(&self.locks.active).remove(&self.key);
     }
 }
 

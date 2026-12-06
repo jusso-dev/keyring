@@ -24,7 +24,7 @@ use crate::azure::authz::{
     self, AccessPolicy, RoleAssignment, RoleDefinition, applies_at, distinct_roles, is_guid,
 };
 use crate::azure::{AzureClient, AzureError};
-use crate::expiry::csv_field;
+use crate::csv::CsvWriter;
 use crate::routes::assets::render;
 use crate::routes::lifecycle::Kind;
 use crate::routes::shell::{Section, Shell};
@@ -614,24 +614,20 @@ pub(super) async fn page(
 
 /// CSV of the vault's access list. Fields are formula-guarded.
 pub(crate) fn to_csv(access: &Access) -> String {
-    let mut out = String::from(
+    let mut w = CsvWriter::with_header(
         "Principal object ID,Principal type,Role or permissions,Assignment,Comes from,Scope,Can grant itself access,Condition\r\n",
+        (access.entries.len() + access.policies.len()) * 128 + 256,
     );
-    let mut line = |cols: [String; 8]| {
-        out.push_str(&cols.join(","));
-        out.push_str("\r\n");
-    };
     for e in &access.entries {
-        line([
-            csv_field(&e.principal_id),
-            csv_field(e.principal_type),
-            csv_field(&e.role),
-            (if e.eligible { "Eligible" } else { "Active" }).into(),
-            csv_field(e.origin.label()),
-            csv_field(&e.scope),
-            (if e.can_grant { "Yes" } else { "No" }).into(),
-            (if e.has_condition { "Yes" } else { "No" }).into(),
-        ]);
+        w.field(&e.principal_id);
+        w.field(e.principal_type);
+        w.field(&e.role);
+        w.raw(if e.eligible { "Eligible" } else { "Active" });
+        w.field(e.origin.label());
+        w.field(&e.scope);
+        w.raw(if e.can_grant { "Yes" } else { "No" });
+        w.raw(if e.has_condition { "Yes" } else { "No" });
+        w.end_row();
     }
     for p in &access.policies {
         let perms: Vec<String> = p.lines.iter().map(|(k, w)| format!("{k}: {w}")).collect();
@@ -640,35 +636,31 @@ pub(crate) fn to_csv(access: &Access) -> String {
         } else {
             format!("Only through app {}", p.application_id)
         };
-        line([
-            csv_field(&p.object_id),
-            csv_field(&who),
-            csv_field(&perms.join("; ")),
-            "Access policy".into(),
-            "The vault".into(),
-            String::new(),
-            "No".into(),
-            "No".into(),
-        ]);
+        w.field(&p.object_id);
+        w.field(&who);
+        w.field(&perms.join("; "));
+        w.raw("Access policy");
+        w.raw("The vault");
+        w.raw("");
+        w.raw("No");
+        w.raw("No");
+        w.end_row();
     }
     let not_read = access
         .assignments_unavailable
         .iter()
-        .map(|u| u.message.clone())
-        .chain(access.notes.iter().cloned());
+        .map(|u| u.message.as_str())
+        .chain(access.notes.iter().map(String::as_str));
     for note in not_read {
-        line([
-            "NOT READ".into(),
-            String::new(),
-            csv_field(&note),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]);
+        w.raw("NOT READ");
+        w.raw("");
+        w.field(note);
+        for _ in 3..8 {
+            w.raw("");
+        }
+        w.end_row();
     }
-    out
+    w.into_string()
 }
 
 pub(super) async fn csv(

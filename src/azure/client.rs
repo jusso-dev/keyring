@@ -334,12 +334,11 @@ pub fn retry_after(
     header: Option<&reqwest::header::HeaderValue>,
     attempt: u32,
 ) -> std::time::Duration {
-    let asked = header
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(std::time::Duration::from_secs);
-    let fallback = std::time::Duration::from_millis(500 * u64::from(attempt));
-    asked.unwrap_or(fallback).min(MAX_RETRY_WAIT)
+    header
+        .and_then(|v| crate::http::parse_retry_after_value(v, MAX_RETRY_WAIT))
+        .unwrap_or_else(|| {
+            std::time::Duration::from_millis(500 * u64::from(attempt)).min(MAX_RETRY_WAIT)
+        })
 }
 
 /// Resource Graph says when its quota resets as `hh:mm:ss`, instead of

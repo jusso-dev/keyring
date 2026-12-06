@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::azure::vaults::is_valid_vault_name;
+use crate::csv::CsvWriter;
 use crate::dates::{self, LogTime};
 use crate::executive::clean_brand_text;
-use crate::expiry::csv_field;
 
 /// Alerts read at most, newest first. Resource Graph returns one page.
 pub const MAX_ALERTS: usize = 1000;
@@ -511,12 +511,16 @@ pub fn to_csv(alerts: &[Alert], subscription_names: &HashMap<String, String>) ->
 /// A line for something the export leaves out: `NOT READ` in the Status
 /// column and the reason in the Alert column.
 pub fn not_read_row(reason: &str) -> String {
-    let mut row = vec![String::new(); CSV_COLUMNS];
-    row[2] = "NOT READ".to_owned();
-    row[3] = csv_field(reason);
-    let mut out = row.join(",");
-    out.push_str("\r\n");
-    out
+    let mut w = CsvWriter::with_header("", reason.len() + CSV_COLUMNS + 16);
+    w.raw("");
+    w.raw("");
+    w.raw("NOT READ");
+    w.field(reason);
+    for _ in 4..CSV_COLUMNS {
+        w.raw("");
+    }
+    w.end_row();
+    w.into_string()
 }
 
 #[cfg(test)]

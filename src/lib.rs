@@ -7,6 +7,7 @@ pub mod audit;
 pub mod auth;
 pub mod azure;
 pub mod config;
+pub(crate) mod csv;
 pub mod dates;
 pub mod defender;
 pub mod description;
@@ -91,6 +92,8 @@ pub struct AppState {
     pub(crate) csp: Option<HeaderValue>,
     /// Precomputed observer fan-out for audit events (immutable after startup).
     audit_observer: Option<Arc<dyn audit::Observe>>,
+    /// Per-session rate limit for the share people picker.
+    pub(crate) picker_limits: Arc<Mutex<notify::rate::BoundedWindowMap<String, u32>>>,
 }
 
 impl AppState {
@@ -245,6 +248,9 @@ impl AppState {
             },
             csp,
             audit_observer,
+            picker_limits: Arc::new(Mutex::new(notify::rate::BoundedWindowMap::new(
+                routes::share::PICKER_MAX_SESSIONS,
+            ))),
             config: Arc::new(config),
         })
     }

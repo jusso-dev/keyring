@@ -29,8 +29,7 @@ pub fn notice(
     until: i64,
     removed_by_azure: bool,
 ) -> Notice {
-    let (y, m, d) = crate::dates::civil_from_days(until.div_euclid(86_400));
-    let until = format!("{d:02}-{m:02}-{y:04}");
+    let until = crate::dates::format_dmy(until);
     let (heading, intro, other_label) = match side {
         Side::Recipient => (
             "A secret was shared with you",

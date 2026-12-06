@@ -69,10 +69,10 @@ pub fn secret_in(scope: &str, vault_id: &str) -> Option<String> {
 /// The fixed text on a share: `Shared by Keyring by <oid> until
 /// <DD-MM-YYYY>`. No free text.
 pub fn marker(sharer_oid: &str, until: i64) -> String {
-    let (y, m, d) = crate::dates::civil_from_days(until.div_euclid(86_400));
     format!(
-        "{MARKER_PREFIX}{} until {d:02}-{m:02}-{y:04}",
-        sharer_oid.to_ascii_lowercase()
+        "{MARKER_PREFIX}{} until {}",
+        sharer_oid.to_ascii_lowercase(),
+        crate::dates::format_dmy(until)
     )
 }
 

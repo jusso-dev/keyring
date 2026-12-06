@@ -21,7 +21,6 @@
 //! With sharing off, every one of these answers "not found" (see
 //! [`require_on`]) and no other page changes.
 
-use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use askama::Template;
@@ -63,7 +62,7 @@ pub(crate) const DEFAULT_DAYS: i64 = 7;
 pub(crate) const PICKER_PER_WINDOW: u32 = 30;
 pub(crate) const PICKER_WINDOW: Duration = Duration::from_secs(60);
 /// Most sessions the picker's rate limit tracks at once.
-const PICKER_MAX_SESSIONS: usize = 10_000;
+pub(crate) const PICKER_MAX_SESSIONS: usize = 10_000;
 
 /// The roles that can make a share, named on a 403.
 const WHO_CAN_SHARE: &str = "You need a role that can create role assignments on this secret or its vault: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User). Ask your admin for one of them.";
@@ -100,8 +99,7 @@ fn today() -> i64 {
 
 /// `DD-MM-YYYY`, as the issue and the emails write a share's end date.
 pub(crate) fn dmy(day: i64) -> String {
-    let (y, m, d) = crate::dates::civil_from_days(day.div_euclid(86_400));
-    format!("{d:02}-{m:02}-{y:04}")
+    crate::dates::format_dmy(day)
 }
 
 fn form_path(vault: &str, name: &str) -> String {
@@ -665,33 +663,17 @@ pub(crate) struct PeopleQuery {
     q: String,
 }
 
-static PICKER_USE: LazyLock<Mutex<crate::notify::rate::BoundedWindowMap<String, u32>>> =
-    LazyLock::new(|| {
-        Mutex::new(crate::notify::rate::BoundedWindowMap::new(
-            PICKER_MAX_SESSIONS,
-        ))
-    });
-
 /// One more search for `session_ref`, if it is within the limit.
-fn picker_allowed(session_ref: &str) -> bool {
-    let mut map = PICKER_USE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = Instant::now();
-    map.expire(now, PICKER_WINDOW, |_, _| {});
-    if let Some(e) = map.get_mut(session_ref) {
-        if now.saturating_duration_since(e.0) >= PICKER_WINDOW {
-            map.insert(session_ref.to_owned(), now, 1);
-            return true;
-        }
-        e.1 += 1;
-        return e.1 <= PICKER_PER_WINDOW;
-    }
-    if map.is_full() {
-        return false;
-    }
-    map.insert(session_ref.to_owned(), now, 1);
-    true
+fn picker_allowed(
+    limits: &std::sync::Mutex<crate::notify::rate::BoundedWindowMap<String, u32>>,
+    session_ref: &str,
+) -> bool {
+    crate::lock(limits).take(
+        session_ref.to_owned(),
+        Instant::now(),
+        PICKER_WINDOW,
+        PICKER_PER_WINDOW,
+    )
 }
 
 fn json(status: StatusCode, v: serde_json::Value) -> Response {
@@ -722,7 +704,7 @@ pub(crate) async fn people(
     Query(q): Query<PeopleQuery>,
 ) -> PageResult {
     let (_, _) = vault_ctx::path_vault(&session, shell, Section::Secrets, &vault)?;
-    if !picker_allowed(&session.0.audit_ref) {
+    if !picker_allowed(&state.picker_limits, &session.0.audit_ref) {
         return Ok(json(
             StatusCode::TOO_MANY_REQUESTS,
             serde_json::json!({"results": [], "problem": "busy", "message": "Too many searches. Wait a minute and try again."}),
@@ -1474,11 +1456,14 @@ mod tests {
 
     #[test]
     fn the_picker_is_rate_limited_per_session() {
+        let limits = std::sync::Mutex::new(crate::notify::rate::BoundedWindowMap::new(
+            PICKER_MAX_SESSIONS,
+        ));
         let me = format!("test-{}", crate::audit::new_uuid());
         for _ in 0..PICKER_PER_WINDOW {
-            assert!(picker_allowed(&me));
+            assert!(picker_allowed(&limits, &me));
         }
-        assert!(!picker_allowed(&me));
-        assert!(picker_allowed(&format!("other-{me}")));
+        assert!(!picker_allowed(&limits, &me));
+        assert!(picker_allowed(&limits, &format!("other-{me}")));
     }
 }

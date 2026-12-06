@@ -27,8 +27,10 @@
 pub mod sink;
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
+
+use crate::lock;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::HeaderMap;
@@ -592,10 +594,6 @@ struct Draft {
 
 tokio::task_local! {
     static CTX: Arc<Mutex<Draft>>;
-}
-
-fn lock(m: &Mutex<Draft>) -> MutexGuard<'_, Draft> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Change the draft, if this is inside a request.

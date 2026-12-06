@@ -33,10 +33,10 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Notify, watch};
@@ -50,6 +50,7 @@ use super::{
 use crate::audit::sink::AuditSink;
 use crate::audit::{Action, AuditEvent, Outcome};
 use crate::auth::assertion::ManagedIdentityTokens;
+use crate::lock;
 
 /// The resource the managed identity's token is asked for. The bearer
 /// token's scope is `https://communication.azure.com/.default`.
@@ -247,10 +248,6 @@ impl std::fmt::Debug for Notifier {
             .field("health", &self.health())
             .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Queue a notification on `notifier`, or [`Enqueued::Off`] when email is
@@ -903,11 +900,7 @@ pub fn checked_poll_url(raw: &str, origin: &(String, String, Option<u16>)) -> Op
 
 /// `Retry-After` in seconds. Zero when absent or unreadable.
 fn retry_after(h: &reqwest::header::HeaderMap) -> Duration {
-    h.get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|s| Duration::from_secs(s.min(3600)))
-        .unwrap_or_default()
+    crate::http::parse_retry_after(h, Duration::from_secs(3600)).unwrap_or_default()
 }
 
 /// RFC 7231 IMF-fixdate, `Tue, 17 Nov 2026 09:30:05 GMT`.

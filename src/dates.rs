@@ -147,6 +147,66 @@ pub fn relative_days(ts: i64, now: i64) -> String {
     }
 }
 
+/// `DD-MM-YYYY`, as share dates are displayed in UI and emails.
+pub fn format_dmy(ts: i64) -> String {
+    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
+    format!("{d:02}-{m:02}-{y:04}")
+}
+
+/// Parse an RFC 3339 date-time (such as `2026-11-02T03:00:00Z` or
+/// `2026-11-02T13:00:00+10:00`) into Unix seconds. When `allow_bare_utc` is
+/// true, an omitted trailing timezone is treated as UTC (some Azure ARM
+/// fields omit `Z`).
+pub fn parse_rfc3339(s: &str, allow_bare_utc: bool) -> Option<i64> {
+    if s.len() > 64 || !s.is_ascii() {
+        return None;
+    }
+    let (date, rest) = (s.get(..10)?, s.get(10..)?);
+    let day = parse_iso_date(date)?;
+    let rest = rest.strip_prefix(['T', 't'])?;
+    let two = |p: &str| {
+        (p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse::<i64>().ok())
+            .flatten()
+    };
+    let (h, m, sec) = (
+        two(rest.get(0..2)?)?,
+        two(rest.get(3..5)?)?,
+        two(rest.get(6..8)?)?,
+    );
+    if rest.get(2..3)? != ":" || rest.get(5..6)? != ":" || h > 23 || m > 59 || sec > 60 {
+        return None;
+    }
+    let mut zone = rest.get(8..)?;
+    if let Some(frac) = zone.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        zone = &frac[digits..];
+    }
+    let offset = match zone {
+        "Z" | "z" => 0,
+        "" if allow_bare_utc => 0,
+        _ => {
+            let sign = match zone.get(0..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            if zone.len() != 6 || zone.get(3..4)? != ":" {
+                return None;
+            }
+            let (oh, om) = (two(zone.get(1..3)?)?, two(zone.get(4..6)?)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            sign * (oh * 3600 + om * 60)
+        }
+    };
+    Some(day + h * 3600 + m * 60 + sec.min(59) - offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

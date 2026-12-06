@@ -31,7 +31,7 @@ use crate::azure::audit_across::{
 use crate::azure::fanout::{self, Limits};
 use crate::azure::vaults::is_valid_vault_name;
 use crate::azure::{AzureError, TokenError};
-use crate::expiry::csv_field;
+use crate::csv::CsvWriter;
 use crate::routes::assets::render;
 use crate::routes::audit::EventRow;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -585,96 +585,83 @@ fn need_for(e: &AzureError) -> Need {
 /// CSV of the report. Rows that couldn't be read are named at the end, so
 /// the file can't pass for a full report.
 fn to_csv(loaded: &Loaded, range: Range) -> String {
-    let mut out = String::new();
-    let note = |out: &mut String, cols: usize, status: &str, what: &str, why: &str| {
-        let mut row = vec![csv_field(what), status.to_owned(), csv_field(why)];
-        row.resize(cols, String::new());
-        out.push_str(&row.join(","));
-        out.push_str("\r\n");
-    };
-    let cols = match &loaded.answer {
+    let (mut w, cols) = match &loaded.answer {
         Answer::Events(events) => {
-            out.push_str("Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n");
+            let mut w = CsvWriter::with_header(
+                "Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n",
+                events.len() * 140,
+            );
             for r in rows(events, &loaded.names, range) {
                 let e = &r.event;
-                let row = [
-                    csv_field(&r.vault),
-                    csv_field(&e.time),
-                    csv_field(&e.who),
-                    csv_field(&e.what),
-                    csv_field(&e.operation),
-                    csv_field(&e.item),
-                    e.outcome.label().to_owned(),
-                    csv_field(&e.result),
-                    csv_field(&e.client_ip),
-                ];
-                out.push_str(&row.join(","));
-                out.push_str("\r\n");
+                w.field(&r.vault);
+                w.field(&e.time);
+                w.field(&e.who);
+                w.field(&e.what);
+                w.field(&e.operation);
+                w.field(&e.item);
+                w.raw(e.outcome.label());
+                w.field(&e.result);
+                w.field(&e.client_ip);
+                w.end_row();
             }
-            9
+            (w, 9)
         }
         Answer::Refusals(list) => {
-            out.push_str("Vault,Who,Refused,Last refused (UTC),Operations\r\n");
+            let mut w = CsvWriter::with_header(
+                "Vault,Who,Refused,Last refused (UTC),Operations\r\n",
+                list.len() * 100,
+            );
             for r in refusal_rows(list, &loaded.names, range) {
-                let row = [
-                    csv_field(&r.vault),
-                    csv_field(&r.who),
-                    r.count.to_string(),
-                    csv_field(&r.last),
-                    csv_field(&r.operations),
-                ];
-                out.push_str(&row.join(","));
-                out.push_str("\r\n");
+                let count = r.count.to_string();
+                w.field(&r.vault);
+                w.field(&r.who);
+                w.raw(&count);
+                w.field(&r.last);
+                w.field(&r.operations);
+                w.end_row();
             }
-            5
+            (w, 5)
         }
     };
     for v in &loaded.no_logging {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             v,
             "Doesn't send its audit logs to a Log Analytics workspace",
+            cols,
         );
     }
     for v in &loaded.settings_not_read {
-        note(&mut out, cols, "NOT READ", &v.name, &v.reason);
+        w.not_read(&v.name, &v.reason, cols);
     }
-    for w in &loaded.workspaces_not_read {
-        note(
-            &mut out,
+    for ws in &loaded.workspaces_not_read {
+        w.status_row(
+            &ws.vaults,
+            if ws.partial { "PARTIAL" } else { "NOT READ" },
+            &format!("Workspace {}: {}", ws.name, ws.reason),
             cols,
-            if w.partial { "PARTIAL" } else { "NOT READ" },
-            &w.vaults,
-            &format!("Workspace {}: {}", w.name, w.reason),
         );
     }
     if loaded.capped_vaults {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             "",
             &format!(
                 "Only the first {MAX_VAULTS} of {} vaults by name were read",
                 loaded.vaults_total
             ),
+            cols,
         );
     }
     if loaded.capped {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             "",
             &format!(
                 "Only the first {} rows are included. Use a shorter time range",
                 audit::MAX_ROWS
             ),
+            cols,
         );
     }
-    out
+    w.into_string()
 }
 
 /// `/audit.csv`. Without a report, an old per-vault address, sent to the

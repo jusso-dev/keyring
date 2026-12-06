@@ -32,8 +32,9 @@ use crate::azure::audit;
 use crate::azure::fanout::{self, Limits};
 use crate::azure::secrets::now_ts;
 use crate::azure::used_by::{self, Caller};
+use crate::csv::CsvWriter;
 use crate::dates;
-use crate::expiry::{Item, ItemType, csv_field};
+use crate::expiry::{Item, ItemType};
 use crate::owner;
 use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
@@ -714,10 +715,10 @@ fn not_read_row(vault: &str, reason: &str) -> String {
     crate::expiry::not_read_csv_row(vault, reason, CSV_COLUMNS)
 }
 
-/// The report as CSV. Every free-text field goes through [`csv_field`].
+/// The report as CSV. Every free-text field is formula-guarded.
 /// Notes on what wasn't read come last, one row each.
 pub(crate) fn to_csv(r: &Report) -> String {
-    let mut out = String::from(CSV_HEADER);
+    let mut w = CsvWriter::with_header(CSV_HEADER, r.rows.len() * 256 + 256);
     for row in &r.rows {
         let own = match &row.access {
             AccessCell::NotKnown => "NOT KNOWN: see the notes at the end".to_owned(),
@@ -728,28 +729,26 @@ pub(crate) fn to_csv(r: &Report) -> String {
             Some(rot) => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
             None => ("Not tagged", "", ""),
         };
-        let cols = [
-            csv_field(&r.vault),
-            row.kind.label().to_owned(),
-            csv_field(&row.name),
-            if row.enabled { "Yes" } else { "No" }.to_owned(),
-            row.expires_iso.clone(),
-            csv_field(&row.owner_raw),
-            csv_field(&row.notify),
-            csv_field(&row.description),
-            row.changed_iso.clone(),
-            row.days.clone(),
-            row.band.label().to_owned(),
-            csv_field(&row.used.csv()),
-            csv_field(&own),
-            csv_field(&row.access_all),
-            status.to_owned(),
-            csv_field(by),
-            csv_field(last),
-        ];
-        out.push_str(&cols.join(","));
-        out.push_str("\r\n");
+        w.field(&r.vault);
+        w.raw(row.kind.label());
+        w.field(&row.name);
+        w.raw(if row.enabled { "Yes" } else { "No" });
+        w.raw(&row.expires_iso);
+        w.field(&row.owner_raw);
+        w.field(&row.notify);
+        w.field(&row.description);
+        w.raw(&row.changed_iso);
+        w.raw(&row.days);
+        w.raw(row.band.label());
+        w.field(&row.used.csv());
+        w.field(&own);
+        w.field(&row.access_all);
+        w.raw(status);
+        w.field(by);
+        w.field(last);
+        w.end_row();
     }
+    let mut out = w.into_string();
     for n in notes(r) {
         out.push_str(&not_read_row(&r.vault, &n));
     }
@@ -874,7 +873,7 @@ mod tests {
         ));
         let all = access_all(&access, ItemType::Secret, "db");
         assert!(all.starts_with("=a (User)") && all.contains("b (User)") && !all.contains("c ("));
-        assert!(csv_field(&all).starts_with("'=a"));
+        assert!(crate::csv::csv_field(&all).starts_with("'=a"));
     }
 
     #[test]

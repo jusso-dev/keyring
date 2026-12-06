@@ -30,15 +30,7 @@ pub fn clean_brand_text(raw: &str, max_chars: usize) -> String {
     let mut prev_space = true;
     let mut count = 0usize;
     for ch in raw.chars() {
-        let forbidden = ch.is_control()
-            || matches!(
-                ch,
-                '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            );
-        if forbidden {
+        if crate::reason::is_unsafe(ch) {
             continue;
         }
         if ch.is_whitespace() {
