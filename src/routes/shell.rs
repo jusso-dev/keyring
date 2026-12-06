@@ -193,12 +193,13 @@ impl Shell {
     }
 
     pub fn for_session(session: &CurrentSession) -> Self {
+        let vault = session.0.selected_vault();
         Self {
             user: Some(ShellUser {
                 name: session.0.user.name.clone(),
-                csrf: session.0.csrf_token(),
+                csrf: session.0.csrf_for(vault.as_deref()),
             }),
-            vault: session.0.selected_vault().map(|name| ShellVault { name }),
+            vault: vault.map(|name| ShellVault { name }),
             ..Self::default()
         }
     }
@@ -294,10 +295,8 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             None => Shell::anonymous(),
         };
         shell.flash = parts.extensions.get::<Flash>().cloned();
-        if let Some(config) = parts
-            .extensions
-            .get::<std::sync::Arc<crate::config::Config>>()
-        {
+        if let Some(state) = parts.extensions.get::<crate::AppState>() {
+            let config = &state.config;
             shell.reason = ReasonAsk::from_config(config);
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;

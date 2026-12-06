@@ -3,8 +3,7 @@
 use askama::Template;
 use axum::Form;
 use axum::extract::{Query, State};
-use axum::http::header::SET_COOKIE;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
@@ -68,7 +67,7 @@ struct SignedOutPage {
 }
 
 #[derive(Deserialize)]
-pub(super) struct SignInQuery {
+pub(super) struct AuthQuery {
     #[serde(default)]
     return_to: Option<String>,
     #[serde(default)]
@@ -80,7 +79,7 @@ pub(super) const REASON_EXPIRED: &str = "expired";
 /// Signed out, and the form being posted was not saved.
 pub(super) const REASON_UNSAVED: &str = "unsaved";
 
-pub(super) async fn sign_in(Query(q): Query<SignInQuery>) -> Response {
+pub(super) async fn sign_in(Query(q): Query<AuthQuery>) -> Response {
     let return_to = return_to::sanitise(q.return_to.as_deref());
     let unsaved = q.reason.as_deref() == Some(REASON_UNSAVED);
     let mut start_url = format!("/auth/start?return_to={}", return_to::encode(&return_to));
@@ -99,20 +98,12 @@ pub(super) async fn sign_in(Query(q): Query<SignInQuery>) -> Response {
     render(&page).into_response()
 }
 
-#[derive(Deserialize)]
-pub(super) struct StartQuery {
-    #[serde(default)]
-    return_to: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
 /// Send the browser to Entra ID, keeping state, nonce and the PKCE verifier
 /// in a short-lived encrypted cookie.
 pub(super) async fn start(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<StartQuery>,
+    Query(q): Query<AuthQuery>,
 ) -> Response {
     let return_to = return_to::sanitise(q.return_to.as_deref());
     // From this browser's current session, if any: a claims challenge from
@@ -160,10 +151,9 @@ pub(super) async fn start(
             let json = serde_json::to_vec(&pending).expect("pending login serialises");
             let sealed = state.sealer.seal(&name, &json);
             let mut res = Redirect::to(&url).into_response();
-            append_cookie(
-                &mut res,
-                &state.cookies.set(&name, &sealed, Some(LOGIN_COOKIE_SECS)),
-            );
+            state
+                .cookies
+                .append_set(res.headers_mut(), &name, &sealed, Some(LOGIN_COOKIE_SECS));
             res
         }
         Err(err) => {
@@ -221,15 +211,7 @@ pub(super) async fn callback(
             code: crate::auth::oidc::safe_code(&code),
             codes: Vec::new(),
         }),
-        (Ok(p), None, Some(code)) => {
-            let (return_to, unsaved, step_up, mfa) =
-                (p.return_to.clone(), p.unsaved, p.step_up, p.mfa);
-            state
-                .oidc
-                .finish(p, code)
-                .await
-                .map(|ok| (ok, return_to, unsaved, step_up, mfa))
-        }
+        (Ok(p), None, Some(code)) => state.oidc.finish(&p, &code).await.map(|ok| (ok, p)),
         (Ok(_), None, None) => Err(SignInError::Stale("no code returned".into())),
     };
     // A forged callback must not cancel the sign-in in progress, so keep
@@ -240,38 +222,39 @@ pub(super) async fn callback(
         // A step-up that came back without what was asked for. Refused,
         // and the old session kept as it was. The page links back to the
         // confirmation step, not to sign-in, so it can't loop.
-        Ok(((user, _, facts), return_to, _, true, _))
-            if state
-                .config
-                .step_up
-                .check(&facts, std::time::SystemTime::now())
-                .is_err() =>
+        Ok(((user, _, facts), p))
+            if p.step_up
+                && state
+                    .config
+                    .step_up
+                    .check(&facts, std::time::SystemTime::now())
+                    .is_err() =>
         {
             tracing::warn!("step-up sign-in did not meet KEYRING_STEP_UP_*");
             crate::audit::set_action(crate::audit::Action::SessionSignInFailed);
             crate::audit::note_user(&user);
             crate::audit::refuse(crate::audit::Refusal::StepUpNotMet);
-            step_up_not_met(&return_to)
+            step_up_not_met(&p.return_to)
         }
-        Ok(((user, tokens, facts), return_to, unsaved, _, mfa)) => {
+        Ok(((user, tokens, facts), p)) => {
             let session_name = state.cookies.name(SESSION_COOKIE);
             // Fresh ID every sign-in, and drop any old session.
             if let Some(old) = cookies::get(&headers, &session_name) {
                 state.sessions.remove(old);
             }
-            let id = state.sessions.create(user, tokens);
-            if let Some(s) = state.sessions.get(&id) {
-                s.set_sign_in_facts(facts);
-                // From the sealed login cookie: this sign-in asked for MFA.
-                if mfa {
-                    s.set_mfa_asked();
-                }
-                crate::audit::note_session(&s);
+            let (id, s) = state.sessions.create_session(user, tokens);
+            s.set_sign_in_facts(facts);
+            // From the sealed login cookie: this sign-in asked for MFA.
+            if p.mfa {
+                s.set_mfa_asked();
             }
+            crate::audit::note_session(&s);
             crate::audit::set_action(crate::audit::Action::SessionSignIn);
-            let mut res = Redirect::to(&return_to).into_response();
-            append_cookie(&mut res, &state.cookies.set(&session_name, &id, None));
-            if unsaved {
+            let mut res = Redirect::to(&p.return_to).into_response();
+            state
+                .cookies
+                .append_set(res.headers_mut(), &session_name, &id, None);
+            if p.unsaved {
                 flash::set(
                     &state,
                     &mut res,
@@ -291,7 +274,7 @@ pub(super) async fn callback(
         }
     };
     if consumed {
-        append_cookie(&mut res, &state.cookies.clear(&login_name));
+        state.cookies.append_clear(res.headers_mut(), &login_name);
     }
     res
 }
@@ -331,7 +314,7 @@ pub(super) async fn sign_out(
         .await
         .unwrap_or_else(|| "/auth/signed-out".to_owned());
     let mut res = Redirect::to(&target).into_response();
-    append_cookie(&mut res, &state.cookies.clear(&session_name));
+    state.cookies.append_clear(res.headers_mut(), &session_name);
     res
 }
 
@@ -432,10 +415,4 @@ fn problem(
         retry_url: format!("/auth/sign-in?return_to={}", return_to::encode(return_to)),
     };
     (status, render(&page)).into_response()
-}
-
-fn append_cookie(res: &mut Response, value: &str) {
-    if let Ok(v) = HeaderValue::from_str(value) {
-        res.headers_mut().append(SET_COOKIE, v);
-    }
 }

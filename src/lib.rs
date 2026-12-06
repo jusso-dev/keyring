@@ -30,9 +30,15 @@ pub mod serve;
 pub mod telemetry;
 pub mod x509;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
+use axum::http::HeaderValue;
+
+/// Acquire a mutex, recovering if a previous holder panicked while unwind-catching.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 use crate::audit::sink::AuditSink;
 use crate::auth::assertion::{Credential, ManagedIdentityTokens};
@@ -81,6 +87,10 @@ pub struct AppState {
     /// with any of those types on. Watches audit events as they are
     /// recorded.
     pub activity: Option<Arc<ActivityWatch>>,
+    /// Precomputed `Content-Security-Policy` header value (immutable after startup).
+    pub(crate) csp: Option<HeaderValue>,
+    /// Precomputed observer fan-out for audit events (immutable after startup).
+    audit_observer: Option<Arc<dyn audit::Observe>>,
 }
 
 impl AppState {
@@ -200,10 +210,23 @@ impl AppState {
             }
             _ => None,
         };
-        let sessions = Arc::new(SessionStore::new(&config.session_secret));
-        if let Some(sink) = &audit_sink {
-            sessions.set_audit_sink(sink.clone());
+        let sessions = Arc::new(SessionStore::with_audit_sink(
+            &config.session_secret,
+            audit_sink.clone(),
+        ));
+        let csp = HeaderValue::from_str(&routes::headers::csp(&config.authority_host)).ok();
+        let mut observers: Vec<Arc<dyn audit::Observe>> = Vec::new();
+        if let Some(h) = &health {
+            observers.push(h.clone());
         }
+        if let Some(a) = &activity {
+            observers.push(Arc::new(notify::activity::Observer(a.clone())));
+        }
+        let audit_observer: Option<Arc<dyn audit::Observe>> = match observers.len() {
+            0 => None,
+            1 => observers.pop(),
+            _ => Some(Arc::new(audit::Fanout(observers))),
+        };
         Ok(Self {
             access_requests: Arc::new(notify::access::RequestLimit::default()),
             expiry_hook,
@@ -220,6 +243,8 @@ impl AppState {
             cookies: CookieOptions {
                 secure: config.is_https(),
             },
+            csp,
+            audit_observer,
             config: Arc::new(config),
         })
     }
@@ -228,18 +253,7 @@ impl AppState {
 impl AppState {
     /// What watches each request's audit events, if anything does.
     pub fn audit_observer(&self) -> Option<Arc<dyn audit::Observe>> {
-        let mut all: Vec<Arc<dyn audit::Observe>> = Vec::new();
-        if let Some(h) = &self.health {
-            all.push(h.clone());
-        }
-        if let Some(a) = &self.activity {
-            all.push(Arc::new(notify::activity::Observer(a.clone())));
-        }
-        match all.len() {
-            0 => None,
-            1 => all.pop(),
-            _ => Some(Arc::new(audit::Fanout(all))),
-        }
+        self.audit_observer.clone()
     }
 
     /// The on-behalf-of token broker.

@@ -14,24 +14,20 @@ use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 
-/// `scheme://host[:port]` of a URL, lower-cased.
-fn origin_of(url: &str) -> Option<String> {
+/// The `scheme://host[:port]` slice of `url`, without allocating.
+fn origin_slice(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
     let host = rest.split(['/', '?', '#']).next()?;
     if host.is_empty() {
         return None;
     }
-    Some(format!(
-        "{}://{}",
-        scheme.to_ascii_lowercase(),
-        host.to_ascii_lowercase()
-    ))
+    Some(&url[..scheme.len() + 3 + host.len()])
 }
 
 /// True when the request came from `expected`, judged by the browser's
 /// `Sec-Fetch-Site`, then `Origin`, then `Referer`.
 pub(super) fn same_origin(headers: &axum::http::HeaderMap, expected: &str) -> bool {
-    let Some(expected) = origin_of(expected) else {
+    let Some(expected) = origin_slice(expected) else {
         return false;
     };
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -40,12 +36,13 @@ pub(super) fn same_origin(headers: &axum::http::HeaderMap, expected: &str) -> bo
     if let Some(site) = get("sec-fetch-site") {
         return site == "same-origin";
     }
-    match (get(header::ORIGIN.as_str()), get(header::REFERER.as_str())) {
+    let candidate = match (get(header::ORIGIN.as_str()), get(header::REFERER.as_str())) {
         // Some privacy settings send the literal "null"; treat as missing.
-        (Some(o), _) if o != "null" => origin_of(o).as_deref() == Some(expected.as_str()),
-        (_, Some(r)) => origin_of(r).as_deref() == Some(expected.as_str()),
-        _ => false,
-    }
+        (Some(o), _) if o != "null" => o,
+        (_, Some(r)) => r,
+        _ => return false,
+    };
+    origin_slice(candidate).is_some_and(|o| o.eq_ignore_ascii_case(expected))
 }
 
 /// The one path the check skips: Event Grid's webhook, which no browser

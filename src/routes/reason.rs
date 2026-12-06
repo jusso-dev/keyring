@@ -17,7 +17,6 @@
 //! bad form token, unmet step-up or purge being off. Anything it can't
 //! place is refused here.
 
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use askama::Template;
@@ -76,7 +75,11 @@ struct ReasonPage {
 /// handler's `Path` reads, so a percent-encoded segment such as
 /// `/v/%6bv-test/...` is checked as `kv-test` and can't slip past.
 pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
-    let Some(config) = req.extensions().get::<Arc<Config>>().cloned() else {
+    let Some(config) = req
+        .extensions()
+        .get::<crate::AppState>()
+        .map(|s| s.config.clone())
+    else {
         // Only the signed-out routes (sign-out) are wired without the
         // settings. An item action without them is a wiring fault: stop.
         if action.item_kind().is_some() {

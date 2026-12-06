@@ -23,7 +23,7 @@ mod expiry;
 pub mod flash;
 pub(crate) mod forms;
 mod generator;
-mod headers;
+pub(crate) mod headers;
 mod health;
 pub(crate) mod hints;
 mod home;
@@ -435,9 +435,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         ))
         // Inside the session check, so the error page has the signed-in shell.
         .route_layer(middleware::from_fn(rejection::layer))
-        // For the reason gate and the reason fields on forms.
-        .route_layer(axum::Extension(state.config.clone()))
-        // For the reason gate's reveal limit check.
+        // For the shell, share gate, and reason gate (which also reads config).
         .route_layer(axum::Extension(state.clone()))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

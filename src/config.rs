@@ -600,33 +600,56 @@ impl Config {
         out
     }
 
+    /// Every outbound endpoint alongside its override env-var name and whether
+    /// it currently points at a non-default override.
+    fn outbound_endpoints(&self) -> [(&'static str, Option<&str>, bool); 7] {
+        [
+            (
+                "ENTRA_AUTHORITY_HOST",
+                Some(self.authority_host.as_str()),
+                self.authority_host != DEFAULT_AUTHORITY_HOST,
+            ),
+            (
+                "KEYRING_TEST_MANAGEMENT_URL",
+                Some(self.management_url.as_str()),
+                self.management_url != DEFAULT_MANAGEMENT_URL,
+            ),
+            (
+                "KEYRING_TEST_LOGANALYTICS_URL",
+                Some(self.loganalytics_url.as_str()),
+                self.loganalytics_url != DEFAULT_LOGANALYTICS_URL,
+            ),
+            (
+                "KEYRING_TEST_GRAPH_URL",
+                Some(self.graph_url.as_str()),
+                self.graph_url != DEFAULT_GRAPH_URL,
+            ),
+            (
+                "KEYRING_TEST_KEYVAULT_URL",
+                self.keyvault_test_base.as_deref(),
+                self.keyvault_test_base.is_some(),
+            ),
+            (
+                "KEYRING_TEST_AUDIT_INGESTION_URL",
+                self.audit_ingestion_test_url.as_deref(),
+                self.audit_ingestion_test_url.is_some(),
+            ),
+            (
+                "KEYRING_TEST_NOTIFY_ACS_URL",
+                self.notify_acs_test_url.as_deref(),
+                self.notify_acs_test_url.is_some(),
+            ),
+        ]
+    }
+
     /// Names of the test-only overrides that are set. Each one sends user
     /// tokens (and for the authority host, the client secret) somewhere
     /// other than Microsoft, so start-up warns about them.
     pub fn test_overrides(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if self.authority_host != DEFAULT_AUTHORITY_HOST {
-            out.push("ENTRA_AUTHORITY_HOST");
-        }
-        if self.management_url != DEFAULT_MANAGEMENT_URL {
-            out.push("KEYRING_TEST_MANAGEMENT_URL");
-        }
-        if self.loganalytics_url != DEFAULT_LOGANALYTICS_URL {
-            out.push("KEYRING_TEST_LOGANALYTICS_URL");
-        }
-        if self.graph_url != DEFAULT_GRAPH_URL {
-            out.push("KEYRING_TEST_GRAPH_URL");
-        }
-        if self.keyvault_test_base.is_some() {
-            out.push("KEYRING_TEST_KEYVAULT_URL");
-        }
-        if self.audit_ingestion_test_url.is_some() {
-            out.push("KEYRING_TEST_AUDIT_INGESTION_URL");
-        }
-        if self.notify_acs_test_url.is_some() {
-            out.push("KEYRING_TEST_NOTIFY_ACS_URL");
-        }
-        out
+        self.outbound_endpoints()
+            .into_iter()
+            .filter_map(|(name, _, overridden)| overridden.then_some(name))
+            .collect()
     }
 
     /// True when the app is served over HTTPS, so cookies get `Secure`.
@@ -637,22 +660,9 @@ impl Config {
     /// True when every outbound endpoint is HTTPS, so the HTTP client can
     /// refuse plain HTTP. Only false in tests against local mocks.
     pub fn outbound_https_only(&self) -> bool {
-        self.authority_host.starts_with("https://")
-            && self.management_url.starts_with("https://")
-            && self.loganalytics_url.starts_with("https://")
-            && self.graph_url.starts_with("https://")
-            && self
-                .keyvault_test_base
-                .as_deref()
-                .is_none_or(|b| b.starts_with("https://"))
-            && self
-                .audit_ingestion_test_url
-                .as_deref()
-                .is_none_or(|b| b.starts_with("https://"))
-            && self
-                .notify_acs_test_url
-                .as_deref()
-                .is_none_or(|b| b.starts_with("https://"))
+        self.outbound_endpoints()
+            .into_iter()
+            .all(|(_, url, _)| url.is_none_or(|u| u.starts_with("https://")))
     }
 
     /// The URL email is posted to, if email is on.
@@ -902,15 +912,7 @@ fn notify_settings(
         .transpose()
         .map_err(|r| invalid("KEYRING_NOTIFY_TYPES", r))?
         .unwrap_or_default();
-    let audit_recipients = match get("KEYRING_NOTIFY_AUDIT_RECIPIENTS").as_deref() {
-        None => false,
-        Some(v) => parse_bool(v).ok_or_else(|| {
-            invalid(
-                "KEYRING_NOTIFY_AUDIT_RECIPIENTS",
-                "use true or false".into(),
-            )
-        })?,
-    };
+    let audit_recipients = bool_var(get, "KEYRING_NOTIFY_AUDIT_RECIPIENTS")?;
     let owner_on_read = bool_var(get, "KEYRING_NOTIFY_OWNER_ON_READ")?;
     let per_hour = u32_range(
         get,
@@ -1311,12 +1313,7 @@ fn parse_bool(v: &str) -> Option<bool> {
 }
 
 pub(crate) fn is_guid(v: &str) -> bool {
-    let groups: Vec<&str> = v.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(g, len)| g.len() == len && g.chars().all(|c| c.is_ascii_hexdigit()))
+    crate::azure::authz::is_guid(v)
 }
 
 #[cfg(test)]

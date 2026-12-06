@@ -1,8 +1,8 @@
 //! Minimal cookie reading and writing. Small enough that a cookie crate isn't
 //! worth the extra dependency.
 
-use axum::http::HeaderMap;
-use axum::http::header::COOKIE;
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue};
 
 /// Find a cookie value by name in the request's `Cookie` headers.
 pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -39,6 +39,26 @@ impl CookieOptions {
     /// `Set-Cookie` value that removes a cookie.
     pub fn clear(&self, name: &str) -> String {
         self.set(name, "", Some(0))
+    }
+
+    /// Append a `Set-Cookie` header to `headers`.
+    pub fn append_set(
+        &self,
+        headers: &mut HeaderMap,
+        name: &str,
+        value: &str,
+        max_age: Option<u64>,
+    ) {
+        if let Ok(v) = HeaderValue::from_str(&self.set(name, value, max_age)) {
+            headers.append(SET_COOKIE, v);
+        }
+    }
+
+    /// Append a clearing `Set-Cookie` header to `headers`.
+    pub fn append_clear(&self, headers: &mut HeaderMap, name: &str) {
+        if let Ok(v) = HeaderValue::from_str(&self.clear(name)) {
+            headers.append(SET_COOKIE, v);
+        }
     }
 
     /// Use the `__Host-` prefix over HTTPS, so the browser refuses the cookie

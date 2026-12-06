@@ -102,7 +102,14 @@ where
             "time".into(),
             crate::audit::rfc3339_millis(std::time::SystemTime::now()).into(),
         );
-        obj.insert("level".into(), meta.level().as_str().to_lowercase().into());
+        let level = match *meta.level() {
+            tracing::Level::ERROR => "error",
+            tracing::Level::WARN => "warn",
+            tracing::Level::INFO => "info",
+            tracing::Level::DEBUG => "debug",
+            tracing::Level::TRACE => "trace",
+        };
+        obj.insert("level".into(), level.into());
         obj.insert("kind".into(), "log".into());
         // An audit event's own fields, including its `time`, win.
         event.record(&mut JsonVisitor(&mut obj));

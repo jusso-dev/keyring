@@ -21,7 +21,7 @@
 //! With sharing off, every one of these answers "not found" (see
 //! [`require_on`]) and no other page changes.
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use askama::Template;
@@ -42,7 +42,6 @@ use crate::azure::graph::{self, GraphProblem, Principal};
 use crate::azure::pim::Outcome;
 use crate::azure::secrets::now_ts;
 use crate::azure::share::{self, Path as SharePath};
-use crate::config::Config;
 use crate::notify::share::{ShareNotice, Side};
 use crate::notify::{Address, ItemKind, ItemRef, Notification, NotifyType};
 use crate::routes::assets::render;
@@ -82,8 +81,8 @@ fn has_reveal_limit(tags: &std::collections::BTreeMap<String, String>) -> bool {
 pub(crate) async fn require_on(req: Request, next: Next) -> Response {
     let on = req
         .extensions()
-        .get::<Arc<Config>>()
-        .is_some_and(|c| c.sharing);
+        .get::<AppState>()
+        .is_some_and(|s| s.config.sharing);
     if on {
         return next.run(req).await;
     }
