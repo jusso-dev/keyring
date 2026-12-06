@@ -21,6 +21,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::forms::ToggleForm;
 use crate::routes::hints::Action;
+use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
 use crate::routes::keys::section_note;
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::paging::{Pager, paginate};
@@ -93,16 +94,7 @@ impl CertRow {
 
     pub(super) fn from_item(item: &CertItem, now: i64) -> Self {
         let a = &item.attributes;
-        let tags: Vec<(String, String)> = crate::owner::without_fields(item.tags())
-            .into_iter()
-            .collect();
-        let owners = crate::owner::OfItem::of(item.tags());
-        let description = crate::description::of(item.tags())
-            .unwrap_or_default()
-            .to_owned();
-        let filter_tags = crate::routes::tag_rows::filter_tags(item.tags());
-        let filter_text =
-            crate::routes::tag_rows::filter_text(item.name(), &filter_tags, &description);
+        let meta = ItemMeta::from_item(item.name(), item.tags());
         Self {
             name: item.name().to_owned(),
             version: item.version().to_owned(),
@@ -117,12 +109,12 @@ impl CertRow {
             created: a.created.map(dates::format_datetime).unwrap_or_default(),
             created_at: a.created,
             stale: String::new(),
-            tags,
-            description,
-            owners,
+            tags: meta.tags,
+            description: meta.description,
+            owners: meta.owners,
             limit: crate::reveal_limit::of(item.tags()),
-            filter_tags,
-            filter_text,
+            filter_tags: meta.filter_tags,
+            filter_text: meta.filter_text,
         }
     }
 
@@ -162,43 +154,28 @@ pub(super) fn api<'a>(
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct CertFilter {
-    #[serde(default)]
-    pub q: String,
-    /// `name` or `name=value`.
-    #[serde(default)]
-    pub tag: String,
+    #[serde(flatten)]
+    pub common: CommonListFilter,
     /// `expired`, `30`, `90` or `disabled`.
     #[serde(default)]
     pub show: String,
-    /// "Owned by me": any value turns it on.
-    #[serde(default)]
-    pub mine: String,
     #[serde(default)]
     pub page: Option<usize>,
 }
 
 impl CertFilter {
     pub(super) fn is_empty(&self) -> bool {
-        self.q.trim().is_empty()
-            && self.tag.trim().is_empty()
-            && self.show.is_empty()
-            && !self.mine()
-    }
-
-    pub(super) fn mine(&self) -> bool {
-        crate::owner::mine_on(&self.mine)
+        self.common.is_empty() && self.show.is_empty()
     }
 
     pub(super) fn matches(&self, r: &CertRow, upn: Option<&str>) -> bool {
-        if self.mine() && !r.owners.names(upn) {
-            return false;
-        }
-        let q = self.q.trim().to_lowercase();
-        if !q.is_empty() && !r.filter_text.contains(&q) && !r.thumbprint.to_lowercase().contains(&q)
-        {
-            return false;
-        }
-        if !crate::routes::tag_rows::matches_filter(&self.tag, &r.filter_tags) {
+        if !self.common.matches(
+            &r.filter_text,
+            &r.filter_tags,
+            &r.owners,
+            Some(&r.thumbprint),
+            upn,
+        ) {
             return false;
         }
         match self.show.as_str() {
@@ -211,24 +188,9 @@ impl CertFilter {
     }
 
     fn page_url(&self, vault: &str, page: usize) -> String {
-        let enc = crate::auth::return_to::encode;
-        vault_path(
-            vault,
-            &format!(
-                "/certificates?q={}&tag={}&show={}{}&page={page}",
-                enc(&self.q),
-                enc(&self.tag),
-                enc(&self.show),
-                if self.mine() { "&mine=1" } else { "" }
-            ),
-        )
+        let extra = format!("&show={}", crate::auth::return_to::encode(&self.show));
+        self.common.page_url(vault, "/certificates", &extra, page)
     }
-}
-
-pub(super) struct ShowOption {
-    pub value: &'static str,
-    pub label: &'static str,
-    pub selected: bool,
 }
 
 #[derive(Template)]
@@ -285,19 +247,10 @@ pub(super) async fn list(
     let expired = all.iter().filter(|r| r.is_expired()).count();
     let within30 = all.iter().filter(|r| r.within30()).count();
     let within90 = all.iter().filter(|r| r.within90()).count();
-    let tag_suggest = crate::routes::tag_rows::Suggestions::from_sets(
-        // The owner is suggested in the bulk change's owner field.
-        all.iter().map(|r| {
-            r.tags
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .chain(std::iter::once((
-                    crate::owner::OWNER_TAG,
-                    r.owners.owner.as_str(),
-                )))
-        }),
+    let (tag_suggest, tag_options) = tag_suggestions(
+        all.iter()
+            .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
     );
-    let tag_options = tag_suggest.filter_options();
     let upn = session.0.user.username.clone();
     let matching: Vec<CertRow> = all
         .into_iter()
@@ -306,20 +259,16 @@ pub(super) async fn list(
     let (rows, pager) = paginate(matching, filter.page, "certificates", |p| {
         filter.page_url(&vault, p)
     });
-    let show_options = [
-        ("", "All certificates"),
-        ("expired", "Expired"),
-        ("30", "Expired or expiring within 30 days"),
-        ("90", "Expired or expiring within 90 days"),
-        ("disabled", "Disabled"),
-    ]
-    .into_iter()
-    .map(|(value, label)| ShowOption {
-        value,
-        label,
-        selected: filter.show == value,
-    })
-    .collect();
+    let show_options = ShowOption::list(
+        &[
+            ("", "All certificates"),
+            ("expired", "Expired"),
+            ("30", "Expired or expiring within 30 days"),
+            ("90", "Expired or expiring within 90 days"),
+            ("disabled", "Disabled"),
+        ],
+        &filter.show,
+    );
     Ok(render(&ListPage {
         hints,
         pager,
@@ -477,7 +426,6 @@ pub(super) async fn detail(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    uri: axum::http::Uri,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -497,11 +445,6 @@ pub(super) async fn detail(
     let bundle = match bundle {
         Ok(b) => b,
         Err(err) => {
-            if let Some(res) =
-                crate::routes::moved::missing_item(&vault, Kind::Certificate, &name, &err, &uri)
-            {
-                return Ok(res);
-            }
             return Err(azure_problem(shell, &err, Need::ReadCertificates, &path));
         }
     };
@@ -603,8 +546,9 @@ pub(super) async fn toggle(
         Ok(b) => b,
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
+    let body = crate::azure::secrets::UpdateProperties::enabled(enable);
     match guard
-        .write(certs.set_enabled(&name, bundle.version(), enable))
+        .write(certs.update(&name, bundle.version(), &body))
         .await
     {
         Ok(_) => {

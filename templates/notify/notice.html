@@ -6,24 +6,33 @@
 <h1 style="margin:0 0 12px;font-size:20px;font-weight:600">{{ n.heading }}</h1>
 {% for l in n.lines %}<p style="margin:0 0 12px">{{ l }}</p>
 {% endfor %}
-{%- if item.is_some() || n.actor.is_some() || n.when.is_some() %}
+{%- if (n.show_ctx_item && item.is_some()) || !n.facts.is_empty() %}
 <table style="border-collapse:collapse;margin:0 0 16px">
-{%- if let Some(i) = item %}
-<tr><th style="text-align:left;padding:2px 16px 2px 0;color:#515963;font-weight:600">Item</th><td style="padding:2px 0">{{ i.kind().as_str() }} {{ i.name() }}</td></tr>
-<tr><th style="text-align:left;padding:2px 16px 2px 0;color:#515963;font-weight:600">Vault</th><td style="padding:2px 0">{{ i.vault() }}</td></tr>
-{%- endif %}
-{%- if let Some(a) = n.actor %}
-<tr><th style="text-align:left;padding:2px 16px 2px 0;color:#515963;font-weight:600">By</th><td style="padding:2px 0">{{ a }}</td></tr>
-{%- endif %}
-{%- if let Some(w) = n.when %}
-<tr><th style="text-align:left;padding:2px 16px 2px 0;color:#515963;font-weight:600">When</th><td style="padding:2px 0">{{ w }}</td></tr>
-{%- endif %}
+{%- if n.show_ctx_item %}{% if let Some(i) = item %}
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">Item</th><td style="padding:2px 0">{{ i.kind().as_str() }} {{ i.name() }}</td></tr>
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">Vault</th><td style="padding:2px 0">{{ i.vault() }}</td></tr>
+{%- endif %}{% endif %}
+{%- for (label, value) in n.facts %}
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">{{ label }}</th><td style="padding:2px 0">{{ value }}</td></tr>
+{%- endfor %}
 </table>
 {%- endif %}
-{%- if let Some(l) = link %}
-<p style="margin:0 0 16px"><a href="{{ l }}" style="color:#186575">Open it in Keyring</a></p>
+{%- if !n.items.is_empty() %}
+<p style="margin:0 0 4px;font-weight:600">Items changed</p>
+<ul style="margin:0 0 16px">
+{%- for i in n.items %}
+<li>{{ i }}</li>
+{%- endfor %}
+</ul>
+{%- if n.more > 0 %}<p style="margin:0 0 16px">and {{ n.more }} more</p>{% endif %}
 {%- endif %}
-<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #dadee3;color:#515963;font-size:13px">Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.</p>
+{%- if n.show_ctx_link %}{% if let Some(l) = link %}
+<p style="margin:0 0 8px"><a href="{{ l }}" style="color:#186575">Open it in Keyring</a></p>
+{%- endif %}{% endif %}
+{%- for (url, label) in n.links %}
+<p style="margin:0 0 8px"><a href="{{ url }}" style="color:#186575">{{ label }}</a></p>
+{%- endfor %}
+<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #dadee3;color:#515963;font-size:13px">{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}</p>
 </div>
 </body>
 </html>

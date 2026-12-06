@@ -154,27 +154,7 @@ impl UsedBy {
 
     /// What was looked at, when the workspaces are known.
     pub(crate) fn coverage(&self) -> Option<String> {
-        if self.workspaces == 0 {
-            return None;
-        }
-        let noun = if self.workspaces == 1 {
-            "workspace"
-        } else {
-            "workspaces"
-        };
-        let mut s = format!(
-            "Looked at: the last {} days in {} of {} Log Analytics {noun} this vault logs to.",
-            used_by::DAYS,
-            self.answered,
-            self.workspaces
-        );
-        if !self.newest.is_empty() {
-            s.push_str(&format!(
-                " Newest event from this vault: {}.",
-                time(&self.newest)
-            ));
-        }
-        Some(s)
+        coverage_text(used_by::DAYS, self.answered, self.workspaces, &self.newest)
     }
 
     /// What the log can't show, whatever it found.
@@ -217,22 +197,58 @@ pub(crate) const HINT_WORKSPACE: &str =
     "the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.";
 pub(crate) const HINT_CONSENT: &str = "the delegated permission Log Analytics API, Data.Read, on the Keyring app registration, with admin consent.";
 
-/// Plain words for an error that stopped the whole read.
-fn failed(panel: UsedBy, e: &AzureError) -> UsedBy {
+/// Plain-English summary of how many Log Analytics workspaces were queried.
+pub(crate) fn coverage_text(
+    days: u32,
+    answered: usize,
+    workspaces: usize,
+    newest: &str,
+) -> Option<String> {
+    if workspaces == 0 {
+        return None;
+    }
+    let noun = if workspaces == 1 {
+        "workspace"
+    } else {
+        "workspaces"
+    };
+    let mut s = format!(
+        "Looked at: the last {days} days in {answered} of {workspaces} Log Analytics {noun} this vault logs to."
+    );
+    if !newest.is_empty() {
+        s.push_str(&format!(" Newest event from this vault: {}.", time(newest)));
+    }
+    Some(s)
+}
+
+/// Plain words and hint for an error that stopped a Log Analytics usage read.
+pub(crate) fn failure_reason(e: &AzureError, subject: &str) -> (String, &'static str) {
     match e {
-        AzureError::Token(crate::azure::TokenError::ConsentNeeded) => panel.unavailable(
-            "Keyring isn't allowed to read Log Analytics for you yet, so it can't tell who used this.",
+        AzureError::Token(crate::azure::TokenError::ConsentNeeded) => (
+            format!(
+                "Keyring isn't allowed to read Log Analytics for you yet, so it can't tell who used {subject}."
+            ),
             HINT_CONSENT,
         ),
-        AzureError::Status { status: 403, .. } => panel.unavailable(
-            "You don't have access to this vault's audit log, so Keyring can't tell who used this.",
+        AzureError::Status { status: 403, .. } => (
+            format!(
+                "You don't have access to this vault's audit log, so Keyring can't tell who used {subject}."
+            ),
             HINT_WORKSPACE,
         ),
-        _ => panel.unavailable(
-            "Azure didn't answer or returned an error, so Keyring can't tell who used this. Refresh the page to try again.",
+        _ => (
+            format!(
+                "Azure didn't answer or returned an error, so Keyring can't tell who used {subject}. Refresh the page to try again."
+            ),
             "",
         ),
     }
+}
+
+/// Plain words for an error that stopped the whole read.
+fn failed(panel: UsedBy, e: &AzureError) -> UsedBy {
+    let (why, hint) = failure_reason(e, "this");
+    panel.unavailable(why, hint)
 }
 
 async fn read(

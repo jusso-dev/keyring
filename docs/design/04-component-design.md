@@ -31,7 +31,6 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `health.rs` | `/healthz`, `/healthz/audit`, `/healthz/notify`, no sign-in |
 | `assets.rs` | Static files with content-hash versions, cached a year when current |
 | `generator.rs` | Passwords, GUIDs and API keys, shown once, never stored |
-| `moved.rs` | Redirects from old addresses without a vault (308) |
 | `flash.rs`, `forms.rs`, `paging.rs` | One-off messages, shared form pieces, paging |
 
 ## Azure clients (`src/azure/`)

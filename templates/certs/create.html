@@ -52,7 +52,7 @@
 
   {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
 
-  <details class="advanced"{% if error_for("key").is_some() || error_for("renew_days").is_some() || tags_error() || azure_message.is_some() %} open{% endif %}>
+  <details class="advanced"{% if errors.error_for("key").is_some() || errors.error_for("renew_days").is_some() || tags_error() || azure_message.is_some() %} open{% endif %}>
     <summary>Key, format and renewal options</summary>
 
     <label for="key">Key type</label>

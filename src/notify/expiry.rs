@@ -139,13 +139,6 @@ impl ExpiryEventType {
         }
     }
 
-    pub fn expired(self) -> bool {
-        matches!(
-            self,
-            Self::SecretExpired | Self::CertificateExpired | Self::KeyExpired
-        )
-    }
-
     /// The `ObjectType` Key Vault writes for this event.
     fn object_type(self) -> &'static str {
         match self.kind() {
@@ -252,12 +245,7 @@ fn checked_exp(v: &Value) -> Option<i64> {
 
 /// A subscription ID: a GUID, 8-4-4-4-12 hex digits.
 fn is_guid(s: &str) -> bool {
-    let groups: Vec<&str> = s.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+    crate::azure::authz::is_guid(s)
 }
 
 /// A resource group name as Azure allows it: 1 to 90 letters, digits,
@@ -366,38 +354,25 @@ pub fn parse_delivery(body: &[u8], allowed: Option<&[String]>) -> Result<Deliver
         .map(Delivery::Events)
 }
 
-/// The expiry email's data.
-#[derive(Debug, Clone)]
-pub struct ExpiryNotice {
-    heading: &'static str,
-    line: String,
-    version: String,
-    expires: String,
-    dashboard: String,
-}
+const EXPIRY_FOOTER: &str = "Sent by Keyring (expiry notices), from a Key Vault event. Keyring never puts a secret value in an email.";
 
-impl ExpiryNotice {
-    /// Built only from checked parts and Keyring's own text.
-    pub fn new(e: &ExpiryEvent, now: i64, base_url: &str) -> Self {
-        let date = crate::dates::format_date(e.expires);
-        let rel = crate::dates::relative_days(e.expires, now);
-        let passed = e.expires <= now;
-        let verb = if passed { "expired on" } else { "expires on" };
-        Self {
-            heading: e.event_type.heading(passed),
-            line: format!(
-                "{} in {} {verb} {date} ({rel}).",
-                e.item.name(),
-                e.item.vault()
-            ),
-            version: e.version.clone(),
-            expires: crate::dates::format_datetime(e.expires),
-            dashboard: format!("{base_url}/expiry"),
-        }
-    }
+/// Build an expiry email from checked parts and Keyring's own text.
+pub fn notice(e: &ExpiryEvent, now: i64, base_url: &str) -> super::Notice {
+    let date = crate::dates::format_date(e.expires);
+    let rel = crate::dates::relative_days(e.expires, now);
+    let passed = e.expires <= now;
+    let verb = if passed { "expired on" } else { "expires on" };
+    super::Notice::new(e.event_type.heading(passed))
+        .line(&format!(
+            "{} in {} {verb} {date} ({rel}).",
+            e.item.name(),
+            e.item.vault()
+        ))
+        .fact("Version", &e.version)
+        .fact("Expires", crate::dates::format_datetime(e.expires))
+        .link(format!("{base_url}/expiry"), "Expiry dashboard")
+        .footer(EXPIRY_FOOTER)
 }
-
-super::email_templates!(ctx ExpiryNotice, "notify/expiry.txt", "notify/expiry.html");
 
 /// What the dedupe map said about an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,9 +438,7 @@ impl std::fmt::Debug for ExpiryHook {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use crate::lock;
 
 impl ExpiryHook {
     pub fn new(
@@ -925,7 +898,7 @@ mod tests {
     #[test]
     fn the_notice_has_only_checked_parts() {
         let e = event("db-password");
-        let n = ExpiryNotice::new(
+        let n = notice(
             &e,
             1_797_465_600 - 3 * 86_400,
             "https://keyring.example.com",
@@ -947,11 +920,11 @@ mod tests {
             assert!(b.contains(&link));
             assert!(b.contains(V));
         }
-        let n = ExpiryNotice::new(&e, 1_797_465_600 + 2 * 86_400, "https://k");
+        let n = notice(&e, 1_797_465_600 + 2 * 86_400, "https://k");
         assert!(
-            n.line.contains("expired on 17 Dec 2026 (2 days ago)"),
+            n.lines[0].contains("expired on 17 Dec 2026 (2 days ago)"),
             "{}",
-            n.line
+            n.lines[0]
         );
     }
 
@@ -960,9 +933,9 @@ mod tests {
         // #292: the NearExpiry event arrived after EXP had passed.
         let e = event("e2e-expiring");
         assert_eq!(e.event_type, ExpiryEventType::SecretNearExpiry);
-        let n = ExpiryNotice::new(&e, e.expires + 9 * 60, "https://k");
+        let n = notice(&e, e.expires + 9 * 60, "https://k");
         assert_eq!(n.heading, "A secret has expired");
-        assert!(n.line.contains("expired on"), "{}", n.line);
+        assert!(n.lines[0].contains("expired on"), "{}", n.lines[0]);
         let r = n
             .render(&EmailContext {
                 kind: NotifyType::Expiry,
@@ -975,7 +948,7 @@ mod tests {
             assert!(!b.contains("expires soon"), "{b}");
         }
         // Before EXP it still says soon.
-        let n = ExpiryNotice::new(&e, e.expires - 86_400, "https://k");
+        let n = notice(&e, e.expires - 86_400, "https://k");
         assert_eq!(n.heading, "A secret expires soon");
         // The tense follows EXP alone, for both event types.
         for t in ExpiryEventType::ALL {
@@ -986,10 +959,10 @@ mod tests {
             event_type: ExpiryEventType::SecretExpired,
             ..e.clone()
         };
-        let n = ExpiryNotice::new(&expired, expired.expires - 1, "https://k");
+        let n = notice(&expired, expired.expires - 1, "https://k");
         assert_eq!(n.heading, "A secret expires soon");
-        assert!(n.line.contains("expires on"), "{}", n.line);
-        let n = ExpiryNotice::new(&expired, expired.expires, "https://k");
+        assert!(n.lines[0].contains("expires on"), "{}", n.lines[0]);
+        let n = notice(&expired, expired.expires, "https://k");
         assert_eq!(n.heading, "A secret has expired");
     }
 }

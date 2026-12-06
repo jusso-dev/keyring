@@ -105,6 +105,34 @@ impl<K: Eq + Hash + Clone, V> BoundedWindowMap<K, V> {
     }
 }
 
+impl<K: Eq + Hash + Clone> BoundedWindowMap<K, u32> {
+    /// Take one unit from a fixed-window limit for `key`. Returns `false` if
+    /// `limit == 0`, the key is already at `limit` within `window`, or the map
+    /// is full after evicting expired entries.
+    pub(crate) fn take(&mut self, key: K, now: Instant, window: Duration, limit: u32) -> bool {
+        if limit == 0 {
+            return false;
+        }
+        self.expire(now, window, |_, _| {});
+        if let Some(entry) = self.get_mut(&key) {
+            if now.saturating_duration_since(entry.0) >= window {
+                self.insert(key, now, 1);
+                return true;
+            }
+            if entry.1 >= limit {
+                return false;
+            }
+            entry.1 += 1;
+            return true;
+        }
+        if self.is_full() {
+            return false;
+        }
+        self.insert(key, now, 1);
+        true
+    }
+}
+
 /// A fixed one-hour window per recipient and type.
 pub struct RateLimit {
     per_window: u32,
@@ -143,41 +171,14 @@ impl RateLimit {
     }
 
     fn allow_at(&self, kind: NotifyType, to: &Address, now: Instant) -> bool {
-        if self.per_window == 0 {
-            return false;
-        }
-        let mut seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        seen.expire(now, self.window, |_, _| {});
-        let key = (kind, to.mailbox_key());
-        if let Some(entry) = seen.get_mut(&key) {
-            if now.saturating_duration_since(entry.0) >= self.window {
-                seen.insert(key, now, 1);
-                return true;
-            }
-            if entry.1 >= self.per_window {
-                return false;
-            }
-            entry.1 += 1;
-            return true;
-        }
-        if seen.is_full() {
-            return false;
-        }
-        seen.insert(key, now, 1);
-        true
+        crate::lock(&self.seen).take((kind, to.mailbox_key()), now, self.window, self.per_window)
     }
 
     /// Return a send taken by [`allow`](Self::allow) for an email that was
     /// then not queued, so it doesn't count against `to`. A window that has
     /// since started again is left alone.
     pub fn give_back(&self, kind: NotifyType, to: &Address) {
-        let mut seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut seen = crate::lock(&self.seen);
         if let Some(entry) = seen.get_mut(&(kind, to.mailbox_key()))
             && Instant::now().saturating_duration_since(entry.0) < self.window
         {
@@ -187,10 +188,7 @@ impl RateLimit {
 
     /// Pairs tracked now.
     pub fn tracked(&self) -> usize {
-        self.seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        crate::lock(&self.seen).len()
     }
 }
 

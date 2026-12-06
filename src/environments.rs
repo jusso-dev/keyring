@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::age;
 use crate::azure::secrets::ExpiryState;
 use crate::azure::vaults::Vault;
+use crate::csv::CsvWriter;
 use crate::dates;
-use crate::expiry::{Item, ItemType, csv_field};
+use crate::expiry::{Item, ItemType};
 use crate::owner::{self, Display as OwnerDisplay, OfItem};
 use crate::reveal_limit::{self, Limit};
 use crate::secret::Secret;
@@ -647,68 +648,61 @@ impl Matrix {
 
     /// Export the matrix to CSV (names and properties only, never values).
     pub fn to_csv(&self) -> String {
-        let mut header = vec![
-            "Secret".to_owned(),
-            "Parity".to_owned(),
-            "Drift notes".to_owned(),
-        ];
+        let total_cols = 3 + self.columns.len() * 4;
+        let mut w = CsvWriter::with_header("", self.rows.len() * (total_cols * 16) + 256);
+        w.raw("Secret");
+        w.raw("Parity");
+        w.raw("Drift notes");
         for col in &self.columns {
             let env = if col.env.is_empty() {
                 col.vault.clone()
             } else {
                 format!("{} ({})", col.vault, col.env.name)
             };
-            header.push(csv_field(&format!("{env} status")));
-            header.push(csv_field(&format!("{env} value changed (UTC)")));
-            header.push(csv_field(&format!("{env} expires (UTC)")));
-            header.push(csv_field(&format!("{env} owner")));
+            w.field(&format!("{env} status"));
+            w.field(&format!("{env} value changed (UTC)"));
+            w.field(&format!("{env} expires (UTC)"));
+            w.field(&format!("{env} owner"));
         }
-        let mut out = header.join(",");
-        out.push_str("\r\n");
+        w.end_row();
 
         for row in &self.rows {
-            let mut fields = vec![
-                csv_field(&row.name),
-                csv_field(row.parity.label()),
-                csv_field(&row.drift_summary()),
-            ];
+            w.field(&row.name);
+            w.field(row.parity.label());
+            w.field(&row.drift_summary());
             for cell in &row.cells {
                 match cell {
                     CellState::Present(p) => {
-                        fields.push(csv_field(p.status_text()));
-                        fields.push(csv_field(&p.changed));
-                        fields.push(csv_field(&p.expires));
-                        fields.push(csv_field(&p.owners.owner));
+                        w.field(p.status_text());
+                        w.field(&p.changed);
+                        w.field(&p.expires);
+                        w.field(&p.owners.owner);
                     }
                     CellState::Missing => {
-                        fields.push("Missing".to_owned());
-                        fields.push(String::new());
-                        fields.push(String::new());
-                        fields.push(String::new());
+                        w.raw("Missing");
+                        w.raw("");
+                        w.raw("");
+                        w.raw("");
                     }
                     CellState::NotRead => {
-                        fields.push("NOT READ".to_owned());
-                        fields.push(String::new());
-                        fields.push(String::new());
-                        fields.push(String::new());
+                        w.raw("NOT READ");
+                        w.raw("");
+                        w.raw("");
+                        w.raw("");
                     }
                 }
             }
-            out.push_str(&fields.join(","));
-            out.push_str("\r\n");
+            w.end_row();
         }
 
         // Append a NOT READ summary line for any vault that couldn't be read,
         // so the export is never mistaken for a complete report.
         for col in &self.columns {
             if let Some(why) = &col.read_error {
-                let mut fields = vec![csv_field(&col.vault), "NOT READ".to_owned(), csv_field(why)];
-                fields.resize(header.len(), String::new());
-                out.push_str(&fields.join(","));
-                out.push_str("\r\n");
+                w.not_read(&col.vault, why, total_cols);
             }
         }
-        out
+        w.into_string()
     }
 }
 

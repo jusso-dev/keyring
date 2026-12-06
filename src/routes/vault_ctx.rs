@@ -1,43 +1,14 @@
 //! Helpers shared by the secrets, certificates and keys pages: the chosen
 //! vault, name checks and turning Azure errors into pages.
 
-use askama::Template;
-use axum::response::IntoResponse;
-
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::vaults::is_valid_vault_name;
-use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, Problem};
 use crate::routes::shell::{Section, Shell};
 
-#[derive(Template)]
-#[template(path = "no_vault.html")]
-struct NoVaultPage {
-    shell: Shell,
-    title: &'static str,
-    noun: &'static str,
-}
-
-/// The page for an old address when no vault has been chosen yet.
-pub(crate) fn no_vault_page(shell: Shell, section: Section) -> axum::response::Response {
-    let noun = match section {
-        Section::Certificates => "Certificates",
-        Section::Keys => "Keys",
-        Section::Access => "Access",
-        Section::MyAccess => "My access",
-        _ => "Secrets",
-    };
-    render(&NoVaultPage {
-        shell: shell.at(section),
-        title: section.label(),
-        noun,
-    })
-    .into_response()
-}
-
 /// The vault named in the path. Checked against Key Vault naming rules.
-/// Remembered as the last vault used, for the nav links and old URLs.
+/// Remembered as the last vault used, for the nav links.
 ///
 /// Key Vault's own 403 or 404 on the first call covers a vault the person
 /// can't see, so Resource Graph isn't asked here.
@@ -106,20 +77,29 @@ pub(crate) fn check_csrf(
     presented: &str,
     shell: Shell,
 ) -> Result<Shell, Halt> {
-    if session.0.csrf_matches_vault(presented, vault) {
-        Ok(shell)
-    } else {
-        crate::audit::refuse(crate::audit::Refusal::Csrf);
-        Err(PageError::new(shell, stale_form_for(&session.0, presented)).into())
+    match session.0.verify_csrf_for_vault(presented, vault) {
+        Ok(()) => Ok(shell),
+        Err(other_vault) => {
+            crate::audit::refuse(crate::audit::Refusal::Csrf);
+            let problem = match other_vault {
+                Some(v) => Problem::vault_changed(v),
+                None => Problem::stale_form(),
+            };
+            Err(PageError::new(shell, problem).into())
+        }
     }
 }
 
 /// The "stale form" problem for a refused token, naming the vault the form
 /// was for when that is why it was refused.
-pub(crate) fn stale_form_for(session: &crate::auth::session::Session, presented: &str) -> Problem {
-    match session.csrf_other_vault(presented) {
-        Some(vault) => Problem::vault_changed(&vault),
-        None => Problem::stale_form(),
+pub(crate) fn stale_form_for(
+    session: &crate::auth::session::Session,
+    vault: &str,
+    presented: &str,
+) -> Problem {
+    match session.verify_csrf_for_vault(presented, vault) {
+        Err(Some(other)) => Problem::vault_changed(other),
+        _ => Problem::stale_form(),
     }
 }
 

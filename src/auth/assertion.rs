@@ -305,22 +305,6 @@ impl Credential {
         }
     }
 
-    /// The client secret, when that is the credential.
-    pub fn secret(&self) -> Option<&Secret> {
-        match self {
-            Self::Secret(s) => Some(s),
-            Self::Assertion(_) => None,
-        }
-    }
-
-    /// A fresh assertion, when that is the credential.
-    pub async fn assertion(&self) -> Result<Option<Secret>, TokenError> {
-        match self {
-            Self::Secret(_) => Ok(None),
-            Self::Assertion(source) => source.assertion().await.map(Some),
-        }
-    }
-
     /// Form fields that authenticate a token request: the client secret, or
     /// the assertion and its type. Never both.
     pub async fn form_fields(&self) -> Result<Vec<(&'static str, Secret)>, TokenError> {
@@ -395,6 +379,5 @@ mod tests {
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].0, "client_secret");
         assert_eq!(fields[0].1.expose(), "s");
-        assert!(c.assertion().await.unwrap().is_none());
     }
 }

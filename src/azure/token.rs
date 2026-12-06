@@ -145,13 +145,14 @@ pub struct TokenCache {
 
 impl TokenCache {
     fn get(&self, resource: Resource, now: SystemTime) -> Option<AccessToken> {
-        let map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&resource).filter(|t| t.is_fresh(now)).cloned()
+        crate::lock(&self.tokens)
+            .get(&resource)
+            .filter(|t| t.is_fresh(now))
+            .cloned()
     }
 
     fn put(&self, resource: Resource, token: AccessToken) {
-        let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(resource, token);
+        crate::lock(&self.tokens).insert(resource, token);
     }
 
     /// Put a token straight into the cache. **Test-only**: it exists for
@@ -165,14 +166,14 @@ impl TokenCache {
 
     /// The failure of a call that finished after `since`, if there was one.
     fn failure_since(&self, resource: Resource, since: Instant) -> Option<TokenError> {
-        let map = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&resource)
+        crate::lock(&self.failed)
+            .get(&resource)
             .filter(|(at, _)| *at >= since && at.elapsed() < FAILURE_MEMORY)
             .map(|(_, e)| e.clone())
     }
 
     fn set_failure(&self, resource: Resource, err: Option<&TokenError>) {
-        let mut map = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = crate::lock(&self.failed);
         match err {
             Some(e) => {
                 map.insert(resource, (Instant::now(), e.clone()));
@@ -185,8 +186,7 @@ impl TokenCache {
 
     /// Forget a token, for example after Azure rejected it.
     pub fn forget(&self, resource: Resource) {
-        let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&resource);
+        crate::lock(&self.tokens).remove(&resource);
     }
 }
 

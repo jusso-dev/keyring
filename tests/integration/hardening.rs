@@ -1,0 +1,534 @@
+//! Security checks across every route that changes something.
+
+use crate::support;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
+
+/// Every POST route, with a name that exists in the seeded mock.
+const MUTATING: &[&str] = &[
+    "/vaults/select",
+    "/environments/set",
+    "/v/kv-test/secrets/-/new",
+    "/v/kv-test/secrets/db-password/value",
+    "/v/kv-test/secrets/db-password/edit",
+    "/v/kv-test/secrets/db-password/enabled",
+    "/v/kv-test/secrets/db-password/rollback",
+    "/v/kv-test/secrets/db-password/copy",
+    "/v/kv-test/secrets/db-password/reveal",
+    "/v/kv-test/secrets/db-password/share",
+    "/v/kv-test/secrets/db-password/share/revoke",
+    "/v/kv-test/secrets/db-password/delete",
+    "/v/kv-test/secrets/-/deleted/old-secret/recover",
+    "/v/kv-test/secrets/-/deleted/old-secret/purge",
+    "/v/kv-test/secrets/-/import",
+    "/v/kv-test/secrets/-/import/confirm",
+    "/v/kv-test/secrets/-/import/cancel",
+    "/v/kv-test/secrets/-/bulk",
+    "/v/kv-test/secrets/-/bulk/apply",
+    "/v/kv-test/certificates/-/upload",
+    "/v/kv-test/certificates/-/upload/confirm",
+    "/v/kv-test/certificates/-/upload/cancel",
+    "/v/kv-test/certificates/-/bulk",
+    "/v/kv-test/certificates/-/bulk/apply",
+    "/v/kv-test/certificates/-/new",
+    "/v/kv-test/certificates/web-tls/enabled",
+    "/v/kv-test/certificates/web-tls/details",
+    "/v/kv-test/certificates/web-tls/renewal",
+    "/v/kv-test/certificates/web-tls/pending/cancel",
+    "/v/kv-test/certificates/web-tls/delete",
+    "/v/kv-test/certificates/web-tls/download-key",
+    "/v/kv-test/certificates/-/deleted/old-cert/recover",
+    "/v/kv-test/certificates/-/deleted/old-cert/purge",
+    "/v/kv-test/keys/-/new",
+    "/v/kv-test/keys/-/bulk",
+    "/v/kv-test/keys/-/bulk/apply",
+    "/v/kv-test/keys/app-key/rotate",
+    "/v/kv-test/keys/app-key/rotation",
+    "/v/kv-test/keys/app-key/enabled",
+    "/v/kv-test/keys/app-key/details",
+    "/v/kv-test/keys/app-key/delete",
+    "/v/kv-test/keys/-/deleted/old-key/recover",
+    "/v/kv-test/keys/-/deleted/old-key/purge",
+    "/v/kv-test/my-access/activate",
+    "/v/kv-test/my-access/deactivate",
+    "/v/kv-test/my-access/request",
+    "/generator",
+    "/auth/sign-out",
+];
+
+async fn seeded() -> support::World {
+    // Sharing on, so its POST routes are checked here too.
+    let w =
+        support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await;
+    let s = &w.kv.state;
+    let v1 = s.put("db-password", "one");
+    s.put("db-password", "two");
+    s.put("old-secret", "x");
+    s.soft_delete("old-secret");
+    s.add_cert("web-tls", true, "UEZY");
+    s.add_cert("old-cert", false, "x");
+    w.post(
+        "/v/kv-test/certificates/old-cert/delete",
+        &[("confirm_name", "old-cert")],
+    )
+    .await;
+    s.add_key_with("app-key", "RSA", |_| {});
+    s.add_key_with("old-key", "RSA", |_| {});
+    w.post(
+        "/v/kv-test/keys/old-key/delete",
+        &[("confirm_name", "old-key")],
+    )
+    .await;
+    let _ = v1;
+    w
+}
+
+/// A form body that would succeed if the checks weren't there.
+fn fields_for(path: &str) -> Vec<(&'static str, String)> {
+    let name = path
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .nth(1)
+        .unwrap_or_default();
+    // `/secrets/-/deleted/{name}/...`
+    let name = if name == "-" {
+        path.split('/').nth(4).unwrap_or_default()
+    } else {
+        name
+    };
+    vec![
+        ("confirm_name", name.to_owned()),
+        ("name", "new-item".into()),
+        ("value", "v".into()),
+        ("state", "off".into()),
+        ("enabled", "on".into()),
+        ("kind", "guid".into()),
+        ("common_name", "a.example.com".into()),
+        ("validity_months", "12".into()),
+        // The bulk change forms: every seeded item, enabled, so a disable
+        // would change each one if the checks weren't there.
+        ("item", "db-password".into()),
+        ("item", "web-tls".into()),
+        ("item", "app-key".into()),
+        ("op", "disable".into()),
+        ("confirm_count", "1".into()),
+    ]
+}
+
+async fn post_raw(w: &support::World, path: &str, csrf: &str, origin: Option<&str>) -> StatusCode {
+    let mut all: Vec<(&str, String)> = vec![("csrf", csrf.to_owned())];
+    all.extend(fields_for(path));
+    let body: String = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(all.iter().map(|(k, v)| (*k, v.as_str())))
+        .finish();
+    let mut req = Request::post(path)
+        .header("cookie", &w.cookie)
+        .header("content-type", "application/x-www-form-urlencoded");
+    if let Some(o) = origin {
+        req = req.header("origin", o);
+    }
+    w.app
+        .clone()
+        .oneshot(req.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+fn kv_snapshot(w: &support::World) -> String {
+    let s = &w.kv.state;
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?}",
+        s.secrets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (
+                k.clone(),
+                v.versions.len(),
+                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
+            ))
+            .collect::<Vec<_>>(),
+        s.deleted.lock().unwrap().keys().collect::<Vec<_>>(),
+        s.certs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (
+                k.clone(),
+                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
+            ))
+            .collect::<Vec<_>>(),
+        s.deleted_certs.lock().unwrap().keys().collect::<Vec<_>>(),
+        s.keys
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.versions.len(),
+                    v.versions.last().map(|x| (x.enabled, x.tags.clone())),
+                )
+            })
+            .collect::<Vec<_>>(),
+        s.deleted_keys.lock().unwrap().keys().collect::<Vec<_>>(),
+    )
+}
+
+#[tokio::test]
+async fn every_mutating_route_refuses_a_forged_token() {
+    let w = seeded().await;
+    let before = kv_snapshot(&w);
+    let reads_before = w.kv.state.value_reads().len();
+    for path in MUTATING {
+        let status = if *path == "/v/kv-test/secrets/-/import" {
+            // Multipart, with a real file, so only the token is wrong.
+            w.post_multipart_with_csrf(
+                "forged-token",
+                path,
+                &[support::Part::File("file", ".env", b"NEW_ONE=x\n")],
+            )
+            .await
+            .status()
+        } else if *path == "/v/kv-test/certificates/-/upload" {
+            // Multipart, with a real file, so only the token is wrong.
+            let pfx: &[u8] = include_bytes!("../fixtures/test-plain.pfx");
+            w.post_multipart_with_csrf(
+                "forged-token",
+                path,
+                &[
+                    support::Part::File("file", "a.pfx", pfx),
+                    support::Part::Text("name", "new-cert"),
+                ],
+            )
+            .await
+            .status()
+        } else {
+            post_raw(&w, path, "forged-token", Some("http://localhost:3000")).await
+        };
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(kv_snapshot(&w), before, "nothing changed in Key Vault");
+    assert_eq!(
+        w.kv.state.value_reads().len(),
+        reads_before,
+        "no values read"
+    );
+}
+
+#[tokio::test]
+async fn every_mutating_route_refuses_cross_site_posts() {
+    let w = seeded().await;
+    let before = kv_snapshot(&w);
+    let csrf = w.csrf.clone();
+    for origin in [
+        Some("https://evil.example"),
+        Some("http://localhost:3000.evil.example"),
+        None,
+    ] {
+        for path in MUTATING {
+            // Even with the right token, a post from another site is refused.
+            let status = post_raw(&w, path, &csrf, origin).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} from {origin:?}");
+        }
+    }
+    assert_eq!(kv_snapshot(&w), before);
+}
+
+#[tokio::test]
+async fn mutating_routes_list_is_complete() {
+    // Any new POST route must be added to MUTATING above.
+    let src = include_str!("../../src/routes/mod.rs");
+    // `audited(...)` is a POST route that writes an audit event; the one
+    // `post(handler)` inside its definition isn't a route.
+    let audited = src.matches("audited(").count();
+    let posts = src.matches("post(").count() - 1 + audited;
+    assert_eq!(
+        posts,
+        MUTATING.len(),
+        "routes::mod has {posts} post handlers; update MUTATING"
+    );
+}
+
+#[tokio::test]
+async fn oversized_bodies_are_refused() {
+    let w = support::world().await;
+    let big = "a".repeat(300 * 1024);
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[("name", "x"), ("value", &big)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn headers_on_every_kind_of_response() {
+    let w = seeded().await;
+    let pages = [
+        "/",
+        "/vaults",
+        "/v/kv-test/secrets",
+        "/v/kv-test/secrets/db-password",
+        "/v/kv-test/certificates",
+        "/v/kv-test/keys",
+        "/expiry",
+        "/expiry/age",
+        "/expiry/age.csv",
+        "/vault-health",
+        "/vault-health.csv",
+        "/defender",
+        "/defender.csv",
+        "/search?q=db",
+        "/generator",
+        "/v/kv-test/audit",
+        "/nope",
+        "/auth/sign-in",
+        "/healthz",
+        "/static/app.js",
+    ];
+    for path in pages {
+        let res = w.get(path).await;
+        let h = res.headers();
+        let csp = h
+            .get("content-security-policy")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        assert!(
+            csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"),
+            "{path}: {csp}"
+        );
+        assert!(!csp.contains("unsafe-"), "{path}");
+        assert_eq!(
+            h.get("x-content-type-options").unwrap(),
+            "nosniff",
+            "{path}"
+        );
+        assert_eq!(h.get("x-frame-options").unwrap(), "DENY", "{path}");
+        assert_eq!(h.get("referrer-policy").unwrap(), "same-origin", "{path}");
+    }
+}
+
+#[test]
+fn no_unsafe_code() {
+    let toml = include_str!("../../Cargo.toml");
+    assert!(toml.contains("unsafe_code = \"forbid\""));
+}
+
+/// What a real browser sends on a same-origin form post under Keyring's
+/// own referrer policy: `Sec-Fetch-Site`, an `Origin`, and (with
+/// `same-origin`) a same-site `Referer`. Older browsers send only the last
+/// two. Both must be accepted.
+#[tokio::test]
+async fn browser_shaped_same_origin_posts_are_accepted() {
+    let w = support::world().await;
+    for headers in [
+        vec![
+            ("sec-fetch-site", "same-origin"),
+            ("origin", "http://localhost:3000"),
+        ],
+        vec![("sec-fetch-site", "same-origin"), ("origin", "null")],
+        vec![
+            ("origin", "http://localhost:3000"),
+            ("referer", "http://localhost:3000/generator"),
+        ],
+        vec![("referer", "http://localhost:3000/generator")],
+    ] {
+        let body = format!("csrf={}&kind=guid", w.csrf);
+        let mut req = Request::post("/generator")
+            .header("cookie", &w.cookie)
+            .header("content-type", "application/x-www-form-urlencoded");
+        for (k, v) in &headers {
+            req = req.header(*k, *v);
+        }
+        let res = w
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{headers:?}");
+    }
+    // And the referrer policy the pages send keeps Origin and Referer on
+    // same-origin requests.
+    let res = w.get("/generator").await;
+    let policy = res
+        .headers()
+        .get("referrer-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        matches!(
+            policy,
+            "same-origin" | "strict-origin" | "strict-origin-when-cross-origin"
+        ),
+        "{policy}"
+    );
+}
+
+#[test]
+fn fixed_pages_cant_collide_with_item_names() {
+    // Every fixed page beside `/secrets/{name}`, `/certificates/{name}` and
+    // `/keys/{name}` must sit under `/-/`, which Key Vault can't use as a
+    // name, or an item with that name couldn't be opened.
+    let src = include_str!("../../src/routes/mod.rs");
+    // Paths are relative to the `/v/{vault}` nest. The old addresses'
+    // `{*rest}` catch-alls only redirect, so they're skipped.
+    for prefix in ["\"/secrets/", "\"/certificates/", "\"/keys/"] {
+        let mut seen = 0;
+        for chunk in src.split(prefix).skip(1) {
+            let first = chunk.split(['/', '"']).next().unwrap_or_default();
+            if first == "{*rest}" {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                first == "{name}" || first == "-",
+                "{prefix}{first} is a fixed page that could be an item name"
+            );
+        }
+        assert!(
+            seen > 0,
+            "{prefix} matched no routes, so nothing was checked"
+        );
+    }
+}
+
+#[tokio::test]
+async fn static_files_are_versioned_and_cached_for_a_year() {
+    let w = support::world().await;
+    let (_, html) = w.page("/").await;
+    let start = html
+        .find("/static/app.js?v=")
+        .expect("versioned script tag");
+    let url = &html[start..];
+    let url = &url[..url.find('"').unwrap()];
+    let res = w.get(url).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert!(html.contains("/static/style.css?v="));
+    // Pages left open across an upgrade still get the file, briefly cached.
+    for old in ["/static/app.js", "/static/app.js?v=0123456789abcdef"] {
+        let res = w.get(old).await;
+        assert_eq!(res.status(), StatusCode::OK, "{old}");
+        assert_eq!(
+            res.headers().get("cache-control").unwrap(),
+            "public, max-age=300",
+            "{old}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn favicon_is_a_short_empty_answer() {
+    let w = support::world().await;
+    let res = w.get("/favicon.ico").await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(support::body_text(res).await.is_empty());
+}
+
+#[tokio::test]
+async fn cross_site_refusal_is_a_styled_page() {
+    let w = support::world().await;
+    let req = Request::post("/generator")
+        .header("cookie", &w.cookie)
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={}&kind=guid", w.csrf)))
+        .unwrap();
+    let res = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(
+        res.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let html = support::body_text(res).await;
+    assert!(html.contains("<html lang=\"en-AU\">"));
+    assert!(html.contains("/static/style.css?v="));
+    assert!(html.contains("didn't come from Keyring"));
+    assert!(html.contains("href=\"/\">Back to home</a>"));
+}
+
+/// The Origin check has exactly one exemption, the Event Grid webhook,
+/// which checks an Entra token instead. With the webhook on, every other
+/// mutating route still refuses a post with no Origin, and a path that
+/// only looks like the webhook's isn't exempt.
+#[tokio::test]
+async fn only_the_webhook_skips_the_origin_check() {
+    let mi = support::start_identity().await;
+    let w = support::world_configured(
+        vec![
+            (
+                "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+                support::IDENTITY_CLIENT_ID.to_owned(),
+            ),
+            ("IDENTITY_ENDPOINT", mi.endpoint()),
+            ("IDENTITY_HEADER", support::IDENTITY_HEADER.to_owned()),
+            (
+                "KEYRING_NOTIFY_ACS_ENDPOINT",
+                "https://keyring-mail.australia.communication.azure.com".to_owned(),
+            ),
+            (
+                "KEYRING_NOTIFY_SENDER",
+                "DoNotReply@mail.example.com".to_owned(),
+            ),
+            ("KEYRING_NOTIFY_TYPES", "expiry".to_owned()),
+            (
+                "KEYRING_TEST_NOTIFY_ACS_URL",
+                "http://127.0.0.1:9".to_owned(),
+            ),
+        ],
+        |_| {},
+    )
+    .await;
+    assert!(w.state.expiry_hook.is_some(), "the webhook is on");
+    let csrf = w.csrf.clone();
+    for path in MUTATING {
+        let status = post_raw(&w, path, &csrf, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path} with no Origin");
+    }
+    let post = |path: &'static str| {
+        Request::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from("[]"))
+            .unwrap()
+    };
+    // The webhook: past the Origin check, refused by its token check.
+    let res = w
+        .app
+        .clone()
+        .oneshot(post("/hooks/eventgrid"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // Near misses get the Origin check like any other path.
+    for path in [
+        "/hooks/eventgrid/",
+        "/hooks/eventgrid/x",
+        "/hooks/eventgridx",
+        "/hooks/EventGrid",
+        "/hooks",
+        "/v/kv-test/hooks/eventgrid",
+    ] {
+        let res = w.app.clone().oneshot(post(path)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    // The one exemption, in the source: one call, to one exact path.
+    let src = include_str!("../../src/routes/origin.rs");
+    let code = &src[..src.find("#[cfg(test)]").unwrap()];
+    assert_eq!(code.matches("exempt(").count(), 2, "the fn and its one use");
+    assert!(src.contains("path == crate::notify::expiry::HOOK_PATH"));
+    assert_eq!(keyring::notify::expiry::HOOK_PATH, "/hooks/eventgrid");
+}

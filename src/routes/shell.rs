@@ -193,12 +193,13 @@ impl Shell {
     }
 
     pub fn for_session(session: &CurrentSession) -> Self {
+        let vault = session.0.selected_vault();
         Self {
             user: Some(ShellUser {
                 name: session.0.user.name.clone(),
-                csrf: session.0.csrf_token(),
+                csrf: session.0.csrf_for(vault.as_deref()),
             }),
-            vault: session.0.selected_vault().map(|name| ShellVault { name }),
+            vault: vault.map(|name| ShellVault { name }),
             ..Self::default()
         }
     }
@@ -231,12 +232,13 @@ impl Shell {
     }
 
     /// Where a nav link goes. The vault-scoped sections go to the vault
-    /// last used, or to their bare address (which asks for a vault) when
-    /// there isn't one.
+    /// last used, or to `/vaults` to choose one when none is selected yet
+    /// (`Audit` falls back to the across-vaults `/audit` page).
     pub fn nav_path(&self, section: &Section) -> String {
         let bare = section.path();
         match (&self.vault, section.is_vault_scoped()) {
             (Some(v), true) => format!("/v/{}{bare}", v.name),
+            (None, true) if *section != Section::Audit => "/vaults".to_owned(),
             _ => bare.to_owned(),
         }
     }
@@ -294,10 +296,8 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             None => Shell::anonymous(),
         };
         shell.flash = parts.extensions.get::<Flash>().cloned();
-        if let Some(config) = parts
-            .extensions
-            .get::<std::sync::Arc<crate::config::Config>>()
-        {
+        if let Some(state) = parts.extensions.get::<crate::AppState>() {
+            let config = &state.config;
             shell.reason = ReasonAsk::from_config(config);
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;

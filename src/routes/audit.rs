@@ -12,7 +12,7 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::audit::{self, AuditQuery, Event, OPERATIONS, Outcome, Range};
 use crate::azure::vaults;
-use crate::expiry::csv_field;
+use crate::csv::CsvWriter;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::forms::{FieldError, FieldErrors};
@@ -205,10 +205,6 @@ struct AuditPage {
 }
 
 impl AuditPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     /// Link back to the item this view is filtered to, if we know its kind.
     fn back_url(&self) -> Option<String> {
         let base = match self.filter.from.as_str() {
@@ -431,23 +427,23 @@ pub(super) async fn page(
 
 /// CSV of the same rows the page shows for these filters.
 pub(super) fn to_csv(events: &[Event]) -> String {
-    let mut out = String::from("Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n");
+    let mut w = CsvWriter::with_header(
+        "Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n",
+        events.len() * 128 + 128,
+    );
     for e in events {
         let r = EventRow::from(e);
-        let row = [
-            csv_field(&e.time),
-            csv_field(&r.who),
-            csv_field(&r.what),
-            csv_field(&r.operation),
-            csv_field(&r.item),
-            r.outcome.label().to_owned(),
-            csv_field(&r.result),
-            csv_field(&r.client_ip),
-        ];
-        out.push_str(&row.join(","));
-        out.push_str("\r\n");
+        w.field(&e.time);
+        w.field(&r.who);
+        w.field(&r.what);
+        w.field(&r.operation);
+        w.field(&r.item);
+        w.raw(r.outcome.label());
+        w.field(&r.result);
+        w.field(&r.client_ip);
+        w.end_row();
     }
-    out
+    w.into_string()
 }
 
 pub(super) async fn csv(
@@ -487,18 +483,21 @@ pub(super) async fn csv(
             return Err(PageError::new(shell, Problem::from_azure(&e, Need::ReadAuditLogs)).into());
         }
     };
-    let mut body = to_csv(&loaded.events);
+    let mut w = CsvWriter::with_header(&to_csv(&loaded.events), 128);
     for (status, notice) in [
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
     ] {
         let Some(note) = notice else { continue };
-        let row = [status.to_owned(), csv_field(&note)];
-        body.push_str(&row.join(","));
-        body.push_str(",,,,,,\r\n");
+        w.raw(status);
+        w.field(&note);
+        for _ in 2..8 {
+            w.raw("");
+        }
+        w.end_row();
     }
     Ok(crate::routes::forms::csv_response(
         &format!("keyring-audit-{vault}.csv"),
-        body,
+        w.into_string(),
     ))
 }

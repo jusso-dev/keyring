@@ -137,22 +137,23 @@ pub async fn serve_with(
             tokio::pin!(closing_at);
             let mut closing = false;
             let result = loop {
-                tokio::select! {
+                let start_closing = tokio::select! {
                     r = conn.as_mut() => break Some(r),
                     () = &mut closing_at => {
                         if closing {
                             // Didn't finish in time; drop it.
                             break None;
                         }
-                        conn.as_mut().graceful_shutdown();
-                        closing = true;
-                        closing_at.as_mut().reset(tokio::time::Instant::now() + limits.close_grace);
+                        true
                     }
-                    _ = stop.wait_for(|stopping| *stopping), if !closing => {
-                        conn.as_mut().graceful_shutdown();
-                        closing = true;
-                        closing_at.as_mut().reset(tokio::time::Instant::now() + limits.close_grace);
-                    }
+                    _ = stop.wait_for(|stopping| *stopping), if !closing => true,
+                };
+                if start_closing {
+                    conn.as_mut().graceful_shutdown();
+                    closing = true;
+                    closing_at
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + limits.close_grace);
                 }
             };
             match result {

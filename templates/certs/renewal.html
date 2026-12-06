@@ -28,7 +28,7 @@
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/{{ name }}/renewal" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   {% let field_name = "renewal" %}
-  <fieldset id="renewal"{% if error_for("renewal").is_some() %} aria-describedby="renewal-error"{% endif %}>
+  <fieldset id="renewal"{% if errors.error_for("renewal").is_some() %} aria-describedby="renewal-error"{% endif %}>
     <legend>Near expiry</legend>
     <div class="checkbox"><input id="renew-auto" name="renewal" type="radio" value="auto"{% if form.renewal == "auto" %} checked{% endif %}{% if imported %} disabled{% endif %}><label for="renew-auto">Renew automatically{% if imported %} <span class="muted">(not available for this certificate)</span>{% endif %}</label></div>
     <div class="checkbox"><input id="renew-email" name="renewal" type="radio" value="email"{% if form.renewal == "email" %} checked{% endif %}><label for="renew-email">Email the vault's certificate contacts</label></div>

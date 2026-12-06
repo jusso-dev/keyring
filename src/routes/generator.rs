@@ -83,9 +83,6 @@ impl GenPage {
     fn is(&self, kind: &str) -> bool {
         self.form.kind == kind
     }
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     /// The id of the field on the secret form that "Use this value" fills,
     /// or empty when the generator wasn't opened from one. Only Keyring's
     /// own field names are taken.

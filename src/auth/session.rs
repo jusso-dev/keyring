@@ -5,12 +5,13 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::auth::crypto::{constant_time_eq, random_token};
 use crate::auth::step_up::SignInFacts;
 use crate::azure::token::TokenCache;
+use crate::lock;
 use crate::secret::Secret;
 
 /// Sign out after this long without a request.
@@ -225,6 +226,17 @@ struct BrowseCache {
     state: Arc<crate::azure::secrets::Browse>,
 }
 
+struct SelectedVault {
+    name: String,
+    id: Option<String>,
+}
+
+#[derive(Default)]
+struct PermissionsCache {
+    generation: u64,
+    map: HashMap<String, CachedPermissions>,
+}
+
 pub struct Session {
     browse: Mutex<Option<BrowseCache>>,
     pub user: User,
@@ -240,9 +252,8 @@ pub struct Session {
     csrf_key: ring::hmac::Key,
     /// Tokens for Azure APIs, exchanged on behalf of this user.
     pub azure_tokens: TokenCache,
-    /// Vault picked in the header. Lives only as long as the session.
-    selected_vault: Mutex<Option<String>>,
-    selected_vault_id: Mutex<Option<String>>,
+    /// Vault picked in the header (with its optional ARM ID). Lives only as long as the session.
+    selected_vault: Mutex<Option<SelectedVault>>,
     /// What the next sign-in must ask Entra for, from the latest refused
     /// token request (or a PIM refusal). One record, replaced whole, so a
     /// challenge from one refusal is never sent for another, and
@@ -264,11 +275,9 @@ pub struct Session {
     /// Each vault's list, read in full, for [`LIST_TTL`]. See [`CachedList`].
     lists: Mutex<HashMap<String, CachedList>>,
     /// The person's own permissions by ARM scope (lower case), for
-    /// [`PERMISSIONS_TTL`]. See [`CachedPermissions`].
-    permissions: Mutex<HashMap<String, CachedPermissions>>,
-    /// Goes up each time the permissions are dropped, so a read that
-    /// started before can't put its stale answer back.
-    permissions_generation: AtomicU64,
+    /// [`PERMISSIONS_TTL`], with a generation counter so a read started before
+    /// a drop can't put its stale answer back.
+    permissions: Mutex<PermissionsCache>,
     tokens: Mutex<UserTokens>,
     created: Instant,
     /// Nanoseconds since [`created`](Self::created) when last touched.
@@ -285,12 +294,7 @@ impl Session {
     }
 
     pub fn selected_vault(&self) -> Option<String> {
-        lock(&self.selected_vault).clone()
-    }
-
-    /// The chosen vault's ARM resource ID, if known.
-    pub fn selected_vault_id(&self) -> Option<String> {
-        lock(&self.selected_vault_id).clone()
+        lock(&self.selected_vault).as_ref().map(|v| v.name.clone())
     }
 
     /// Replace the sign-in recovery record with what one refusal said:
@@ -429,19 +433,13 @@ impl Session {
 
     /// Remember the chosen vault. The caller checks the name is valid.
     pub fn select_vault(&self, name: String) {
-        let mut selected = lock(&self.selected_vault);
-        *selected = Some(name);
-        *lock(&self.selected_vault_id) = None;
+        *lock(&self.selected_vault) = Some(SelectedVault { name, id: None });
     }
 
-    /// Remember the chosen vault and its ARM ID together, holding the
-    /// selection lock, so a request from another tab can't change the vault
-    /// between the two and leave this ID filed under its name. Same lock
-    /// order as [`Self::note_vault_used`]. The caller checks the name is valid.
+    /// Remember the chosen vault and its ARM ID together under one lock.
+    /// The caller checks the name is valid.
     pub fn select_vault_with_id(&self, name: String, id: String) {
-        let mut selected = lock(&self.selected_vault);
-        *selected = Some(name);
-        *lock(&self.selected_vault_id) = Some(id);
+        *lock(&self.selected_vault) = Some(SelectedVault { name, id: Some(id) });
     }
 
     /// Note that a request used `name`, the vault in its address. The
@@ -450,29 +448,31 @@ impl Session {
     /// caller checks the name is valid.
     pub fn note_vault_used(&self, name: &str) {
         let mut selected = lock(&self.selected_vault);
-        if selected.as_deref() != Some(name) {
-            *selected = Some(name.to_owned());
-            *lock(&self.selected_vault_id) = None;
+        if selected.as_ref().map(|v| v.name.as_str()) != Some(name) {
+            *selected = Some(SelectedVault {
+                name: name.to_owned(),
+                id: None,
+            });
         }
     }
 
     /// The ARM ID kept for `vault`, if the vault last used is `vault`.
     /// Another tab may have moved on to a different vault since.
     pub fn vault_id_for(&self, vault: &str) -> Option<String> {
-        let selected = lock(&self.selected_vault);
-        if selected.as_deref() == Some(vault) {
-            lock(&self.selected_vault_id).clone()
-        } else {
-            None
-        }
+        lock(&self.selected_vault)
+            .as_ref()
+            .filter(|v| v.name == vault)
+            .and_then(|v| v.id.clone())
     }
 
     /// Keep `id` as the ARM ID of `vault`, but only while `vault` is the
     /// one last used, so it can't be filed under another vault's name.
     pub fn set_vault_id_for(&self, vault: &str, id: String) {
-        let selected = lock(&self.selected_vault);
-        if selected.as_deref() == Some(vault) {
-            *lock(&self.selected_vault_id) = Some(id);
+        if let Some(v) = lock(&self.selected_vault)
+            .as_mut()
+            .filter(|v| v.name == vault)
+        {
+            v.id = Some(id);
         }
     }
 
@@ -547,6 +547,7 @@ impl Session {
         now: Instant,
     ) -> Option<Option<Arc<crate::azure::authz::Permissions>>> {
         lock(&self.permissions)
+            .map
             .get(&scope.to_ascii_lowercase())
             .filter(|c| now.saturating_duration_since(c.read_at) < PERMISSIONS_TTL)
             .map(|c| c.perms.clone())
@@ -554,17 +555,15 @@ impl Session {
 
     /// Drop every permission read, after a role was turned on or off.
     pub(crate) fn forget_permissions(&self) {
-        let mut kept = lock(&self.permissions);
-        self.permissions_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        kept.clear();
+        let mut cache = lock(&self.permissions);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.map.clear();
     }
 
     /// Take this before reading permissions from Azure, and hand it to
     /// [`Self::keep_permissions_at`] with the answer.
     pub(crate) fn permissions_generation(&self) -> u64 {
-        self.permissions_generation
-            .load(std::sync::atomic::Ordering::SeqCst)
+        lock(&self.permissions).generation
     }
 
     /// Keep what was read at `scope`, unless the permissions were dropped
@@ -577,11 +576,11 @@ impl Session {
         now: Instant,
         generation: u64,
     ) {
-        let mut kept = lock(&self.permissions);
-        if generation != self.permissions_generation() {
+        let mut cache = lock(&self.permissions);
+        if generation != cache.generation {
             return;
         }
-        kept.insert(
+        cache.map.insert(
             scope.to_ascii_lowercase(),
             CachedPermissions {
                 read_at: now,
@@ -593,6 +592,7 @@ impl Session {
     /// Drop permissions older than [`PERMISSIONS_TTL`].
     fn drop_stale_permissions(&self, now: Instant) {
         lock(&self.permissions)
+            .map
             .retain(|_, c| now.saturating_duration_since(c.read_at) < PERMISSIONS_TTL);
     }
 
@@ -676,12 +676,19 @@ impl Session {
         constant_time_eq(self.csrf_mac(vault).as_bytes(), mac.as_bytes()).then_some(vault)
     }
 
-    /// True when the form's token is this session's and was rendered for
-    /// the vault chosen now. A form from before a vault switch in another
-    /// tab is refused, so it can't act on the wrong vault.
-    pub fn csrf_matches(&self, presented: &str) -> bool {
-        let now = self.selected_vault().unwrap_or_default();
-        self.csrf_matches_vault(presented, &now)
+    /// Check a form token against `vault`. Returns `Ok(())` when it is this
+    /// session's token for `vault`, or `Err(Some(other))` when it is a genuine
+    /// token from this session for a different vault, or `Err(None)` otherwise.
+    pub fn verify_csrf_for_vault<'a>(
+        &self,
+        presented: &'a str,
+        vault: &str,
+    ) -> Result<(), Option<&'a str>> {
+        match self.csrf_vault(presented) {
+            Some(v) if v == vault => Ok(()),
+            Some(v) if !v.is_empty() => Err(Some(v)),
+            _ => Err(None),
+        }
     }
 
     /// True when the form's token is this session's and was rendered for
@@ -689,7 +696,7 @@ impl Session {
     /// once, so a vault switch in another tab between reading it and
     /// checking the token can't pair one vault's form with another vault.
     pub fn csrf_matches_vault(&self, presented: &str, vault: &str) -> bool {
-        self.csrf_vault(presented).is_some_and(|v| v == vault)
+        self.verify_csrf_for_vault(presented, vault).is_ok()
     }
 
     /// True when the form's token is this session's, whichever vault it
@@ -697,15 +704,6 @@ impl Session {
     /// out and switching vaults.
     pub fn csrf_matches_any(&self, presented: &str) -> bool {
         self.csrf_vault(presented).is_some()
-    }
-
-    /// When a genuine form was refused only because it was rendered for
-    /// another vault, that vault. Used to explain the refusal.
-    pub fn csrf_other_vault(&self, presented: &str) -> Option<String> {
-        let now = self.selected_vault().unwrap_or_default();
-        self.csrf_vault(presented)
-            .filter(|v| !v.is_empty() && *v != now)
-            .map(str::to_owned)
     }
 }
 
@@ -751,15 +749,19 @@ impl SessionIndex {
         self.map.insert(id, session);
     }
 
+    fn remove_owner_id(&mut self, owner: &OwnerKey, id: &str) {
+        if let Some(ids) = self.by_owner.get_mut(owner) {
+            ids.retain(|x| x != id);
+            if ids.is_empty() {
+                self.by_owner.remove(owner);
+            }
+        }
+    }
+
     fn remove(&mut self, id: &str) -> Option<Arc<Session>> {
         let session = self.map.remove(id)?;
         let owner = owner_key(&session.user);
-        if let Some(ids) = self.by_owner.get_mut(&owner) {
-            ids.retain(|x| x != id);
-            if ids.is_empty() {
-                self.by_owner.remove(&owner);
-            }
-        }
+        self.remove_owner_id(&owner, id);
         if self.map.is_empty() {
             self.min_expiry_bound = None;
         }
@@ -774,13 +776,14 @@ impl SessionIndex {
         }
         let mut gone = Vec::new();
         let mut next_bound: Option<Instant> = None;
+        let by_owner = &mut self.by_owner;
         self.map.retain(|id, s| {
             if s.expired_at(now) {
                 let owner = owner_key(&s.user);
-                if let Some(ids) = self.by_owner.get_mut(&owner) {
+                if let Some(ids) = by_owner.get_mut(&owner) {
                     ids.retain(|x| x != id);
                     if ids.is_empty() {
-                        self.by_owner.remove(&owner);
+                        by_owner.remove(&owner);
                     }
                 }
                 gone.push(s.clone());
@@ -823,11 +826,6 @@ fn record_expired(session: &Session, sink: Option<&crate::audit::sink::AuditSink
     );
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A panic while holding the lock leaves plain data behind, so carry on.
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn rlock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     m.read().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -842,7 +840,7 @@ pub struct SessionStore {
     /// Keys each session's [`Session::audit_ref`].
     audit_key: ring::hmac::Key,
     /// The audit sink, for session expiry events, when it is set.
-    audit_sink: std::sync::OnceLock<Arc<crate::audit::sink::AuditSink>>,
+    audit_sink: Option<Arc<crate::audit::sink::AuditSink>>,
 }
 
 /// A store whose audit key is random, so its session references join up
@@ -880,6 +878,14 @@ impl SessionStore {
     /// A store whose session references are keyed from `SESSION_SECRET`,
     /// so they stay the same across restarts of the same deployment.
     pub fn new(session_secret: &Secret) -> Self {
+        Self::with_audit_sink(session_secret, None)
+    }
+
+    /// Like [`Self::new`], sending session expiry events to `audit_sink`.
+    pub fn with_audit_sink(
+        session_secret: &Secret,
+        audit_sink: Option<Arc<crate::audit::sink::AuditSink>>,
+    ) -> Self {
         let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, b"keyring audit v1");
         let prk = salt.extract(session_secret.expose().as_bytes());
         let info = [b"session_ref".as_slice()];
@@ -889,7 +895,7 @@ impl SessionStore {
         Self {
             sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::from(okm),
-            audit_sink: std::sync::OnceLock::new(),
+            audit_sink,
         }
     }
 
@@ -897,18 +903,12 @@ impl SessionStore {
         Self {
             sessions: RwLock::new(SessionIndex::default()),
             audit_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
-            audit_sink: std::sync::OnceLock::new(),
+            audit_sink: None,
         }
     }
 
-    /// Send session expiry events to the audit sink too. Set once, at
-    /// start.
-    pub fn set_audit_sink(&self, sink: Arc<crate::audit::sink::AuditSink>) {
-        let _ = self.audit_sink.set(sink);
-    }
-
     fn sink(&self) -> Option<&crate::audit::sink::AuditSink> {
-        self.audit_sink.get().map(Arc::as_ref)
+        self.audit_sink.as_deref()
     }
 
     /// The audit reference for a session ID: the first 16 bytes of its
@@ -921,10 +921,24 @@ impl SessionStore {
 
     /// Start a new session and return its ID for the cookie.
     pub fn create(&self, user: User, tokens: UserTokens) -> String {
-        self.create_at(user, tokens, Instant::now())
+        self.create_session_at(user, tokens, Instant::now()).0
+    }
+
+    /// Start a new session and return both its ID and the session handle.
+    pub fn create_session(&self, user: User, tokens: UserTokens) -> (String, Arc<Session>) {
+        self.create_session_at(user, tokens, Instant::now())
     }
 
     pub fn create_at(&self, user: User, tokens: UserTokens, now: Instant) -> String {
+        self.create_session_at(user, tokens, now).0
+    }
+
+    fn create_session_at(
+        &self,
+        user: User,
+        tokens: UserTokens,
+        now: Instant,
+    ) -> (String, Arc<Session>) {
         let id = random_token(32);
         let csrf = Secret::new(random_token(32));
         let csrf_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, csrf.expose().as_bytes());
@@ -936,7 +950,6 @@ impl SessionStore {
             csrf_key,
             azure_tokens: TokenCache::default(),
             selected_vault: Mutex::new(None),
-            selected_vault_id: Mutex::new(None),
             recovery: Mutex::new(None),
             mfa_asked: AtomicBool::new(false),
             sign_in: Mutex::new(SignInFacts::default()),
@@ -944,8 +957,7 @@ impl SessionStore {
             pending_import: Mutex::new(ImportSlot::default()),
             lists: Mutex::new(HashMap::new()),
             browse: Mutex::new(None),
-            permissions: Mutex::new(HashMap::new()),
-            permissions_generation: AtomicU64::new(0),
+            permissions: Mutex::new(PermissionsCache::default()),
             tokens: Mutex::new(tokens),
             created: now,
             last_seen_ns: AtomicU64::new(0),
@@ -968,7 +980,7 @@ impl SessionStore {
             {
                 evicted.extend(idx.remove(&old));
             }
-            idx.insert(id.clone(), session);
+            idx.insert(id.clone(), session.clone());
             (expired, evicted)
         };
         for s in expired.iter().chain(&evicted) {
@@ -980,7 +992,7 @@ impl SessionStore {
                 "a new sign-in ended the session idle the longest: too many sessions"
             );
         }
-        id
+        (id, session)
     }
 
     /// Look up a live session and mark it as used.
@@ -1335,10 +1347,10 @@ pub(crate) mod tests {
                 .is_none()
         );
         store.sweep_at(t0 + PERMISSIONS_TTL / 2);
-        assert_eq!(lock(&s.permissions).len(), 2);
+        assert_eq!(lock(&s.permissions).map.len(), 2);
         store.sweep_at(t0 + PERMISSIONS_TTL);
         assert!(
-            lock(&s.permissions).is_empty(),
+            lock(&s.permissions).map.is_empty(),
             "stale permissions are dropped"
         );
     }
@@ -1348,25 +1360,28 @@ pub(crate) mod tests {
         let store = SessionStore::default();
         let s = store.get(&store.create(user(), tokens())).unwrap();
         let none = s.csrf_token();
-        assert!(s.csrf_matches(&none));
-        assert!(!s.csrf_matches("wrong"));
-        assert!(!s.csrf_matches(""));
-        assert!(!s.csrf_matches(s.csrf.expose()));
+        assert!(s.csrf_matches_vault(&none, ""));
+        assert!(!s.csrf_matches_vault("wrong", ""));
+        assert!(!s.csrf_matches_vault("", ""));
+        assert!(!s.csrf_matches_vault(s.csrf.expose(), ""));
 
         s.select_vault("kv-a".into());
         let a = s.csrf_token();
         assert!(a.starts_with("kv-a."));
-        assert!(s.csrf_matches(&a));
-        assert!(
-            !s.csrf_matches(&none),
+        assert_eq!(s.verify_csrf_for_vault(&a, "kv-a"), Ok(()));
+        assert_eq!(
+            s.verify_csrf_for_vault(&none, "kv-a"),
+            Err(None),
             "form from before a vault was chosen"
         );
-        assert_eq!(s.csrf_other_vault(&a), None);
 
         s.select_vault("kv-b".into());
-        assert!(!s.csrf_matches(&a), "form rendered for another vault");
-        assert_eq!(s.csrf_other_vault(&a).as_deref(), Some("kv-a"));
-        assert!(s.csrf_matches(&s.csrf_token()));
+        assert_eq!(
+            s.verify_csrf_for_vault(&a, "kv-b"),
+            Err(Some("kv-a")),
+            "form rendered for another vault"
+        );
+        assert!(s.csrf_matches_vault(&s.csrf_token(), "kv-b"));
 
         // Sign-out and the vault switch accept any of this session's tokens.
         assert!(s.csrf_matches_any(&a) && s.csrf_matches_any(&none));
@@ -1375,7 +1390,7 @@ pub(crate) mod tests {
         other.select_vault("kv-b".into());
         assert!(!s.csrf_matches_any(&other.csrf_token()));
         assert!(!s.csrf_matches_any("kv-b.forged"));
-        assert_eq!(s.csrf_other_vault("kv-a.forged"), None);
+        assert_eq!(s.verify_csrf_for_vault("kv-a.forged", "kv-b"), Err(None));
     }
 
     #[test]

@@ -102,17 +102,6 @@ impl Lifecycle for Certificates {
             recovery_of(&item.attributes),
         )
     }
-
-    fn purge_error(shell: Shell, err: &AzureError, vault: &str, name: &str) -> Halt {
-        lifecycle::purge_problem(
-            shell,
-            err,
-            Kind::Certificate,
-            vault,
-            name,
-            Need::ManageCertificates,
-        )
-    }
 }
 
 impl DeletedPages for Certificates {

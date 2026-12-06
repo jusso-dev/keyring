@@ -172,11 +172,7 @@ pub(super) async fn read_secrets(
 /// "You don't have..." becomes "you don't have...", leaving names like
 /// "Key Vault" and "Azure" alone.
 fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_lowercase().chain(c).collect(),
-        None => String::new(),
-    }
+    crate::health::lower_first(s)
 }
 
 fn tag_vec(t: &BTreeMap<String, String>) -> Vec<(String, String)> {

@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -31,7 +31,7 @@ use crate::azure::audit_across::{
 use crate::azure::fanout::{self, Limits};
 use crate::azure::vaults::is_valid_vault_name;
 use crate::azure::{AzureError, TokenError};
-use crate::expiry::csv_field;
+use crate::csv::CsvWriter;
 use crate::routes::assets::render;
 use crate::routes::audit::EventRow;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -76,16 +76,6 @@ impl ReportFilter {
             Range::parse(&self.range)
         }
     }
-}
-
-/// True for a query without a report: the per-vault audit page's filters
-/// from before the vault was in the path (`/audit?item=db&from=secret`),
-/// so the old bookmark still goes to the last vault used. Bare `/audit` is
-/// the page across vaults.
-fn is_old_vault_query(query: Option<&str>) -> bool {
-    query.is_some_and(|q| {
-        !q.is_empty() && !q.split('&').any(|p| p.split('=').next() == Some("report"))
-    })
 }
 
 /// A vault that couldn't be covered, and why in plain words.
@@ -469,10 +459,6 @@ struct AcrossPage {
 }
 
 impl AcrossPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn is_report(&self, r: &Report) -> bool {
         self.report == Some(*r)
     }
@@ -523,18 +509,13 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
 
 const PERSON_HELP: &str = "Search for a person by part of their sign-in name, email or ID: letters, numbers, @, dots, _ and - only.";
 
-/// `/audit`. An old per-vault bookmark goes to the last vault used, as
-/// before; anything else is the page across vaults.
+/// `/audit`: audit reports across vaults.
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
-    req: Request,
+    Query(filter): Query<ReportFilter>,
 ) -> PageResult {
-    if is_old_vault_query(req.uri().query()) {
-        return Ok(super::moved::legacy(session, shell, req).await);
-    }
-    let Query(filter) = Query::<ReportFilter>::try_from_uri(req.uri()).unwrap_or_default();
     let report = Report::parse(&filter.report);
     let mut page = empty_page(shell, filter.clone(), report);
     let Some(report) = report else {
@@ -589,109 +570,94 @@ fn need_for(e: &AzureError) -> Need {
 /// CSV of the report. Rows that couldn't be read are named at the end, so
 /// the file can't pass for a full report.
 fn to_csv(loaded: &Loaded, range: Range) -> String {
-    let mut out = String::new();
-    let note = |out: &mut String, cols: usize, status: &str, what: &str, why: &str| {
-        let mut row = vec![csv_field(what), status.to_owned(), csv_field(why)];
-        row.resize(cols, String::new());
-        out.push_str(&row.join(","));
-        out.push_str("\r\n");
-    };
-    let cols = match &loaded.answer {
+    let (mut w, cols) = match &loaded.answer {
         Answer::Events(events) => {
-            out.push_str("Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n");
+            let mut w = CsvWriter::with_header(
+                "Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n",
+                events.len() * 140,
+            );
             for r in rows(events, &loaded.names, range) {
                 let e = &r.event;
-                let row = [
-                    csv_field(&r.vault),
-                    csv_field(&e.time),
-                    csv_field(&e.who),
-                    csv_field(&e.what),
-                    csv_field(&e.operation),
-                    csv_field(&e.item),
-                    e.outcome.label().to_owned(),
-                    csv_field(&e.result),
-                    csv_field(&e.client_ip),
-                ];
-                out.push_str(&row.join(","));
-                out.push_str("\r\n");
+                w.field(&r.vault);
+                w.field(&e.time);
+                w.field(&e.who);
+                w.field(&e.what);
+                w.field(&e.operation);
+                w.field(&e.item);
+                w.raw(e.outcome.label());
+                w.field(&e.result);
+                w.field(&e.client_ip);
+                w.end_row();
             }
-            9
+            (w, 9)
         }
         Answer::Refusals(list) => {
-            out.push_str("Vault,Who,Refused,Last refused (UTC),Operations\r\n");
+            let mut w = CsvWriter::with_header(
+                "Vault,Who,Refused,Last refused (UTC),Operations\r\n",
+                list.len() * 100,
+            );
             for r in refusal_rows(list, &loaded.names, range) {
-                let row = [
-                    csv_field(&r.vault),
-                    csv_field(&r.who),
-                    r.count.to_string(),
-                    csv_field(&r.last),
-                    csv_field(&r.operations),
-                ];
-                out.push_str(&row.join(","));
-                out.push_str("\r\n");
+                let count = r.count.to_string();
+                w.field(&r.vault);
+                w.field(&r.who);
+                w.raw(&count);
+                w.field(&r.last);
+                w.field(&r.operations);
+                w.end_row();
             }
-            5
+            (w, 5)
         }
     };
     for v in &loaded.no_logging {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             v,
             "Doesn't send its audit logs to a Log Analytics workspace",
+            cols,
         );
     }
     for v in &loaded.settings_not_read {
-        note(&mut out, cols, "NOT READ", &v.name, &v.reason);
+        w.not_read(&v.name, &v.reason, cols);
     }
-    for w in &loaded.workspaces_not_read {
-        note(
-            &mut out,
+    for ws in &loaded.workspaces_not_read {
+        w.status_row(
+            &ws.vaults,
+            if ws.partial { "PARTIAL" } else { "NOT READ" },
+            &format!("Workspace {}: {}", ws.name, ws.reason),
             cols,
-            if w.partial { "PARTIAL" } else { "NOT READ" },
-            &w.vaults,
-            &format!("Workspace {}: {}", w.name, w.reason),
         );
     }
     if loaded.capped_vaults {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             "",
             &format!(
                 "Only the first {MAX_VAULTS} of {} vaults by name were read",
                 loaded.vaults_total
             ),
+            cols,
         );
     }
     if loaded.capped {
-        note(
-            &mut out,
-            cols,
-            "NOT READ",
+        w.not_read(
             "",
             &format!(
                 "Only the first {} rows are included. Use a shorter time range",
                 audit::MAX_ROWS
             ),
+            cols,
         );
     }
-    out
+    w.into_string()
 }
 
-/// `/audit.csv`. Without a report, an old per-vault address, sent to the
-/// last vault used as before.
+/// `/audit.csv`: CSV export for an across-vaults audit report.
 pub(super) async fn csv(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
-    req: Request,
+    Query(filter): Query<ReportFilter>,
 ) -> PageResult {
-    let Query(filter) = Query::<ReportFilter>::try_from_uri(req.uri()).unwrap_or_default();
     let Some(report) = Report::parse(&filter.report) else {
-        return Ok(super::moved::legacy(session, shell, req).await);
+        return Err(PageError::new(shell.at(Section::Audit), Problem::not_found()).into());
     };
     let range = filter.range(report);
     let q = match ReportQuery::new(report, range, &filter.person) {
@@ -744,19 +710,6 @@ mod tests {
             deadline: Duration::from_secs(2),
         });
         assert_eq!(quick.vault_timeout, Duration::from_secs(1));
-    }
-
-    #[test]
-    fn old_vault_bookmarks_are_recognised() {
-        assert!(is_old_vault_query(Some("item=db&from=secret")));
-        assert!(is_old_vault_query(Some("range=7d&operation=SecretGet")));
-        assert!(is_old_vault_query(Some("person=alex")));
-        assert!(!is_old_vault_query(Some("report=reads&range=7d")));
-        assert!(!is_old_vault_query(Some(
-            "range=7d&report=person&person=alex"
-        )));
-        assert!(!is_old_vault_query(Some("")));
-        assert!(!is_old_vault_query(None));
     }
 
     #[test]

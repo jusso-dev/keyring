@@ -117,20 +117,6 @@ pub fn safe_code(raw: &str) -> String {
     }
 }
 
-/// The Entra ID token claims Keyring reads beyond the standard ones.
-/// `oid` and `tid` identify the person in Entra's own logs.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct EntraClaims {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tid: Option<String>,
-    /// Authentication context IDs the sign-in met, when Keyring asked for
-    /// one with the `claims` parameter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acrs: Option<Vec<String>>,
-}
-
 /// What Keyring keeps from the tenant's discovery document, with the
 /// signing keys from its `jwks_uri`.
 struct Metadata {
@@ -478,12 +464,12 @@ impl Oidc {
     /// Swap the authorisation code for tokens and check the ID token.
     pub async fn finish(
         &self,
-        pending: PendingLogin,
-        code: String,
+        pending: &PendingLogin,
+        code: &str,
     ) -> Result<(User, UserTokens, SignInFacts), SignInError> {
         let metadata = self.metadata().await?;
         let token = self
-            .exchange_code(&metadata, &code, &pending.pkce_verifier)
+            .exchange_code(&metadata, code, &pending.pkce_verifier)
             .await?;
 
         let id_token = token
@@ -523,25 +509,37 @@ impl Oidc {
             .map(str::to_owned)
             .or_else(|| username.clone())
             .unwrap_or_else(|| "Signed in".to_owned());
-        let extra: EntraClaims = serde_json::from_value(Value::Object(claims.clone()))
-            .map_err(|_| SignInError::Rejected("ID token claims unreadable".into()))?;
+        let acrs = match claims.get("acrs") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| SignInError::Rejected("ID token claims unreadable".into()))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter_map(auth_context_id)
+                .collect(),
+            Some(_) => return Err(SignInError::Rejected("ID token claims unreadable".into())),
+        };
+        let opt_str_claim = |name: &str| match claims.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(SignInError::Rejected("ID token claims unreadable".into())),
+        };
         let user = User {
             name,
             username,
             subject: UserId {
                 sub,
-                oid: extra.oid.as_deref().and_then(guid_claim),
-                tid: extra.tid.as_deref().and_then(guid_claim),
+                oid: opt_str_claim("oid")?.and_then(guid_claim),
+                tid: opt_str_claim("tid")?.and_then(guid_claim),
             },
         };
         let facts = SignInFacts {
             // Only well-formed context IDs are kept, so nothing odd is stored.
-            acrs: extra
-                .acrs
-                .iter()
-                .flatten()
-                .filter_map(|a| auth_context_id(a))
-                .collect(),
+            acrs,
             auth_time: claims.get("auth_time").and_then(jwt::timestamp),
         };
         let tokens = UserTokens {

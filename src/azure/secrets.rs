@@ -10,11 +10,11 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
-use crate::azure::paging::{MAX_RESULTS, id_part};
-use crate::azure::{AzureClient, AzureError, Resource};
+use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
+use crate::azure::{AzureClient, AzureError};
 use crate::secret::Secret;
 
-pub const API_VERSION: &str = "7.5";
+pub use crate::azure::paging::API_VERSION;
 
 /// Unix seconds, as Key Vault sends them.
 pub type Timestamp = i64;
@@ -116,8 +116,7 @@ impl SecretItem {
     }
 
     pub fn tags(&self) -> &BTreeMap<String, String> {
-        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
-        self.tags.as_ref().unwrap_or(&EMPTY)
+        self.tags.as_ref().unwrap_or(&EMPTY_TAGS)
     }
 }
 
@@ -137,31 +136,17 @@ impl std::fmt::Debug for SecretBundle {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct BundleWire {
-    id: String,
+    #[serde(flatten)]
+    item: SecretItem,
     value: String,
-    #[serde(default)]
-    attributes: Attributes,
-    #[serde(default)]
-    tags: Option<BTreeMap<String, String>>,
-    #[serde(default)]
-    content_type: Option<String>,
-    #[serde(default)]
-    managed: Option<bool>,
 }
 
 impl From<BundleWire> for SecretBundle {
     fn from(w: BundleWire) -> Self {
         Self {
             value: Secret::new(w.value),
-            item: SecretItem {
-                id: w.id,
-                attributes: w.attributes,
-                tags: w.tags,
-                content_type: w.content_type,
-                managed: w.managed,
-            },
+            item: w.item,
         }
     }
 }
@@ -258,10 +243,7 @@ impl SecretsApi<'_> {
         per_page: usize,
     ) -> Result<SecretPage, AzureError> {
         let cache = self.session.secret_browse(vault);
-        let (mut page, mut url) = cache
-            .starts
-            .lock()
-            .unwrap()
+        let (mut page, mut url) = crate::lock(&cache.starts)
             .range(..=requested)
             .next_back()
             .map(|(p, u)| (*p, u.clone()))
@@ -293,7 +275,7 @@ impl SecretsApi<'_> {
                 return Err(AzureError::Unreadable);
             }
             {
-                let mut starts = cache.starts.lock().unwrap();
+                let mut starts = crate::lock(&cache.starts);
                 match &next {
                     Some(link) => {
                         let changed = starts.get(&(page + 1)).is_some_and(|old| old != link);
@@ -325,34 +307,30 @@ impl SecretsApi<'_> {
         }
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}?api-version={API_VERSION}", self.vault_url)
+    fn client(&self) -> VaultClient<'_> {
+        VaultClient {
+            azure: self.azure,
+            session: self.session,
+            vault_url: &self.vault_url,
+        }
     }
 
-    async fn collect<T: serde::de::DeserializeOwned>(
-        &self,
-        first: String,
-    ) -> Result<Vec<T>, AzureError> {
-        crate::azure::paging::collect(self.azure, self.session, &self.vault_url, first).await
+    fn url(&self, path: &str) -> String {
+        self.client().url(path)
     }
 
     /// Properties of every secret, never values.
     pub async fn list(&self) -> Result<Vec<SecretItem>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/secrets"));
-        let mut items: Vec<SecretItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client()
+            .list_sorted("/secrets", SecretItem::name)
+            .await
     }
 
     /// Properties of every version of one secret, newest first.
     pub async fn versions(&self, name: &str) -> Result<Vec<SecretItem>, AzureError> {
-        let first = format!(
-            "{}&maxresults={MAX_RESULTS}",
-            self.url(&format!("/secrets/{name}/versions"))
-        );
-        let mut items: Vec<SecretItem> = self.collect(first).await?;
-        items.sort_by_key(|s| std::cmp::Reverse(s.attributes.created));
-        Ok(items)
+        self.client()
+            .versions("secrets", name, |s: &SecretItem| s.attributes.created)
+            .await
     }
 
     /// Properties of the current version, without the value. Uses the
@@ -378,26 +356,15 @@ impl SecretsApi<'_> {
             Some(v) => format!("/secrets/{name}/{v}"),
             None => format!("/secrets/{name}"),
         };
-        let wire: BundleWire = self
-            .azure
-            .get_json(self.session, Resource::KeyVault, &self.url(&path))
-            .await?;
+        let wire: BundleWire = self.client().get(&path).await?;
         Ok(wire.into())
     }
 
     /// Set a value, which creates a new version.
     pub async fn set(&self, name: &str, body: &SetSecret) -> Result<SecretItem, AzureError> {
-        let wire: BundleWire = self
-            .azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::PUT,
-                &self.url(&format!("/secrets/{name}")),
-                body,
-            )
-            .await?;
-        Ok(SecretBundle::from(wire).item)
+        self.client()
+            .send(Method::PUT, &format!("/secrets/{name}"), body)
+            .await
     }
 
     /// Change properties of one version without touching its value.
@@ -407,73 +374,31 @@ impl SecretsApi<'_> {
         version: &str,
         body: &UpdateSecret,
     ) -> Result<SecretItem, AzureError> {
-        let wire: SecretItem = self
-            .azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                Method::PATCH,
-                &self.url(&format!("/secrets/{name}/{version}")),
-                body,
-            )
-            .await?;
-        Ok(wire)
+        self.client()
+            .send(Method::PATCH, &format!("/secrets/{name}/{version}"), body)
+            .await
     }
 
     pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                Method::DELETE,
-                &self.url(&format!("/secrets/{name}")),
-                None,
-            )
-            .await
-            .map(|_| ())
+        self.client().delete("secrets", name).await
     }
 
     pub async fn list_deleted(&self) -> Result<Vec<DeletedSecretItem>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/deletedsecrets"));
-        let mut items: Vec<DeletedSecretItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client()
+            .list_sorted("/deletedsecrets", DeletedSecretItem::name)
+            .await
     }
 
     pub async fn get_deleted(&self, name: &str) -> Result<DeletedSecretItem, AzureError> {
-        self.azure
-            .get_json(
-                self.session,
-                Resource::KeyVault,
-                &self.url(&format!("/deletedsecrets/{name}")),
-            )
-            .await
+        self.client().get_deleted("deletedsecrets", name).await
     }
 
     pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                Method::POST,
-                &self.url(&format!("/deletedsecrets/{name}/recover")),
-                None,
-            )
-            .await
-            .map(|_| ())
+        self.client().recover("deletedsecrets", name).await
     }
 
     pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                Method::DELETE,
-                &self.url(&format!("/deletedsecrets/{name}")),
-                None,
-            )
-            .await
-            .map(|_| ())
+        self.client().purge("deletedsecrets", name).await
     }
 }
 
@@ -576,6 +501,19 @@ pub struct UpdateProperties {
     pub attributes: UpdateAttributes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<BTreeMap<String, String>>,
+}
+
+impl UpdateProperties {
+    /// Toggle only `attributes.enabled`, leaving dates and tags untouched.
+    pub fn enabled(enabled: bool) -> Self {
+        Self {
+            attributes: UpdateAttributes {
+                enabled: Some(enabled),
+                ..UpdateAttributes::default()
+            },
+            tags: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -691,12 +629,14 @@ mod tests {
     #[test]
     fn bundle_debug_hides_value() {
         let b = SecretBundle::from(BundleWire {
-            id: "https://kv/secrets/a/1".into(),
+            item: SecretItem {
+                id: "https://kv/secrets/a/1".into(),
+                attributes: Attributes::default(),
+                tags: None,
+                content_type: None,
+                managed: None,
+            },
             value: "hunter2".into(),
-            attributes: Attributes::default(),
-            tags: None,
-            content_type: None,
-            managed: None,
         });
         assert!(!format!("{b:?}").contains("hunter2"));
     }

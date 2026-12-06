@@ -65,6 +65,26 @@ pub struct HealthProps {
     pub private_endpoints: Vec<String>,
 }
 
+impl HealthProps {
+    /// True when public network access is disabled or the firewall defaults to Deny.
+    pub fn is_network_restricted(&self) -> bool {
+        self.public_access
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Disabled"))
+            || self
+                .default_action
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Deny"))
+    }
+
+    /// True when at least one private endpoint connection is Approved.
+    pub fn has_approved_private_endpoint(&self) -> bool {
+        self.private_endpoints
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case("Approved"))
+    }
+}
+
 #[derive(Serialize)]
 struct QueryRequest<'a> {
     query: &'a str,
@@ -154,6 +174,19 @@ struct SubscriptionRow {
     name: String,
 }
 
+fn stringify_tags(raw: Option<BTreeMap<String, serde_json::Value>>) -> BTreeMap<String, String> {
+    raw.unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            };
+            (k, v)
+        })
+        .collect()
+}
+
 /// Turn raw rows into vaults, filling in subscription names. Missing flags
 /// get Azure's defaults: soft delete is on for every vault created since
 /// 2020, RBAC and purge protection are off.
@@ -170,18 +203,7 @@ fn map_vaults(rows: Vec<VaultRow>, subs: &HashMap<String, String>) -> Vec<Vault>
             resource_group: r.resource_group,
             subscription_id: r.subscription_id,
             location: r.location,
-            tags: r
-                .tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(k, v)| {
-                    let v = match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
-                    };
-                    (k, v)
-                })
-                .collect(),
+            tags: stringify_tags(r.tags),
             rbac: r.enable_rbac_authorization.unwrap_or(false),
             soft_delete: r.enable_soft_delete.unwrap_or(true),
             purge_protection: r.enable_purge_protection.unwrap_or(false),
@@ -194,9 +216,7 @@ fn map_vaults(rows: Vec<VaultRow>, subs: &HashMap<String, String>) -> Vec<Vault>
         })
         .collect();
     vaults.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
+        crate::azure::paging::cmp_ascii_ci(&a.name, &b.name)
             .then_with(|| a.subscription_name.cmp(&b.subscription_name))
     });
     vaults
@@ -214,14 +234,16 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
     let mut rows = Vec::new();
     let mut token: Option<String> = None;
     for _ in 0..MAX_PAGES {
+        let req = QueryRequest {
+            query,
+            options: QueryOptions {
+                top: PAGE_SIZE,
+                skip_token: token.as_deref(),
+                result_format: "objectArray",
+            },
+        };
         let page: QueryResponse<T> = azure
-            .send_json(
-                session,
-                Resource::Management,
-                Method::POST,
-                &url,
-                &query_body(query, token.as_deref()),
-            )
+            .send_json(session, Resource::Management, Method::POST, &url, &req)
             .await?;
         rows.extend(page.data);
         if page.result_truncated.as_deref() == Some("true") && page.skip_token.is_none() {
@@ -286,19 +308,7 @@ pub async fn vault_tags(
     Ok(rows
         .into_iter()
         .find(|r| r.name.eq_ignore_ascii_case(vault))
-        .map(|r| {
-            r.tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(k, v)| {
-                    let v = match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
-                    };
-                    (k, v)
-                })
-                .collect()
-        }))
+        .map(|r| stringify_tags(r.tags)))
 }
 
 /// Key Vault naming rules: 3 to 24 characters, letters, digits and

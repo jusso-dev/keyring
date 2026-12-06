@@ -7,7 +7,7 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
 use crate::AppState;
@@ -20,7 +20,7 @@ use crate::azure::certs::{
 use crate::azure::secrets::Attributes;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::flash::{self, Flash};
+use crate::routes::flash;
 use crate::routes::forms::{CsrfForm, FieldErrors};
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::secrets::form::with_fields;
@@ -357,9 +357,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     /// A problem with the tags, so the options open to show it.
     fn tags_error(&self) -> bool {
         self.errors.iter().any(|e| e.field.starts_with("tag"))
@@ -448,14 +445,32 @@ pub(crate) async fn create(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let certs = api(&state, &session, &vault);
-    let issuers = load_issuers(&certs).await;
-    let (name, body) = match build(&f, &issuers.names, crate::owner::Rules::of(&state.config)) {
+    let need_issuers = {
+        let issuer = f.issuer.trim();
+        !issuer.is_empty() && !issuer.eq_ignore_ascii_case("Self")
+    };
+    let mut issuers = if need_issuers {
+        Some(load_issuers(&certs).await)
+    } else {
+        None
+    };
+    let empty_issuers: &[String] = &[];
+    let issuer_names = issuers
+        .as_ref()
+        .map_or(empty_issuers, |i| i.names.as_slice());
+    let (name, body) = match build(&f, issuer_names, crate::owner::Rules::of(&state.config)) {
         Ok(ok) => {
             crate::audit::note_item(&ok.0);
             ok
         }
         Err(errors) => {
-            let suggest = tag_rows::for_vault(&state, &session, &vault).await;
+            let (issuers, suggest) = match issuers.take() {
+                Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
+                None => tokio::join!(
+                    load_issuers(&certs),
+                    tag_rows::for_vault(&state, &session, &vault),
+                ),
+            };
             return Ok(page(shell, vault, f, errors, (issuers, suggest), None));
         }
     };
@@ -470,7 +485,13 @@ pub(crate) async fn create(
                 "name",
                 format!("There's already a certificate called {name}. Pick another name."),
             );
-            let suggest = tag_rows::for_vault(&state, &session, &vault).await;
+            let (issuers, suggest) = match issuers.take() {
+                Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
+                None => tokio::join!(
+                    load_issuers(&certs),
+                    tag_rows::for_vault(&state, &session, &vault),
+                ),
+            };
             return Ok(page(shell, vault, f, errors, (issuers, suggest), None));
         }
         Ok(_) | Err(AzureError::Status { status: 404, .. }) => {}
@@ -507,10 +528,11 @@ pub(crate) async fn create(
                     "Requested {name}. It appears once the issuer signs it. Its page shows progress."
                 )
             };
-            let mut res =
-                Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
-            flash::set(&state, &mut res, &Flash::success(message));
-            Ok(res)
+            Ok(flash::redirect_success(
+                &state,
+                &vault_path(&vault, &format!("/certificates/{name}")),
+                message,
+            ))
         }
         Err(AzureError::Status { status: 409, .. }) => {
             let errors = FieldErrors::one(
@@ -519,12 +541,24 @@ pub(crate) async fn create(
                     "A deleted certificate called {name} is still being kept. Recover it from deleted certificates, or pick another name."
                 ),
             );
-            let suggest = tag_rows::for_vault(&state, &session, &vault).await;
+            let (issuers, suggest) = match issuers.take() {
+                Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
+                None => tokio::join!(
+                    load_issuers(&certs),
+                    tag_rows::for_vault(&state, &session, &vault),
+                ),
+            };
             Ok(page(shell, vault, f, errors, (issuers, suggest), None))
         }
         Err(e) => match rejection_message(&e) {
             Some(m) => {
-                let suggest = tag_rows::for_vault(&state, &session, &vault).await;
+                let (issuers, suggest) = match issuers.take() {
+                    Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
+                    None => tokio::join!(
+                        load_issuers(&certs),
+                        tag_rows::for_vault(&state, &session, &vault),
+                    ),
+                };
                 Ok(page(
                     shell,
                     vault,

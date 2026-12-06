@@ -5,7 +5,6 @@
 //! the policy marks the key exportable, needs the name typed, and is never
 //! cached or logged.
 
-use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -19,9 +18,9 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::Resource;
 use crate::azure::secrets::is_valid_version;
-use crate::routes::assets::render;
 use crate::routes::confirm::{self, ConfirmForm, ConfirmView};
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::lifecycle::confirm_page;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
@@ -106,13 +105,6 @@ pub(crate) async fn cer(
     })
 }
 
-#[derive(Template)]
-#[template(path = "confirm.html")]
-struct ConfirmPage {
-    shell: Shell,
-    confirm: ConfirmView,
-}
-
 fn pfx_view(vault: &str, name: &str, pem: bool) -> ConfirmView {
     let what = if pem { "a PEM file" } else { "a .pfx file" };
     ConfirmView {
@@ -191,11 +183,11 @@ pub(crate) async fn pfx_form(
         .policy
         .as_ref()
         .is_some_and(|p| p.content_type() == "application/x-pem-file");
-    Ok(render(&ConfirmPage {
+    Ok(confirm_page(
         shell,
-        confirm: pfx_view(&vault, &name, pem),
-    })
-    .into_response())
+        pfx_view(&vault, &name, pem),
+        StatusCode::OK,
+    ))
 }
 
 /// Step-up before a private key download. Comes back to the download's
@@ -276,24 +268,11 @@ pub(crate) async fn pfx(
         .policy
         .as_ref()
         .is_some_and(|p| p.content_type() == "application/x-pem-file");
-    match confirm::verify(&session.0, &vault, &form, &name) {
-        Ok(()) => {}
-        Err(confirm::ConfirmError::StaleForm) => {
-            return Err(PageError::new(shell, Problem::stale_form()).into());
-        }
-        Err(confirm::ConfirmError::NameMismatch) => {
-            let mut view = pfx_view(&vault, &name, pem);
-            view.error = Some(confirm::ConfirmError::mismatch(&name, "downloaded"));
-            return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                render(&ConfirmPage {
-                    shell,
-                    confirm: view,
-                }),
-            )
-                .into_response()
-                .into());
-        }
+    if form.confirm_name.trim() != name {
+        crate::audit::refuse(crate::audit::Refusal::TypedNameMismatch);
+        let mut view = pfx_view(&vault, &name, pem);
+        view.error = Some(confirm::ConfirmError::mismatch(&name, "downloaded"));
+        return Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into());
     }
     // The backing secret URL comes from Key Vault; only use it if it's
     // exactly this certificate's secret on this vault.

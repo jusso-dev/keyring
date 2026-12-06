@@ -33,15 +33,18 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::health::Clock;
 use super::sender::Notifier;
-use super::{Address, ItemKind, ItemRef, Notification, NotifyType, clean_line};
+use super::{Address, ItemKind, ItemRef, Notice, Notification, NotifyType};
 use crate::audit::{Action, AuditEvent, Facts, Observe, Outcome};
 use crate::auth::session::Session;
 use crate::azure::AzureClient;
+use crate::lock;
+
+const ACTIVITY_FOOTER: &str = "Sent by Keyring (activity notices). Keyring never puts a secret value, a reason or a justification in an email.";
 
 /// Most watched-read emails about one item in an hour.
 pub const READS_PER_ITEM_PER_HOUR: usize = 4;
@@ -135,10 +138,6 @@ impl std::fmt::Debug for ActivityWatch {
             .field("tracked", &self.tracked())
             .finish_non_exhaustive()
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What kind of activity an event is.
@@ -327,15 +326,16 @@ impl ActivityWatch {
 
     /// The notice's common part: who, what, when and, with `with_ip`,
     /// where from.
-    fn base(&self, ev: &AuditEvent, heading: &str, with_ip: bool) -> ActivityNotice {
+    fn base(&self, ev: &AuditEvent, heading: &str, with_ip: bool) -> Notice {
         let who = ev
             .actor_upn
             .as_deref()
             .filter(|u| Address::parse(u).is_ok())
             .unwrap_or("an unnamed person");
-        let mut n = ActivityNotice::new(heading)
-            .fact("Who", who.to_owned())
-            .fact("What", words(ev.action).to_owned())
+        let mut n = Notice::plain(heading)
+            .footer(ACTIVITY_FOOTER)
+            .fact("Who", who)
+            .fact("What", words(ev.action))
             .fact("When", self.when());
         if with_ip
             && let Some(ip) = ev
@@ -350,11 +350,11 @@ impl ActivityWatch {
 
     /// The reason and ticket, for item actions: whether a reason was
     /// given, never what it says; the ticket only if it matches the pattern.
-    fn reason_facts(&self, ev: &AuditEvent, mut n: ActivityNotice) -> ActivityNotice {
+    fn reason_facts(&self, ev: &AuditEvent, mut n: Notice) -> Notice {
         if ev.reason.is_some() {
             n = n.fact(
                 "Reason",
-                "Given. It is on the event in Keyring's audit log.".to_owned(),
+                "Given. It is on the event in Keyring's audit log.",
             );
         }
         if let (Some(p), Some(t)) = (&self.settings.ticket, ev.ticket.as_deref())
@@ -365,7 +365,7 @@ impl ActivityWatch {
             && t.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#'))
         {
-            n = n.fact("Ticket", t.to_owned());
+            n = n.fact("Ticket", t);
         }
         n
     }
@@ -407,7 +407,7 @@ impl ActivityWatch {
                 "A watched item was read",
                 self.notifier.restricts_domains(),
             )
-            .fact("Vault", item.vault().to_owned())
+            .fact("Vault", item.vault())
             .fact("Item", format!("{} {}", item.kind().as_str(), item.name()))
             .line("Someone read an item that lists you in its notify tag (or as its owner). If you expected it, there is nothing to do.");
         if last {
@@ -425,12 +425,12 @@ impl ActivityWatch {
         });
     }
 
-    fn destructive(&self, ev: &AuditEvent) -> Option<(ActivityNotice, Option<ItemRef>)> {
+    fn destructive(&self, ev: &AuditEvent) -> Option<(Notice, Option<ItemRef>)> {
         let kind = kind_of(ev.action)?;
         let item = ItemRef::new(ev.vault.as_deref()?, kind, ev.item_name.as_deref()?)?;
         let n = self
             .base(ev, "An item was deleted", true)
-            .fact("Vault", item.vault().to_owned())
+            .fact("Vault", item.vault())
             .fact("Item", format!("{} {}", item.kind().as_str(), item.name()))
             .line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.");
         let n = self.reason_facts(ev, n).link(
@@ -440,7 +440,7 @@ impl ActivityWatch {
         Some((n, Some(item)))
     }
 
-    fn bulk(&self, ev: &AuditEvent, changed: &[String]) -> Option<ActivityNotice> {
+    fn bulk(&self, ev: &AuditEvent, changed: &[String]) -> Option<Notice> {
         let vault = ev.vault.as_deref()?;
         let kind = kind_of(ev.action)?;
         // Only names that pass Key Vault's rules are listed or counted.
@@ -469,7 +469,7 @@ impl ActivityWatch {
         ))
     }
 
-    fn role(&self, ev: &AuditEvent) -> Option<ActivityNotice> {
+    fn role(&self, ev: &AuditEvent) -> Option<Notice> {
         let vault = ev.vault.as_deref()?;
         if !crate::azure::vaults::is_valid_vault_name(vault) {
             return None;
@@ -488,15 +488,15 @@ impl ActivityWatch {
         let mut n = self
             .base(ev, heading, true)
             .fact("Vault", vault.to_ascii_lowercase())
-            .fact("Role", name.to_owned())
-            .fact("Scope", scope.to_owned());
+            .fact("Role", name)
+            .fact("Scope", scope);
         if let Some(m) = ev.role_duration.as_deref().and_then(duration_minutes) {
             n = n.fact("For", crate::routes::pim::minutes_words(m));
         }
         if ev.action == Action::RoleActivate && ev.reason.is_some() {
             n = n.fact(
                 "Justification",
-                "Given. It is on the event in Keyring's audit log.".to_owned(),
+                "Given. It is on the event in Keyring's audit log.",
             );
         }
         Some(
@@ -512,7 +512,7 @@ impl ActivityWatch {
         kind: NotifyType,
         ev: &AuditEvent,
         session: Option<&Arc<Session>>,
-        n: ActivityNotice,
+        n: Notice,
         item: Option<ItemRef>,
         admins_too: bool,
     ) {
@@ -628,45 +628,6 @@ impl Observe for Observer {
     }
 }
 
-/// An activity notice: a heading, fixed lines, labelled facts, item names
-/// and a link Keyring built. Outside text (a sign-in name, an IP, a
-/// ticket) only goes in a fact's value, alone, cleaned.
-#[derive(Debug, Clone, Default)]
-pub struct ActivityNotice {
-    heading: String,
-    lines: Vec<String>,
-    facts: Vec<(&'static str, String)>,
-    items: Vec<String>,
-    more: usize,
-    link: Option<(String, &'static str)>,
-}
-
-impl ActivityNotice {
-    fn new(heading: &str) -> Self {
-        Self {
-            heading: clean_line(heading, super::MAX_LINE_CHARS),
-            ..Self::default()
-        }
-    }
-
-    fn line(mut self, text: &str) -> Self {
-        self.lines.push(clean_line(text, super::MAX_LINE_CHARS * 2));
-        self
-    }
-
-    fn fact(mut self, label: &'static str, value: String) -> Self {
-        self.facts.push((label, clean_line(&value, 1100)));
-        self
-    }
-
-    fn link(mut self, url: String, label: &'static str) -> Self {
-        self.link = Some((url, label));
-        self
-    }
-}
-
-super::email_templates!(plain ActivityNotice, "notify/activity.txt", "notify/activity.html");
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,8 +701,9 @@ mod tests {
 
     #[test]
     fn the_notice_escapes_and_lists_names() {
-        let mut n = ActivityNotice::new("Heading")
-            .fact("Who", "a<b>@example.com\r\nBcc: x".into())
+        let mut n = Notice::plain("Heading")
+            .footer(ACTIVITY_FOOTER)
+            .fact("Who", "a<b>@example.com\r\nBcc: x")
             .link(
                 "https://k.example.com/v/kv/audit?range=24h&item=x".into(),
                 "Open",

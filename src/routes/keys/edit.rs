@@ -227,9 +227,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     fn key_types(&self) -> &'static [(&'static str, &'static str)] {
         &KEY_TYPES
     }
@@ -482,9 +479,6 @@ struct RotationPage {
 }
 
 impl RotationPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
     fn rotate_before_expiry(&self) -> bool {
         self.form.rotate_when == "expiry"
     }
@@ -694,8 +688,13 @@ pub(crate) async fn rotation_form(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
-    let p = match api(&state, &session, &vault).rotation_policy(&name).await {
+    let keys = api(&state, &session, &vault);
+    let (checked, policy_res) = tokio::join!(
+        unmanaged_key(&state, &session, &vault, &name, shell),
+        keys.rotation_policy(&name),
+    );
+    let (_, shell) = checked?;
+    let p = match policy_res {
         Ok(p) => p,
         Err(e) => {
             return Err(azure_problem(

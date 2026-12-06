@@ -4,10 +4,9 @@
 //! read by the next request and cleared in its response.
 
 use axum::extract::{Request, State};
-use axum::http::HeaderValue;
 use axum::http::header::SET_COOKIE;
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::AppState;
 use crate::auth::cookies;
@@ -77,13 +76,19 @@ impl Flash {
 pub fn set(state: &AppState, res: &mut Response, flash: &Flash) {
     let name = state.cookies.name(FLASH_COOKIE);
     let sealed = state.flash_sealer.seal(&name, &flash.encode());
-    if let Ok(v) = HeaderValue::from_str(&state.cookies.set(
+    state.cookies.append_set(
+        res.headers_mut(),
         &name,
         &sealed,
         Some(FLASH_MAX_AGE.as_secs()),
-    )) {
-        res.headers_mut().append(SET_COOKIE, v);
-    }
+    );
+}
+
+/// Redirect to `to` carrying a success flash message.
+pub(crate) fn redirect_success(state: &AppState, to: &str, message: impl Into<String>) -> Response {
+    let mut res = Redirect::to(to).into_response();
+    set(state, &mut res, &Flash::success(message));
+    res
 }
 
 /// Middleware: read any flash cookie into the request and clear it.
@@ -99,16 +104,12 @@ pub async fn layer(State(state): State<AppState>, mut req: Request, next: Next) 
     }
     let mut res = next.run(req).await;
     // Clear it unless the handler set a new one.
-    let set_new = res
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .any(|v| v.to_str().is_ok_and(|v| v.starts_with(&format!("{name}="))));
-    if present.is_some()
-        && !set_new
-        && let Ok(v) = HeaderValue::from_str(&state.cookies.clear(&name))
-    {
-        res.headers_mut().append(SET_COOKIE, v);
+    let set_new = res.headers().get_all(SET_COOKIE).iter().any(|v| {
+        v.to_str()
+            .is_ok_and(|s| s.strip_prefix(&name).is_some_and(|r| r.starts_with('=')))
+    });
+    if present.is_some() && !set_new {
+        state.cookies.append_clear(res.headers_mut(), &name);
     }
     res
 }

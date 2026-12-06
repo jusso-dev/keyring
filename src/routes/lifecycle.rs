@@ -9,7 +9,7 @@ pub(crate) mod handlers;
 
 use askama::Template;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 use crate::auth::CurrentSession;
@@ -18,7 +18,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::confirm::{self, ConfirmForm, ConfirmView};
 use crate::routes::error::{Halt, PageError, Problem};
-use crate::routes::flash::{self, Flash};
+use crate::routes::flash;
 use crate::routes::hints::{Action, Hints};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::Shell;
@@ -325,7 +325,7 @@ pub(crate) fn verify(
         Ok(()) => Ok(shell),
         Err(confirm::ConfirmError::StaleForm) => Err(PageError::new(
             shell,
-            crate::routes::vault_ctx::stale_form_for(&session.0, &form.csrf),
+            crate::routes::vault_ctx::stale_form_for(&session.0, vault, &form.csrf),
         )
         .into()),
         Err(e) => {
@@ -550,9 +550,7 @@ pub(crate) fn deleted_detail(
 }
 
 pub(crate) fn redirect_with(state: &AppState, to: &str, message: String) -> Response {
-    let mut res = Redirect::to(to).into_response();
-    flash::set(state, &mut res, &Flash::success(message));
-    res
+    flash::redirect_success(state, to, message)
 }
 
 /// After a recover. Key Vault accepts a recover at once but the item can

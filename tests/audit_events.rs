@@ -9,9 +9,6 @@
 
 mod support;
 
-use std::io::Write;
-use std::sync::{Arc, Mutex};
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;
@@ -58,42 +55,6 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "/v/{vault}/keys/-/bulk",
         "bulk change review: lists names and properties only; nothing written",
-    ),
-    (
-        "/v/{vault}/secrets/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/v/{vault}/certificates/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/v/{vault}/keys/{name}",
-        "only redirects an old form address",
-    ),
-    (
-        "/secrets",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/secrets/{*rest}",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/certificates",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/certificates/{*rest}",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/keys",
-        "old address: only redirects to the vault's own address",
-    ),
-    (
-        "/keys/{*rest}",
-        "old address: only redirects to the vault's own address",
     ),
 ];
 
@@ -178,44 +139,7 @@ fn concrete(path: &str) -> String {
     path.replace("{vault}", "kv-test").replace("{name}", name)
 }
 
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-impl Capture {
-    /// Audit events written since the last call, oldest first.
-    fn take_events(&self) -> Vec<Value> {
-        let bytes = std::mem::take(&mut *self.0.lock().unwrap());
-        String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).expect("every line is JSON"))
-            .filter(|v| v["kind"] == "audit")
-            .collect()
-    }
-
-    fn one_event(&self, what: &str) -> Value {
-        let mut events = self.take_events();
-        assert_eq!(events.len(), 1, "{what}: {events:#?}");
-        events.remove(0)
-    }
-}
+use support::LogCapture as Capture;
 
 async fn seeded(extra: &[(&'static str, &'static str)]) -> support::World {
     // Sharing on, so its audited routes are covered too.

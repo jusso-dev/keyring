@@ -27,8 +27,10 @@
 pub mod sink;
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
+
+use crate::lock;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::HeaderMap;
@@ -143,6 +145,62 @@ define_actions! {
     NotifySent => ("notify.sent", "Send email"),
     NotifyFailed => ("notify.failed", "Send email (not sent)"),
     NotifyWebhook => ("notify.webhook", "Event Grid delivery"),
+}
+
+impl Action {
+    /// True when the action's form carries secret material (`value`, typed
+    /// secret fields, etc.). The reason gate refuses to echo those fields back
+    /// into a prompt page and sends the person back to the form instead.
+    /// Exhaustive on purpose so adding a new `Action` forces an explicit choice.
+    pub fn holds_secret_material(self) -> bool {
+        match self {
+            Self::SecretCreate | Self::SecretSet | Self::SecretMultiEnvSet => true,
+            Self::SecretReveal
+            | Self::SecretUpdate
+            | Self::SecretEnabledSet
+            | Self::SecretRollback
+            | Self::SecretDelete
+            | Self::SecretRecover
+            | Self::SecretPurge
+            | Self::SecretImport
+            | Self::SecretBulkUpdate
+            | Self::SecretCopyRead
+            | Self::SecretCopyWrite
+            | Self::CertificateDownloadPrivateKey
+            | Self::CertificateUpload
+            | Self::CertificateCreate
+            | Self::CertificatePendingCancel
+            | Self::CertificateRenewalSet
+            | Self::CertificateEnabledSet
+            | Self::CertificateUpdate
+            | Self::CertificateDelete
+            | Self::CertificateRecover
+            | Self::CertificatePurge
+            | Self::CertificateBulkUpdate
+            | Self::KeyCreate
+            | Self::KeyRotate
+            | Self::KeyRotationPolicySet
+            | Self::KeyEnabledSet
+            | Self::KeyUpdate
+            | Self::KeyDelete
+            | Self::KeyRecover
+            | Self::KeyPurge
+            | Self::KeyBulkUpdate
+            | Self::RoleActivate
+            | Self::RoleDeactivate
+            | Self::AccessRequest
+            | Self::ShareGrant
+            | Self::ShareRevoke
+            | Self::SessionSignIn
+            | Self::SessionSignInFailed
+            | Self::SessionSignOut
+            | Self::SessionExpired
+            | Self::RequestRefused
+            | Self::NotifySent
+            | Self::NotifyFailed
+            | Self::NotifyWebhook => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Action {
@@ -336,8 +394,8 @@ impl AuditEvent {
 pub fn from_this_browser(mut ev: AuditEvent) -> AuditEvent {
     let _ = CTX.try_with(|d| {
         let d = lock(d);
-        ev.client_ip.clone_from(&d.client_ip);
-        ev.user_agent.clone_from(&d.user_agent);
+        ev.client_ip.clone_from(&d.ctx.client_ip);
+        ev.user_agent.clone_from(&d.ctx.user_agent);
     });
     ev
 }
@@ -414,7 +472,7 @@ pub fn record(ev: AuditEvent, sink: Option<&sink::AuditSink>) {
 
 /// [`record`], then hand the event to `observer`, if any. The only way an
 /// event is written.
-pub fn record_to(ev: AuditEvent, sink: Option<&sink::AuditSink>, observer: Option<&dyn Observe>) {
+fn record_to(ev: AuditEvent, sink: Option<&sink::AuditSink>, observer: Option<&dyn Observe>) {
     record_with(None, ev, sink, observer, &Facts::default());
 }
 
@@ -489,6 +547,23 @@ fn record_with(
 // The per-request draft
 // ---------------------------------------------------------------------
 
+/// Shared request identity carried from a request's [`Draft`] into each
+/// per-item event in [`ItemEvents`].
+#[derive(Debug, Clone, Default)]
+struct DraftContext {
+    actor_oid: Option<String>,
+    actor_tid: Option<String>,
+    actor_upn: Option<String>,
+    session_ref: Option<String>,
+    client_ip: Option<String>,
+    user_agent: Option<String>,
+    vault: Option<String>,
+    reason: Option<String>,
+    ticket: Option<String>,
+    /// Watches the request's events, when the health watcher is on.
+    observer: Option<Arc<dyn Observe>>,
+}
+
 /// What a request has learned about its action so far.
 #[derive(Debug, Default)]
 struct Draft {
@@ -498,21 +573,13 @@ struct Draft {
     outcome: Option<(Outcome, String)>,
     /// The last failed Azure call, used if nothing else says how it ended.
     azure: Option<(Outcome, String)>,
-    actor_oid: Option<String>,
-    actor_tid: Option<String>,
-    actor_upn: Option<String>,
-    session_ref: Option<String>,
-    client_ip: Option<String>,
-    user_agent: Option<String>,
-    vault: Option<String>,
+    ctx: DraftContext,
     item_name: Option<String>,
     /// The item's kind, for an action that isn't on one kind of item
     /// (`access.request`).
     item_kind: Option<&'static str>,
     item_version: Option<String>,
     kv_request_id: Option<String>,
-    reason: Option<String>,
-    ticket: Option<String>,
     role: Option<String>,
     role_scope: Option<String>,
     role_duration: Option<String>,
@@ -524,8 +591,6 @@ struct Draft {
     share_principal_type: Option<&'static str>,
     share_until: Option<String>,
     share_path: Option<&'static str>,
-    /// Watches the request's events, when the health watcher is on.
-    observer: Option<Arc<dyn Observe>>,
     /// The verified session, for observers only. Never on the event.
     session: Option<Arc<Session>>,
     /// A watched item's recipients, for observers only.
@@ -538,10 +603,6 @@ tokio::task_local! {
     static CTX: Arc<Mutex<Draft>>;
 }
 
-fn lock(m: &Mutex<Draft>) -> MutexGuard<'_, Draft> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Change the draft, if this is inside a request.
 fn note(f: impl FnOnce(&mut Draft)) {
     let _ = CTX.try_with(|d| f(&mut lock(d)));
@@ -551,13 +612,6 @@ fn note(f: impl FnOnce(&mut Draft)) {
 /// by the sign-in callback.
 pub fn set_action(action: Action) {
     note(|d| d.action = Some(action));
-}
-
-/// Say what this request does, unless something already has.
-pub fn set_action_if_none(action: Action) {
-    note(|d| {
-        d.action.get_or_insert(action);
-    });
 }
 
 /// Keyring's own check refused the request.
@@ -592,7 +646,7 @@ pub fn note_notify(kind: &'static str, events: Option<u64>) {
     note(|d| {
         d.notify_type = Some(kind);
         d.notify_event_count = events;
-        d.user_agent = None;
+        d.ctx.user_agent = None;
     });
 }
 
@@ -600,10 +654,10 @@ pub fn note_notify(kind: &'static str, events: Option<u64>) {
 pub fn note_session(session: &Session) {
     note(|d| {
         let id = &session.user.subject;
-        d.actor_oid.clone_from(&id.oid);
-        d.actor_tid.clone_from(&id.tid);
-        d.actor_upn.clone_from(&session.user.username);
-        d.session_ref = Some(session.audit_ref.clone());
+        d.ctx.actor_oid.clone_from(&id.oid);
+        d.ctx.actor_tid.clone_from(&id.tid);
+        d.ctx.actor_upn.clone_from(&session.user.username);
+        d.ctx.session_ref = Some(session.audit_ref.clone());
     });
 }
 
@@ -628,15 +682,15 @@ pub fn note_changed(names: Vec<String>) {
 /// them. Used when a sign-in is refused after the token passed its checks.
 pub fn note_user(user: &crate::auth::session::User) {
     note(|d| {
-        d.actor_oid.clone_from(&user.subject.oid);
-        d.actor_tid.clone_from(&user.subject.tid);
-        d.actor_upn.clone_from(&user.username);
+        d.ctx.actor_oid.clone_from(&user.subject.oid);
+        d.ctx.actor_tid.clone_from(&user.subject.tid);
+        d.ctx.actor_upn.clone_from(&user.username);
     });
 }
 
 /// The vault acted on. Must already be a checked vault name.
 pub fn note_vault(vault: &str) {
-    note(|d| d.vault = Some(vault.to_owned()));
+    note(|d| d.ctx.vault = Some(vault.to_owned()));
 }
 
 /// The item acted on. Must already be a checked item name.
@@ -690,8 +744,8 @@ pub fn note_role_request(
         d.role = Some(role.to_owned());
         d.role_scope = Some(scope.to_owned());
         d.role_duration = duration.map(str::to_owned);
-        d.reason = reason.map(str::to_owned);
-        d.ticket = ticket.map(str::to_owned);
+        d.ctx.reason = reason.map(str::to_owned);
+        d.ctx.ticket = ticket.map(str::to_owned);
     });
 }
 
@@ -737,8 +791,8 @@ pub fn note_access_request(
         d.role_scope = scope.map(str::to_owned);
         d.item_kind = item_kind;
         if let Some(g) = given {
-            d.reason = Some(g.reason.clone());
-            d.ticket.clone_from(&g.ticket);
+            d.ctx.reason = Some(g.reason.clone());
+            d.ctx.ticket.clone_from(&g.ticket);
         }
     });
 }
@@ -747,8 +801,8 @@ pub fn note_access_request(
 /// [`crate::reason`].
 pub fn note_reason(given: &crate::reason::Given) {
     note(|d| {
-        d.reason = Some(given.reason.clone());
-        d.ticket.clone_from(&given.ticket);
+        d.ctx.reason = Some(given.reason.clone());
+        d.ctx.ticket.clone_from(&given.ticket);
     });
 }
 
@@ -785,61 +839,25 @@ pub fn note_azure_error(err: &AzureError) {
 #[derive(Debug, Clone)]
 pub struct ItemEvents {
     action: Action,
-    actor_oid: Option<String>,
-    actor_tid: Option<String>,
-    actor_upn: Option<String>,
-    session_ref: Option<String>,
-    client_ip: Option<String>,
-    user_agent: Option<String>,
-    vault: Option<String>,
-    /// The reason and ticket given for the request, repeated on each
-    /// item's event.
-    reason: Option<String>,
-    ticket: Option<String>,
+    ctx: DraftContext,
     /// The audit sink, so each item's event is sent as the request's is.
     sink: Option<Arc<sink::AuditSink>>,
-    /// The request's observer, so each item's event is watched too.
-    observer: Option<Arc<dyn Observe>>,
 }
 
 impl ItemEvents {
     /// The person, session, browser and vault of the request in progress.
     /// `sink` is the app's audit sink, if one is set.
     pub fn for_request(action: Action, sink: Option<Arc<sink::AuditSink>>) -> Self {
-        let mut me = Self {
-            action,
-            sink,
-            actor_oid: None,
-            actor_tid: None,
-            actor_upn: None,
-            session_ref: None,
-            client_ip: None,
-            user_agent: None,
-            vault: None,
-            reason: None,
-            ticket: None,
-            observer: None,
-        };
-        note(|d| {
-            me.actor_oid.clone_from(&d.actor_oid);
-            me.actor_tid.clone_from(&d.actor_tid);
-            me.actor_upn.clone_from(&d.actor_upn);
-            me.session_ref.clone_from(&d.session_ref);
-            me.client_ip.clone_from(&d.client_ip);
-            me.user_agent.clone_from(&d.user_agent);
-            me.vault.clone_from(&d.vault);
-            me.reason.clone_from(&d.reason);
-            me.ticket.clone_from(&d.ticket);
-            me.observer.clone_from(&d.observer);
-        });
-        me
+        let mut ctx = DraftContext::default();
+        note(|d| ctx.clone_from(&d.ctx));
+        Self { action, ctx, sink }
     }
 
     /// Write the events for another vault than the request's, such as the
     /// target of a copy. `vault` must be a checked vault name.
     #[must_use]
     pub fn in_vault(mut self, vault: &str) -> Self {
-        self.vault = Some(vault.to_owned());
+        self.ctx.vault = Some(vault.to_owned());
         self
     }
 
@@ -855,17 +873,8 @@ impl ItemEvents {
     ) -> Result<T, E> {
         let draft = Arc::new(Mutex::new(Draft {
             action: Some(self.action),
-            actor_oid: self.actor_oid.clone(),
-            actor_tid: self.actor_tid.clone(),
-            actor_upn: self.actor_upn.clone(),
-            session_ref: self.session_ref.clone(),
-            client_ip: self.client_ip.clone(),
-            user_agent: self.user_agent.clone(),
-            vault: self.vault.clone(),
-            reason: self.reason.clone(),
-            ticket: self.ticket.clone(),
+            ctx: self.ctx.clone(),
             item_name: Some(item.to_owned()),
-            observer: self.observer.clone(),
             ..Draft::default()
         }));
         let mut pending = Pending {
@@ -876,7 +885,7 @@ impl ItemEvents {
         let res = CTX.scope(draft.clone(), work).await;
         pending.done = true;
         let mut d = std::mem::take(&mut *lock(&draft));
-        let observer = d.observer.take();
+        let observer = d.ctx.observer.take();
         let status = if res.is_ok() {
             axum::http::StatusCode::OK
         } else {
@@ -890,18 +899,22 @@ impl ItemEvents {
         }
         res
     }
-}
 
-impl ItemEvents {
     /// Write one `refused` event for an item Keyring didn't send to Key
     /// Vault, with the fixed reason code only.
-    pub async fn refused(&self, item: &str, why: Refusal) {
-        let _ = self
-            .run(item, async {
-                refuse(why);
-                Ok::<(), ()>(())
-            })
-            .await;
+    pub fn refused(&self, item: &str, why: Refusal) {
+        let mut ctx = self.ctx.clone();
+        let observer = ctx.observer.take();
+        let draft = Draft {
+            action: Some(self.action),
+            outcome: Some((Outcome::Refused, why.as_str().to_owned())),
+            ctx,
+            item_name: Some(item.to_owned()),
+            ..Draft::default()
+        };
+        if let Some(ev) = finish(draft, axum::http::StatusCode::OK) {
+            record_to(ev, self.sink.as_deref(), observer.as_deref());
+        }
     }
 }
 
@@ -914,10 +927,13 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let draft = Draft {
-        client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
-            .map(|ip| ip.to_string()),
-        user_agent: user_agent(req.headers()),
-        observer: state.audit_observer(),
+        ctx: DraftContext {
+            client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
+                .map(|ip| ip.to_string()),
+            user_agent: user_agent(req.headers()),
+            observer: state.audit_observer(),
+            ..DraftContext::default()
+        },
         ..Draft::default()
     };
     let draft = Arc::new(Mutex::new(draft));
@@ -929,7 +945,7 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let res = CTX.scope(draft.clone(), next.run(req)).await;
     pending.done = true;
     let mut d = std::mem::take(&mut *lock(&draft));
-    let observer = d.observer.take();
+    let observer = d.ctx.observer.take();
     let session = d.session.take();
     let watched = d.watched.take();
     let changed = std::mem::take(&mut d.changed);
@@ -966,7 +982,7 @@ impl Drop for Pending {
             return;
         }
         let mut d = std::mem::take(&mut *lock(&self.draft));
-        let observer = d.observer.take();
+        let observer = d.ctx.observer.take();
         let reservation = d.reservation.take();
         if let Some(ev) = finish_cancelled(d) {
             record_with(
@@ -1007,21 +1023,21 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     };
     let mut ev = AuditEvent::new(action, outcome);
     ev.reason_code = reason_code;
-    ev.actor_oid = d.actor_oid;
-    ev.actor_tid = d.actor_tid;
-    ev.actor_upn = d.actor_upn;
-    ev.session_ref = d.session_ref;
-    ev.client_ip = d.client_ip;
-    ev.user_agent = d.user_agent;
-    ev.vault = d.vault;
+    ev.actor_oid = d.ctx.actor_oid;
+    ev.actor_tid = d.ctx.actor_tid;
+    ev.actor_upn = d.ctx.actor_upn;
+    ev.session_ref = d.ctx.session_ref;
+    ev.client_ip = d.ctx.client_ip;
+    ev.user_agent = d.ctx.user_agent;
+    ev.vault = d.ctx.vault;
     ev.item_name = d.item_name;
     if d.item_kind.is_some() {
         ev.item_kind = d.item_kind;
     }
     ev.item_version = d.item_version;
     ev.kv_request_id = d.kv_request_id;
-    ev.reason = d.reason;
-    ev.ticket = d.ticket;
+    ev.reason = d.ctx.reason;
+    ev.ticket = d.ctx.ticket;
     ev.role = d.role;
     ev.role_scope = d.role_scope;
     ev.role_duration = d.role_duration;

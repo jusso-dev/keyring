@@ -36,6 +36,12 @@ website/.docusaurus
 # Oracle test packages at the repository root.
 /node_modules
 
+# Generated PDF/DOCX documentation deliverables (built from Markdown sources).
+docs/*.pdf
+docs/*.docx
+docs/design/out/
+docs/design/reference.docx
+
 # Python bytecode from helper scripts in tools/.
 __pycache__/
 *.pyc

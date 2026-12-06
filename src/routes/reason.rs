@@ -17,7 +17,6 @@
 //! bad form token, unmet step-up or purge being off. Anything it can't
 //! place is refused here.
 
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use askama::Template;
@@ -46,18 +45,6 @@ const MAX_CARRIED_FIELDS: usize = 64;
 
 /// Fields the reason page never carries: its own.
 const NOT_CARRIED: [&str; 3] = ["csrf", "reason", "ticket"];
-
-/// Actions whose form holds secret material, under `value` or a typed
-/// secret's field names (password, private_key, passphrase, key and the
-/// rest). Their fields are never written back into a page: the person is
-/// sent back to the form instead. Decided by action, not field name, so a
-/// new field can't slip through.
-fn holds_secret_material(action: Action) -> bool {
-    matches!(
-        action,
-        Action::SecretCreate | Action::SecretSet | Action::SecretMultiEnvSet
-    )
-}
 
 #[derive(Template)]
 #[template(path = "reason.html")]
@@ -88,7 +75,11 @@ struct ReasonPage {
 /// handler's `Path` reads, so a percent-encoded segment such as
 /// `/v/%6bv-test/...` is checked as `kv-test` and can't slip past.
 pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
-    let Some(config) = req.extensions().get::<Arc<Config>>().cloned() else {
+    let Some(config) = req
+        .extensions()
+        .get::<crate::AppState>()
+        .map(|s| s.config.clone())
+    else {
         // Only the signed-out routes (sign-out) are wired without the
         // settings. An item action without them is a wiring fault: stop.
         if action.item_kind().is_some() {
@@ -287,7 +278,7 @@ fn ask(
         .cloned()
         .collect();
     let carry = carried.len() <= MAX_CARRIED_FIELDS
-        && !holds_secret_material(action)
+        && !action.holds_secret_material()
         && !carried.iter().any(|(k, _)| k == "value");
     let (heading, intro, button) = words(action);
     let status = if errors.is_empty() {

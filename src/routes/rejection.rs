@@ -16,16 +16,12 @@ use crate::routes::error::{PageError, Problem};
 use crate::routes::shell::Shell;
 
 pub(super) async fn layer(req: Request, next: Next) -> Response {
-    let mut shell = req
-        .extensions()
-        .get::<CurrentSession>()
-        .map(Shell::for_session)
-        .unwrap_or_default();
+    let session = req.extensions().get::<CurrentSession>().cloned();
     let res = next.run(req).await;
     if !is_rejection(&res) {
         return res;
     }
-    shell.flash = None;
+    let shell = session.as_ref().map(Shell::for_session).unwrap_or_default();
     PageError::new(shell, problem_for(res.status())).into_response()
 }
 

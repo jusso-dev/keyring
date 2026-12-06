@@ -84,10 +84,6 @@ impl Lifecycle for Keys {
             })?;
         lifecycle::purge_not_protected(shell, Kind::Key, vault, name, recovery_of(&item.attributes))
     }
-
-    fn purge_error(shell: Shell, err: &AzureError, vault: &str, name: &str) -> Halt {
-        lifecycle::purge_problem(shell, err, Kind::Key, vault, name, Need::ManageKeys)
-    }
 }
 
 impl DeletedPages for Keys {

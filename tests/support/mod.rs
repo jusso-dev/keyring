@@ -2294,3 +2294,46 @@ pub(crate) fn defender_alert(
 pub(crate) fn defender_plan(sub: &str, tier: &str) -> serde_json::Value {
     json!({"subscriptionId": sub, "pricingTier": tier})
 }
+
+/// Captures bytes written by a `tracing_subscriber` layer during log tests.
+#[derive(Clone, Default)]
+pub(crate) struct LogCapture(pub(crate) Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+    type Writer = LogCapture;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl LogCapture {
+    pub(crate) fn take(&self) -> String {
+        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+    }
+
+    pub(crate) fn take_events(&self) -> Vec<serde_json::Value> {
+        self.take()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("every line is JSON"))
+            .filter(|v| v["kind"] == "audit")
+            .collect()
+    }
+
+    pub(crate) fn one_event(&self, what: &str) -> serde_json::Value {
+        let mut events = self.take_events();
+        assert_eq!(events.len(), 1, "{what}: {events:#?}");
+        events.remove(0)
+    }
+}

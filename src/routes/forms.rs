@@ -5,10 +5,55 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::vault_ctx::is_valid_object_name;
+
+/// Outcome of reading a bounded secret multipart file part (such as a `.env`,
+/// JSON, `.pfx` or `.pem` upload). The buffer is wiped on drop and across
+/// reallocations; oversized parts are drained so remaining fields still parse.
+pub(crate) enum SecretPart {
+    Empty,
+    Bytes(Zeroizing<Vec<u8>>),
+    TooBig,
+}
+
+/// Read one multipart file part into a zeroizing buffer capped at `max_bytes`.
+pub(crate) async fn read_bounded_secret_part(
+    field: &mut axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
+) -> Result<SecretPart, axum::extract::multipart::MultipartError> {
+    let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
+    let mut too_big = false;
+    while let Some(chunk) = field.chunk().await? {
+        if too_big || buf.len() + chunk.len() > max_bytes {
+            too_big = true;
+            buf.zeroize();
+            buf.clear();
+            continue;
+        }
+        if buf.capacity() < buf.len() + chunk.len() {
+            // Grow by hand so the previous heap buffer is wiped before dropping.
+            let mut bigger = Zeroizing::new(Vec::with_capacity(
+                (buf.len() + chunk.len())
+                    .max(buf.capacity() * 2)
+                    .min(max_bytes),
+            ));
+            bigger.extend_from_slice(&buf);
+            buf = bigger;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    if too_big {
+        Ok(SecretPart::TooBig)
+    } else if buf.is_empty() {
+        Ok(SecretPart::Empty)
+    } else {
+        Ok(SecretPart::Bytes(buf))
+    }
+}
 
 /// Standard CSV download response (`text/csv; charset=utf-8`, `attachment`, `no-store`).
 pub(crate) fn csv_response(filename: &str, body: String) -> Response {

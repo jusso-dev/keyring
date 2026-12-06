@@ -88,10 +88,8 @@ pub async fn require_session(
         (_, false) => {}
     }
     let mut res = Redirect::to(&target).into_response();
-    if id.is_some()
-        && let Ok(v) = state.cookies.clear(&cookie_name).parse()
-    {
-        res.headers_mut().append(axum::http::header::SET_COOKIE, v);
+    if id.is_some() {
+        state.cookies.append_clear(res.headers_mut(), &cookie_name);
     }
     res
 }

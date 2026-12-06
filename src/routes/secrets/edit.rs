@@ -139,10 +139,6 @@ struct FormPage {
 }
 
 impl FormPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn is_create(&self) -> bool {
         self.mode == Mode::Create
     }

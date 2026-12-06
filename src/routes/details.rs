@@ -143,12 +143,6 @@ struct DetailsPage {
     errors: FieldErrors,
 }
 
-impl DetailsPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 /// The form, filled from `current`, or from `posted` after an error.
 #[allow(clippy::too_many_arguments)]
 fn page(

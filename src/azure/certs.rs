@@ -12,11 +12,11 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
-use crate::azure::paging::{MAX_RESULTS, id_part};
+use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
 use crate::azure::secrets::{Attributes, Timestamp};
 use crate::azure::{AzureClient, AzureError, Resource};
 
-pub const API_VERSION: &str = "7.5";
+pub use crate::azure::paging::API_VERSION;
 
 /// Certificate properties from the list call.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -41,8 +41,7 @@ impl CertItem {
     }
 
     pub fn tags(&self) -> &BTreeMap<String, String> {
-        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
-        self.tags.as_ref().unwrap_or(&EMPTY)
+        self.tags.as_ref().unwrap_or(&EMPTY_TAGS)
     }
 
     /// Thumbprint as upper-case hex, the way Windows and the portal show it.
@@ -286,68 +285,24 @@ pub struct CertsApi<'a> {
 }
 
 impl CertsApi<'_> {
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}?api-version={API_VERSION}", self.vault_url)
-    }
-
-    async fn collect<T: serde::de::DeserializeOwned>(
-        &self,
-        first: String,
-    ) -> Result<Vec<T>, AzureError> {
-        crate::azure::paging::collect(self.azure, self.session, &self.vault_url, first).await
-    }
-
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, AzureError> {
-        self.azure
-            .get_json(self.session, Resource::KeyVault, &self.url(path))
-            .await
-    }
-
-    async fn send<T: serde::de::DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: &impl Serialize,
-    ) -> Result<T, AzureError> {
-        self.azure
-            .send_json(
-                self.session,
-                Resource::KeyVault,
-                method,
-                &self.url(path),
-                body,
-            )
-            .await
-    }
-
-    async fn call(&self, method: Method, path: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                method,
-                &self.url(path),
-                None,
-            )
-            .await
-            .map(|_| ())
+    fn client(&self) -> VaultClient<'_> {
+        VaultClient {
+            azure: self.azure,
+            session: self.session,
+            vault_url: &self.vault_url,
+        }
     }
 
     pub async fn list(&self) -> Result<Vec<CertItem>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url("/certificates"));
-        let mut items: Vec<CertItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client()
+            .list_sorted("/certificates", CertItem::name)
+            .await
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<CertItem>, AzureError> {
-        let first = format!(
-            "{}&maxresults={MAX_RESULTS}",
-            self.url(&format!("/certificates/{name}/versions"))
-        );
-        let mut items: Vec<CertItem> = self.collect(first).await?;
-        items.sort_by_key(|c| std::cmp::Reverse(c.attributes.created));
-        Ok(items)
+        self.client()
+            .versions("certificates", name, |c: &CertItem| c.attributes.created)
+            .await
     }
 
     /// The current version (with its policy) or a given one.
@@ -357,19 +312,29 @@ impl CertsApi<'_> {
         version: Option<&str>,
     ) -> Result<CertBundle, AzureError> {
         match version {
-            Some(v) => self.get(&format!("/certificates/{name}/{v}")).await,
-            None => self.get(&format!("/certificates/{name}")).await,
+            Some(v) => {
+                self.client()
+                    .get(&format!("/certificates/{name}/{v}"))
+                    .await
+            }
+            None => self.client().get(&format!("/certificates/{name}")).await,
         }
     }
 
     /// A certificate's policy on its own, without the certificate.
     pub async fn policy(&self, name: &str) -> Result<Policy, AzureError> {
-        self.get(&format!("/certificates/{name}/policy")).await
+        self.client()
+            .get(&format!("/certificates/{name}/policy"))
+            .await
     }
 
     /// The pending operation, or `None` if there isn't one.
     pub async fn pending(&self, name: &str) -> Result<Option<Operation>, AzureError> {
-        match self.get(&format!("/certificates/{name}/pending")).await {
+        match self
+            .client()
+            .get(&format!("/certificates/{name}/pending"))
+            .await
+        {
             Ok(op) => Ok(Some(op)),
             Err(AzureError::Status { status: 404, .. }) => Ok(None),
             Err(e) => Err(e),
@@ -380,9 +345,9 @@ impl CertsApi<'_> {
     pub async fn issuers(&self) -> Result<Vec<IssuerItem>, AzureError> {
         let first = format!(
             "{}&maxresults={MAX_RESULTS}",
-            self.url("/certificates/issuers")
+            self.client().url("/certificates/issuers")
         );
-        let mut items: Vec<IssuerItem> = self.collect(first).await?;
+        let mut items: Vec<IssuerItem> = self.client().collect(first).await?;
         items.retain(|i| crate::routes::vault_ctx::is_valid_object_name(i.name()));
         items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
@@ -394,13 +359,15 @@ impl CertsApi<'_> {
     pub async fn cancel_pending(&self, name: &str) -> Result<bool, AzureError> {
         let path = format!("/certificates/{name}/pending");
         let op: Operation = self
+            .client()
             .send(
                 Method::PATCH,
                 &path,
                 &serde_json::json!({ "cancellation_requested": true }),
             )
             .await?;
-        let mut url = reqwest::Url::parse(&self.url(&path)).map_err(|_| AzureError::Unreadable)?;
+        let mut url =
+            reqwest::Url::parse(&self.client().url(&path)).map_err(|_| AzureError::Unreadable)?;
         if let Some(id) = op.request_id {
             url.query_pairs_mut().append_pair("request_id", &id);
         }
@@ -422,21 +389,6 @@ impl CertsApi<'_> {
         }
     }
 
-    /// Turn a certificate version on or off. Only `enabled` is sent.
-    pub async fn set_enabled(
-        &self,
-        name: &str,
-        version: &str,
-        enabled: bool,
-    ) -> Result<CertBundle, AzureError> {
-        self.send(
-            Method::PATCH,
-            &format!("/certificates/{name}/{version}"),
-            &serde_json::json!({ "attributes": { "enabled": enabled } }),
-        )
-        .await
-    }
-
     /// Change a certificate version's properties: only what `body`
     /// carries is sent. Tags, when sent, replace the version's tags.
     pub async fn update(
@@ -445,12 +397,13 @@ impl CertsApi<'_> {
         version: &str,
         body: &crate::azure::secrets::UpdateProperties,
     ) -> Result<CertBundle, AzureError> {
-        self.send(
-            Method::PATCH,
-            &format!("/certificates/{name}/{version}"),
-            body,
-        )
-        .await
+        self.client()
+            .send(
+                Method::PATCH,
+                &format!("/certificates/{name}/{version}"),
+                body,
+            )
+            .await
     }
 
     /// Change what Key Vault does near expiry. Only `lifetime_actions` is sent,
@@ -466,54 +419,47 @@ impl CertsApi<'_> {
         name: &str,
         actions: &[LifetimeAction],
     ) -> Result<Policy, AzureError> {
-        self.send(
-            Method::PATCH,
-            &format!("/certificates/{name}/policy"),
-            &lifetime_actions_body(actions),
-        )
-        .await
+        self.client()
+            .send(
+                Method::PATCH,
+                &format!("/certificates/{name}/policy"),
+                &lifetime_actions_body(actions),
+            )
+            .await
     }
 
     pub async fn import(&self, name: &str, body: &ImportCert) -> Result<CertBundle, AzureError> {
-        self.send(Method::POST, &format!("/certificates/{name}/import"), body)
+        self.client()
+            .send(Method::POST, &format!("/certificates/{name}/import"), body)
             .await
     }
 
     pub async fn create(&self, name: &str, body: &CreateCert) -> Result<Operation, AzureError> {
-        self.send(Method::POST, &format!("/certificates/{name}/create"), body)
+        self.client()
+            .send(Method::POST, &format!("/certificates/{name}/create"), body)
             .await
     }
 
     pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/certificates/{name}"))
-            .await
+        self.client().delete("certificates", name).await
     }
 
     pub async fn list_deleted(&self) -> Result<Vec<DeletedCertItem>, AzureError> {
-        let first = format!(
-            "{}&maxresults={MAX_RESULTS}",
-            self.url("/deletedcertificates")
-        );
-        let mut items: Vec<DeletedCertItem> = self.collect(first).await?;
-        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
-        Ok(items)
+        self.client()
+            .list_sorted("/deletedcertificates", DeletedCertItem::name)
+            .await
     }
 
     pub async fn get_deleted(&self, name: &str) -> Result<DeletedCertItem, AzureError> {
-        self.get(&format!("/deletedcertificates/{name}")).await
+        self.client().get_deleted("deletedcertificates", name).await
     }
 
     pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.call(
-            Method::POST,
-            &format!("/deletedcertificates/{name}/recover"),
-        )
-        .await
+        self.client().recover("deletedcertificates", name).await
     }
 
     pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/deletedcertificates/{name}"))
-            .await
+        self.client().purge("deletedcertificates", name).await
     }
 }
 

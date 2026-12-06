@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! cargo test --test screenshots -- --ignored --nocapture
-//! node scripts/screenshots.mjs
+//! KEYRING_DEMO_COOKIE=keyring_session=... scripts/screenshots.sh
 //! ```
 //!
 //! It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a

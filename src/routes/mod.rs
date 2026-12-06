@@ -23,14 +23,14 @@ mod expiry;
 pub mod flash;
 pub(crate) mod forms;
 mod generator;
-mod headers;
+pub(crate) mod headers;
 mod health;
 pub(crate) mod hints;
 mod home;
 mod hooks;
+pub(crate) mod items;
 mod keys;
 pub(crate) mod lifecycle;
-mod moved;
 mod origin;
 pub(crate) mod paging;
 pub(crate) mod pim;
@@ -152,10 +152,7 @@ fn vault_routes() -> Router<AppState> {
                 lifecycle::handlers::delete::<secrets::delete::Secrets>,
             )),
         )
-        .route(
-            "/secrets/{name}",
-            get(secrets::detail).post(moved::post_item),
-        )
+        .route("/secrets/{name}", get(secrets::detail))
         .route(
             "/secrets/{name}/value",
             get(secrets::edit::value_form)
@@ -262,10 +259,7 @@ fn vault_routes() -> Router<AppState> {
                 lifecycle::handlers::delete::<certs::delete::Certificates>,
             )),
         )
-        .route(
-            "/certificates/{name}",
-            get(certs::detail).post(moved::post_item),
-        )
+        .route("/certificates/{name}", get(certs::detail))
         .route(
             "/certificates/{name}/details",
             get(details::form::<details::Certificates>).merge(audited(
@@ -330,7 +324,7 @@ fn vault_routes() -> Router<AppState> {
                 lifecycle::handlers::purge::<keys::delete::Keys>,
             )),
         )
-        .route("/keys/{name}", get(keys::detail).post(moved::post_item))
+        .route("/keys/{name}", get(keys::detail))
         .route(
             "/keys/{name}/details",
             get(details::form::<details::Keys>)
@@ -394,16 +388,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/vaults", get(vaults::list))
         .route("/vaults/select", post(vaults::select))
         .nest("/v/{vault}", vault_routes())
-        // The old addresses, before the vault was in the path.
-        .route("/secrets", any(moved::legacy))
-        .route("/secrets/{*rest}", any(moved::legacy))
-        .route("/certificates", any(moved::legacy))
-        .route("/certificates/{*rest}", any(moved::legacy))
-        .route("/keys", any(moved::legacy))
-        .route("/keys/{*rest}", any(moved::legacy))
-        .route("/access", get(moved::legacy))
-        .route("/my-access", get(moved::legacy))
-        // Across every vault. An old per-vault address is still sent on.
+        // Across every vault.
         .route("/audit", get(audit_across::page))
         .route("/audit.csv", get(audit_across::csv))
         .route("/expiry", get(expiry::page))
@@ -435,9 +420,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         ))
         // Inside the session check, so the error page has the signed-in shell.
         .route_layer(middleware::from_fn(rejection::layer))
-        // For the reason gate and the reason fields on forms.
-        .route_layer(axum::Extension(state.config.clone()))
-        // For the reason gate's reveal limit check.
+        // For the shell, share gate, and reason gate (which also reads config).
         .route_layer(axum::Extension(state.clone()))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -510,11 +493,7 @@ fn panicked(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
     .into_response()
 }
 
-async fn not_found(shell: Shell, req: axum::extract::Request) -> Response {
-    // An old fixed-page address under a vault, such as `/v/kv/secrets/new/x`.
-    if let Some(res) = moved::from_vault_fallback(req.uri()) {
-        return res;
-    }
+async fn not_found(shell: Shell) -> Response {
     PageError::new(shell, Problem::not_found()).into_response()
 }
 

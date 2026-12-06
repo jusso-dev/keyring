@@ -31,15 +31,18 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 
 use super::sender::Notifier;
-use super::{Address, MAX_LINE_CHARS, Notification, NotifyType, clean_line};
+use super::{Address, Notice, Notification, NotifyType};
 use crate::audit::sink::{AuditSink, Health as SinkHealth};
 use crate::audit::{Action, AuditEvent, Observe, Outcome};
+use crate::lock;
+
+const HEALTH_FOOTER: &str = "Sent by Keyring (health notices) to KEYRING_NOTIFY_ADMINS. Keyring never puts a secret value in an email.";
 
 /// Default `KEYRING_NOTIFY_BURST_THRESHOLD`.
 pub const DEFAULT_BURST_THRESHOLD: u32 = 20;
@@ -90,10 +93,6 @@ impl Clock for ManualClock {
     fn now(&self) -> SystemTime {
         *lock(&self.0)
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// How long from `earlier` to `later`, zero if `later` is before it.
@@ -351,7 +350,8 @@ impl HealthWatch {
                     dropped,
                     "health: the audit sink has been degraded for over five minutes; emailing the admins"
                 );
-                HealthNotice::new("Keyring's audit sink is failing")
+                Notice::plain("Keyring's audit sink is failing")
+                    .footer(HEALTH_FOOTER)
                     .line("Keyring hasn't been able to send its audit events to Log Analytics for over five minutes. They are still written to standard output, and are queued to be sent while there is room.")
                     .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals and private key downloads are refused until it recovers.")
                     .line("You will get one more email when it recovers.")
@@ -360,7 +360,8 @@ impl HealthWatch {
             }
             Some(SinkStep::Recovered { dropped, minutes }) => {
                 tracing::info!(dropped, minutes, "health: the audit sink has recovered");
-                HealthNotice::new("Keyring's audit sink has recovered")
+                Notice::plain("Keyring's audit sink has recovered")
+                    .footer(HEALTH_FOOTER)
                     .line("Keyring is sending its audit events to Log Analytics again.")
                     .line("Events dropped while it was failing are not in KeyringAudit_CL. They are still in Keyring's standard output log for that time.")
                     .fact("Failing for about", format!("{minutes} minutes"))
@@ -404,12 +405,12 @@ impl HealthWatch {
         let n = match step {
             SecretStep::Expired => {
                 tracing::warn!(date = %date, "health: Keyring's client secret has expired");
-                HealthNotice::new("Keyring's client secret has expired")
+                Notice::plain("Keyring's client secret has expired")
                     .line("The client secret Keyring signs in to Entra with has passed the date in KEYRING_CLIENT_SECRET_EXPIRES. Sign-in and every vault page will fail until it is replaced.")
             }
             SecretStep::Within(_) => {
                 tracing::warn!(days_left, date = %date, "health: Keyring's client secret expires soon");
-                HealthNotice::new("Keyring's client secret expires soon")
+                Notice::plain("Keyring's client secret expires soon")
                     .line(&format!(
                         "The client secret Keyring signs in to Entra with expires in {}.",
                         if days_left == 1 {
@@ -420,6 +421,7 @@ impl HealthWatch {
                     ))
             }
         }
+        .footer(HEALTH_FOOTER)
         .line("Add a new client secret to Keyring's app registration, set ENTRA_CLIENT_SECRET to it and KEYRING_CLIENT_SECRET_EXPIRES to its date, then restart Keyring. Or use the managed identity as the credential, which has no secret to expire.")
         .fact("Expiry date", date);
         self.send(n);
@@ -438,7 +440,7 @@ impl HealthWatch {
     /// Queue a notice. Whatever happens (queued, queue full, rate limited,
     /// nobody allowed) the notice isn't retried: the sender has counted a
     /// drop, and a later incident sends its own email.
-    fn send(&self, n: HealthNotice) {
+    fn send(&self, n: Notice) {
         let _ = self.notifier.enqueue(Notification {
             kind: NotifyType::Health,
             to: self.notifier.admins().to_vec(),
@@ -449,7 +451,7 @@ impl HealthWatch {
 
     /// Count one refusal; return the burst email to send, if this one
     /// starts a burst.
-    fn count(&self, ev: &AuditEvent, now: SystemTime) -> Option<HealthNotice> {
+    fn count(&self, ev: &AuditEvent, now: SystemTime) -> Option<Notice> {
         let (key, upn) = key_of(ev)?;
         let t = self.settings.tuning;
         let threshold = self.settings.burst_threshold as usize;
@@ -544,16 +546,10 @@ impl HealthWatch {
         Some(self.burst_notice(&key, upn.as_deref(), count, &codes))
     }
 
-    fn burst_notice(
-        &self,
-        key: &Key,
-        upn: Option<&str>,
-        count: u64,
-        codes: &[String],
-    ) -> HealthNotice {
+    fn burst_notice(&self, key: &Key, upn: Option<&str>, count: u64, codes: &[String]) -> Notice {
         let minutes = self.settings.tuning.burst_window.as_secs() / 60;
         let enc = crate::auth::return_to::encode;
-        let mut n = HealthNotice::new("Many refused requests in a short time");
+        let mut n = Notice::plain("Many refused requests in a short time").footer(HEALTH_FOOTER);
         n = match key {
             Key::Person(_) => n
                 .line(&format!(
@@ -561,7 +557,7 @@ impl HealthWatch {
                     self.settings.burst_threshold
                 ))
                 .line("Check what they were trying to do in the audit report, and whether it was them. You will get no more email about this person until they have had no refusal for 15 minutes.")
-                .fact("Person", upn.unwrap_or("an unnamed caller").to_owned()),
+                .fact("Person", upn.unwrap_or("an unnamed caller")),
             Key::Ip(ip) => n
                 .line(&format!(
                     "One address had more than {} requests refused or denied within {minutes} minutes, with nobody signed in. It may be a scanner or a broken client.",
@@ -638,49 +634,6 @@ fn is_code(c: &str) -> bool {
         && c.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
-
-/// A health notice: a heading, fixed lines, a table of facts and a link
-/// Keyring built. Outside text (a sign-in name or an address) only ever
-/// goes in a fact's value, alone, cleaned.
-#[derive(Debug, Clone, Default)]
-pub struct HealthNotice {
-    heading: String,
-    lines: Vec<String>,
-    facts: Vec<(&'static str, String)>,
-    link: Option<(String, &'static str)>,
-}
-
-impl HealthNotice {
-    pub fn new(heading: &str) -> Self {
-        Self {
-            heading: clean_line(heading, MAX_LINE_CHARS),
-            ..Self::default()
-        }
-    }
-
-    /// A line of fixed text.
-    fn line(mut self, text: &str) -> Self {
-        let l = clean_line(text, MAX_LINE_CHARS * 2);
-        if !l.is_empty() {
-            self.lines.push(l);
-        }
-        self
-    }
-
-    /// One labelled value.
-    fn fact(mut self, label: &'static str, value: String) -> Self {
-        self.facts.push((label, clean_line(&value, 254)));
-        self
-    }
-
-    /// A link Keyring built from `APP_BASE_URL`.
-    fn link(mut self, url: String, label: &'static str) -> Self {
-        self.link = Some((url, label));
-        self
-    }
-}
-
-super::email_templates!(plain HealthNotice, "notify/health.txt", "notify/health.html");
 
 #[cfg(test)]
 mod tests {
@@ -781,9 +734,10 @@ mod tests {
 
     #[test]
     fn the_health_notice_escapes_and_cleans() {
-        let n = HealthNotice::new("Heading")
+        let n = Notice::plain("Heading")
+            .footer(HEALTH_FOOTER)
             .line("Fixed")
-            .fact("Person", "a<b>@example.com\r\nBcc: x".into())
+            .fact("Person", "a<b>@example.com\r\nBcc: x")
             .link("https://keyring.example.com/audit?a=1&b=2".into(), "Open");
         let r = n
             .render(&EmailContext {

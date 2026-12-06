@@ -11,7 +11,7 @@ use crate::AppState;
 /// Build the Content-Security-Policy. Scripts, styles and fonts only from
 /// this site, no inline code, no framing. Forms may post here, and sign-out may
 /// redirect on to Entra ID (browsers apply `form-action` to redirects).
-pub(super) fn csp(authority_host: &str) -> String {
+pub(crate) fn csp(authority_host: &str) -> String {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
          font-src 'self'; connect-src 'self'; form-action 'self' {authority_host}; frame-ancestors 'none'; \
@@ -42,8 +42,8 @@ pub(super) async fn layer(State(state): State<AppState>, req: Request, next: Nex
         }
     };
     let h = res.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&csp(&state.config.authority_host)) {
-        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    if let Some(v) = &state.csp {
+        h.insert(header::CONTENT_SECURITY_POLICY, v.clone());
     }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

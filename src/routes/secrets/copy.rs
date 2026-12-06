@@ -110,12 +110,6 @@ struct CopyPage {
     errors: FieldErrors,
 }
 
-impl CopyPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-}
-
 /// What the review found at the target name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AtTarget {
@@ -185,23 +179,73 @@ fn form_path(vault: &str, name: &str) -> String {
     vault_path(vault, &format!("/secrets/{name}/copy"))
 }
 
-/// Refuse before step-up when the source's reveal limit is `none`. From
-/// the versions list, never a value.
-async fn limit_first(
+/// Read the source secret's versions once and check its reveal limit before
+/// step-up, returning the current version for reuse without a second call.
+async fn load_source_before_step_up(
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
     vault: &str,
     name: &str,
-) -> Result<Shell, Halt> {
+) -> Result<(Shell, SecretItem), Halt> {
     let path = vault_path(vault, &format!("/secrets/{name}"));
-    match crate::routes::reveal_limit::of_secret(&api(state, session, vault), name, None).await {
-        Ok((l, _)) if l.refuses_reveal() => Err(crate::routes::reveal_limit::refused(
+    let versions = match api(state, session, vault).versions(name).await {
+        Ok(v) => v,
+        Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
+    };
+    if crate::routes::reveal_limit::of_versions(&versions, None).refuses_reveal() {
+        return Err(crate::routes::reveal_limit::refused(
             shell, vault, "secret", &path,
-        )),
-        Ok(_) => Ok(shell),
-        Err(err) => Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
+        ));
     }
+    let any_managed = versions.iter().any(|v| v.managed == Some(true));
+    let Some(mut item) = versions.first().cloned() else {
+        return Err(azure_problem(
+            shell,
+            &AzureError::Status {
+                status: 404,
+                code: Some("SecretNotFound".into()),
+                message: None,
+            },
+            Need::ReadSecrets,
+            &path,
+        ));
+    };
+    if any_managed {
+        item.managed = Some(true);
+    }
+    item.tags = Some(crate::routes::reveal_limit::carry_current(
+        item.tags().clone(),
+        &versions,
+    ));
+    Ok((shell, item))
+}
+
+/// Refuse a certificate's backing secret or a disabled secret (Key Vault won't
+/// read its value).
+fn check_copyable_source(
+    shell: Shell,
+    vault: &str,
+    name: &str,
+    item: SecretItem,
+) -> Result<(Shell, SecretItem), Halt> {
+    let path = vault_path(vault, &format!("/secrets/{name}"));
+    if item.managed.unwrap_or(false) {
+        return Err(managed_problem(shell, vault, name));
+    }
+    if !item.attributes.is_enabled() {
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::BAD_REQUEST,
+                "This secret is disabled",
+                "Key Vault won't read the value of a disabled secret, so Keyring can't copy it. Enable it first.",
+            )
+            .returning_to(&path),
+        )
+        .into());
+    }
+    Ok((shell, item))
 }
 
 /// Step-up before the review and the copy. Comes back to the form, whose
@@ -220,46 +264,6 @@ fn copy_step_up(
         &form_path(vault, name),
         &vault_path(vault, &format!("/secrets/{name}")),
     )
-}
-
-/// The source's current version, refusing a certificate's backing secret
-/// and a disabled secret (Key Vault won't read its value). Carries the
-/// strictest reveal limit across any same-second tied heads.
-async fn source_item(
-    state: &AppState,
-    session: &CurrentSession,
-    shell: Shell,
-    vault: &str,
-    name: &str,
-) -> Result<(Shell, SecretItem), Halt> {
-    let path = vault_path(vault, &format!("/secrets/{name}"));
-    let versions = match api(state, session, vault).versions(name).await {
-        Ok(v) => v,
-        Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
-    };
-    if versions.iter().any(|v| v.managed == Some(true)) {
-        return Err(managed_problem(shell, vault, name));
-    }
-    let Some(mut item) = versions.first().cloned() else {
-        return Err(PageError::new(shell, Problem::not_found()).into());
-    };
-    if !item.attributes.is_enabled() {
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::BAD_REQUEST,
-                "This secret is disabled",
-                "Key Vault won't read the value of a disabled secret, so Keyring can't copy it. Enable it first.",
-            )
-            .returning_to(&path),
-        )
-        .into());
-    }
-    item.tags = Some(crate::routes::reveal_limit::carry_current(
-        item.tags().clone(),
-        &versions,
-    ));
-    Ok((shell, item))
 }
 
 /// The vaults the person can see, by name, read as them.
@@ -347,8 +351,8 @@ async fn page_inner(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let (shell, _) = source_item(&state, &session, shell, &vault, &name).await?;
-    let shell = limit_first(&state, &session, shell, &vault, &name).await?;
+    let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
+    let (shell, _) = check_copyable_source(shell, &vault, &name, item)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
     let prefill_vault = vaults
@@ -436,9 +440,9 @@ async fn review_inner(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = limit_first(&state, &session, shell, &vault, &name).await?;
+    let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
-    let (shell, item) = source_item(&state, &session, shell, &vault, &name).await?;
+    let (shell, item) = check_copyable_source(shell, &vault, &name, item)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
     let target = match check_target(&f, &vaults, &vault, &name) {
@@ -608,9 +612,10 @@ async fn apply_inner(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
-    let shell = limit_first(&state, &session, shell, &vault, &name).await?;
+    let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
     let back = form_path(&vault, &name);
+    let source_path = vault_path(&vault, &format!("/secrets/{name}"));
 
     // The target, from the form: well-formed, and a vault the person can
     // see, read as them. Checked before any Key Vault call.
@@ -647,16 +652,7 @@ async fn apply_inner(
     // The source: not a certificate's backing secret, and enabled. With
     // KEYRING_REQUIRE_OWNER on, it must bring an owner: refused before the
     // value is read.
-    let (shell, item) = source_item(&state, &session, shell, &vault, &name).await?;
-    let source_path = vault_path(&vault, &format!("/secrets/{name}"));
-    if crate::reveal_limit::of(item.tags()).refuses_reveal() {
-        return Err(crate::routes::reveal_limit::refused(
-            shell,
-            &vault,
-            "secret",
-            &source_path,
-        ));
-    }
+    let (shell, item) = check_copyable_source(shell, &vault, &name, item)?;
     if owner_missing(&item, Bring::from_form(&f), state.config.require_owner) {
         crate::audit::refuse(Refusal::OwnerRequired);
         return Err(no_store(

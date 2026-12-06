@@ -699,10 +699,6 @@ struct SetPage {
 }
 
 impl SetPage {
-    fn error_for(&self, field: &str) -> Option<&str> {
-        self.errors.error_for(field)
-    }
-
     fn policy_help(&self) -> String {
         if !self.shell.password_policy.is_on() {
             return String::new();
@@ -1000,10 +996,10 @@ pub(super) async fn apply(
             "content_type",
             format!("Content type can be at most {MAX_CONTENT_TYPE} characters."),
         );
-    } else if ct
-        .to_ascii_lowercase()
-        .starts_with("application/vnd.keyring.")
-    {
+    } else if !matches!(
+        crate::secret_types::classify((!ct.is_empty()).then_some(ct.as_str())),
+        crate::secret_types::ContentKind::Plain
+    ) {
         errors.push(
             "content_type",
             "Keyring's structured content types can't be set here. Use a plain content type or create a typed secret in each vault.",
@@ -1026,14 +1022,10 @@ pub(super) async fn apply(
     let parsed_exp = if expires.trim().is_empty() {
         None
     } else {
-        match dates::parse_iso_date(expires.trim()) {
-            Some(ts) if ts + 86_399 <= now => {
-                errors.push("expires", "The expiry date has already passed.");
-                None
-            }
-            Some(ts) => Some(ts + 86_399),
-            None => {
-                errors.push("expires", "Enter a real date as YYYY-MM-DD.");
+        match crate::routes::secrets::form::new_expiry(&expires, now) {
+            Ok(ts) => Some(ts),
+            Err(msg) => {
+                errors.push("expires", msg);
                 None
             }
         }
@@ -1267,16 +1259,6 @@ pub(super) async fn apply(
             });
             continue;
         };
-        if secret_val.expose().is_empty() {
-            rows.push(EnvResultRow {
-                vault: vault_name.clone(),
-                env: ev.env.clone(),
-                status: EnvWriteStatus::SkippedBlank,
-                version: String::new(),
-                why: "Left blank".to_owned(),
-            });
-            continue;
-        }
 
         tried += 1;
         session.0.forget_list(vault_name);
@@ -1317,8 +1299,7 @@ pub(super) async fn apply(
             }) => {
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1332,8 +1313,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1350,8 +1330,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::ManagedItem)
-                    .await;
+                    .refused(&trimmed_name, Refusal::ManagedItem);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1368,8 +1347,7 @@ pub(super) async fn apply(
                 all_denied = false;
                 ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                     .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest)
-                    .await;
+                    .refused(&trimmed_name, Refusal::InvalidRequest);
                 rows.push(EnvResultRow {
                     vault: vault_name.clone(),
                     env: ev.env.clone(),
@@ -1383,8 +1361,7 @@ pub(super) async fn apply(
             all_denied = false;
             ItemEvents::for_request(Action::SecretCreate, state.audit_sink.clone())
                 .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::InvalidRequest)
-                .await;
+                .refused(&trimmed_name, Refusal::InvalidRequest);
             rows.push(EnvResultRow {
                 vault: vault_name.clone(),
                 env: ev.env.clone(),
@@ -1404,8 +1381,7 @@ pub(super) async fn apply(
             all_denied = false;
             ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
                 .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::TagLimit)
-                .await;
+                .refused(&trimmed_name, Refusal::TagLimit);
             rows.push(EnvResultRow {
                 vault: vault_name.clone(),
                 env: ev.env.clone(),
@@ -1487,7 +1463,9 @@ pub(super) async fn apply(
                         "A deleted secret with this name is still kept in this vault. Recover it first.".to_owned()
                     }
                     AzureError::Status { status, code, .. } => match code.as_deref() {
-                        Some(c) if !c.is_empty() => format!("Key Vault refused it ({c})."),
+                        Some(c) if !c.is_empty() => {
+                            format!("Key Vault refused it ({}).", crate::audit::safe_code(c))
+                        }
                         _ => format!("Key Vault returned HTTP {status}."),
                     },
                     _ => "Couldn't reach Key Vault.".to_owned(),

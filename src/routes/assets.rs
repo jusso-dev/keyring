@@ -6,10 +6,6 @@
 //! version can be cached for a year, since a new build changes the URL. A
 //! request without it, or with an old one (a page left open across an
 //! upgrade), gets the current file with a short cache.
-//!
-//! Legacy IBM Plex fonts remain available for cached stylesheets. Their release
-//! is part of the file name, so they are cached for a year. Current pages use
-//! native system fonts and do not request these files.
 
 use std::sync::LazyLock;
 
@@ -19,58 +15,11 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
-const STYLE_CSS: &str = include_str!("../../static/style.css");
-const LOGO_SVG: &str = include_str!("../../static/logo.svg");
-const APP_JS: &str = include_str!("../../static/app.js");
-const PINS_JS: &str = include_str!("../../static/pins.js");
-const TAGS_JS: &str = include_str!("../../static/tags.js");
-const SHARE_JS: &str = include_str!("../../static/share.js");
-const BEHAVIORS_JS: &str = include_str!("../../static/behaviors.js");
-
-/// Legacy font files for cached stylesheets. Latin subset only.
-const FONTS: [(&str, &[u8]); 4] = [
-    (
-        "ibm-plex-sans-5.3.0.woff2",
-        include_bytes!("../../static/fonts/ibm-plex-sans-5.3.0.woff2"),
-    ),
-    (
-        "ibm-plex-mono-400-5.3.0.woff2",
-        include_bytes!("../../static/fonts/ibm-plex-mono-400-5.3.0.woff2"),
-    ),
-    (
-        "ibm-plex-mono-500-5.3.0.woff2",
-        include_bytes!("../../static/fonts/ibm-plex-mono-500-5.3.0.woff2"),
-    ),
-    (
-        "ibm-plex-mono-600-5.3.0.woff2",
-        include_bytes!("../../static/fonts/ibm-plex-mono-600-5.3.0.woff2"),
-    ),
-];
-
-fn font(file: &str) -> Option<&'static [u8]> {
-    FONTS
-        .iter()
-        .find(|(name, _)| *name == file)
-        .map(|(_, b)| *b)
-}
-
-/// Cache header for a versioned URL that matches the file served.
-pub const CACHE_VERSIONED: &str = "public, max-age=31536000, immutable";
-/// Cache header for an unversioned or out-of-date URL.
-pub const CACHE_UNVERSIONED: &str = "public, max-age=300";
-
-/// Look up an embedded asset by file name.
-fn lookup(file: &str) -> Option<(&'static str, &'static str)> {
-    match file {
-        "style.css" => Some((STYLE_CSS, "text/css; charset=utf-8")),
-        "logo.svg" => Some((LOGO_SVG, "image/svg+xml; charset=utf-8")),
-        "app.js" => Some((APP_JS, "text/javascript; charset=utf-8")),
-        "pins.js" => Some((PINS_JS, "text/javascript; charset=utf-8")),
-        "tags.js" => Some((TAGS_JS, "text/javascript; charset=utf-8")),
-        "share.js" => Some((SHARE_JS, "text/javascript; charset=utf-8")),
-        "behaviors.js" => Some((BEHAVIORS_JS, "text/javascript; charset=utf-8")),
-        _ => None,
-    }
+struct Asset {
+    name: &'static str,
+    mime: &'static str,
+    body: &'static str,
+    version: String,
 }
 
 /// First 16 hex digits of the SHA-256 of `body`.
@@ -79,31 +28,68 @@ fn hash(body: &str) -> String {
     d.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-static STYLE_VERSION: LazyLock<String> = LazyLock::new(|| hash(STYLE_CSS));
-static LOGO_VERSION: LazyLock<String> = LazyLock::new(|| hash(LOGO_SVG));
-static APP_VERSION: LazyLock<String> = LazyLock::new(|| hash(APP_JS));
-static PINS_VERSION: LazyLock<String> = LazyLock::new(|| hash(PINS_JS));
-static TAGS_VERSION: LazyLock<String> = LazyLock::new(|| hash(TAGS_JS));
-static SHARE_VERSION: LazyLock<String> = LazyLock::new(|| hash(SHARE_JS));
-static BEHAVIORS_VERSION: LazyLock<String> = LazyLock::new(|| hash(BEHAVIORS_JS));
-
-fn version(file: &str) -> Option<&'static str> {
-    match file {
-        "style.css" => Some(STYLE_VERSION.as_str()),
-        "logo.svg" => Some(LOGO_VERSION.as_str()),
-        "app.js" => Some(APP_VERSION.as_str()),
-        "pins.js" => Some(PINS_VERSION.as_str()),
-        "tags.js" => Some(TAGS_VERSION.as_str()),
-        "share.js" => Some(SHARE_VERSION.as_str()),
-        "behaviors.js" => Some(BEHAVIORS_VERSION.as_str()),
-        _ => None,
+fn asset(name: &'static str, mime: &'static str, body: &'static str) -> Asset {
+    Asset {
+        name,
+        mime,
+        body,
+        version: hash(body),
     }
 }
 
+static ASSETS: LazyLock<[Asset; 7]> = LazyLock::new(|| {
+    [
+        asset(
+            "style.css",
+            "text/css; charset=utf-8",
+            include_str!("../../static/style.css"),
+        ),
+        asset(
+            "logo.svg",
+            "image/svg+xml; charset=utf-8",
+            include_str!("../../static/logo.svg"),
+        ),
+        asset(
+            "app.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/app.js"),
+        ),
+        asset(
+            "pins.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/pins.js"),
+        ),
+        asset(
+            "tags.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/tags.js"),
+        ),
+        asset(
+            "share.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/share.js"),
+        ),
+        asset(
+            "behaviors.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/behaviors.js"),
+        ),
+    ]
+});
+
+fn find(file: &str) -> Option<&'static Asset> {
+    ASSETS.iter().find(|a| a.name == file)
+}
+
+/// Cache header for a versioned URL that matches the file served.
+pub const CACHE_VERSIONED: &str = "public, max-age=31536000, immutable";
+/// Cache header for an unversioned or out-of-date URL.
+pub const CACHE_UNVERSIONED: &str = "public, max-age=300";
+
 /// The versioned URL for an embedded asset, for templates.
 pub fn url(file: &str) -> String {
-    match version(file) {
-        Some(v) => format!("/static/{file}?v={v}"),
+    match find(file) {
+        Some(a) => format!("/static/{file}?v={}", a.version),
         None => format!("/static/{file}"),
     }
 }
@@ -115,26 +101,19 @@ pub struct AssetQuery {
 }
 
 pub async fn serve(Path(file): Path<String>, Query(q): Query<AssetQuery>) -> Response {
-    if let Some(body) = font(&file) {
-        return (
-            [
-                (header::CONTENT_TYPE, "font/woff2"),
-                (header::CACHE_CONTROL, CACHE_VERSIONED),
-            ],
-            body,
-        )
-            .into_response();
-    }
-    match lookup(&file) {
-        Some((body, mime)) => {
-            let cache = if version(&file) == Some(q.v.as_str()) {
+    match find(&file) {
+        Some(a) => {
+            let cache = if a.version == q.v {
                 CACHE_VERSIONED
             } else {
                 CACHE_UNVERSIONED
             };
             (
-                [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
-                body,
+                [
+                    (header::CONTENT_TYPE, a.mime),
+                    (header::CACHE_CONTROL, cache),
+                ],
+                a.body,
             )
                 .into_response()
         }
@@ -194,24 +173,23 @@ mod tests {
         let v = u.strip_prefix("/static/app.js?v=").unwrap();
         assert_eq!(v.len(), 16);
         assert!(v.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_ne!(version("style.css"), version("app.js"));
-        assert_ne!(version("app.js"), version("pins.js"));
+        assert_ne!(
+            find("style.css").unwrap().version,
+            find("app.js").unwrap().version
+        );
+        assert_ne!(
+            find("app.js").unwrap().version,
+            find("pins.js").unwrap().version
+        );
         assert!(url("pins.js").starts_with("/static/pins.js?v="));
         assert_eq!(url("nope.js"), "/static/nope.js");
     }
 
     #[test]
-    fn native_fonts_need_no_downloads_and_legacy_fonts_remain_served() {
-        assert!(!STYLE_CSS.contains("@font-face"));
-        assert!(!STYLE_CSS.contains(".woff"));
-        for (name, _) in FONTS {
-            let body = font(name).unwrap_or_else(|| panic!("{name} isn't served"));
-            assert!(body.starts_with(b"wOF2"), "{name}");
-            assert!(
-                name.ends_with("-5.3.0.woff2"),
-                "{name} has no release in its name"
-            );
-        }
+    fn native_fonts_need_no_downloads() {
+        let css = find("style.css").unwrap().body;
+        assert!(!css.contains("@font-face"));
+        assert!(!css.contains(".woff"));
     }
 
     #[test]

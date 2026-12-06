@@ -35,8 +35,6 @@
 
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
 
 use crate::auth::oidc::Oidc;
@@ -132,50 +130,10 @@ pub fn bearer(header: Option<&str>) -> Result<&str, Reject> {
     Ok(token)
 }
 
-/// A token split and decoded, nothing checked yet.
-struct Parts<'a> {
-    kid: String,
-    signing_input: &'a str,
-    signature: Vec<u8>,
-    claims: serde_json::Map<String, Value>,
-}
-
-fn parts(token: &str) -> Result<Parts<'_>, Reject> {
-    let mut it = token.split('.');
-    let (Some(h), Some(p), Some(s), None) = (it.next(), it.next(), it.next(), it.next()) else {
-        return Err(Reject::Malformed);
-    };
-    let decode = |part: &str| URL_SAFE_NO_PAD.decode(part).map_err(|_| Reject::Malformed);
-    let header: serde_json::Map<String, Value> =
-        serde_json::from_slice(&decode(h)?).map_err(|_| Reject::Malformed)?;
-    let claims: serde_json::Map<String, Value> =
-        serde_json::from_slice(&decode(p)?).map_err(|_| Reject::Malformed)?;
-    let signature = decode(s)?;
-    // RS256 only. `none`, HS*, ES*, PS* and anything else are refused
-    // before a key is looked at.
-    if header.get("alg").and_then(Value::as_str) != Some("RS256") {
-        return Err(Reject::Algorithm);
-    }
-    if header.contains_key("crit") {
-        return Err(Reject::Algorithm);
-    }
-    if let Some(typ) = header.get("typ")
-        && !typ.as_str().is_some_and(|t| t.eq_ignore_ascii_case("JWT"))
-    {
-        return Err(Reject::Algorithm);
-    }
-    let kid = header
-        .get("kid")
-        .and_then(Value::as_str)
-        .filter(|k| (1..=128).contains(&k.len()))
-        .ok_or(Reject::Algorithm)?
-        .to_owned();
-    let signing_input = &token[..h.len() + 1 + p.len()];
-    Ok(Parts {
-        kid,
-        signing_input,
-        signature,
-        claims,
+fn parts(token: &str) -> Result<crate::auth::jwt::Unverified<'_>, Reject> {
+    crate::auth::jwt::split(token).map_err(|err| match err {
+        crate::auth::jwt::JwtError::Algorithm => Reject::Algorithm,
+        _ => Reject::Malformed,
     })
 }
 
@@ -279,6 +237,8 @@ pub async fn verify(
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
 
     use super::*;

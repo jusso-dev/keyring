@@ -9,7 +9,7 @@
 //! the subject or a link. Never a value, reason text, justification or
 //! Azure message.
 
-use super::{MAX_LINE_CHARS, clean_line};
+use super::{ItemRef, MAX_LINE_CHARS, Notice, clean_line};
 
 /// Which of the two emails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,69 +20,63 @@ pub enum Side {
     Sharer,
 }
 
-/// What a share email says. Names are personal data, so `Debug` leaves
-/// them out.
-#[derive(Clone)]
-pub struct ShareNotice {
+/// Build a share email. `other` is the sharer's name in the recipient's email,
+/// and the recipient's in the receipt. `until` is Unix seconds.
+pub fn notice(
     side: Side,
-    /// The other person, as Graph names them, cleaned.
-    other: String,
-    /// The end date, `DD-MM-YYYY`.
-    until: String,
-    /// Azure removes the access at the end date (PIM), or not (plain).
+    item: &ItemRef,
+    other: &str,
+    until: i64,
     removed_by_azure: bool,
+) -> Notice {
+    let until = crate::dates::format_dmy(until);
+    let (heading, intro, other_label) = match side {
+        Side::Recipient => (
+            "A secret was shared with you",
+            format!(
+                "You can now read the secret {} in {} until {until}.",
+                item.name(),
+                item.vault()
+            ),
+            "Shared by",
+        ),
+        Side::Sharer => (
+            "You shared a secret",
+            format!(
+                "You shared the secret {} in {} until {until}.",
+                item.name(),
+                item.vault()
+            ),
+            "Shared with",
+        ),
+    };
+    let end_note = if removed_by_azure {
+        format!("Azure removes this access at the end of {until}.")
+    } else {
+        "Azure won't remove this access on the end date. Keyring will show it as overdue until someone revokes it.".to_owned()
+    };
+    Notice::plain(heading)
+        .with_ctx_link(true)
+        .line(&intro)
+        .line(&end_note)
+        .fact("Secret", item.name())
+        .fact("Vault", item.vault())
+        .fact(other_label, clean_line(other, MAX_LINE_CHARS))
+        .fact("Until", until)
 }
-
-impl std::fmt::Debug for ShareNotice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShareNotice")
-            .field("side", &self.side)
-            .field("until", &self.until)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ShareNotice {
-    /// `other` is the sharer's name in the recipient's email, and the
-    /// recipient's in the receipt. `until` is Unix seconds.
-    pub fn new(side: Side, other: &str, until: i64, removed_by_azure: bool) -> Self {
-        let (y, m, d) = crate::dates::civil_from_days(until.div_euclid(86_400));
-        Self {
-            side,
-            other: clean_line(other, MAX_LINE_CHARS),
-            until: format!("{d:02}-{m:02}-{y:04}"),
-            removed_by_azure,
-        }
-    }
-
-    fn heading(&self) -> &'static str {
-        match self.side {
-            Side::Recipient => "A secret was shared with you",
-            Side::Sharer => "You shared a secret",
-        }
-    }
-
-    fn other_label(&self) -> &'static str {
-        match self.side {
-            Side::Recipient => "Shared by",
-            Side::Sharer => "Shared with",
-        }
-    }
-}
-
-super::email_templates!(ctx ShareNotice, "notify/share.txt", "notify/share.html");
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notify::{EmailBody, EmailContext, ItemKind, ItemRef, NotifyType};
+    use crate::notify::{EmailBody, EmailContext, ItemKind, NotifyType};
 
     #[test]
     fn a_hostile_name_stays_in_its_field() {
         let item = ItemRef::new("kv-test", ItemKind::Secret, "db-password").unwrap();
         let link = item.link("https://keyring.example.com");
-        let n = ShareNotice::new(
+        let n = notice(
             Side::Recipient,
+            &item,
             "Alex <a href=\"https://evil.example\">click</a>\r\nBcc: eve@evil.example\u{202e}",
             crate::dates::parse_iso_date("2026-11-25").unwrap(),
             true,

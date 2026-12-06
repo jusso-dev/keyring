@@ -141,10 +141,6 @@ impl Lifecycle for Secrets {
             recovery.period()
         )
     }
-
-    fn purge_error(shell: Shell, err: &AzureError, vault: &str, name: &str) -> Halt {
-        lifecycle::purge_problem(shell, err, KIND, vault, name, Need::ManageSecrets)
-    }
 }
 
 impl DeletedPages for Secrets {

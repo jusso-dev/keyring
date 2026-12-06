@@ -2,7 +2,7 @@
 
 This guide explains how the Keyring repository is laid out, how to build and test it locally, how Keyring's automated security and documentation checks work, how to add a new route, setting or audit action, how to run the local end-to-end demo and screenshot suite, and how to build the PDF and Word documentation pack.
 
-Architecture and threat details are in [docs/architecture.md](../architecture.md) and [docs/Keyring-Design-Document.pdf](../Keyring-Design-Document.pdf). Deployment is in [docs/deploy.md](../deploy.md) and day-to-day operations are in [administrator SOPs](admin-sops.md).
+Architecture and threat details are in [docs/architecture.md](../architecture.md) and [docs/design-overview.md](../design-overview.md). Deployment is in [docs/deploy.md](../deploy.md) and day-to-day operations are in [administrator SOPs](admin-sops.md).
 
 ## Document control
 
@@ -34,15 +34,15 @@ Architecture and threat details are in [docs/architecture.md](../architecture.md
 | `src/lib.rs`, `src/main.rs`, `src/serve.rs` | Application wiring, `AppState`, graceful HTTP/1 server with connection cap, header read timeout and connection age limits |
 | `src/config.rs` | Startup configuration parsed from environment variables; fails closed on invalid values or unresolved Key Vault references |
 | `src/auth/` | Entra ID OIDC sign-in with PKCE, state and nonce (`oidc.rs`), in-memory sessions (`session.rs`), AES-256-GCM sealed cookies (`crypto.rs`, `cookies.rs`), federated managed identity token client (`assertion.rs`), Conditional Access step-up (`step_up.rs`), and Event Grid JWT verification (`eventgrid.rs`) |
-| `src/azure/` | Plain REST clients over `reqwest` + `rustls` using the signed-in person's OBO token: `token.rs`, `client.rs`, `vaults.rs`, `secrets.rs`, `certs.rs`, `keys.rs`, `audit.rs`, `audit_across.rs`, `access.rs`, `pim.rs`, `share.rs`, `graph.rs`, `fanout.rs` |
+| `src/azure/` | Plain REST clients over `reqwest` + `rustls` using the signed-in person's OBO token: `token.rs`, `client.rs`, `paging.rs`, `vaults.rs`, `secrets.rs`, `certs.rs`, `keys.rs`, `audit.rs`, `audit_across.rs`, `authz.rs`, `pim.rs`, `share.rs`, `graph.rs`, `fanout.rs` |
 | `src/audit/` | Structured `AuditEvent` schema v1 (`mod.rs`) and async Logs Ingestion API batch sink (`sink.rs`) |
-| `src/notify/` | Azure Communication Services email sender (`sender.rs`), expiry webhook handler (`expiry.rs`), health notices (`health.rs`), access requests (`access.rs`), activity emails (`activity.rs`) and share emails (`share.rs`) |
+| `src/notify/` | Azure Communication Services email sender (`sender.rs`), shared redacting `Notice` renderer (`mod.rs`), expiry webhook handler (`expiry.rs`), health notices (`health.rs`), access requests (`access.rs`), activity emails (`activity.rs`) and share emails (`share.rs`) |
 | `src/environments.rs` | Pure multi-environment grouping, promotion ordering, parity matrix, CSV export and in-memory duplicate-value detection |
-| `src/routes/` | Axum handlers and middleware: `secrets/`, `certs/`, `keys/`, `environments.rs`, `vaults.rs`, `expiry.rs`, `age.rs`, `vault_health.rs`, `search.rs`, `audit.rs`, `access.rs`, `access_review.rs`, `pim.rs`, `share.rs`, `reason.rs`, `step_up.rs`, `origin.rs`, `headers.rs`, `health.rs` |
+| `src/routes/` | Axum handlers and middleware: `secrets/`, `certs/`, `keys/`, `items.rs` (shared list filters/metadata), `environments.rs`, `vaults.rs`, `expiry.rs`, `age.rs`, `vault_health.rs`, `search.rs`, `audit.rs`, `access.rs`, `access_review.rs`, `pim.rs`, `share.rs`, `reason.rs`, `step_up.rs`, `origin.rs`, `headers.rs`, `health.rs` |
 | `src/secret.rs`, `src/secret_types.rs`, `src/password_policy.rs`, `src/reveal_limit.rs`, `src/owner.rs`, `src/description.rs` | Zeroising `Secret` wrapper, structured secret JSON codec, password complexity checker, reveal limit rules and well-known tag helpers |
 | `templates/` | Askama HTML templates compiled directly into the Rust binary (auto-escaped) |
 | `static/` | Hand-written CSS (`style.css`) following `design.md` tokens, plus small browser scripts (`app.js`, `behaviors.js`, `pins.js`, `tags.js`, `share.js`); no npm or bundler in the product |
-| `tests/` | End-to-end integration tests running against full mock Azure servers in `tests/support/`, plus `tests/screenshots.rs` (local demo server) and `tests/js/*.test.mjs` (Node script tests) |
+| `tests/` | End-to-end integration tests running against full mock Azure servers in `tests/support/`: `tests/integration/` (consolidated integration crate), isolated log/audit/demo binaries (`audit_events.rs`, `no_secrets_in_logs.rs`, `screenshots.rs`, etc.), and `tests/js/*.test.mjs` (Node script tests) |
 | `infra/` | Bicep templates for App Service, Container Apps, private networking, Event Grid expiry alerts, Azure Monitor access alerts and Microsoft Sentinel content |
 | `docs/` | Markdown sources, draw.io diagrams, walkthrough guides, admin SOPs, design chapters, security pack, enterprise comparison guide, and generated PDF and Word editions |
 | `tools/docs/` | Shared Pandoc + WeasyPrint + Word document builders (`build-doc.sh`, `build-admin-docs.py`, `build-guides.py`) |
@@ -61,20 +61,22 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node --test tests/js/*.test.mjs
+npm run lint:oracles
+npm run test:oracles
 cargo deny --locked check
 cargo audit --deny warnings
 ```
 
 The entire test suite runs offline against mock Entra ID, Resource Graph, ARM, Key Vault, Log Analytics, Logs Ingestion, Microsoft Graph, ACS and Event Grid servers in `tests/support/`. No Azure subscription is needed.
 
-To run one integration test file quickly while iterating:
+To run one integration test suite quickly while iterating:
 
 ```sh
-cargo test --test environments
+cargo test --test integration environments::
 cargo test --test audit_events
-cargo test --test accessibility
+cargo test --test integration accessibility::
 cargo test --test no_secrets_in_logs
-cargo test --test docs
+cargo test --test integration docs::
 ```
 
 ---
@@ -88,10 +90,10 @@ Keyring enforces its core rules in automated tests so regressions fail CI immedi
 | Zero `unsafe` Rust code | `#![forbid(unsafe_code)]` in `Cargo.toml` `[lints.rust]` |
 | Every POST route writes an audit event (or has a documented exemption) | `tests/audit_events.rs` parses `src/routes/mod.rs` and posts forged CSRF tokens to every audited route, asserting one `refused` event and zero Key Vault calls |
 | Secret values, tokens, private keys, query strings and Azure error messages never appear in logs | `tests/no_secrets_in_logs.rs`, `tests/secrets_reveal_log.rs`, `tests/reason_log.rs` capture every log line at `TRACE` in text and JSON |
-| No key export, decrypt, sign or unwrap calls exist | `tests/keys.rs` checks every route and client call |
-| WCAG AA accessibility on rendered HTML | `tests/accessibility.rs` verifies one `h1` per page, labels for every control, valid `aria-describedby` / `aria-labelledby`, named table captions, `autocapitalize="off"` on identifiers, and focused error summaries |
-| One-line table rows and plain audit labels | `tests/one_line_rows.rs` checks cell classes against long real-tenant UPNs and descriptions |
-| Documentation matches code | `tests/docs.rs` checks that every `KEYRING_*` setting is in `README.md` and `docs/design/12-appendices.md`, every `Action` and `Refusal` is in `docs/deploy.md`, every bold UI label in `docs/guides/` appears in `templates/`, all relative links exist, and `README.md` has no hype words or em dashes |
+| No key export, decrypt, sign or unwrap calls exist | `tests/integration/keys.rs` checks every route and client call |
+| WCAG AA accessibility on rendered HTML | `tests/integration/accessibility.rs` verifies one `h1` per page, labels for every control, valid `aria-describedby` / `aria-labelledby`, named table captions, `autocapitalize="off"` on identifiers, and focused error summaries |
+| One-line table rows and plain audit labels | `tests/integration/one_line_rows.rs` checks cell classes against long real-tenant UPNs and descriptions |
+| Documentation matches code | `tests/integration/docs.rs` checks that every `KEYRING_*` setting is in `README.md`, `.env.example`, and `docs/design/12-appendices.md`, every `Action` and `Refusal` is in `docs/deploy.md`, every bold UI label in `docs/guides/` appears in `templates/`, all relative links exist, and `README.md` has no hype words or em dashes |
 | Docs point at real `src/` files | CI step in `.github/workflows/ci.yml` verifies every backticked source path under `src/` in docs exists on disk |
 | Dependencies stay small and permissively licensed | `deny.toml` allows only crates.io permissive licences and bans `openssl`, `native-tls` and `aws-lc-rs` |
 
@@ -101,17 +103,17 @@ Keyring enforces its core rules in automated tests so regressions fail CI immedi
 
 ### 4.1 Adding a POST route and audit action
 
-1. Add the variant to `Action` in `src/audit/mod.rs`, add it to `Action::ALL`, and give it a dotted `as_str()` name and plain-English `label()`.
+1. Add the variant to `Action` in `src/audit/mod.rs`, add it to `Action::ALL`, and classify it in `as_str()`, `label()`, and `holds_secret_material()` (all exhaustive matches checked by the compiler).
 2. Wire the route in `src/routes/mod.rs` with `audited(Action::..., handler)`.
-3. If the route is not nested under `/v/{vault}` or carries secret values, update `holds_secret_material` and `Target::from_route` in `src/routes/reason.rs` so the reason gate places the request and never echoes secret material.
+3. If the route is not nested under `/v/{vault}`, update `Target::from_route` in `src/routes/reason.rs` so the reason gate places the request.
 4. Document the dotted action name in `docs/deploy.md` (under **Audit event fields**) and `docs/design/12-appendices.md` (Appendix B).
-5. Run `cargo test --test audit_events --test docs --test one_line_rows`.
+5. Run `cargo test --test audit_events && cargo test --test integration -- docs:: one_line_rows::`.
 
 ### 4.2 Adding a `KEYRING_*` setting
 
 1. Parse and validate the variable in `src/config.rs` (`Config::from_lookup`). Reject invalid or empty-where-required values at startup rather than silently disabling a control.
 2. Add it to `.env.example`, `README.md` (Configuration tables), `docs/design/12-appendices.md` (Appendix A), `docs/deploy.md`, and the Bicep templates in `infra/app-service/main.bicep` and `infra/container-apps/main.bicep` if deployers should configure it.
-3. Run `cargo test --test docs`.
+3. Run `cargo test --test integration docs::`.
 
 ---
 
@@ -168,7 +170,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 ## 7. Continuous integration and release provenance
 
-- `.github/workflows/ci.yml` runs five jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests, release build), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), and `docker` (toolchain match check, distroless image build and hardening check).
+- `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
 - `.github/workflows/release.yml` builds signed multi-arch / `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 
@@ -195,4 +197,4 @@ python3 tools/docs/build-admin-docs.py
 python3 tools/docs/build-guides.py
 ```
 
-Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Commit the Markdown sources and rebuilt PDF/DOCX deliverables together.
+Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Generated PDF and DOCX deliverables are ignored by git and built on demand or in release workflows rather than committed to the repository.
