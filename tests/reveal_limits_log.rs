@@ -5,7 +5,6 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use axum::http::StatusCode;
 use support::{World, body_text};
@@ -22,26 +21,8 @@ async fn post(w: &World, path: &str, f: &[(&str, String)]) -> StatusCode {
 
 #[tokio::test]
 async fn a_limit_change_is_audited_from_and_to() {
-    use std::io::Write;
     use tracing_subscriber::layer::SubscriberExt;
-    #[derive(Clone, Default)]
-    struct Cap(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl Write for Cap {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Cap {
-        type Writer = Cap;
-        fn make_writer(&'a self) -> Cap {
-            self.clone()
-        }
-    }
-    let cap = Cap::default();
+    let cap = support::LogCapture::default();
     let sub = tracing_subscriber::registry().with(
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
