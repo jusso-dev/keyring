@@ -28,6 +28,10 @@ pub fn local_client() -> Result<reqwest::Client, HttpError> {
 fn build(https_only: bool, no_proxy: bool) -> Result<reqwest::Client, HttpError> {
     INSTALL_PROVIDER.call_once(|| {
         // Fails only if another provider was installed first, which is fine.
+        // Keyring deliberately uses `ring` rather than `aws-lc-rs` (banned in
+        // deny.toml to avoid its C build); rustls 0.23.48 deprecated
+        // `ring::default_provider` for lacking post-quantum key exchange.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     let builder = reqwest::Client::builder();
