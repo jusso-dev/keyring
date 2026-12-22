@@ -32,7 +32,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The executive report and Home didn't say when they covered only the first 100 vaults, the vault's audit CSV didn't say when it stopped at 500 events, and the across-vaults audit left out a vault whose resource group has accented letters without saying so.
 - Search, expiry, age and vault health could show an item as it was for up to a minute after a change, when a read was already under way.
 - Lists of role assignments past the page limit were shown as if complete. The limit is now 100 pages, and past it Keyring says it couldn't read them.
-- **Shared with me** said "No end date" for a share made through PIM, and a PIM share removed in the Azure portal was still listed as active.
+- **Shared with me** said "No end date" for a share made through PIM, and a secret's **Shared with** list still showed a PIM share that had been removed in the Azure portal.
 - Stopping could lose the email about a delete, bulk change or role use whose vault owners were still being read. Keyring now waits for those reads, so it needs up to 50 seconds to stop.
 - **Set across environments** recorded Azure refusing to read a secret as `refused` by Keyring, not `denied`, and wrote no event when the item was busy. It also stops starting vaults after 45 seconds, so the results always come back.
 - A bulk change to a certificate Keyring had just created failed for up to an hour.

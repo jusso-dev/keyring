@@ -278,7 +278,19 @@ impl Properties {
         new.expires = new.expires.or(old.expires.filter(|e| *e > now));
         self
     }
+
+    /// After [`Self::over`]: would the version start on or after its expiry?
+    /// A pair the secret already has is left alone.
+    pub(crate) fn dates_clash(&self, versions: &[SecretItem]) -> bool {
+        let dates = |a: &Attributes| (a.not_before, a.expires);
+        let new = dates(&self.attributes);
+        matches!(new, (Some(start), Some(end)) if start >= end)
+            && versions.first().map(|v| dates(&v.attributes)) != Some(new)
+    }
 }
+
+/// Said when a date that was given and one that was kept don't fit.
+pub(crate) const DATES_CLASH: &str = "The start date would be on or after the expiry date, counting the one this secret already has. Set both dates.";
 
 /// A date from the form, kept at the current version's exact time when the
 /// calendar day is the same. The form only shows days, so without this an
@@ -377,12 +389,14 @@ pub(crate) fn with_fields(
     let tags = owner::with_owners(tags, current, owners, rules, errors);
     // A note posted back as it was is kept to the byte, whatever is in it, so
     // one set in the portal never blocks, or is changed by, another edit.
-    if let Some(stored) = description::of(current).filter(|s| description::same(s, note)) {
-        let mut tags = tags;
-        tags.insert(description::TAG.to_owned(), stored.to_owned());
-        return tags;
-    }
-    match description::clean(note).and_then(|n| description::merge(&tags, n.as_deref())) {
+    // An empty field always removes it, even one that was only spaces.
+    let untouched =
+        description::of(current).filter(|s| !note.is_empty() && description::same(s, note));
+    let note = match untouched {
+        Some(stored) => Ok(Some(stored.to_owned())),
+        None => description::clean(note),
+    };
+    match note.and_then(|n| description::merge(&tags, n.as_deref())) {
         Ok(t) => t,
         Err(m) => {
             errors.push("description", m);
@@ -956,5 +970,27 @@ mod tests {
     #[test]
     fn debug_hides_value() {
         assert!(!format!("{:?}", form()).contains("hunter2"));
+    }
+
+    /// Key and certificate Edit details have no later check of the total.
+    #[test]
+    fn a_kept_note_still_counts_towards_the_tag_limit() {
+        let current = BTreeMap::from([("description".to_owned(), "note".to_owned())]);
+        let run = |n: usize| {
+            let tags = (0..n).map(|i| (format!("t{i}"), String::new())).collect();
+            let mut errors = FieldErrors::new();
+            let owners = owner::Posted {
+                owner: None,
+                notify: None,
+            };
+            let rules = owner::Rules {
+                require: false,
+                allowed: None,
+            };
+            with_fields(&tags, &current, "note", owners, rules, &mut errors);
+            errors.error_for("description").is_some()
+        };
+        assert!(!run(MAX_TAGS - 1));
+        assert!(run(MAX_TAGS));
     }
 }

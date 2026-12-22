@@ -636,3 +636,25 @@ async fn uploading_a_new_version_keeps_the_other_tags() {
     assert_eq!(tags["owner"], "sam@example.com");
     assert_eq!(tags["env"], "test");
 }
+
+/// Disabling doesn't make a new version, but it is still a change.
+#[tokio::test]
+async fn a_disable_since_the_check_page_is_not_undone() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    let enable = |on: bool| {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        certs.get_mut("web-tls").unwrap().versions[0].enabled = on;
+    };
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(!html.contains("turns it back on"));
+    enable(false);
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(w.kv.state.imports.lock().unwrap().is_empty());
+    // Checked again, the page says what it would do.
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(html.contains("turns it back on"), "{html}");
+}

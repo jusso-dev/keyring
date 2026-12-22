@@ -37,7 +37,7 @@ use crate::routes::every_vault;
 use crate::routes::forms::{FieldErrors, name_problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::form::{
-    MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
+    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
 };
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
@@ -1027,6 +1027,9 @@ async fn write_one(
         }
     }
     let props = props.over(&versions, now_ts());
+    if props.dates_clash(&versions) {
+        return block(EnvWriteStatus::Failed, Refusal::InvalidRequest, DATES_CLASH);
+    }
     if props.tags.len() > MAX_TAGS {
         return block(
             EnvWriteStatus::Failed,

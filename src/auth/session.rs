@@ -70,8 +70,9 @@ pub struct PendingUpload {
     pub tags: std::collections::BTreeMap<String, String>,
     pub enabled: bool,
     pub exportable: bool,
-    /// The certificate's current version when the check page was drawn.
-    /// `Some(None)`: there was none. `None`: Keyring couldn't look.
+    /// A stamp of the certificate's current version and its metadata when the
+    /// check page was drawn. `Some(None)`: there was none. `None`: Keyring
+    /// couldn't look.
     pub seen: Option<Option<String>>,
     pub created: Instant,
 }

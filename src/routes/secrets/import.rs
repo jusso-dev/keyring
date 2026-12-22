@@ -586,6 +586,11 @@ fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
                     crate::routes::secrets::form::MAX_TAGS
                 ),
             ),
+        Err(AzureError::Status { status: 422, code: Some(code), .. })
+            if code == "DatesClash" => (
+                Written::Failed,
+                crate::routes::secrets::form::DATES_CLASH.into(),
+            ),
         Err(AzureError::Status { status: 412, .. }) => (
             Written::Failed,
             "The secret changed after preview. Review it again before importing.".into(),
@@ -711,6 +716,14 @@ pub(crate) async fn confirm(
                     tags: row.tags,
                 }
                 .over(&current, now_ts());
+                if props.dates_clash(&current) {
+                    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+                    return Err(AzureError::Status {
+                        status: 422,
+                        code: Some("DatesClash".into()),
+                        message: None,
+                    });
+                }
                 if props.tags.len() > crate::routes::secrets::form::MAX_TAGS {
                     crate::audit::refuse(crate::audit::Refusal::TagLimit);
                     return Err(AzureError::Status {

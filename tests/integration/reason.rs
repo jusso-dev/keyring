@@ -561,4 +561,8 @@ async fn the_reason_page_keeps_a_full_bulk_selection() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let html = body_text(res).await;
     assert_eq!(html.matches("name=\"item\"").count(), 100, "{html}");
+    for (k, v) in &fields {
+        let field = format!("name=\"{k}\" value=\"{v}\"");
+        assert!(html.contains(&field), "{field} in {html}");
+    }
 }

@@ -113,8 +113,18 @@ pub(crate) struct ChainCert {
     pub valid_to: String,
 }
 
+/// The version, enabled state, dates and tags the check page describes, so a
+/// disable or an edit made since then is noticed as well as a new version.
+fn seen_stamp(b: &crate::azure::certs::CertBundle) -> String {
+    let none = std::collections::BTreeMap::new();
+    let tags = b.tags.as_ref().unwrap_or(&none);
+    let metadata = crate::azure::secrets::edit_stamp(&b.attributes, tags, None);
+    format!("{} {metadata}", b.version())
+}
+
 /// The certificate already in Key Vault under the name being uploaded to.
 pub(crate) struct ExistingCert {
+    pub enabled: bool,
     pub subject: String,
     pub thumbprint: String,
     pub expires: String,
@@ -516,10 +526,11 @@ pub(crate) async fn preview(
         Ok(b) => {
             // One still being issued has no certificate to hold the upload
             // to: the page says so, and it finishing isn't a change.
-            seen = b.cer.is_some().then(|| Some(b.version().to_owned()));
+            seen = b.cer.is_some().then(|| Some(seen_stamp(&b)));
             let now = now_ts();
             (
                 Some(ExistingCert {
+                    enabled: b.attributes.is_enabled(),
                     subject: b
                         .der()
                         .and_then(|d| x509::summarise(&d))
@@ -711,7 +722,7 @@ pub(crate) async fn confirm(
     crate::audit::note_item(&name);
     match api(&state, &session, &vault).get_cert(&name, None).await {
         Ok(b) => {
-            if up.seen.is_some_and(|s| s.as_deref() != Some(b.version())) {
+            if up.seen.is_some_and(|s| s != Some(seen_stamp(&b))) {
                 return Err(changed(shell));
             }
             let cur = b.tags.unwrap_or_default();

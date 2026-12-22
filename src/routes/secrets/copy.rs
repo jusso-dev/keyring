@@ -177,8 +177,10 @@ struct ReviewPage {
 
 impl ReviewPage {
     fn can_copy(&self) -> bool {
-        !matches!(self.at_target, AtTarget::Deleted | AtTarget::Managed)
-            && !self.owner_missing
+        !matches!(
+            self.at_target,
+            AtTarget::Deleted | AtTarget::Managed | AtTarget::Unknown
+        ) && !self.owner_missing
             && !self.limit.refuses_reveal()
     }
 
@@ -754,7 +756,14 @@ async fn apply_inner(
         }
         AtTarget::New | AtTarget::Exists(_) => {}
     }
-    if !f.seen.is_empty() && f.seen != at_target.stamp() {
+    // Never over a secret the review didn't describe. With no stamp, only a
+    // name that is still free may be written.
+    let as_reviewed = if f.seen.is_empty() {
+        matches!(at_target, AtTarget::New)
+    } else {
+        f.seen == at_target.stamp()
+    };
+    if !as_reviewed {
         return Err(refused(
             shell,
             StatusCode::CONFLICT,

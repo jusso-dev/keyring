@@ -211,7 +211,7 @@ async fn copy_onto_an_existing_name_adds_a_version() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("<strong>new version</strong>"), "{html}");
     assert!(!html.contains("old-target-value"));
-    let (status, _) = post(&t, COPY, &all_fields("db-password")).await;
+    let (status, _) = confirm_reviewed(&t, &html).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(t.target.version_count("db-password"), 2);
     assert_eq!(t.target.current("db-password").unwrap().value, VALUE);
@@ -552,6 +552,8 @@ async fn copying_only_the_value_keeps_the_targets_details() {
         v.exp = Some(4_000_000_000);
         v.tags.insert("owner".into(), "sam@example.com".into());
     });
+    let review = format!("{COPY}/review?to_vault=kv-prod&to_name=db-password&enabled=on");
+    let html = body_text(t.w.get(&review).await).await;
     let (status, _) = post(
         &t,
         COPY,
@@ -559,6 +561,7 @@ async fn copying_only_the_value_keeps_the_targets_details() {
             ("to_vault", "kv-prod".into()),
             ("to_name", "db-password".into()),
             ("enabled", "on".into()),
+            ("seen", support::hidden_value(&html, "seen").unwrap()),
         ],
     )
     .await;
@@ -568,4 +571,26 @@ async fn copying_only_the_value_keeps_the_targets_details() {
     assert_eq!(v.content_type.as_deref(), Some("text/x-target"));
     assert_eq!(v.exp, Some(4_000_000_000));
     assert_eq!(v.tags["owner"], "sam@example.com");
+}
+
+/// When the review can't look at the target there is nothing to agree to,
+/// and a post without a stamp never lands on an existing secret.
+#[tokio::test]
+async fn an_unchecked_target_is_never_written_over() {
+    let t = two(&[]).await;
+    t.target.put("db-password", "theirs");
+    t.target.fail_each.lock().unwrap().push((
+        Method::GET,
+        "/secrets/db-password/versions".into(),
+        500,
+        "InternalError",
+    ));
+    let res = t.w.get(REVIEW).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(!html.contains(">Copy to kv-prod<"), "{html}");
+    t.target.fail_each.lock().unwrap().clear();
+    let (status, _) = post(&t, COPY, &all_fields("db-password")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(t.writes(), 0);
 }

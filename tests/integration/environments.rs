@@ -778,3 +778,23 @@ async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
         ]
     );
 }
+
+/// A typed expiry is checked against the start date the secret keeps.
+#[tokio::test]
+async fn an_expiry_before_the_kept_start_date_is_refused() {
+    let w = multi_world(&[]).await;
+    let start = keyring::azure::secrets::now_ts() + 60 * DAY;
+    w.prod.put_with("db-pass", "old", |v| v.nbf = Some(start));
+    let expires = support::iso_date_in_days(30);
+    let fields = [
+        ("vaults", "kv-payments-prod"),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-prod"),
+        ("env-val-1", "NewProd!22"),
+        ("expires", expires.as_str()),
+        ("enabled", "1"),
+    ];
+    let (_, html) = w.post("/environments/set", &fields).await;
+    assert!(html.contains("start date would be on or after"), "{html}");
+    assert_eq!(w.prod.current("db-pass").unwrap().value, "old");
+}

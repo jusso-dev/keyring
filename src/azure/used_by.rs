@@ -331,7 +331,8 @@ pub fn add(lists: Vec<Vec<Caller>>) -> Vec<Caller> {
 /// [`MAX_CALLERS`]. The flag says whether any were left out. Each diagnostic
 /// setting gets its own full copy of the vault's log, so the same caller in
 /// two workspaces is the same reads twice: the larger count is kept, not
-/// the sum.
+/// the sum. It is at least that many: a workspace can miss events another
+/// has, and the pages say so.
 pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
     let mut capped = false;
     let mut by = BTreeMap::new();

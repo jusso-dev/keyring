@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.6.0"
+  # init reads tests/, which needs 1.11 (override_during).
+  required_version = ">= 1.11.0"
 
   required_providers {
     azapi = {

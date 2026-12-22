@@ -576,3 +576,26 @@ async fn a_note_set_elsewhere_is_kept_by_an_unrelated_edit() {
         assert_eq!(w.kv.state.current("db").unwrap().tags["description"], note);
     }
 }
+
+/// Clearing the field removes a note that was only spaces.
+#[tokio::test]
+async fn a_note_of_only_spaces_can_be_cleared() {
+    let w = support::world().await;
+    w.kv.state.put_with("db", "v", |v| {
+        v.tags.insert("description".into(), "   ".into());
+    });
+    let edit = "/v/kv-test/secrets/db/edit";
+    let (_, html) = w.page(edit).await;
+    let version = support::hidden_value(&html, "version").unwrap();
+    let updated = support::hidden_value(&html, "updated").unwrap();
+    let fields = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("description", ""),
+        ("enabled", "on"),
+    ];
+    let res = w.post(edit, &fields).await;
+    assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER);
+    let tags = w.kv.state.current("db").unwrap().tags;
+    assert!(!tags.contains_key("description"), "{tags:?}");
+}

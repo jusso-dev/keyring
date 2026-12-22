@@ -69,6 +69,7 @@
 {% if capped %}<p class="notice notice-warn">Showing the first 500 rows. Pick a shorter time range to see the rest.</p>{% endif %}
 
 {% if is_grouped() %}
+{% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}
 {% if refusals.is_empty() %}
 <div class="empty-state"><p>No refused requests in this time range. New events can take a few minutes to arrive.</p></div>
 {% else %}

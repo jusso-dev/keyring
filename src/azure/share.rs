@@ -465,7 +465,9 @@ struct RequestProps {
 /// `atScope()` at a secret, or `asRequestor()` at a vault): `AdminAssign`
 /// of Key Vault Secrets User with Keyring's fixed justification, that PIM
 /// accepted. A later `AdminRemove` for the same principal and scope cancels
-/// an earlier one, whoever asked for it and wherever.
+/// an earlier one, whoever asked for it, if ARM lists it: with
+/// `asRequestor()` only the signed-in person's own requests are, so a removal
+/// by someone else shows at the secret but not in their own list.
 pub async fn pim_shares(
     azure: &AzureClient,
     session: &Session,
