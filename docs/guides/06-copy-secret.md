@@ -43,7 +43,8 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 | --- | --- |
 | A deleted secret with that name is kept in the target | "A deleted secret called" the name "is still kept in" the vault, "so Key Vault won't take a new one with that name. Recover it in" the vault "first, or pick another name. Nothing has been copied." |
 | The target name holds a certificate's private key | "Keyring won't write over it. Pick another name. Nothing has been copied." |
-| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value. Its older versions are kept." |
+| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value. Its older versions are kept." The tags you bring replace the ones it has. Whatever you don't bring stays as it is there |
+| Someone changed the target after you reviewed the copy | "The target changed since you checked it". Nothing was copied: review it again |
 | Keyring couldn't check the target | "Keyring couldn't check whether" the name "exists in" the vault. "If it does, the copy becomes its new version." |
 | Your Keyring needs an owner and the copy wouldn't have one | "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one". Give the source an owner with **Edit details**, or tick **Tags** |
 | The source belongs to a certificate | No **Copy to another vault** button. Certificates' backing secrets can't be copied |

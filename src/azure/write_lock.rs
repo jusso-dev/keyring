@@ -192,7 +192,12 @@ impl WriteLocks {
                     .get(ETAG)
                     .cloned()
                     .ok_or_else(unavailable)?
-            } else if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            } else if matches!(
+                response.status(),
+                // Azure answers `If-None-Match: *` on a blob that exists with
+                // 409 BlobAlreadyExists. 412 is what its docs say.
+                reqwest::StatusCode::CONFLICT | reqwest::StatusCode::PRECONDITION_FAILED
+            ) {
                 reclaim_expired(shared, &url, &token, now, &expires_str).await?
             } else {
                 return Err(unavailable());
@@ -503,8 +508,9 @@ mod tests {
         }
         assert_eq!(headers["x-ms-blob-type"], "BlockBlob");
         if headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some("*") {
+            // Azure answers 409 BlobAlreadyExists here, not 412.
             if blobs.contains_key(&key) {
-                return StatusCode::PRECONDITION_FAILED.into_response();
+                return StatusCode::CONFLICT.into_response();
             }
         } else if let Some(expected) = headers.get(IF_MATCH) {
             let Some(blob) = blobs.get(&key) else {

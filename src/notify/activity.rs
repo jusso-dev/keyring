@@ -263,6 +263,16 @@ impl ActivityWatch {
         })
     }
 
+    /// Wait for the reads of vault owners still in flight, each of which
+    /// queues an email when it ends, for as long as one may take. Call it
+    /// after the last request and before the notifier stops.
+    pub async fn shutdown(&self) {
+        let all = self.owner_reads.acquire_many(MAX_OWNER_READS as u32);
+        if tokio::time::timeout(OWNERS_TIMEOUT, all).await.is_err() {
+            tracing::warn!("notify: vault owners not read in time; their emails were not sent");
+        }
+    }
+
     /// Items tracked for the per-item limit now.
     pub fn tracked(&self) -> usize {
         lock(&self.reads).len()
@@ -554,12 +564,13 @@ impl ActivityWatch {
             )
             .await;
             drop(session);
-            drop(permit);
             let owners = match read {
                 Ok(Ok(Some(tags))) => crate::owner::vault_owners(&tags),
                 _ => Vec::new(),
             };
             send(owners);
+            // Held until the email is queued, so `shutdown` can wait for it.
+            drop(permit);
         });
     }
 }

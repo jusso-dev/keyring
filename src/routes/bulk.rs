@@ -899,6 +899,13 @@ pub(crate) async fn apply<K: Which>(
             async move {
                 // A secret with no versions comes back as a 404 that no
                 // call sent, so say so in the item's event.
+                if kind == Kind::Certificate {
+                    let certs = api.certs();
+                    api.azure
+                        .writes
+                        .reconcile_certificate_if_pending(&api.url, &name, || certs.pending(&name))
+                        .await;
+                }
                 let guard = api.azure.writes.acquire(&api.url, &name).await?;
                 let cur = api
                     .read(kind, &name)

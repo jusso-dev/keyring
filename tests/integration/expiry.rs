@@ -289,3 +289,19 @@ async fn empty_groups_are_not_links_and_the_form_is_a_search() {
     assert!(!html.contains("href=\"#group-expired\""));
     assert!(html.contains("<span class=\"badge badge-muted\">0</span> Expired"));
 }
+
+/// A page for one group still says how many the others have, and links there.
+#[tokio::test]
+async fn one_group_keeps_the_other_counts() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let n = now();
+    for (name, days) in [("week", 3), ("month", 20)] {
+        w.kv.state
+            .put_with(name, "x", |v| v.exp = Some(n + days * DAY));
+    }
+    let (_, html) = w.page("/expiry?group=30&tag=").await;
+    assert!(html.contains(">month<") && !html.contains(">week<"));
+    assert!(html.contains("href=\"#group-30\""), "{html}");
+    assert!(html.contains("group=7\""), "{html}");
+}

@@ -26,6 +26,7 @@ locals {
       "KEYRING_MANAGED_IDENTITY_CLIENT_ID=${module.config_vault.identity_client_id}",
       "KEYRING_CONFIG_VAULT_URI=${module.config_vault.vault_uri}",
       "KEYRING_USE_FEDERATED_CREDENTIAL=${tostring(var.use_federated_credential)}",
+      var.client_secret_expires != "" ? "KEYRING_CLIENT_SECRET_EXPIRES=${var.client_secret_expires}" : "",
       var.api_scope != "" ? "ENTRA_API_SCOPE=${var.api_scope}" : "",
       var.log_level != "" ? "KEYRING_LOG_LEVEL=${var.log_level}" : "",
       var.log_format != "" ? "KEYRING_LOG_FORMAT=${var.log_format}" : "",
@@ -53,11 +54,17 @@ locals {
       var.notify_types != "" ? "KEYRING_NOTIFY_TYPES=${var.notify_types}" : "",
       var.notify_admins != "" ? "KEYRING_NOTIFY_ADMINS=${var.notify_admins}" : "",
       var.notify_allowed_domains != "" ? "KEYRING_NOTIFY_ALLOWED_DOMAINS=${var.notify_allowed_domains}" : "",
+      var.notify_rate_per_hour > 0 ? "KEYRING_NOTIFY_RATE_PER_HOUR=${tostring(var.notify_rate_per_hour)}" : "",
+      var.notify_burst_threshold > 0 ? "KEYRING_NOTIFY_BURST_THRESHOLD=${tostring(var.notify_burst_threshold)}" : "",
+      var.notify_audit_recipients ? "KEYRING_NOTIFY_AUDIT_RECIPIENTS=true" : "",
+      var.notify_owner_on_read ? "KEYRING_NOTIFY_OWNER_ON_READ=true" : "",
       local.has_expiry && local.eg_subs != "" ? "KEYRING_EVENTGRID_SUBSCRIPTIONS=${local.eg_subs}" : "",
       local.has_expiry && var.eventgrid_audience != "" ? "KEYRING_EVENTGRID_AUDIENCE=${var.eventgrid_audience}" : "",
     ] : []
   ))
 
+  # systemd drops a backslash from an unquoted EnvironmentFile value, so each
+  # is doubled. Otherwise INC\d{7} would reach Keyring as INCd{7}.
   cloud_init = <<-EOT
     #cloud-config
     write_files:
@@ -65,7 +72,7 @@ locals {
         owner: root:root
         permissions: "0640"
         content: |
-          ${join("\n      ", local.env_lines)}
+          ${join("\n      ", [for l in local.env_lines : replace(l, "\\", "\\\\")])}
     runcmd:
       - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring
       - chown root:keyring /etc/keyring /etc/keyring/keyring.env
@@ -201,6 +208,18 @@ resource "azurerm_linux_virtual_machine" "this" {
   }
 
   lifecycle {
+    precondition {
+      condition     = local.use_audit_sink || !var.audit_required
+      error_message = "audit_required needs audit_workspace_id."
+    }
+    precondition {
+      condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)
+      error_message = "The other notify_ settings need notify_domain."
+    }
+    precondition {
+      condition     = var.client_secret_expires == "" || !var.use_federated_credential
+      error_message = "client_secret_expires is only for a client secret. With use_federated_credential there is none to expire."
+    }
     precondition {
       condition     = !local.has_expiry
       error_message = "expiry in notify_types needs Event Grid to reach Keyring from the internet, which this stack never allows. Send expiry email with infra/alerts and notifyVia = 'actionGroup' instead (docs/alerts.md)."

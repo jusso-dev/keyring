@@ -873,3 +873,56 @@ async fn emails_go_to_graph_mail_and_carry_no_value_reason_or_azure_text() {
         .collect();
     assert_eq!(after, ["alex@example.com"], "only the receipt");
 }
+
+/// Azure lists a PIM assignment among the role assignments too, without its
+/// end date. The date comes from PIM's own list.
+#[tokio::test]
+async fn a_pim_share_with_me_shows_its_end_date() {
+    let World { w, .. } = world().await;
+    w.kv.state.put("api-key", "x");
+    let scope = format!("{VAULT_ID}/secrets/api-key");
+    w.arm
+        .state
+        .share
+        .lock()
+        .unwrap()
+        .assignments
+        .push(support::share::Assigned {
+            name: "dddddddd-0000-0000-0000-000000000009".into(),
+            scope: scope.clone(),
+            role: SECRETS_USER.into(),
+            principal_id: USER_OID.into(),
+            principal_type: "User".into(),
+            description: None,
+        });
+    let end = support::rfc3339_utc(support::now_unix() + 5 * 86_400);
+    w.arm.state.authz.lock().unwrap().pim.active =
+        vec![(scope, SECRETS_USER.into(), "Assigned".into(), Some(end))];
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let mine = &html[html.find("Shared with me").unwrap()..html.find("Shared by me").unwrap()];
+    assert!(mine.contains("api-key") && mine.contains(&dmy(5)), "{mine}");
+    assert!(!mine.contains("No end date"), "{mine}");
+}
+
+/// Someone took the share back in the Azure portal, not through Keyring.
+#[tokio::test]
+async fn a_pim_share_removed_in_the_portal_is_no_longer_listed() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let shares = "/v/kv-test/my-access/shares";
+    let by_me = |html: String| html[html.find("Shared by me").unwrap()..].to_owned();
+    assert!(by_me(w.page(shares).await.1).contains("Blair Example"));
+    {
+        let mut s = w.arm.state.share.lock().unwrap();
+        let mut removal = s.requests[0].clone();
+        removal.body["properties"]["requestType"] = "AdminRemove".into();
+        removal.body["properties"]["justification"] = "Left the team".into();
+        s.requests.push(removal);
+        s.assignments.clear();
+    }
+    let made = by_me(w.page(shares).await.1);
+    assert!(!made.contains("Blair Example"), "{made}");
+}

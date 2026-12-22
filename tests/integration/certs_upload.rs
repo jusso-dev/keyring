@@ -589,3 +589,50 @@ async fn busy_certificate_keeps_upload_until_issuance_finishes() {
     assert_eq!(w.post(confirm, &fields).await.status(), StatusCode::GONE);
     assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
 }
+
+/// The upload goes ahead only onto what its check page described.
+#[tokio::test]
+async fn a_certificate_made_since_the_check_page_is_not_replaced() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(!html.contains("already a certificate"));
+    w.kv.state.add_cert("web-tls", true, "x");
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &id)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(w.kv.state.imports.lock().unwrap().is_empty());
+}
+
+/// Tags the form leaves out are kept on a certificate that already exists.
+#[tokio::test]
+async fn uploading_a_new_version_keeps_the_other_tags() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        let tags = &mut certs.get_mut("web-tls").unwrap().versions[0].tags;
+        tags.insert("owner".into(), "sam@example.com".into());
+        tags.insert("env".into(), "prod".into());
+    }
+    let extra = [
+        Part::Text("tag-name-1", "env"),
+        Part::Text("tag-value-1", "test"),
+    ];
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &extra).await;
+    assert!(html.contains("keeps what it has now"), "{html}");
+    let id = hidden_value(&html, "upload_id").unwrap();
+    w.post(
+        "/v/kv-test/certificates/-/upload/confirm",
+        &[("upload_id", &id)],
+    )
+    .await;
+    let imports = w.kv.state.imports.lock().unwrap();
+    let tags = &imports.last().expect("imported").body["tags"];
+    assert_eq!(tags["owner"], "sam@example.com");
+    assert_eq!(tags["env"], "test");
+}

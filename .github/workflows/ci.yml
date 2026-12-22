@@ -274,7 +274,7 @@ jobs:
           status=0
           for dir in infra/terraform/modules/* infra/terraform/stacks/*; do
             echo "::group::$dir"
-            (cd "$dir" && terraform init -backend=false -input=false -lockfile=readonly && terraform validate) || status=1
+            (cd "$dir" && terraform init -backend=false -input=false -lockfile=readonly && terraform validate && { [ ! -d tests ] || terraform test; }) || status=1
             echo "::endgroup::"
           done
           exit $status

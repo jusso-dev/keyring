@@ -478,3 +478,25 @@ async fn partial_workspace_keeps_events_and_marks_page_and_export() {
         );
     }
 }
+
+/// A vault Keyring can't ask about is named, on the page and in the CSV.
+#[tokio::test]
+async fn a_vault_in_an_accented_resource_group_is_said_to_be_missing() {
+    let w = support::world().await;
+    let mut row = support::vault_row("kv-donnees", "sub-a", true);
+    row["id"] = serde_json::json!(
+        "/subscriptions/sub-a/resourceGroups/rg-donn\u{e9}es/providers/Microsoft.KeyVault/vaults/kv-donnees"
+    );
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true), row];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    let (_, html) = w.page("/audit?report=reads").await;
+    assert!(
+        html.contains("kv-donnees") && html.contains("accented letters"),
+        "{html}"
+    );
+    let (_, csv) = w.page("/audit.csv?report=reads").await;
+    assert!(
+        csv.contains("NOT READ") && csv.contains("kv-donnees"),
+        "{csv}"
+    );
+}

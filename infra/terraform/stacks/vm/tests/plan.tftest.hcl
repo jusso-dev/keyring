@@ -1,0 +1,87 @@
+# Plans this stack against a mocked Azure: no credentials, nothing created.
+# `terraform validate` can't see what the provider refuses once the variables
+# have values, or what a precondition refuses.
+#
+#   terraform init -backend=false && terraform test
+
+mock_provider "azurerm" {
+  mock_data "azurerm_client_config" {
+    defaults = {
+      tenant_id       = "00000000-0000-0000-0000-000000000001"
+      subscription_id = "00000000-0000-0000-0000-000000000001"
+    }
+  }
+  mock_data "azurerm_resource_group" {
+    defaults = {
+      id       = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg"
+      location = "australiaeast"
+    }
+  }
+}
+
+mock_provider "azapi" {}
+
+override_module {
+  target          = module.config_vault
+  override_during = plan
+  outputs = {
+    identity_id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/keyring-id"
+    identity_client_id    = "00000000-0000-0000-0000-000000000001"
+    identity_principal_id = "00000000-0000-0000-0000-000000000001"
+    vault_id              = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-cfg"
+    vault_name            = "kv-cfg"
+    vault_uri             = "https://kv-cfg.vault.azure.net/"
+  }
+}
+
+variables {
+  resource_group_name = "rg"
+  name                = "keyring"
+  client_id           = "00000000-0000-0000-0000-000000000001"
+  app_base_url        = "https://keyring.example"
+  config_vault_name   = "kv-cfg"
+  subnet_id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/s"
+  # A throwaway key: its private half was never kept.
+  ssh_public_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDdxoBLVCBt9TPLQu8P45mX7aGKEgy3zNBpffHOHrkmVyX94IHrpNqDKDfDy7mrQpX7QCBXFaEhw1ZXVeAbJwyDJ6uyNk1EoU9TqOOmh4eyih92sOGAnaPejUcQZo8x7aYX6yX/G4odsjmHUn8DPzsA6vjlGiVRSkU/NctvdNZxNErtRRM4r2Ou8/7193QwxXAmDeRa1ViiGkUQ+fzJg+jWrA/QPo1iUjJKUe5qyjGvSN9jAC2jkeezaA7N77XkmSqkiU3Oga/Ht/GF3wdqVwgJvUwZFoO6US2mL71KqwUSPDSLBcMXvSbn+cBEXsl3qZFge+HMgJIsokayQfa3J5Or"
+}
+
+run "defaults_plan" {
+  command = plan
+}
+
+run "audit_required_needs_a_workspace" {
+  command = plan
+  variables {
+    audit_required = true
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
+}
+
+run "notify_settings_need_a_domain" {
+  command = plan
+  variables {
+    notify_types = "health"
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
+}
+
+run "secret_expiry_needs_a_client_secret" {
+  command = plan
+  variables {
+    client_secret_expires    = "2027-05-17"
+    use_federated_credential = true
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
+}
+
+run "backslashes_reach_keyring" {
+  command = plan
+  variables {
+    require_reason        = "reveal"
+    reason_ticket_pattern = "INC\\d{7}"
+  }
+  assert {
+    condition     = strcontains(local.cloud_init, "KEYRING_REASON_TICKET_PATTERN=INC\\\\d{7}")
+    error_message = "systemd drops a single backslash from an EnvironmentFile value."
+  }
+}

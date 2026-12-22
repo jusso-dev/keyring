@@ -61,6 +61,10 @@ pub(crate) struct CopyForm {
     dates: Option<String>,
     #[serde(default)]
     enabled: Option<String>,
+    /// What the review found at the target ([`AtTarget::stamp`]), so the
+    /// copy goes ahead only onto that.
+    #[serde(default)]
+    seen: String,
 }
 
 /// What to bring besides the value.
@@ -114,14 +118,37 @@ struct CopyPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AtTarget {
     New,
-    /// An existing secret, with its current version's tags: a reveal limit
-    /// there is carried onto the new version.
-    Exists(std::collections::BTreeMap<String, String>),
+    /// An existing secret, with its versions, newest first: what isn't
+    /// brought, and a reveal limit there, is carried onto the new version.
+    Exists(Vec<SecretItem>),
     Deleted,
     /// A certificate's backing secret: never written over.
     Managed,
     /// Couldn't look. The write decides.
     Unknown,
+}
+
+impl AtTarget {
+    /// The existing secret's tags, with its reveal limit. Empty otherwise.
+    fn tags(&self) -> std::collections::BTreeMap<String, String> {
+        match self {
+            Self::Exists(v) => crate::routes::reveal_limit::carry_current(v[0].tags().clone(), v),
+            _ => std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// What the review posts back. Empty when there is nothing to hold the
+    /// copy to: Keyring couldn't look, or won't copy there.
+    fn stamp(&self) -> String {
+        use base64::Engine;
+        match self {
+            Self::New => "new".to_owned(),
+            Self::Exists(v) => crate::routes::secrets::import::head_stamp(v)
+                .map(|s| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
 }
 
 #[derive(Template)]
@@ -416,10 +443,7 @@ async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) 
     let target = api(state, session, &t.vault);
     match target.versions(&t.name).await {
         Ok(v) if v.iter().any(|i| i.managed == Some(true)) => AtTarget::Managed,
-        Ok(v) if !v.is_empty() => AtTarget::Exists(crate::routes::reveal_limit::carry_current(
-            v[0].tags().clone(),
-            &v,
-        )),
+        Ok(v) if !v.is_empty() => AtTarget::Exists(v),
         Ok(_) | Err(AzureError::Status { status: 404, .. }) => {
             match target.get_deleted(&t.name).await {
                 Ok(_) => AtTarget::Deleted,
@@ -452,10 +476,7 @@ async fn review_inner(
     let at_target = look_at_target(&state, &session, &target).await;
     let a = &item.attributes;
     let limit = crate::reveal_limit::of(item.tags());
-    let carried = match &at_target {
-        AtTarget::Exists(t) => limit.max(crate::reveal_limit::of(t)),
-        _ => limit,
-    };
+    let carried = limit.max(crate::reveal_limit::of(&at_target.tags()));
     let page = ReviewPage {
         limit,
         carried,
@@ -500,7 +521,8 @@ fn refused(
 /// expiry isn't brought: a copy that had already expired couldn't be used.
 /// The reveal limit always goes, ticked or not: the source's, or the
 /// target's current one (`target_tags`) when that is stricter, so no
-/// option makes a copy with a weaker `keyring-reveal` than either.
+/// option makes a copy with a weaker `keyring-reveal` than either. Tags that
+/// aren't brought stay as the target has them.
 fn body_for(
     item: &SecretItem,
     value: crate::secret::Secret,
@@ -511,7 +533,7 @@ fn body_for(
     let base = if bring.tags {
         item.tags().clone()
     } else {
-        std::collections::BTreeMap::new()
+        target_tags.clone()
     };
     let tags =
         crate::reveal_limit::carry(&crate::reveal_limit::carry(&base, item.tags()), target_tags);
@@ -535,6 +557,21 @@ fn body_for(
             ..Default::default()
         },
         tags: (!tags.is_empty()).then_some(tags),
+    }
+}
+
+/// Onto a secret that already exists, a content type or dates that weren't
+/// brought stay as they are there, bar an expiry that has passed.
+fn keep_targets(body: &mut SetSecret, bring: Bring, target: &SecretItem) {
+    if !bring.content_type {
+        // A Keyring type there describes the old value, not this one.
+        body.content_type = target.content_type.clone().filter(|c| {
+            crate::secret_types::classify(Some(c)) == crate::secret_types::ContentKind::Plain
+        });
+    }
+    if !bring.dates {
+        body.attributes.not_before = target.attributes.not_before;
+        body.attributes.expires = target.attributes.expires.filter(|e| *e > now_ts());
     }
 }
 
@@ -675,11 +712,8 @@ async fn apply_inner(
     let guard =
         crate::routes::vault_ctx::write_guard(&state, &shell, &target.vault, &target.name).await?;
     let at_target = look_at_target(&state, &session, &target).await;
-    let target_tags = match &at_target {
-        AtTarget::Exists(t) => t.clone(),
-        _ => std::collections::BTreeMap::new(),
-    };
-    match at_target {
+    let target_tags = at_target.tags();
+    match &at_target {
         AtTarget::Deleted => {
             return Err(refused(
                 shell,
@@ -719,6 +753,18 @@ async fn apply_inner(
             ));
         }
         AtTarget::New | AtTarget::Exists(_) => {}
+    }
+    if !f.seen.is_empty() && f.seen != at_target.stamp() {
+        return Err(refused(
+            shell,
+            StatusCode::CONFLICT,
+            "The target changed since you checked it",
+            format!(
+                "Someone saved a change to {} in {} after Keyring showed you what the copy would do. Check it again, then copy. Nothing was copied.",
+                target.name, target.vault
+            ),
+            &back,
+        ));
     }
 
     // The read, as the person. On failure nothing is written.
@@ -765,7 +811,10 @@ async fn apply_inner(
     let source_tags = crate::reveal_limit::carry(bundle.item.tags(), item.tags());
     let mut source = bundle.item.clone();
     source.tags = Some(source_tags);
-    let body = body_for(&source, bundle.value, Bring::from_form(&f), &target_tags);
+    let mut body = body_for(&source, bundle.value, Bring::from_form(&f), &target_tags);
+    if let AtTarget::Exists(v) = &at_target {
+        keep_targets(&mut body, Bring::from_form(&f), &v[0]);
+    }
     if body
         .tags
         .as_ref()

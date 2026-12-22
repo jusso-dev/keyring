@@ -281,38 +281,65 @@ fn add_seen(list: &mut String, more: &str) {
     }
 }
 
-/// Callers from several workspaces as one: the same caller's reads added
-/// up, latest first, at most [`MAX_CALLERS`]. The flag says whether any
-/// were left out.
-pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
-    let mut capped = false;
-    let mut by: BTreeMap<(String, String, String), Caller> = BTreeMap::new();
-    for list in answers {
-        capped |= list.len() >= MAX_CALLERS;
-        for c in list {
-            let key = (
-                c.object_id.to_ascii_lowercase(),
-                c.app_id.to_ascii_lowercase(),
-                c.upn.to_ascii_lowercase(),
-            );
-            match by.get_mut(&key) {
-                Some(e) => {
-                    e.reads += c.reads;
-                    e.managed |= c.managed;
-                    if c.last > e.last {
-                        e.last = c.last;
-                    }
-                    add_seen(&mut e.client_info, &c.client_info);
-                    add_seen(&mut e.ip, &c.ip);
+/// Add `list` to `by`, one entry per caller. `count` says what the same
+/// caller's two counts come to.
+fn fold(
+    by: &mut BTreeMap<(String, String, String), Caller>,
+    list: Vec<Caller>,
+    count: fn(u64, u64) -> u64,
+) {
+    for c in list {
+        let key = (
+            c.object_id.to_ascii_lowercase(),
+            c.app_id.to_ascii_lowercase(),
+            c.upn.to_ascii_lowercase(),
+        );
+        match by.get_mut(&key) {
+            Some(e) => {
+                e.reads = count(e.reads, c.reads);
+                e.managed |= c.managed;
+                if c.last > e.last {
+                    e.last = c.last;
                 }
-                None => {
-                    by.insert(key, c);
-                }
+                add_seen(&mut e.client_info, &c.client_info);
+                add_seen(&mut e.ip, &c.ip);
+            }
+            None => {
+                by.insert(key, c);
             }
         }
     }
+}
+
+fn latest_first(by: BTreeMap<(String, String, String), Caller>) -> Vec<Caller> {
     let mut list: Vec<Caller> = by.into_values().collect();
     list.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| b.reads.cmp(&a.reads)));
+    list
+}
+
+/// Callers of different things as one list: the same caller's reads added
+/// up, latest first.
+pub fn add(lists: Vec<Vec<Caller>>) -> Vec<Caller> {
+    let mut by = BTreeMap::new();
+    for list in lists {
+        fold(&mut by, list, |a, b| a.saturating_add(b));
+    }
+    latest_first(by)
+}
+
+/// Callers of one thing from several workspaces, latest first, at most
+/// [`MAX_CALLERS`]. The flag says whether any were left out. Each diagnostic
+/// setting gets its own full copy of the vault's log, so the same caller in
+/// two workspaces is the same reads twice: the larger count is kept, not
+/// the sum.
+pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
+    let mut capped = false;
+    let mut by = BTreeMap::new();
+    for list in answers {
+        capped |= list.len() >= MAX_CALLERS;
+        fold(&mut by, add(vec![list]), u64::max);
+    }
+    let mut list = latest_first(by);
     capped |= list.len() > MAX_CALLERS;
     list.truncate(MAX_CALLERS);
     (list, capped)
@@ -546,7 +573,7 @@ mod tests {
         ]);
         assert!(!capped);
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].reads, 5);
+        assert_eq!(list[0].reads, 3, "each workspace has a copy of the log");
         assert_eq!(list[0].last, "2026-11-12");
         assert_eq!(list[0].ip, "203.0.113.5, 198.51.100.7");
         let many: Vec<Caller> = (0..MAX_CALLERS + 5)

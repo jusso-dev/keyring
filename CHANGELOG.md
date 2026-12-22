@@ -23,6 +23,26 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - `url` 2.5.8 to 2.5.9 for RUSTSEC-2026-0592 (stack overflow in `Url::origin()` on nested `blob:` URLs). Keyring never calls `origin()`, but the advisory fails `cargo audit`.
 
 ### Fixed
+- Setting a value on a secret that already exists could wipe the rest of it. **Set across environments** and **Import secrets** wrote a new version with only what the form or file gave, so its owner, description, other tags, content type and expiry were lost and a disabled secret was turned back on. A copy onto an existing secret, and uploading a new version of a certificate, lost tags the same way. What is left blank now stays as it is, and the pages say so. An expiry that has passed isn't kept, as with a rollback.
+- A `.env` line with only a comment for a value (`API_KEY= # set in prod`) was imported with the comment as the secret. It now counts as having no value.
+- With `KEYRING_WRITE_LOCK_ACCOUNT`, an expired write claim was never taken over: Azure answers a claim that exists with 409, and Keyring only looked for 412. The item stayed blocked on every replica until someone deleted the blob. It now frees itself after five minutes, as documented.
+- A copy, a rollback and a certificate upload went ahead even if the secret or certificate had changed since the page that asked you to confirm. They now stop and ask you to check again.
+- The access review left out people who can read a certificate's private key through a role on its secret, or use it through a role on its key.
+- A vault that sends its audit log to two workspaces had every event listed twice and every count doubled, on the audit pages, Used by and the access review.
+- The executive report and Home didn't say when they covered only the first 100 vaults, the vault's audit CSV didn't say when it stopped at 500 events, and the across-vaults audit left out a vault whose resource group has accented letters without saying so.
+- Search, expiry, age and vault health could show an item as it was for up to a minute after a change, when a read was already under way.
+- Lists of role assignments past the page limit were shown as if complete. The limit is now 100 pages, and past it Keyring says it couldn't read them.
+- **Shared with me** said "No end date" for a share made through PIM, and a PIM share removed in the Azure portal was still listed as active.
+- Stopping could lose the email about a delete, bulk change or role use whose vault owners were still being read. Keyring now waits for those reads, so it needs up to 50 seconds to stop.
+- **Set across environments** recorded Azure refusing to read a secret as `refused` by Keyring, not `denied`, and wrote no event when the item was busy. It also stops starting vaults after 45 seconds, so the results always come back.
+- A bulk change to a certificate Keyring had just created failed for up to an hour.
+- Tag and content type limits counted bytes, so a portal tag of 90 Japanese characters blocked every edit. They now count as Key Vault does. A description set in the portal with an emoji or trailing spaces no longer blocks, or is changed by, an unrelated edit.
+- The reason page lost the selection of a bulk change of more than about 60 items. **Set typed value** after setting environments was a dead link. Home's **0-30d** bar and links to groups with `&` in their name opened the wrong page, and the expiry page for one group said the others were empty.
+- On a phone, the item lists and Environments were wider than the screen.
+- Entra's "MFA required" codes AADSTS50072 and AADSTS50074 are now treated like the others: sign in again, with MFA.
+- Terraform: the App Service stack, and the Container Apps stack without a subnet, couldn't be planned, because the provider refused their settings. More than one Container Apps replica now gets sticky sessions, as documented. `audit_required` without a workspace, and email settings without `notify_domain`, now stop the plan instead of being ignored. App Service keeps its log for 7 days when there is no workspace, and its image's registry goes in its own setting. CI now plans each stack against a mocked Azure.
+- VM templates: a backslash in `reasonTicketPattern` was lost on the way to Keyring, so a pattern such as `INC\d{7}` refused every ticket.
+- The templates take `clientSecretExpires`, `notifyRatePerHour`, `notifyBurstThreshold`, `notifyAuditRecipients` and `notifyOwnerOnRead`. Set by hand, these were removed by the next deployment.
 - Stopping could lose audit events and email. Keyring needs up to 40 seconds to stop (20 for requests in flight, then 10 each to send queued email and audit events), but the VM unit allowed 30 and Container Apps and App Service default to about 30. The templates now give it 60: `terminationGracePeriodSeconds` (Container Apps, Bicep and Terraform), `WEBSITES_CONTAINER_STOP_TIME_LIMIT` (App Service, Bicep and Terraform) and `TimeoutStopSec` (VM).
 - The `keyring listening` line now says which build is running: `version`, and the image's `image` and `commit` from `KEYRING_VERSION` and `KEYRING_VCS_REF`, which the Dockerfile set but nothing read.
 - `docs/deploy.md` said the audit sink didn't work on Azure VMs; it does, with `KEYRING_MANAGED_IDENTITY_MODE=imds`. `docs/troubleshooting.md` has rows for VM start-up and IMDS tokens.

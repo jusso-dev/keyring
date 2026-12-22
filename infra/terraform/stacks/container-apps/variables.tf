@@ -278,6 +278,36 @@ variable "notify_allowed_domains" {
   description = "Comma-separated allowed recipient domains."
 }
 
+variable "notify_rate_per_hour" {
+  type        = number
+  default     = 0
+  description = "Emails an hour to one recipient for one type (KEYRING_NOTIFY_RATE_PER_HOUR). 0 leaves it unset (20)."
+}
+
+variable "notify_burst_threshold" {
+  type        = number
+  default     = 0
+  description = "With health on: refused requests from one person in 15 minutes that count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20)."
+}
+
+variable "notify_audit_recipients" {
+  type        = bool
+  default     = false
+  description = "Put recipients' addresses on the notify.* audit events (KEYRING_NOTIFY_AUDIT_RECIPIENTS)."
+}
+
+variable "notify_owner_on_read" {
+  type        = bool
+  default     = false
+  description = "With watched-reads on: also email the item's owner (KEYRING_NOTIFY_OWNER_ON_READ)."
+}
+
+variable "client_secret_expires" {
+  type        = string
+  default     = ""
+  description = "With a client secret: its expiry date, YYYY-MM-DD, so Keyring can email the admins before it (KEYRING_CLIENT_SECRET_EXPIRES)."
+}
+
 variable "eventgrid_subscriptions" {
   type        = string
   default     = ""

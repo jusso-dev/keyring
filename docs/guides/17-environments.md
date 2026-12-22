@@ -56,7 +56,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 9. Enter the secret's **Name** (already filled in if you came from a row), then type each environment's own distinct value. Leave any environment blank to skip it.
 
-10. Fill in any shared details (**Description**, **Owner**, **Notify**, **Reveal limit**, **Content type**, **Active from**, **Expires**, **Enabled**, **Tags**) and **Reason** / **Ticket** if your Keyring asks for them.
+10. Fill in any shared details (**Description**, **Owner**, **Notify**, **Reveal limit**, **Content type**, **Active from**, **Expires**, **Enabled**, **Tags**) and **Reason** / **Ticket** if your Keyring asks for them. Where the secret already exists, anything you leave blank keeps what that vault has now, and a disabled secret stays disabled.
 
 11. Select **Save across environments**.
 

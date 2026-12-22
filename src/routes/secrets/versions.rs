@@ -247,6 +247,9 @@ pub(crate) struct RollbackForm {
     csrf: String,
     #[serde(default)]
     version: String,
+    /// The version the page said would be replaced.
+    #[serde(default)]
+    current: String,
 }
 
 pub(crate) async fn rollback(
@@ -269,6 +272,19 @@ pub(crate) async fn rollback(
     }
     let (shell, target) = pick(&items, &f.version, shell, &vault, &name)?;
     let back = vault_path(&vault, &format!("/secrets/{name}/versions"));
+    if !f.current.is_empty() && !f.current.eq_ignore_ascii_case(items[0].version()) {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                axum::http::StatusCode::CONFLICT,
+                "This secret changed since you opened it",
+                format!("Someone saved a new version of {name} after you opened the page, so nothing was rolled back. Check the versions again, then roll back if you still need to."),
+            )
+            .returning_to(&back),
+        )
+        .into());
+    }
     let secrets = api(&state, &session, &vault);
     let old = match secrets.get_value(&name, Some(target.version())).await {
         Ok(b) => b,

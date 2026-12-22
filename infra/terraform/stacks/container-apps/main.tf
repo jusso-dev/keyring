@@ -25,6 +25,7 @@ locals {
     var.use_federated_credential || local.use_audit_sink || local.use_notify || var.write_lock_account != "" ? {
       KEYRING_MANAGED_IDENTITY_CLIENT_ID = module.config_vault.identity_client_id
     } : {},
+    var.client_secret_expires != "" ? { KEYRING_CLIENT_SECRET_EXPIRES = var.client_secret_expires } : {},
     var.api_scope != "" ? { ENTRA_API_SCOPE = var.api_scope } : {},
     var.log_level != "" ? { KEYRING_LOG_LEVEL = var.log_level } : {},
     var.log_format != "" ? { KEYRING_LOG_FORMAT = var.log_format } : {},
@@ -53,6 +54,10 @@ locals {
       var.notify_types != "" ? { KEYRING_NOTIFY_TYPES = var.notify_types } : {},
       var.notify_admins != "" ? { KEYRING_NOTIFY_ADMINS = var.notify_admins } : {},
       var.notify_allowed_domains != "" ? { KEYRING_NOTIFY_ALLOWED_DOMAINS = var.notify_allowed_domains } : {},
+      var.notify_rate_per_hour > 0 ? { KEYRING_NOTIFY_RATE_PER_HOUR = tostring(var.notify_rate_per_hour) } : {},
+      var.notify_burst_threshold > 0 ? { KEYRING_NOTIFY_BURST_THRESHOLD = tostring(var.notify_burst_threshold) } : {},
+      var.notify_audit_recipients ? { KEYRING_NOTIFY_AUDIT_RECIPIENTS = "true" } : {},
+      var.notify_owner_on_read ? { KEYRING_NOTIFY_OWNER_ON_READ = "true" } : {},
       local.has_expiry && local.eg_subs != "" ? { KEYRING_EVENTGRID_SUBSCRIPTIONS = local.eg_subs } : {},
       local.has_expiry && var.eventgrid_audience != "" ? { KEYRING_EVENTGRID_AUDIENCE = var.eventgrid_audience } : {},
     ) : {}
@@ -119,11 +124,23 @@ resource "azurerm_container_app_environment" "this" {
   logs_destination               = "log-analytics"
   log_analytics_workspace_id     = azurerm_log_analytics_workspace.env_logs[0].id
   infrastructure_subnet_id       = var.infrastructure_subnet_id != "" ? var.infrastructure_subnet_id : null
-  internal_load_balancer_enabled = var.ingress == "internal"
-  zone_redundancy_enabled        = var.zone_redundant
+  internal_load_balancer_enabled = var.infrastructure_subnet_id != "" ? var.ingress == "internal" : null
+  zone_redundancy_enabled        = var.infrastructure_subnet_id != "" ? var.zone_redundant : null
   tags                           = var.tags
 
   lifecycle {
+    precondition {
+      condition     = local.use_audit_sink || !var.audit_required
+      error_message = "audit_required needs audit_workspace_id."
+    }
+    precondition {
+      condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)
+      error_message = "The other notify_ settings need notify_domain."
+    }
+    precondition {
+      condition     = var.client_secret_expires == "" || !var.use_federated_credential
+      error_message = "client_secret_expires is only for a client secret. With use_federated_credential there is none to expire."
+    }
     precondition {
       condition     = var.replicas == 1 || var.write_lock_account != ""
       error_message = "Multiple replicas require write_lock_account."
@@ -189,6 +206,8 @@ resource "azurerm_container_app" "this" {
     target_port                = 3000
     transport                  = "http"
     allow_insecure_connections = false
+    # Sessions live in one replica's memory.
+    session_affinity_enabled = var.replicas > 1
 
     # Only the trusted ranges get in; with only Allow rules, Container Apps
     # refuses every other address.
@@ -210,8 +229,8 @@ resource "azurerm_container_app" "this" {
   template {
     min_replicas = var.replicas
     max_replicas = var.replicas
-    # Keyring needs up to 40 seconds to stop: 20 for requests in flight, then
-    # 10 each to send queued email and audit events (src/main.rs).
+    # Keyring needs up to 50 seconds to stop: 20 for requests in flight, then
+    # 10 each to read owners for email, send email and send audit events.
     termination_grace_period_seconds = 60
 
     container {

@@ -25,7 +25,7 @@ pub const PIM_API: &str = "2020-10-01";
 /// The vault resource, for its access model and access policies.
 pub const VAULT_API: &str = "2023-07-01";
 /// Stop following `nextLink` after this many pages.
-pub const MAX_PAGES: usize = 20;
+pub const MAX_PAGES: usize = 100;
 
 /// Built-in roles that can give their holder access they don't have yet,
 /// by changing role assignments or the vault's access policies.
@@ -274,8 +274,8 @@ fn same_origin(management_url: &str, link: &str) -> bool {
 }
 
 /// GET `first` and follow `nextLink` on the same origin, up to
-/// [`MAX_PAGES`], returning [`AzureError::Unreadable`] on a cycle or rejected
-/// continuation link so callers do not mistake truncated ARM results for complete.
+/// [`MAX_PAGES`], returning [`AzureError::Unreadable`] past that, on a cycle or
+/// on a rejected continuation link, so callers do not mistake truncated ARM results for complete.
 pub(crate) async fn list_all<T: DeserializeOwned>(
     azure: &AzureClient,
     session: &Session,
@@ -302,7 +302,7 @@ pub(crate) async fn list_all<T: DeserializeOwned>(
         }
     }
     tracing::warn!(pages = MAX_PAGES, "ARM paging stopped at the limit");
-    Ok(out)
+    Err(AzureError::Unreadable)
 }
 
 /// Active role assignments at, above and below `scope`. Use [`applies_at`]

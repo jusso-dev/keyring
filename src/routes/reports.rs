@@ -43,10 +43,8 @@ pub(crate) async fn load_org_snapshot(
         .filter(|v| is_valid_vault_name(&v.name) && scope.matches_vault(v))
         .collect();
     matching.sort_by(|a, b| a.name.cmp(&b.name));
-    let capped = matching.len() > MAX_VAULTS;
-    if capped {
-        matching.truncate(MAX_VAULTS);
-    }
+    let visible = matching.len();
+    matching.truncate(MAX_VAULTS);
 
     let wanted: Vec<String> = matching.iter().map(|v| v.name.clone()).collect();
     let lists = async {
@@ -75,7 +73,7 @@ pub(crate) async fn load_org_snapshot(
         &matching,
         &items,
         &read.skipped,
-        capped,
+        visible,
         state.config.thresholds(),
         &defender,
         now,

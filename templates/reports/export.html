@@ -228,6 +228,9 @@
   </header>
 
   <main class="body">
+    {% if snap.capped %}
+    <div class="notice"><strong>Not the whole estate:</strong> Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
+    {% endif %}
     {% if snap.skipped_vaults > 0 %}
     <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout. Unreadable vaults are explicitly flagged in the register below.</div>
     {% endif %}

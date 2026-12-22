@@ -102,6 +102,7 @@
       <div class="report-cover-meta">Scope: {{ opts.scope.label() }} · Generated {{ generated_utc }} · Metadata only (zero secret values)</div>
     </div>
 
+    {% if snap.capped %}<p class="notice notice-warn">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>{% endif %}
     <div class="kpi-grid kpi-grid-compact">
       <div class="kpi-card kpi-accent">
         <span class="kpi-label">Posture score</span>

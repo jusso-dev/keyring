@@ -70,6 +70,9 @@ pub struct PendingUpload {
     pub tags: std::collections::BTreeMap<String, String>,
     pub enabled: bool,
     pub exportable: bool,
+    /// The certificate's current version when the check page was drawn.
+    /// `Some(None)`: there was none. `None`: Keyring couldn't look.
+    pub seen: Option<Option<String>>,
     pub created: Instant,
 }
 
@@ -232,6 +235,12 @@ struct SelectedVault {
 }
 
 #[derive(Default)]
+struct ListCache {
+    generation: u64,
+    map: HashMap<String, CachedList>,
+}
+
+#[derive(Default)]
 struct PermissionsCache {
     generation: u64,
     map: HashMap<String, CachedPermissions>,
@@ -272,8 +281,10 @@ pub struct Session {
     pending_upload: Mutex<Option<PendingUpload>>,
     /// A secrets import between "preview" and "import". Memory only.
     pending_import: Mutex<ImportSlot>,
-    /// Each vault's list, read in full, for [`LIST_TTL`]. See [`CachedList`].
-    lists: Mutex<HashMap<String, CachedList>>,
+    /// Each vault's list, read in full, for [`LIST_TTL`], with a generation
+    /// counter so a read started before a change can't put its stale answer
+    /// back. See [`CachedList`].
+    lists: Mutex<ListCache>,
     /// The person's own permissions by ARM scope (lower case), for
     /// [`PERMISSIONS_TTL`], with a generation counter so a read started before
     /// a drop can't put its stale answer back.
@@ -488,19 +499,33 @@ impl Session {
     ) -> Option<Arc<Vec<crate::expiry::Item>>> {
         let key = vault.to_ascii_lowercase();
         lock(&self.lists)
+            .map
             .get(&key)
             .filter(|c| now.saturating_duration_since(c.read_at) < LIST_TTL)
             .map(|c| c.items.clone())
     }
 
-    /// Keep a pre-wrapped `Arc<Vec<Item>>` without cloning its items.
+    /// Take this before reading a vault's list, and hand it to
+    /// [`Self::keep_list_arc`] with the answer.
+    pub(crate) fn list_generation(&self) -> u64 {
+        lock(&self.lists).generation
+    }
+
+    /// Keep a pre-wrapped `Arc<Vec<Item>>` without cloning its items, unless
+    /// a list was forgotten since `generation` was taken: that read may have
+    /// begun before the change.
     pub(crate) fn keep_list_arc(
         &self,
         vault: &str,
         items: Arc<Vec<crate::expiry::Item>>,
         now: Instant,
+        generation: u64,
     ) {
-        lock(&self.lists).insert(
+        let mut cache = lock(&self.lists);
+        if generation != cache.generation {
+            return;
+        }
+        cache.map.insert(
             vault.to_ascii_lowercase(),
             CachedList {
                 read_at: now,
@@ -511,7 +536,7 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn keep_list_at(&self, vault: &str, items: Vec<crate::expiry::Item>, now: Instant) {
-        self.keep_list_arc(vault, Arc::new(items), now);
+        self.keep_list_arc(vault, Arc::new(items), now, self.list_generation());
     }
 
     pub(crate) fn secret_browse(&self, vault: &str) -> Arc<crate::azure::secrets::Browse> {
@@ -534,7 +559,10 @@ impl Session {
     /// Forget the list kept for `vault`, because something in it is about
     /// to change.
     pub fn forget_list(&self, vault: &str) {
-        lock(&self.lists).remove(&vault.to_ascii_lowercase());
+        let mut cache = lock(&self.lists);
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.map.remove(&vault.to_ascii_lowercase());
+        drop(cache);
         lock(&self.browse).take_if(|c| c.vault.eq_ignore_ascii_case(vault));
     }
 
@@ -603,7 +631,9 @@ impl Session {
             cache.state.expire_inventory(now);
         }
         browse.take_if(|c| now.saturating_duration_since(c.since) >= IDLE_TIMEOUT);
-        lock(&self.lists).retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
+        lock(&self.lists)
+            .map
+            .retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
     }
 
     fn last_seen(&self) -> Instant {
@@ -955,7 +985,7 @@ impl SessionStore {
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),
-            lists: Mutex::new(HashMap::new()),
+            lists: Mutex::new(ListCache::default()),
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
             tokens: Mutex::new(tokens),
@@ -1186,6 +1216,7 @@ pub(crate) mod tests {
             tags: Default::default(),
             enabled: true,
             exportable: false,
+            seen: None,
             created,
         }
     }
@@ -1295,7 +1326,22 @@ pub(crate) mod tests {
         s.forget_list("kv-b");
         assert!(s.cached_list_at("kv-b", t0).is_none());
         store.sweep_at(t0 + LIST_TTL);
-        assert!(lock(&s.lists).is_empty(), "stale lists are dropped");
+        assert!(lock(&s.lists).map.is_empty(), "stale lists are dropped");
+    }
+
+    #[test]
+    fn a_read_begun_before_a_list_was_forgotten_is_not_kept() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        // A search starts reading, a secret is deleted, then the read lands.
+        let before = s.list_generation();
+        s.forget_list("KV-a");
+        s.keep_list_arc("kv-a", Arc::default(), t0, before);
+        assert!(s.cached_list_at("kv-a", t0).is_none(), "stale list kept");
+        s.keep_list_at("kv-a", Vec::new(), t0);
+        assert!(s.cached_list_at("kv-a", t0).is_some());
     }
 
     #[test]

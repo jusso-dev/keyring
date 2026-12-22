@@ -513,3 +513,59 @@ fn copy_actions_need_step_up_and_count_as_reveals() {
     assert_eq!(Action::SecretCopyRead.item_kind(), Some("secret"));
     assert_eq!(Action::SecretCopyWrite.item_kind(), Some("secret"));
 }
+
+const REVIEW: &str = "/v/kv-test/secrets/db-password/copy/review?to_vault=kv-prod&to_name=db-password&content_type=on&tags=on&dates=on&enabled=on";
+
+/// The review's form, posted as a browser would.
+async fn confirm_reviewed(t: &Two, html: &str) -> (StatusCode, String) {
+    let mut f = all_fields("db-password");
+    f.push((
+        "seen",
+        support::hidden_value(html, "seen").unwrap_or_default(),
+    ));
+    post(t, COPY, &f).await
+}
+
+/// The copy goes ahead only onto what its review page described.
+#[tokio::test]
+async fn a_target_changed_since_the_review_is_not_written_over() {
+    let t = two(&[]).await;
+    let html = body_text(t.w.get(REVIEW).await).await;
+    assert!(html.contains("The copy makes it"), "{html}");
+    t.target.put("db-password", "a colleague's value");
+    let (status, page) = confirm_reviewed(&t, &html).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{page}");
+    assert_eq!(t.writes(), 0);
+    assert_eq!(t.value_reads(), 0, "refused before the value is read");
+    // Reviewed again, it goes through.
+    let html = body_text(t.w.get(REVIEW).await).await;
+    let (status, _) = confirm_reviewed(&t, &html).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+}
+
+/// What isn't brought is kept when the target already exists.
+#[tokio::test]
+async fn copying_only_the_value_keeps_the_targets_details() {
+    let t = two(&[]).await;
+    t.target.put_with("db-password", "old", |v| {
+        v.content_type = Some("text/x-target".into());
+        v.exp = Some(4_000_000_000);
+        v.tags.insert("owner".into(), "sam@example.com".into());
+    });
+    let (status, _) = post(
+        &t,
+        COPY,
+        &[
+            ("to_vault", "kv-prod".into()),
+            ("to_name", "db-password".into()),
+            ("enabled", "on".into()),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let v = t.target.current("db-password").unwrap();
+    assert_eq!(v.value, VALUE);
+    assert_eq!(v.content_type.as_deref(), Some("text/x-target"));
+    assert_eq!(v.exp, Some(4_000_000_000));
+    assert_eq!(v.tags["owner"], "sam@example.com");
+}

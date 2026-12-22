@@ -178,6 +178,9 @@ App Service (`infra/app-service/main.bicep`):
 | `notifyTypes` | Sets `KEYRING_NOTIFY_TYPES`. Needs `notifyDomain` | None (no type on) |
 | `notifyAdmins` | Sets `KEYRING_NOTIFY_ADMINS`. Needs `notifyDomain` | None |
 | `notifyAllowedDomains` | Sets `KEYRING_NOTIFY_ALLOWED_DOMAINS`. Needs `notifyDomain` | None (any domain) |
+| `notifyRatePerHour`, `notifyBurstThreshold` | Set `KEYRING_NOTIFY_RATE_PER_HOUR` and `KEYRING_NOTIFY_BURST_THRESHOLD`. `0` leaves each unset. Need `notifyDomain` | `0` (20) |
+| `notifyAuditRecipients`, `notifyOwnerOnRead` | Set `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` and `KEYRING_NOTIFY_OWNER_ON_READ=true`. Need `notifyDomain` | `false` |
+| `clientSecretExpires` | Sets `KEYRING_CLIENT_SECRET_EXPIRES`, the client secret's expiry date as `YYYY-MM-DD`. Not with `useFederatedCredential` (see [Rotating secrets](#rotating-secrets)) | None |
 | `vnetIntegrationSubnetId` | Outbound VNet integration, to reach private vaults | None |
 | `inboundPrivateEndpointSubnetId`, `appPrivateDnsZoneId` | Private inbound access only, over your VNet, VPN or ExpressRoute | None: then `allowedIpRanges` is required |
 | `allowedIpRanges` | Without a private endpoint: the trusted CIDR ranges that may reach Keyring. See [Network access](#network-access) | None |
@@ -198,7 +201,7 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired`, `clientSecretExpires` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
 
@@ -688,7 +691,7 @@ With a client secret, Entra client secrets expire. When one does, nobody can sig
 
 Giving the config vault's `entra-client-secret` an expiry date means it shows on Keyring's own expiry dashboard, and in [expiry alerts](alerts.md) if you set them up for the config vault.
 
-Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`) as an app setting, and with email and `health` on, the admins get email at 30, 14, 7 and 1 days before it and once it has passed. Keyring can't read the date from Entra, so update the setting each time you rotate. See [Health notices](#health-notices).
+Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`), through the templates' `clientSecretExpires` (Terraform `client_secret_expires`) so the next deployment keeps it, and with email and `health` on, the admins get email at 30, 14, 7 and 1 days before it and once it has passed. Keyring can't read the date from Entra, so update the setting each time you rotate. See [Health notices](#health-notices).
 
 ### SESSION_SECRET
 

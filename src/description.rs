@@ -59,6 +59,18 @@ pub fn clean(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(text.to_owned()))
 }
 
+/// Is `posted` the note `stored`, give or take what a browser's textarea
+/// does to line breaks and what [`clean`] trims?
+pub fn same(stored: &str, posted: &str) -> bool {
+    let flat = |s: &str| {
+        s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .trim()
+            .to_owned()
+    };
+    flat(stored) == flat(posted)
+}
+
 /// The item's note, if it has one.
 pub fn of(tags: &BTreeMap<String, String>) -> Option<&str> {
     tags.get(TAG).map(String::as_str).filter(|s| !s.is_empty())

@@ -43,7 +43,7 @@
 <nav aria-label="Expiry groups">
 <ul class="group-summary">
   {% for g in groups %}
-  <li>{% if g.count > 0 %}<a href="#group-{{ g.group.slug() }}"><span class="badge {{ g.group.css() }}">{{ g.count }}</span> {{ g.group.label() }}</a>{% else %}<span class="badge badge-muted">0</span> {{ g.group.label() }}{% endif %}</li>
+  <li>{% if g.count > 0 %}<a href="{% if g.rows.is_empty() %}{{ g.url }}{% else %}#group-{{ g.group.slug() }}{% endif %}"><span class="badge {{ g.group.css() }}">{{ g.count }}</span> {{ g.group.label() }}</a>{% else %}<span class="badge badge-muted">0</span> {{ g.group.label() }}{% endif %}</li>
   {% endfor %}
 </ul>
 </nav>
@@ -79,7 +79,7 @@
 {% endif %}
 
 {% for g in groups %}
-{% if g.count > 0 %}
+{% if !g.rows.is_empty() %}
 <section aria-labelledby="group-{{ g.group.slug() }}">
   <h2 id="group-{{ g.group.slug() }}">{{ g.group.label() }} <span class="muted">({{ g.count }})</span></h2>
   {% call ui::table_wrap("group-{}-caption"|format(g.group.slug())) %}

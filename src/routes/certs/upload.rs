@@ -508,11 +508,15 @@ pub(crate) async fn preview(
     };
     // Importing onto an existing name adds a new current version, so show
     // what's there now next to the new file.
+    let mut seen = None;
     let (existing, existing_unknown) = match api(&state, &session, &vault)
         .get_cert(&p.name, None)
         .await
     {
         Ok(b) => {
+            // One still being issued has no certificate to hold the upload
+            // to: the page says so, and it finishing isn't a change.
+            seen = b.cer.is_some().then(|| Some(b.version().to_owned()));
             let now = now_ts();
             (
                 Some(ExistingCert {
@@ -537,7 +541,10 @@ pub(crate) async fn preview(
                 false,
             )
         }
-        Err(AzureError::Status { status: 404, .. }) => (None, false),
+        Err(AzureError::Status { status: 404, .. }) => {
+            seen = Some(None);
+            (None, false)
+        }
         // Don't block the upload on a failed lookup; say so on the page.
         Err(e) => {
             tracing::warn!(vault = %vault, certificate = %p.name, error = %e, "couldn't check whether a certificate name is in use");
@@ -582,6 +589,7 @@ pub(crate) async fn preview(
         tags: tags.clone(),
         enabled: p.enabled,
         exportable: p.exportable,
+        seen,
         created: Instant::now(),
     });
     Ok(no_store(
@@ -683,15 +691,32 @@ pub(crate) async fn confirm(
         },
         tags: Some(up.tags),
     };
-    // Uploading onto an existing certificate adds its new current version
-    // with these tags. Its reveal limit is read again now and carried, so
-    // an upload is no way to drop `keyring-reveal`.
+    // Uploading onto an existing certificate adds its new current version.
+    // It is read again now: it must still be the one the check page showed,
+    // and it keeps the tags the form didn't give, its reveal limit included.
     let mut body = body;
+    let changed = |shell: Shell| -> crate::routes::error::Halt {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::CONFLICT,
+                "This certificate changed since you checked it",
+                format!("Someone created or changed {name} after Keyring showed you what the upload would do, so nothing was uploaded. Upload the file again to check it against what's there now."),
+            )
+            .returning_to(&vault_path(&vault, "/certificates/-/upload")),
+        )
+        .into()
+    };
     crate::audit::note_item(&name);
     match api(&state, &session, &vault).get_cert(&name, None).await {
         Ok(b) => {
+            if up.seen.is_some_and(|s| s.as_deref() != Some(b.version())) {
+                return Err(changed(shell));
+            }
             let cur = b.tags.unwrap_or_default();
-            let tags = body.tags.take().unwrap_or_default();
+            let mut tags = cur.clone();
+            tags.extend(body.tags.take().unwrap_or_default());
             let carried = crate::reveal_limit::carry(&tags, &cur);
             if carried.len() > crate::routes::secrets::form::MAX_TAGS {
                 crate::audit::refuse(crate::audit::Refusal::TagLimit);
@@ -701,7 +726,7 @@ pub(crate) async fn confirm(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "Too many tags",
                         format!(
-                            "Carrying {name}'s reveal limit would pass Key Vault's {} tags. Remove a tag and upload again. Nothing was uploaded.",
+                            "Keeping the tags {name} already has would pass Key Vault's {} tags. Remove a tag and upload again. Nothing was uploaded.",
                             crate::routes::secrets::form::MAX_TAGS
                         ),
                     )
@@ -711,7 +736,11 @@ pub(crate) async fn confirm(
             }
             body.tags = Some(carried);
         }
-        Err(AzureError::Status { status: 404, .. }) => {}
+        Err(AzureError::Status { status: 404, .. }) => {
+            if matches!(up.seen, Some(Some(_))) {
+                return Err(changed(shell));
+            }
+        }
         Err(err) => {
             return Err(azure_problem(
                 shell,

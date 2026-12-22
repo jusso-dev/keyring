@@ -184,6 +184,26 @@ param notifyAdmins string = ''
 @description('Domains, separated by commas, that every recipient must be in. Empty allows any.')
 param notifyAllowedDomains string = ''
 
+@description('Emails an hour to one recipient for one type (KEYRING_NOTIFY_RATE_PER_HOUR). 0 leaves it unset (20).')
+@minValue(0)
+@maxValue(1000)
+param notifyRatePerHour int = 0
+
+@description('With health in notifyTypes: refused requests from one person in 15 minutes that count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
+@minValue(0)
+@maxValue(1000)
+param notifyBurstThreshold int = 0
+
+@description('Put recipients\' addresses on the notify.* audit events (KEYRING_NOTIFY_AUDIT_RECIPIENTS). Addresses are personal data.')
+param notifyAuditRecipients bool = false
+
+@description('With watched-reads in notifyTypes: also email the item\'s owner (KEYRING_NOTIFY_OWNER_ON_READ).')
+param notifyOwnerOnRead bool = false
+
+@description('With a client secret: its expiry date, YYYY-MM-DD, so Keyring can email the admins before it (KEYRING_CLIENT_SECRET_EXPIRES). Update it each time you rotate.')
+#disable-next-line secure-secrets-in-params // a date, not a secret
+param clientSecretExpires string = ''
+
 @description('With expiry in notifyTypes: the subscription IDs, separated by commas, whose Key Vaults may send expiry events to Keyring (KEYRING_EVENTGRID_SUBSCRIPTIONS). Defaults to this deployment\'s subscription; add the ID of any other subscription a watched vault is in. Empty accepts any subscription, which Keyring warns about at start-up.')
 param eventGridSubscriptions string = subscription().subscriptionId
 
@@ -260,7 +280,7 @@ var auditSettings = useAuditSink
 // Email, in Keyring's own resource group, sent as Keyring's managed
 // identity. Never an access key or connection string.
 var useNotify = !empty(notifyDomain)
-var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains)) ? 'ok' : fail('notifyTypes, notifyAdmins and notifyAllowedDomains need notifyDomain.')
+var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains) && notifyRatePerHour == 0 && notifyBurstThreshold == 0 && !notifyAuditRecipients && !notifyOwnerOnRead) ? 'ok' : fail('The other notify settings need notifyDomain.')
 module notify '../modules/notify.bicep' = if (useNotify) {
   name: '${name}-notify${notifyCheck == 'ok' ? '' : '-invalid'}'
   params: {
@@ -281,6 +301,10 @@ var notifySettings = useNotify
       empty(notifyTypes) ? [] : [{ name: 'KEYRING_NOTIFY_TYPES', value: notifyTypes }],
       empty(notifyAdmins) ? [] : [{ name: 'KEYRING_NOTIFY_ADMINS', value: notifyAdmins }],
       empty(notifyAllowedDomains) ? [] : [{ name: 'KEYRING_NOTIFY_ALLOWED_DOMAINS', value: notifyAllowedDomains }],
+      notifyRatePerHour == 0 ? [] : [{ name: 'KEYRING_NOTIFY_RATE_PER_HOUR', value: string(notifyRatePerHour) }],
+      notifyBurstThreshold == 0 ? [] : [{ name: 'KEYRING_NOTIFY_BURST_THRESHOLD', value: string(notifyBurstThreshold) }],
+      notifyAuditRecipients ? [{ name: 'KEYRING_NOTIFY_AUDIT_RECIPIENTS', value: 'true' }] : [],
+      notifyOwnerOnRead ? [{ name: 'KEYRING_NOTIFY_OWNER_ON_READ', value: 'true' }] : [],
       // Keyring refuses the list without expiry in the types.
       empty(eventGridSubscriptions) || !contains(map(split(toLower(notifyTypes), ','), t => trim(t)), 'expiry')
         ? []
@@ -317,6 +341,7 @@ var sessionSecretRef = '@Microsoft.KeyVault(VaultName=${config.outputs.vaultName
 // named whenever any of them needs it.
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
+var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
 var credentialSettings = concat(
   !empty(writeLockAccount)
     ? [{ name: 'KEYRING_WRITE_LOCK_ACCOUNT', value: writeLockAccount }]
@@ -324,7 +349,8 @@ var credentialSettings = concat(
   useFederatedCredential || useAuditSink || !empty(notifyDomain) || !empty(writeLockAccount)
     ? [{ name: 'KEYRING_MANAGED_IDENTITY_CLIENT_ID', value: config.outputs.identityClientId }]
     : [],
-  useFederatedCredential ? [] : [{ name: 'ENTRA_CLIENT_SECRET', value: clientSecretRef }]
+  useFederatedCredential ? [] : [{ name: 'ENTRA_CLIENT_SECRET', value: clientSecretRef }],
+  empty(clientSecretExpires) || secretExpiryCheck != 'ok' ? [] : [{ name: 'KEYRING_CLIENT_SECRET_EXPIRES', value: clientSecretExpires }]
 )
 
 resource site 'Microsoft.Web/sites@2024-04-01' = {
@@ -375,7 +401,7 @@ resource site 'Microsoft.Web/sites@2024-04-01' = {
           { name: 'WEBSITES_PORT', value: '3000' }
           { name: 'WEBSITES_ENABLE_APP_SERVICE_STORAGE', value: 'false' }
           // Time to stop before the container is killed: Keyring needs up to
-          // 40 seconds to finish requests and send queued email and audit
+          // 50 seconds to finish requests and send queued email and audit
           // events (src/main.rs).
           { name: 'WEBSITES_CONTAINER_STOP_TIME_LIMIT', value: '60' }
           { name: 'ENTRA_TENANT_ID', value: tenantId }

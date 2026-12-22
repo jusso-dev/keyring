@@ -41,6 +41,8 @@
   {% let field_name = "allow_duplicate" %}{% include "_field_error.html" %}
   {% endif %}
 
+  <p class="notice">Where the secret already exists, anything you leave blank below keeps what each vault has now, such as its owner, tags or expiry date. A disabled secret stays disabled.</p>
+
   {% call ui::description_field(form.description, "secret") %}{% endcall %}
   {% call ui::owner_fields(form.owners, owner_options) %}{% endcall %}
   {% call ui::reveal_field(form.reveal, "secret") %}{% endcall %}

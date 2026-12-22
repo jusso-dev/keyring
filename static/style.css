@@ -1006,7 +1006,7 @@ a.button-danger:hover {
 .fpill-check > label, .filters .fpill-check > label { font-size: var(--text-body); line-height: var(--lh-body); font-weight: 500; color: var(--color-ink); cursor: pointer; }
 .fpill-check > label::after { content: none; }
 .fpill-check input { width: 1rem; }
-.fpill-check .fpill-hint { white-space: normal; }
+.fpill-check .fpill-hint { flex: 0 1 auto; min-width: 0; white-space: normal; }
 .filters-submit { display: flex; gap: var(--space-2xs); align-items: center; }
 .filters-submit a { white-space: nowrap; font-size: var(--text-caption); line-height: var(--lh-caption); font-weight: 500; }
 .filters-submit .button-secondary { min-height: var(--control-h); }
@@ -1825,6 +1825,7 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .fpill input[type="text"], .fpill input[type="search"], .fpill input[type="date"], .fpill select, .fpill input.fpill-wide { flex: 1 1 auto; width: 100%; }
   .fpill input.fpill-num { flex: 0 1 4rem; }
   .fpill-check { flex: 0 1 auto; }
+  .fpill-hint { flex: 0 1 auto; min-width: 0; white-space: normal; }
   .fpill-check input { flex: none; width: 1rem; }
   .filters-end { margin-left: 0; }
   .menu-list { position: static; box-shadow: none; margin-top: var(--space-3xs); }

@@ -464,8 +464,8 @@ struct RequestProps {
 /// Keyring's PIM shares among the schedule requests at `scope` (`filter`
 /// `atScope()` at a secret, or `asRequestor()` at a vault): `AdminAssign`
 /// of Key Vault Secrets User with Keyring's fixed justification, that PIM
-/// accepted. A later `AdminRemove` by Keyring for the same principal and
-/// scope cancels an earlier one.
+/// accepted. A later `AdminRemove` for the same principal and scope cancels
+/// an earlier one, whoever asked for it and wherever.
 pub async fn pim_shares(
     azure: &AzureClient,
     session: &Session,
@@ -495,7 +495,8 @@ pub async fn pim_shares(
             .is_some_and(|s| Outcome::of(s) == Outcome::Done);
         let created = p.created_on.as_deref().and_then(parse_time);
         match p.request_type.as_deref() {
-            Some("AdminAssign") if done => {
+            // `Revoked` on a request to assign means it was taken back.
+            Some("AdminAssign") if done && p.status.as_deref() != Some("Revoked") => {
                 let Some((sharer, until)) = p.justification.as_deref().and_then(read_marker) else {
                     continue;
                 };
@@ -511,14 +512,7 @@ pub async fn pim_shares(
                     created,
                 });
             }
-            Some("AdminRemove")
-                if done
-                    && p.justification.as_deref().is_some_and(|j| {
-                        // Exactly what Keyring's revoke writes.
-                        j.strip_prefix("Revoked by Keyring by ")
-                            .is_some_and(is_guid)
-                    }) =>
-            {
+            Some("AdminRemove") if done => {
                 removed.push((p.scope, p.principal_id.to_ascii_lowercase(), created));
             }
             _ => {}

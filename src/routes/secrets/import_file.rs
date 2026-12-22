@@ -13,7 +13,9 @@ use zeroize::Zeroizing;
 use crate::dates;
 use crate::routes::forms::name_problem;
 use crate::routes::lifecycle::Kind;
-use crate::routes::secrets::form::{MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, value_len};
+use crate::routes::secrets::form::{
+    MAX_CONTENT_TYPE, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, MAX_VALUE_UNITS, value_len,
+};
 use crate::secret::Secret;
 use crate::secret_types::{ContentKind, classify};
 
@@ -154,7 +156,7 @@ fn check(raw: Raw, now: i64, rules: crate::owner::Rules<'_>) -> Row {
         problem = Some("Its value is over 25,600 characters, Key Vault's limit.".into());
     }
     let content_type = raw.content_type.trim().to_owned();
-    if problem.is_none() && content_type.len() > MAX_CONTENT_TYPE {
+    if problem.is_none() && value_len(&content_type) > MAX_CONTENT_TYPE {
         problem = Some("Its content type is over 255 characters.".into());
     }
     // Import writes plain secrets only. A Keyring content type would mark
@@ -238,7 +240,7 @@ fn parse_tags(raw: &str) -> Result<BTreeMap<String, String>, String> {
                     .into(),
             );
         }
-        if k.len() > 512 || v.len() > 256 {
+        if value_len(k) > MAX_TAG_NAME || value_len(v) > MAX_TAG_VALUE {
             return Err("A tag is too long. Names can be 512 characters and values 256.".into());
         }
         if tags.insert(k.to_owned(), v.to_owned()).is_some() {
@@ -325,6 +327,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
         if name.is_empty() {
             return Err(format!("Line {line_no} has no name before the =."));
         }
+        let spaced = rest.starts_with([' ', '\t']);
         let rest = rest.trim_start();
         let (value, too_long) = match rest.chars().next() {
             Some(q @ ('"' | '\'')) => {
@@ -355,10 +358,13 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                 (value.value, value.too_long)
             }
             _ => {
-                // A comment starts at a # with a space before it.
+                // A comment starts at a # with a space before it, which may
+                // be the one between the = and an empty value.
                 let end = rest
                     .char_indices()
-                    .find(|&(i, c)| c == '#' && rest[..i].ends_with([' ', '\t']))
+                    .find(|&(i, c)| {
+                        c == '#' && (rest[..i].ends_with([' ', '\t']) || (i == 0 && spaced))
+                    })
                     .map_or(rest.len(), |(i, _)| i);
                 (Zeroizing::new(rest[..end].trim_end().to_owned()), false)
             }
@@ -990,5 +996,19 @@ mod tests {
         assert!(e.contains("UTF-8"));
         assert_eq!(Format::from_file_name("Secrets.CSV"), Format::Csv);
         assert_eq!(Format::from_file_name(".env"), Format::Env);
+    }
+
+    /// `KEY= # note` is an empty value with a comment, not a value.
+    #[test]
+    fn a_value_that_is_only_a_comment_is_empty() {
+        for (line, want) in [
+            ("KEY= # set in prod", ""),
+            ("KEY=\t# set in prod", ""),
+            ("KEY=#abc", "#abc"),
+            ("KEY= abc # note", "abc"),
+        ] {
+            let raws = parse_env(line).unwrap();
+            assert_eq!(raws[0].value.as_str(), want, "{line}");
+        }
     }
 }

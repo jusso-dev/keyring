@@ -25,8 +25,8 @@ ExecStopPost=-/usr/bin/rm -f /run/keyring/secrets.env
 Restart=on-failure
 RestartSec=5s
 TimeoutStartSec=45s
-# Keyring needs up to 40 seconds to stop: 20 for requests in flight, then 10
-# each to send queued email and audit events. Past this, systemd kills it.
+# Keyring needs up to 50 seconds to stop: 20 for requests in flight, then 10
+# each to read owners for email, send email and send audit events. Past this, systemd kills it.
 TimeoutStopSec=60s
 
 # Hardening: match the distroless container's read-only, unprivileged posture.
