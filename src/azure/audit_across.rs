@@ -244,7 +244,7 @@ pub fn group(vaults: &[(String, Vec<Workspace>)]) -> Vec<WorkspaceGroup> {
 }
 
 /// An event, with the ARM ID of the vault it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VaultEvent {
     pub vault_id: String,
     pub event: Event,
@@ -337,8 +337,10 @@ pub async fn query(
     })
 }
 
-/// Answers from several workspaces as one: events newest first, refusals
-/// summed by vault and person, most first. At most [`MAX_ROWS`] either way.
+/// Answers from several workspaces as one: events newest first, refusals by
+/// vault and person, most first. A vault that logs to two workspaces has a
+/// full copy in each, so its events are listed once and its refusals counted
+/// once ([`super::audit::without_copies`]). At most [`MAX_ROWS`] either way.
 /// The flag says whether rows were left out.
 pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
     let max = MAX_ROWS as usize;
@@ -352,7 +354,7 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
                 let key = (r.vault_id.to_ascii_lowercase(), r.who.clone());
                 match by.get_mut(&key) {
                     Some(e) => {
-                        e.count += r.count;
+                        e.count = e.count.max(r.count);
                         if r.last > e.last {
                             e.last = r.last;
                         }
@@ -380,10 +382,11 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
         let mut list = Vec::new();
         let mut capped = false;
         for a in answers {
-            let Answer::Events(mut e) = a else { continue };
+            let Answer::Events(e) = a else { continue };
             capped |= e.len() >= max;
-            list.append(&mut e);
+            list.push(e);
         }
+        let mut list = super::audit::without_copies(list);
         list.sort_by(|a, b| b.event.time.cmp(&a.event.time));
         capped |= list.len() > max;
         list.truncate(max);
@@ -610,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_sums_refusals_and_keeps_the_newest_events() {
+    fn merge_counts_copies_once_and_keeps_the_newest_events() {
         let refusal = |n, last: &str, ops: &str| Refusal {
             vault_id: KV_A.into(),
             who: "sam".into(),
@@ -628,7 +631,7 @@ mod tests {
         assert!(!capped);
         let Answer::Refusals(r) = a else { panic!() };
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].count, r[0].last.as_str()), (5, "2026-11-02"));
+        assert_eq!((r[0].count, r[0].last.as_str()), (3, "2026-11-02"));
         assert_eq!(r[0].operations, "SecretGet, KeyGet");
 
         let ev = |t: &str| VaultEvent {

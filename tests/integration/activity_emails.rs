@@ -373,3 +373,25 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     assert!(!acs.state.all_bodies().contains("evil.example"));
     let _ = VAULT_ID;
 }
+
+/// The owners are read after the response. Stopping waits for that read, so
+/// its email is queued before the sender stops.
+#[tokio::test]
+async fn stopping_waits_for_the_owners_still_being_read() {
+    let (w, acs) = world_with("destructive", &[]).await;
+    owners(&w, "owner@example.com");
+    w.kv.state.put("db-password", "x");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", "db-password")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    // As `main` does after the last request.
+    w.state.activity.as_ref().unwrap().shutdown().await;
+    w.state.notifier.as_ref().unwrap().shutdown().await;
+    let sent = acs.state.attempts();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(to(&sent[0].body), ["owner@example.com"]);
+}

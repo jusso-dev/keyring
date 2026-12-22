@@ -40,8 +40,8 @@ use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::is_valid_object_name;
 
 /// Most fields carried over to the reason page. More than any of
-/// Keyring's own forms post.
-const MAX_CARRIED_FIELDS: usize = 64;
+/// Keyring's own forms post: a bulk change's items and its other fields.
+const MAX_CARRIED_FIELDS: usize = super::bulk::MAX_ITEMS + 64;
 
 /// Fields the reason page never carries: its own.
 const NOT_CARRIED: [&str; 3] = ["csrf", "reason", "ticket"];

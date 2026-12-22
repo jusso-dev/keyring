@@ -546,3 +546,56 @@ async fn bulk_sets_and_removes_the_note() {
     assert!(!a.tags.contains_key("description"));
     assert_eq!(a.tags["env"], "prod");
 }
+
+/// A note set elsewhere that Keyring wouldn't take from its own form never
+/// blocks another change, and isn't rewritten by one.
+#[tokio::test]
+async fn a_note_set_elsewhere_is_kept_by_an_unrelated_edit() {
+    for note in ["\u{26a0}\u{fe0f} rotate quarterly", "trailing spaces  "] {
+        let w = support::world().await;
+        w.kv.state.put_with("db", "v", |v| {
+            v.tags.insert("description".into(), note.into());
+        });
+        let edit = "/v/kv-test/secrets/db/edit";
+        let (_, html) = w.page(edit).await;
+        let version = support::hidden_value(&html, "version").unwrap();
+        let updated = support::hidden_value(&html, "updated").unwrap();
+        let res = w
+            .post(
+                edit,
+                &[
+                    ("version", &version),
+                    ("updated", &updated),
+                    ("description", note),
+                    ("content_type", "text/plain"),
+                    ("enabled", "on"),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER, "{note:?}");
+        assert_eq!(w.kv.state.current("db").unwrap().tags["description"], note);
+    }
+}
+
+/// Clearing the field removes a note that was only spaces.
+#[tokio::test]
+async fn a_note_of_only_spaces_can_be_cleared() {
+    let w = support::world().await;
+    w.kv.state.put_with("db", "v", |v| {
+        v.tags.insert("description".into(), "   ".into());
+    });
+    let edit = "/v/kv-test/secrets/db/edit";
+    let (_, html) = w.page(edit).await;
+    let version = support::hidden_value(&html, "version").unwrap();
+    let updated = support::hidden_value(&html, "updated").unwrap();
+    let fields = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("description", ""),
+        ("enabled", "on"),
+    ];
+    let res = w.post(edit, &fields).await;
+    assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER);
+    let tags = w.kv.state.current("db").unwrap().tags;
+    assert!(!tags.contains_key("description"), "{tags:?}");
+}

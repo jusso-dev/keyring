@@ -534,7 +534,7 @@ pub fn describe(op: &str) -> String {
 }
 
 /// One audit row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Event {
     pub time: String,
     pub who: String,
@@ -555,6 +555,31 @@ impl Event {
     pub fn outcome(&self) -> Outcome {
         Outcome::of(self.status, &self.result, &self.result_type)
     }
+}
+
+/// Rows from several workspaces as one list. Each diagnostic setting gets
+/// its own full copy of a vault's log, so a row two workspaces both have is
+/// kept once. Rows that are alike within one workspace are separate events
+/// and are all kept.
+pub fn without_copies<T: Clone + Eq + std::hash::Hash>(answers: Vec<Vec<T>>) -> Vec<T> {
+    if answers.len() < 2 {
+        return answers.into_iter().flatten().collect();
+    }
+    let mut kept: std::collections::HashMap<T, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for rows in answers {
+        let mut here: std::collections::HashMap<T, usize> = std::collections::HashMap::new();
+        for row in rows {
+            let n = here.entry(row.clone()).or_default();
+            *n += 1;
+            let have = kept.entry(row.clone()).or_default();
+            if *n > *have {
+                *have = *n;
+                out.push(row);
+            }
+        }
+    }
+    out
 }
 
 /// How a Key Vault request in the audit log ended. The page, the CSVs and
@@ -1159,5 +1184,12 @@ mod tests {
         assert_eq!(e[0].status, Some(202));
         assert_eq!(e[0].result_type, "Success");
         assert_eq!(e[0].outcome(), Outcome::Accepted);
+    }
+
+    #[test]
+    fn copies_in_another_workspace_are_dropped_and_repeats_in_one_kept() {
+        let all = without_copies(vec![vec!["a", "b", "b"], vec!["b", "a", "c"]]);
+        assert_eq!(all, ["a", "b", "b", "c"]);
+        assert_eq!(without_copies(vec![vec!["a", "a"]]), ["a", "a"]);
     }
 }

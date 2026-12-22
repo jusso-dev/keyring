@@ -462,6 +462,14 @@ pub struct EnvGroupSummary {
     pub expired_or_soon: usize,
 }
 
+impl EnvGroupSummary {
+    /// The Environments page for this group.
+    pub fn url(&self) -> String {
+        let enc = crate::auth::return_to::encode;
+        format!("/environments?group={}", enc(&self.name))
+    }
+}
+
 /// Complete organisation-wide snapshot computed purely from Azure metadata.
 #[derive(Debug, Clone, Serialize)]
 pub struct OrgSnapshot {
@@ -469,6 +477,8 @@ pub struct OrgSnapshot {
     pub read_vaults: usize,
     pub skipped_vaults: usize,
     pub capped: bool,
+    /// Vaults in scope, the ones past the limit included.
+    pub visible_vaults: usize,
     pub subscriptions: usize,
     pub prod_vaults: usize,
     pub non_prod_vaults: usize,
@@ -563,7 +573,7 @@ impl OrgSnapshot {
         vaults: &[Vault],
         items: &[Item],
         skipped: &[Skipped],
-        capped: bool,
+        visible_vaults: usize,
         thresholds: Thresholds,
         defender: &Defender,
         now: i64,
@@ -994,7 +1004,8 @@ impl OrgSnapshot {
                 expiring_30,
                 "bar-danger",
                 "#dc2626",
-                "/expiry?group=30",
+                // Two of the dashboard's groups: 7 days, and 8 to 30.
+                "/expiry",
             ),
             (
                 "31-90d",
@@ -1247,7 +1258,8 @@ impl OrgSnapshot {
             total_vaults,
             read_vaults,
             skipped_vaults,
-            capped,
+            capped: visible_vaults > total_vaults,
+            visible_vaults,
             subscriptions,
             prod_vaults,
             non_prod_vaults,
@@ -1451,6 +1463,15 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
         ]);
     }
 
+    if snap.capped {
+        let mut row = [""; 17];
+        let (n, all) = (snap.total_vaults, snap.visible_vaults);
+        let why =
+            format!("NOT READ: only the first {n} of {all} vaults by name are in this report");
+        (row[0], row[16]) = ("Vault", &why);
+        w.row(&row);
+    }
+
     let yn = |b: bool| if b { "Pass" } else { "Warn" };
     for v in &snap.vault_rows {
         let ti = v.total_items.to_string();
@@ -1602,7 +1623,7 @@ mod tests {
             &vaults,
             &items,
             &[],
-            false,
+            vaults.len(),
             Thresholds::default(),
             &Defender::not_read("Not read"),
             now,
@@ -1681,7 +1702,7 @@ mod tests {
             Some(now + 45 * DAY),
             now,
         )];
-        let snap = OrgSnapshot::build(&vaults, &items, &[], false, t, &d, now);
+        let snap = OrgSnapshot::build(&vaults, &items, &[], vaults.len(), t, &d, now);
         // A plan row was read, so a vault with no alerts is a real 0.
         let dev = snap
             .vault_rows
@@ -1731,7 +1752,7 @@ mod tests {
         // Alerts read but no plan rows: every vault is unknown, and the
         // CSV's count is ">=0", never a plain 0.
         let no_plans = Defender::from_rows(Ok(vec![]), Ok(vec![]));
-        let partial = OrgSnapshot::build(&vaults, &items, &[], false, t, &no_plans, now);
+        let partial = OrgSnapshot::build(&vaults, &items, &[], vaults.len(), t, &no_plans, now);
         assert_eq!(partial.defender.vaults_alerts_unread, 2);
         let opts = ReportOptions::sanitized(
             "", "", "", "", "", "", false, true, true, true, true, "Nov 2026",
@@ -1753,7 +1774,7 @@ mod tests {
             &vaults,
             &[],
             &[],
-            false,
+            vaults.len(),
             Thresholds::default(),
             &Defender::not_read("Not read"),
             now,
@@ -1798,5 +1819,44 @@ mod tests {
         );
         assert_eq!(safe_filename_slug("", true), "client");
         assert_eq!(safe_filename_slug("", false), "keyring");
+    }
+
+    #[test]
+    fn a_report_past_the_vault_limit_says_what_it_leaves_out() {
+        let vaults = vec![make_vault("kv-a", "prod", true, true, true)];
+        let build = |visible| {
+            OrgSnapshot::build(
+                &vaults,
+                &[],
+                &[],
+                visible,
+                Thresholds::default(),
+                &Defender::not_read("Not read"),
+                1_760_000_000,
+            )
+        };
+        let opts = ReportOptions::sanitized(
+            "", "", "", "Nov 2026", "", "all", true, true, true, true, true, "Nov 2026",
+        );
+        let csv = |s: &OrgSnapshot| to_csv(s, &opts, "now");
+        let cut = build(150);
+        assert!(cut.capped);
+        assert!(
+            csv(&cut).contains("NOT READ: only the first 1 of 150 vaults by name"),
+            "{}",
+            csv(&cut)
+        );
+        assert!(!csv(&build(1)).contains("only the first"));
+    }
+
+    #[test]
+    fn a_group_name_is_encoded_in_its_link() {
+        let g = EnvGroupSummary {
+            name: "R&D".into(),
+            vaults: Vec::new(),
+            total_items: 0,
+            expired_or_soon: 0,
+        };
+        assert_eq!(g.url(), "/environments?group=R%26D");
     }
 }

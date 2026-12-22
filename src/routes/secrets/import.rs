@@ -30,6 +30,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::flash;
 use crate::routes::forms::FieldErrors;
+use crate::routes::secrets::form::Properties;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
@@ -352,14 +353,17 @@ pub(crate) async fn preview(
                 let (state, session, vault) = (state.clone(), session.clone(), vault.clone());
                 tasks.spawn(async move {
                     let versions = api(&state, &session, &vault).versions(&name).await?;
-                    Ok::<_, AzureError>((key, head_stamp(&versions)))
+                    let owned = versions
+                        .first()
+                        .is_some_and(|v| crate::owner::owner_of(v.tags()).is_some());
+                    Ok::<_, AzureError>((key, head_stamp(&versions).map(|s| (s, owned))))
                 });
             }
         }
         while let Some(result) = tasks.join_next().await {
             match result.unwrap_or(Err(AzureError::Unreadable)) {
-                Ok((name, Some(stamp))) => {
-                    snapshots.insert(name, stamp);
+                Ok((name, Some(seen))) => {
+                    snapshots.insert(name, seen);
                 }
                 Ok((_, None)) => {}
                 Err(e) => {
@@ -398,13 +402,16 @@ pub(crate) async fn preview(
         // content type is a row problem), so its value is a Password and
         // the policy applies. The problem names no rule and nothing about
         // the value: the preview lists every row's problem.
-        // A written row replaces the secret's tags, so with
-        // KEYRING_REQUIRE_OWNER on, a row without an owner would leave an
-        // ownerless secret, new or not.
+        // With KEYRING_REQUIRE_OWNER on, a row needs an owner unless the
+        // secret it goes onto has one, which is kept.
         let writes = matches!(plan, Plan::New | Plan::NewVersion);
         let refused = if writes && policy.check("Value", &row.value).is_some() {
             Some((crate::audit::Refusal::PasswordPolicy, POLICY_PROBLEM))
-        } else if writes && rules.require && crate::owner::owner_of(&row.tags).is_none() {
+        } else if writes
+            && rules.require
+            && crate::owner::owner_of(&row.tags).is_none()
+            && !snapshots.get(&key).is_some_and(|(_, owned)| *owned)
+        {
             Some((crate::audit::Refusal::OwnerRequired, OWNER_PROBLEM))
         } else {
             None
@@ -438,7 +445,7 @@ pub(crate) async fn preview(
                 content_type: row.content_type,
                 expires: row.expires,
                 tags: row.tags,
-                expected: snapshots.remove(&key),
+                expected: snapshots.remove(&key).map(|(stamp, _)| stamp),
             });
         } else {
             skipped.push(SkippedSecret {
@@ -533,7 +540,9 @@ where
         .collect()
 }
 
-fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Option<[u8; 32]> {
+/// A fingerprint of the newest version (each one, when several were made in
+/// the same second) and its metadata. `None` when there are none.
+pub(crate) fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Option<[u8; 32]> {
     let created = versions.first()?.attributes.created;
     let mut head: Vec<_> = versions
         .iter()
@@ -573,9 +582,14 @@ fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
             if code == "TagLimit" => (
                 Written::Failed,
                 format!(
-                    "Carrying this secret's reveal limit would pass Key Vault's {} tags.",
+                    "Keeping the tags this secret already has would pass Key Vault's {} tags.",
                     crate::routes::secrets::form::MAX_TAGS
                 ),
+            ),
+        Err(AzureError::Status { status: 422, code: Some(code), .. })
+            if code == "DatesClash" => (
+                Written::Failed,
+                crate::routes::secrets::form::DATES_CLASH.into(),
             ),
         Err(AzureError::Status { status: 412, .. }) => (
             Written::Failed,
@@ -665,9 +679,9 @@ pub(crate) async fn confirm(
                     session: &session,
                     vault_url,
                 };
-                // A written row replaces the secret's tags. Its reveal limit
-                // is read again just before the write (properties only) and
-                // carried, so an import can't clear `keyring-reveal`.
+                // The secret is read again just before the write (properties
+                // only), so what the row leaves blank is kept and an import
+                // can't clear `keyring-reveal`.
                 // Key Vault may answer an unknown name with 404 or with
                 // an empty list: either way the name is free.
                 let guard = azure.writes.acquire(&api.vault_url, &row.name).await?;
@@ -693,8 +707,24 @@ pub(crate) async fn confirm(
                         message: None,
                     });
                 }
-                let tags = crate::routes::reveal_limit::carry_current(row.tags, &current);
-                if tags.len() > crate::routes::secrets::form::MAX_TAGS {
+                let props = Properties {
+                    content_type: row.content_type,
+                    attributes: Attributes {
+                        expires: row.expires,
+                        ..Attributes::default()
+                    },
+                    tags: row.tags,
+                }
+                .over(&current, now_ts());
+                if props.dates_clash(&current) {
+                    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+                    return Err(AzureError::Status {
+                        status: 422,
+                        code: Some("DatesClash".into()),
+                        message: None,
+                    });
+                }
+                if props.tags.len() > crate::routes::secrets::form::MAX_TAGS {
                     crate::audit::refuse(crate::audit::Refusal::TagLimit);
                     return Err(AzureError::Status {
                         status: 422,
@@ -704,13 +734,12 @@ pub(crate) async fn confirm(
                 }
                 let body = SetSecret {
                     value: row.value,
-                    content_type: row.content_type,
+                    content_type: props.content_type,
                     attributes: Attributes {
-                        enabled: Some(true),
-                        expires: row.expires,
-                        ..Attributes::default()
+                        enabled: Some(props.attributes.enabled.unwrap_or(true)),
+                        ..props.attributes
                     },
-                    tags: Some(tags),
+                    tags: Some(props.tags),
                 };
                 guard.write(api.set(&row.name, &body)).await.map(|_| ())
             }

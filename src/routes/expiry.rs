@@ -100,7 +100,11 @@ pub(super) async fn load(
 
 pub(super) struct GroupView {
     pub group: Group,
+    /// Items in the group whatever the group filter, which may leave `rows`
+    /// empty.
     pub count: usize,
+    /// This page with only this group.
+    pub url: String,
     pub rows: Vec<RowView>,
 }
 
@@ -160,13 +164,20 @@ pub(super) async fn page(
     };
     let now = now_ts();
     let tag_options = crate::routes::tag_rows::filter_options_of(&loaded.items);
+    // Counted before the group filter, so a page for one group doesn't say
+    // the others are empty.
+    let any_group = ExpiryFilter {
+        group: String::new(),
+        ..filter.clone()
+    };
     let mut items: Vec<Item> = loaded
         .items
         .into_iter()
-        .filter(|i| filter.matches(i, now))
+        .filter(|i| any_group.matches(i, now))
         .collect();
-    expiry::sort(&mut items);
     let counts = expiry::counts(&items, now);
+    items.retain(|i| filter.matches(i, now));
+    expiry::sort(&mut items);
     let total = items.len();
     // From the tags the list calls already gave: no extra reads.
     let failed = items
@@ -187,6 +198,14 @@ pub(super) async fn page(
         .map(|(idx, g)| GroupView {
             group: *g,
             count: counts[idx],
+            url: format!(
+                "/expiry?{}",
+                ExpiryFilter {
+                    group: g.slug().to_owned(),
+                    ..filter.clone()
+                }
+                .query()
+            ),
             rows: items
                 .iter()
                 .filter(|i| i.group(now) == *g)

@@ -45,7 +45,7 @@
         {% when crate::routes::environments::EnvWriteStatus::BlockedDeleted %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/-/deleted">Deleted secrets in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::BlockedTyped %}
-          {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}/set">Set typed value in {{ r.vault }}</a>
+          {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}/value">Set typed value in {{ r.vault }}</a>
         {% else %}
           {{ r.why }}
         {% endmatch %}

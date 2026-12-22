@@ -241,3 +241,24 @@ async fn disabled_versions_cant_be_rolled_back_to() {
     assert_eq!(w.kv.state.version_count("db-password"), 2);
     assert!(w.kv.state.value_reads().is_empty());
 }
+
+/// A rollback replaces the version its page named, not a newer one.
+#[tokio::test]
+async fn a_version_saved_since_the_rollback_page_is_not_replaced() {
+    let w = support::world().await;
+    let v1 = w.kv.state.put("db-password", "good");
+    w.kv.state.put("db-password", "oops");
+    let page = format!("/v/kv-test/secrets/db-password/rollback?version={v1}");
+    let (_, html) = w.page(&page).await;
+    let seen = support::hidden_value(&html, "current").unwrap_or_default();
+    w.kv.state.put("db-password", "a colleague's fix");
+    let post = [("version", v1.as_str()), ("current", seen.as_str())];
+    let res = w
+        .post("/v/kv-test/secrets/db-password/rollback", &post)
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        w.kv.state.current("db-password").unwrap().value,
+        "a colleague's fix"
+    );
+}

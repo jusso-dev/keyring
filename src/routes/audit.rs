@@ -304,11 +304,11 @@ pub(super) async fn load(
     }
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok((ws_id, Ok(mut result))) => {
+            Ok((ws_id, Ok(result))) => {
                 if result.partial {
                     partial_workspaces.push(ws_id);
                 }
-                events.append(&mut result.rows);
+                events.push(result.rows);
             }
             Ok((ws_id, Err(AzureError::Status { status: 403, .. }))) => {
                 unread_workspaces.push(ws_id);
@@ -334,6 +334,7 @@ pub(super) async fn load(
     {
         return Err(e);
     }
+    let mut events = audit::without_copies(events);
     events.sort_by(|a, b| b.time.cmp(&a.time));
     events.truncate(audit::MAX_ROWS as usize);
     Ok(Ok(Loaded {
@@ -484,7 +485,14 @@ pub(super) async fn csv(
         }
     };
     let mut w = CsvWriter::with_header(&to_csv(&loaded.events), 128);
+    let capped = (loaded.events.len() >= audit::MAX_ROWS as usize).then(|| {
+        format!(
+            "Only the newest {} events are here. Pick a shorter time range or add a filter to export the rest",
+            audit::MAX_ROWS
+        )
+    });
     for (status, notice) in [
+        ("NOT READ", capped),
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
     ] {

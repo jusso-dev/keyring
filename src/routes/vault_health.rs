@@ -133,6 +133,7 @@ async fn read_vault(
     thresholds: Thresholds,
 ) -> (Reads, Option<String>) {
     let (management_url, vault_url, vault_id) = urls;
+    let generation = session.list_generation();
     let cached = session.cached_list(&vault);
     let (sinks, lists) = if cached.is_some() {
         (
@@ -197,7 +198,12 @@ async fn read_vault(
             Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
         };
         if failed.is_empty() {
-            session.keep_list_arc(&vault, Arc::new(items), std::time::Instant::now());
+            session.keep_list_arc(
+                &vault,
+                Arc::new(items),
+                std::time::Instant::now(),
+                generation,
+            );
         }
         let cert_names = lists
             .certs

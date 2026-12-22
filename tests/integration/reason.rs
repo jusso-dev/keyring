@@ -545,3 +545,24 @@ async fn a_path_the_gate_cannot_place_is_refused() {
     }
     assert_eq!(kv_calls(&w), before, "nothing reached Key Vault");
 }
+
+/// The reason page carries the largest selection a bulk change allows.
+#[tokio::test]
+async fn the_reason_page_keeps_a_full_bulk_selection() {
+    let w = seeded(&[ALL]).await;
+    let names: Vec<String> = (0..100).map(|i| format!("s-{i}")).collect();
+    let mut fields: Vec<(&str, &str)> = names.iter().map(|n| ("item", n.as_str())).collect();
+    fields.extend([
+        ("op", "tag_set"),
+        ("tag_name", "rota"),
+        ("tag_value", "payments"),
+    ]);
+    let res = w.post("/v/kv-test/secrets/-/bulk/apply", &fields).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let html = body_text(res).await;
+    assert_eq!(html.matches("name=\"item\"").count(), 100, "{html}");
+    for (k, v) in &fields {
+        let field = format!("name=\"{k}\" value=\"{v}\"");
+        assert!(html.contains(&field), "{field} in {html}");
+    }
+}

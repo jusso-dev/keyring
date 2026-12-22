@@ -22,6 +22,9 @@
 {% endif %}
 
 {% if let Some(s) = snapshot %}
+{% if s.capped %}
+<p class="notice notice-warn">Only the first {{ s.total_vaults }} of {{ s.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>
+{% endif %}
 {% if s.skipped_vaults > 0 %}
 <p class="notice notice-warn">{{ s.skipped_vaults }} of {{ s.total_vaults }} visible vault(s) couldn't be read in full (missing Key Vault Reader, firewall or timeout). Charts reflect the {{ s.read_vaults }} vault(s) read.</p>
 {% endif %}
@@ -175,7 +178,7 @@
         {% endfor %}
       </ul>
       {% if !s.env_groups.is_empty() %}
-      <p class="small muted dash-foot">Discovered workload groups: {% for g in s.env_groups %}{% if !loop.first %}, {% endif %}<a href="/environments?group={{ g.name }}">{{ g.name }}</a> ({{ g.vaults.len() }} vaults){% endfor %}.</p>
+      <p class="small muted dash-foot">Discovered workload groups: {% for g in s.env_groups %}{% if !loop.first %}, {% endif %}<a href="{{ g.url() }}">{{ g.name }}</a> ({{ g.vaults.len() }} vaults){% endfor %}.</p>
       {% endif %}
     </article>
 

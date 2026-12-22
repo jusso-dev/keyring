@@ -647,6 +647,10 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
         .tags
         .insert("keyring-reveal".into(), "copy-only".into());
 
+    let (_, html) = w
+        .page("/v/kv-test/secrets/full-tags/copy/review?to_vault=kv-dst&to_name=full-tags&tags=on&enabled=on")
+        .await;
+    let seen = support::hidden_value(&html, "seen").unwrap();
     let res = w
         .post(
             "/v/kv-test/secrets/full-tags/copy",
@@ -655,6 +659,7 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
                 ("to_name", "full-tags"),
                 ("tags", "on"),
                 ("enabled", "on"),
+                ("seen", &seen),
             ],
         )
         .await;

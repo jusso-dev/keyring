@@ -31,11 +31,14 @@ use crate::environments::{
 use crate::owner;
 use crate::reveal_limit::{self, Field as RevealField, Limit};
 use crate::routes::assets::render;
+use crate::routes::batch;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
 use crate::routes::forms::{FieldErrors, name_problem};
 use crate::routes::lifecycle::Kind;
-use crate::routes::secrets::form::{MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, value_len};
+use crate::routes::secrets::form::{
+    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
+};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
@@ -745,6 +748,52 @@ fn render_set_page(page: SetPage) -> Response {
     no_store((status, render(&page)).into_response())
 }
 
+/// What each vault has under `name` now, for the note above its value, and
+/// tag suggestions from those secrets. Names and properties only, from the
+/// cached lists where they are fresh. Nothing when `name` is empty.
+async fn existing_notes(
+    state: &AppState,
+    session: &CurrentSession,
+    selected: &[EnvVault],
+    name: &str,
+) -> (BTreeMap<String, String>, Suggestions) {
+    let mut notes = BTreeMap::new();
+    if name.is_empty() {
+        return (notes, Suggestions::default());
+    }
+    let matrix = load_matrix_filtered(state, session, selected, Some(name)).await;
+    let row = matrix
+        .rows
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name));
+    let mut all_tags = Vec::new();
+    for (idx, col) in matrix.columns.iter().enumerate() {
+        let note = match row.map(|r| &r.cells[idx]) {
+            _ if col.read_error.is_some() => "Couldn't check current state".to_owned(),
+            Some(CellState::NotRead) => "Couldn't check current state".to_owned(),
+            Some(CellState::Present(p)) => {
+                all_tags.push(p.tags.clone());
+                if p.changed.is_empty() {
+                    "Exists (will add a new version)".to_owned()
+                } else {
+                    format!(
+                        "Exists, last changed {} (will add a new version)",
+                        p.changed
+                    )
+                }
+            }
+            Some(CellState::Missing) | None => "Not in this vault yet (will create)".to_owned(),
+        };
+        notes.insert(col.vault.clone(), note);
+    }
+    let suggest = Suggestions::from_sets(
+        all_tags
+            .iter()
+            .map(|t| t.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+    );
+    (notes, suggest)
+}
+
 pub(super) async fn set_form(
     State(state): State<AppState>,
     session: CurrentSession,
@@ -787,48 +836,8 @@ pub(super) async fn set_form(
             String::new()
         };
 
-    // Inspect cached lists (or read them) to show existing status per vault
-    // when a secret name is pre-filled, never reading values.
-    let mut existing_notes: BTreeMap<String, String> = BTreeMap::new();
-    let mut tag_suggest = Suggestions::default();
-    if !safe_name.is_empty() {
-        let matrix = load_matrix_filtered(&state, &session, &sel.selected, Some(&safe_name)).await;
-        let row = matrix
-            .rows
-            .iter()
-            .find(|r| r.name.eq_ignore_ascii_case(&safe_name));
-        let mut all_tags = Vec::new();
-        for (idx, col) in matrix.columns.iter().enumerate() {
-            let note = if col.read_error.is_some() {
-                "Couldn't check current state".to_owned()
-            } else if let Some(r) = row {
-                match &r.cells[idx] {
-                    CellState::Present(p) => {
-                        all_tags.push(p.tags.clone());
-                        if p.changed.is_empty() {
-                            "Exists (will add a new version)".to_owned()
-                        } else {
-                            format!(
-                                "Exists, last changed {} (will add a new version)",
-                                p.changed
-                            )
-                        }
-                    }
-                    CellState::Missing => "Not in this vault yet (will create)".to_owned(),
-                    CellState::NotRead => "Couldn't check current state".to_owned(),
-                }
-            } else {
-                "Not in this vault yet (will create)".to_owned()
-            };
-            existing_notes.insert(col.vault.clone(), note);
-        }
-        tag_suggest = Suggestions::from_sets(
-            all_tags
-                .iter()
-                .map(|t| t.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
-        );
-    }
-
+    let (existing_notes, tag_suggest) =
+        existing_notes(&state, &session, &sel.selected, &safe_name).await;
     let targets = target_rows(&sel.selected, existing_notes);
 
     let vaults_csv = vaults_param(&sel.selected);
@@ -889,6 +898,162 @@ struct ResultsPage {
 /// Normalise CRLF/CR line breaks to LF as browsers send CRLF.
 fn normalise_lf(raw: &str) -> String {
     raw.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// How one vault's write ended, short of an Azure error.
+enum Wrote {
+    Version { version: String, existed: bool },
+    Blocked(EnvWriteStatus, String),
+}
+
+/// The step of one vault's write that failed.
+enum WriteError {
+    Claim,
+    /// The existing secret couldn't be read, so nothing was sent.
+    Check(AzureError),
+    Write(AzureError),
+}
+
+impl WriteError {
+    /// What the results page says. Never Azure's message.
+    fn words(&self) -> (EnvWriteStatus, String) {
+        let denied = |e: &AzureError| {
+            matches!(
+                e,
+                AzureError::Status {
+                    status: 401 | 403,
+                    ..
+                }
+            )
+        };
+        match self {
+            Self::Claim => (
+                EnvWriteStatus::Failed,
+                "Could not claim this item for writing. Try again.".to_owned(),
+            ),
+            Self::Check(e) if denied(e) => (
+                EnvWriteStatus::Denied,
+                "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
+            ),
+            Self::Check(_) => (
+                EnvWriteStatus::Failed,
+                "Couldn't verify existing secret metadata in Key Vault, so this vault wasn't written.".to_owned(),
+            ),
+            Self::Write(e) if denied(e) => (
+                EnvWriteStatus::Denied,
+                "Needs Key Vault Secrets Officer on this vault.".to_owned(),
+            ),
+            Self::Write(AzureError::Status {
+                status: 409,
+                code: Some(c),
+                ..
+            }) if c.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
+                || c.eq_ignore_ascii_case("Conflict") =>
+            {
+                (EnvWriteStatus::Failed, STILL_DELETED.to_owned())
+            }
+            Self::Write(AzureError::Status { status, code, .. }) => (
+                EnvWriteStatus::Failed,
+                match code.as_deref() {
+                    Some(c) if !c.is_empty() => {
+                        format!("Key Vault refused it ({}).", crate::audit::safe_code(c))
+                    }
+                    _ => format!("Key Vault returned HTTP {status}."),
+                },
+            ),
+            Self::Write(_) => (
+                EnvWriteStatus::Failed,
+                "Couldn't reach Key Vault.".to_owned(),
+            ),
+        }
+    }
+}
+
+const STILL_DELETED: &str =
+    "A deleted secret with this name is still kept in this vault. Recover it first.";
+
+/// Set `name` in one vault, inside its own audit event. The secret there is
+/// read first (properties only) and the write fails closed: a certificate's
+/// secret, a typed secret, a deleted name, or one Keyring can't check is left
+/// alone. What the form left blank stays as the secret has it.
+async fn write_one(
+    state: &AppState,
+    api: &SecretsApi<'_>,
+    name: &str,
+    value: Secret,
+    props: Properties,
+) -> Result<Wrote, WriteError> {
+    let block = |status, why: Refusal, words: &str| {
+        crate::audit::refuse(why);
+        Ok(Wrote::Blocked(status, words.to_owned()))
+    };
+    let guard = state
+        .azure
+        .writes
+        .acquire(&api.vault_url, name)
+        .await
+        .inspect_err(crate::audit::note_azure_error)
+        .map_err(|_| WriteError::Claim)?;
+    let versions = match api.versions(name).await {
+        Ok(v) => v,
+        Err(AzureError::Status { status: 404, .. }) => Vec::new(),
+        Err(e) => return Err(WriteError::Check(e)),
+    };
+    if let Some(cur) = versions.first() {
+        if versions.iter().any(|v| v.managed == Some(true)) {
+            return block(
+                EnvWriteStatus::BlockedManaged,
+                Refusal::ManagedItem,
+                "Belongs to a certificate; not overwritten.",
+            );
+        }
+        if crate::secret_types::classify(cur.content_type.as_deref())
+            != crate::secret_types::ContentKind::Plain
+        {
+            return block(
+                EnvWriteStatus::BlockedTyped,
+                Refusal::InvalidRequest,
+                "Uses a structured Keyring secret type; update its fields from the vault's Set a new value form instead.",
+            );
+        }
+    } else {
+        crate::audit::set_action(Action::SecretCreate);
+        if api.get_deleted(name).await.is_ok() {
+            return block(
+                EnvWriteStatus::BlockedDeleted,
+                Refusal::InvalidRequest,
+                STILL_DELETED,
+            );
+        }
+    }
+    let props = props.over(&versions, now_ts());
+    if props.dates_clash(&versions) {
+        return block(EnvWriteStatus::Failed, Refusal::InvalidRequest, DATES_CLASH);
+    }
+    if props.tags.len() > MAX_TAGS {
+        return block(
+            EnvWriteStatus::Failed,
+            Refusal::TagLimit,
+            &format!(
+                "Keeping the tags this vault's secret already has would pass Key Vault's {MAX_TAGS} tags."
+            ),
+        );
+    }
+    let body = SetSecret {
+        value,
+        content_type: props.content_type,
+        attributes: props.attributes,
+        tags: Some(props.tags),
+    };
+    let item = guard
+        .write(api.set(name, &body))
+        .await
+        .map_err(WriteError::Write)?;
+    crate::audit::note_version(item.version());
+    Ok(Wrote::Version {
+        version: item.version().to_owned(),
+        existed: !versions.is_empty(),
+    })
 }
 
 /// Parse and apply a multi-environment set request.
@@ -991,7 +1156,7 @@ pub(super) async fn apply(
     // Content type: optional, max 255, and never Keyring's typed JSON prefix
     // (typed secrets use the structured form on the vault's create page).
     let ct = content_type.trim().to_owned();
-    if ct.chars().count() > MAX_CONTENT_TYPE {
+    if value_len(&ct) > MAX_CONTENT_TYPE {
         errors.push(
             "content_type",
             format!("Content type can be at most {MAX_CONTENT_TYPE} characters."),
@@ -1203,7 +1368,15 @@ pub(super) async fn apply(
 
     if !errors.is_empty() {
         crate::audit::refuse(refusal_code.unwrap_or(Refusal::InvalidRequest));
-        let targets = target_rows(&sel.selected, BTreeMap::new());
+        let known = if crate::routes::vault_ctx::is_valid_object_name(&trimmed_name) {
+            trimmed_name.as_str()
+        } else {
+            ""
+        };
+        let (notes, suggest) = existing_notes(&state, &session, &sel.selected, known).await;
+        let targets = target_rows(&sel.selected, notes);
+        let mut tags = TagField::posted(&tag_post, &BTreeMap::new());
+        tags.suggest = suggest;
         return Ok(render_set_page(SetPage {
             shell,
             targets,
@@ -1225,7 +1398,7 @@ pub(super) async fn apply(
                     odd: None,
                     limited: false,
                 },
-                tags: TagField::posted(&tag_post, &BTreeMap::new()),
+                tags,
                 enabled,
                 allow_duplicate,
             },
@@ -1236,9 +1409,20 @@ pub(super) async fn apply(
         }));
     }
 
-    // Write each target vault. Each write is wrapped in its own per-vault
-    // ItemEvents audit record so Keyring's audit table tracks every vault
-    // separately.
+    // Write each target vault, each inside its own audit event so Keyring's
+    // audit table tracks every vault separately. No vault is started late
+    // enough, or waited for long enough, to lose the page of results.
+    let started = tokio::time::Instant::now();
+    let props = Properties {
+        content_type: (!ct.is_empty()).then_some(ct),
+        attributes: Attributes {
+            enabled: Some(enabled),
+            not_before: parsed_nbf,
+            expires: parsed_exp,
+            ..Attributes::default()
+        },
+        tags: base_tags,
+    };
     let mut rows = Vec::with_capacity(sel.selected.len());
     let mut written = 0usize;
     let mut tried = 0usize;
@@ -1249,236 +1433,62 @@ pub(super) async fn apply(
         if !is_valid_vault_name(vault_name) {
             continue;
         }
-        let Some(secret_val) = values_by_vault.remove(&vault_name.to_ascii_lowercase()) else {
-            rows.push(EnvResultRow {
-                vault: vault_name.clone(),
-                env: ev.env.clone(),
-                status: EnvWriteStatus::SkippedBlank,
-                version: String::new(),
-                why: "Left blank".to_owned(),
-            });
+        let mut row = EnvResultRow {
+            vault: vault_name.clone(),
+            env: ev.env.clone(),
+            status: EnvWriteStatus::SkippedBlank,
+            version: String::new(),
+            why: "Left blank".to_owned(),
+        };
+        let Some(value) = values_by_vault.remove(&vault_name.to_ascii_lowercase()) else {
+            rows.push(row);
             continue;
         };
-
         tried += 1;
+        if started.elapsed() >= batch::START_DEADLINE {
+            all_denied = false;
+            row.status = EnvWriteStatus::Failed;
+            row.why = "Not sent: Keyring ran out of time. Set this vault again on its own.".into();
+            rows.push(row);
+            continue;
+        }
+
         session.0.forget_list(vault_name);
         let api = SecretsApi {
             azure: &state.azure,
             session: &session.0,
             vault_url: state.config.vault_url(vault_name),
         };
-
-        // Fail-closed metadata check before writing: refuse certificate-managed
-        // secrets, structured typed secrets, soft-deleted names, and any vault
-        // whose existing version metadata cannot be verified (so an existing
-        // `keyring-reveal` limit can never be silently lowered).
-        let guard = match state
-            .azure
-            .writes
-            .acquire(&api.vault_url, &trimmed_name)
-            .await
-        {
-            Ok(guard) => guard,
-            Err(_) => {
-                all_denied = false;
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::Failed,
-                    version: String::new(),
-                    why: "Could not claim this item for writing. Try again.".into(),
-                });
-                continue;
-            }
-        };
-        let existing_versions = match api.versions(&trimmed_name).await {
-            Ok(v) => v,
-            Err(AzureError::Status { status: 404, .. }) => Vec::new(),
-            Err(AzureError::Status {
-                status: 401 | 403, ..
-            }) => {
-                ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
-                    .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest);
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::Denied,
-                    version: String::new(),
-                    why: "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
-                });
-                continue;
-            }
-            Err(_) => {
-                all_denied = false;
-                ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
-                    .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest);
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::Failed,
-                    version: String::new(),
-                    why: "Couldn't verify existing secret metadata in Key Vault, so this vault wasn't written.".to_owned(),
-                });
-                continue;
-            }
-        };
-
-        if let Some(cur) = existing_versions.first() {
-            if existing_versions.iter().any(|v| v.managed == Some(true)) {
-                all_denied = false;
-                ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
-                    .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::ManagedItem);
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::BlockedManaged,
-                    version: String::new(),
-                    why: "Belongs to a certificate; not overwritten.".to_owned(),
-                });
-                continue;
-            }
-            if !matches!(
-                crate::secret_types::classify(cur.content_type.as_deref()),
-                crate::secret_types::ContentKind::Plain
-            ) {
-                all_denied = false;
-                ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
-                    .in_vault(vault_name)
-                    .refused(&trimmed_name, Refusal::InvalidRequest);
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::BlockedTyped,
-                    version: String::new(),
-                    why: "Uses a structured Keyring secret type; update its fields from the vault's Set a new value form instead.".to_owned(),
-                });
-                continue;
-            }
-        } else if api.get_deleted(&trimmed_name).await.is_ok() {
-            all_denied = false;
-            ItemEvents::for_request(Action::SecretCreate, state.audit_sink.clone())
-                .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::InvalidRequest);
-            rows.push(EnvResultRow {
-                vault: vault_name.clone(),
-                env: ev.env.clone(),
-                status: EnvWriteStatus::BlockedDeleted,
-                version: String::new(),
-                why:
-                    "A deleted secret with this name is still kept in this vault. Recover it first."
-                        .to_owned(),
-            });
-            continue;
-        }
-
-        let existed = !existing_versions.is_empty();
-        let carried_tags =
-            crate::routes::reveal_limit::carry_current(base_tags.clone(), &existing_versions);
-        if carried_tags.len() > MAX_TAGS {
-            all_denied = false;
-            ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
-                .in_vault(vault_name)
-                .refused(&trimmed_name, Refusal::TagLimit);
-            rows.push(EnvResultRow {
-                vault: vault_name.clone(),
-                env: ev.env.clone(),
-                status: EnvWriteStatus::Failed,
-                version: String::new(),
-                why: format!(
-                    "Carrying this vault's reveal limit would pass Key Vault's {MAX_TAGS} tags."
-                ),
-            });
-            continue;
-        }
-
-        let action = if existed {
-            Action::SecretSet
-        } else {
-            Action::SecretCreate
-        };
-        let req_body = SetSecret {
-            value: secret_val,
-            content_type: (!ct.is_empty()).then(|| ct.clone()),
-            attributes: Attributes {
-                enabled: Some(enabled),
-                not_before: parsed_nbf,
-                expires: parsed_exp,
-                ..Attributes::default()
-            },
-            tags: Some(carried_tags),
-        };
-
-        let events = ItemEvents::for_request(action, state.audit_sink.clone()).in_vault(vault_name);
-        let result = events
-            .run(&trimmed_name, async {
-                let res = guard.write(api.set(&trimmed_name, &req_body)).await;
-                if let Ok(ref item) = res {
-                    crate::audit::note_version(item.version());
-                }
-                res
-            })
-            .await;
+        let events = ItemEvents::for_request(Action::SecretSet, state.audit_sink.clone())
+            .in_vault(vault_name);
+        let work = events.run(
+            &trimmed_name,
+            write_one(&state, &api, &trimmed_name, value, props.clone()),
+        );
+        let ran = tokio::time::timeout_at(started + batch::STOP_DEADLINE, work).await;
         session.0.forget_list(vault_name);
 
-        match result {
-            Ok(item) => {
+        (row.status, row.why) = match ran {
+            Ok(Ok(Wrote::Version { version, existed })) => {
                 written += 1;
-                all_denied = false;
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: if existed {
-                        EnvWriteStatus::NewVersion
-                    } else {
-                        EnvWriteStatus::Created
-                    },
-                    version: item.version().to_owned(),
-                    why: String::new(),
-                });
-            }
-            Err(AzureError::Status {
-                status: 401 | 403, ..
-            }) => {
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::Denied,
-                    version: String::new(),
-                    why: "Needs Key Vault Secrets Officer on this vault.".to_owned(),
-                });
-            }
-            Err(err) => {
-                all_denied = false;
-                let why = match err {
-                    AzureError::Status {
-                        status: 409, code, ..
-                    } if code.as_deref().is_some_and(|c| {
-                        c.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
-                            || c.eq_ignore_ascii_case("Conflict")
-                    }) =>
-                    {
-                        "A deleted secret with this name is still kept in this vault. Recover it first.".to_owned()
-                    }
-                    AzureError::Status { status, code, .. } => match code.as_deref() {
-                        Some(c) if !c.is_empty() => {
-                            format!("Key Vault refused it ({}).", crate::audit::safe_code(c))
-                        }
-                        _ => format!("Key Vault returned HTTP {status}."),
-                    },
-                    _ => "Couldn't reach Key Vault.".to_owned(),
+                row.version = version;
+                let status = if existed {
+                    EnvWriteStatus::NewVersion
+                } else {
+                    EnvWriteStatus::Created
                 };
-                rows.push(EnvResultRow {
-                    vault: vault_name.clone(),
-                    env: ev.env.clone(),
-                    status: EnvWriteStatus::Failed,
-                    version: String::new(),
-                    why,
-                });
+                (status, String::new())
             }
-        }
+            Ok(Ok(Wrote::Blocked(status, why))) => (status, why),
+            Ok(Err(e)) => e.words(),
+            Err(_) => (
+                EnvWriteStatus::Failed,
+                "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written."
+                    .to_owned(),
+            ),
+        };
+        all_denied &= row.status == EnvWriteStatus::Denied;
+        rows.push(row);
     }
 
     if written < tried {

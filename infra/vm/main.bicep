@@ -194,6 +194,26 @@ param notifyAdmins string = ''
 @description('Comma-separated allowed recipient domains.')
 param notifyAllowedDomains string = ''
 
+@description('Emails an hour to one recipient for one type (KEYRING_NOTIFY_RATE_PER_HOUR). 0 leaves it unset (20).')
+@minValue(0)
+@maxValue(1000)
+param notifyRatePerHour int = 0
+
+@description('With health in notifyTypes: refused requests from one person in 15 minutes that count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
+@minValue(0)
+@maxValue(1000)
+param notifyBurstThreshold int = 0
+
+@description('Put recipients\' addresses on the notify.* audit events (KEYRING_NOTIFY_AUDIT_RECIPIENTS). Addresses are personal data.')
+param notifyAuditRecipients bool = false
+
+@description('With watched-reads in notifyTypes: also email the item\'s owner (KEYRING_NOTIFY_OWNER_ON_READ).')
+param notifyOwnerOnRead bool = false
+
+@description('With a client secret: its expiry date, YYYY-MM-DD, so Keyring can email the admins before it (KEYRING_CLIENT_SECRET_EXPIRES). Update it each time you rotate.')
+#disable-next-line secure-secrets-in-params // a date, not a secret
+param clientSecretExpires string = ''
+
 @description('Comma-separated subscription IDs allowed to send Event Grid expiry events.')
 param eventGridSubscriptions string = subscription().subscriptionId
 
@@ -207,7 +227,8 @@ var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var useNotify = !empty(notifyDomain)
-var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains)) ? 'ok' : fail('notifyTypes, notifyAdmins and notifyAllowedDomains need notifyDomain.')
+var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains) && notifyRatePerHour == 0 && notifyBurstThreshold == 0 && !notifyAuditRecipients && !notifyOwnerOnRead) ? 'ok' : fail('The other notify settings need notifyDomain.')
+var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
 var privateVaultOk = empty(configVaultPrivateEndpointSubnetId) || !empty(vaultPrivateDnsZoneId)
 var privateVaultCheck = privateVaultOk ? 'ok' : fail('configVaultPrivateEndpointSubnetId needs vaultPrivateDnsZoneId.')
 var isConfidential = securityType == 'ConfidentialVM'
@@ -275,6 +296,7 @@ var envLines = concat(
     'KEYRING_CONFIG_VAULT_URI=${config.outputs.vaultUri}'
     'KEYRING_USE_FEDERATED_CREDENTIAL=${useFederatedCredential ? 'true' : 'false'}'
   ],
+  empty(clientSecretExpires) || secretExpiryCheck != 'ok' ? [] : ['KEYRING_CLIENT_SECRET_EXPIRES=${clientSecretExpires}'],
   empty(apiScope) ? [] : ['ENTRA_API_SCOPE=${apiScope}'],
   empty(logLevel) ? [] : ['KEYRING_LOG_LEVEL=${logLevel}'],
   empty(logFormat) ? [] : ['KEYRING_LOG_FORMAT=${logFormat}'],
@@ -306,19 +328,25 @@ var envLines = concat(
         empty(notifyTypes) ? [] : ['KEYRING_NOTIFY_TYPES=${notifyTypes}'],
         empty(notifyAdmins) ? [] : ['KEYRING_NOTIFY_ADMINS=${notifyAdmins}'],
         empty(notifyAllowedDomains) ? [] : ['KEYRING_NOTIFY_ALLOWED_DOMAINS=${notifyAllowedDomains}'],
+        notifyRatePerHour == 0 ? [] : ['KEYRING_NOTIFY_RATE_PER_HOUR=${string(notifyRatePerHour)}'],
+        notifyBurstThreshold == 0 ? [] : ['KEYRING_NOTIFY_BURST_THRESHOLD=${string(notifyBurstThreshold)}'],
+        notifyAuditRecipients ? ['KEYRING_NOTIFY_AUDIT_RECIPIENTS=true'] : [],
+        notifyOwnerOnRead ? ['KEYRING_NOTIFY_OWNER_ON_READ=true'] : [],
         empty(eventGridSubscriptions) || !hasExpiryNotify ? [] : ['KEYRING_EVENTGRID_SUBSCRIPTIONS=${eventGridSubscriptions}'],
         empty(eventGridAudience) || !hasExpiryNotify ? [] : ['KEYRING_EVENTGRID_AUDIENCE=${eventGridAudience}']
       )
     : []
 )
 
+// systemd drops a backslash from an unquoted EnvironmentFile value, so each
+// is doubled: otherwise INC\d{7} would reach Keyring as INCd{7}.
 // Non-secret cloud-init payload writing /etc/keyring/keyring.env and starting
 // keyring.service. Uses root:root in write_files (since write_files runs before
 // user creation on stock images) and fixes ownership in runcmd so both Packer
 // gallery images and stock Azure Linux 3.0 images boot cleanly. Secrets are
 // never placed in customData; they are fetched at boot from the config vault
 // into tmpfs RAM by fetch-config-secrets.sh.
-var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(envLines, '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
+var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-03-01' = {
   name: '${name}-nsg'

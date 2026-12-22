@@ -22,7 +22,8 @@ use crate::secret_types::{ContentKind, SecretType, TypedValue, classify};
 
 /// Most tags Key Vault allows on one item, the description included.
 pub(crate) const MAX_TAGS: usize = crate::description::MAX_TAGS;
-/// Longest tag name and value Key Vault takes, in characters.
+/// Longest tag name and value Key Vault takes, in UTF-16 code units, as it
+/// counts a value and a browser counts `maxlength`. Measure with [`value_len`].
 pub(crate) const MAX_TAG_NAME: usize = 512;
 pub(crate) const MAX_TAG_VALUE: usize = 256;
 pub(crate) use crate::secret_types::{MAX_VALUE_UNITS, value_len};
@@ -220,7 +221,7 @@ pub(crate) fn one_tag(name: &str, value: &str) -> Result<(String, String), Strin
     if k.contains(['\n', '\r']) || v.contains(['\n', '\r']) {
         return Err("A tag can't have a line break in it.".into());
     }
-    if k.len() > MAX_TAG_NAME || v.len() > MAX_TAG_VALUE {
+    if value_len(k) > MAX_TAG_NAME || value_len(v) > MAX_TAG_VALUE {
         return Err(format!(
             "That tag is too long. Tag names can be {MAX_TAG_NAME} characters and values {MAX_TAG_VALUE}."
         ));
@@ -242,11 +243,54 @@ pub(crate) fn new_expiry(raw: &str, now: i64) -> Result<i64, String> {
 }
 
 /// Everything except the value, checked.
+#[derive(Clone)]
 pub(crate) struct Properties {
     pub content_type: Option<String>,
     pub attributes: Attributes,
     pub tags: BTreeMap<String, String>,
 }
+
+impl Properties {
+    /// For a write that may land on a secret that already exists, whose form
+    /// or file didn't show what it has: whatever was left blank stays as the
+    /// current version (the first of `versions`) has it. As with a rollback,
+    /// an expiry that has passed isn't kept, a disabled secret stays disabled,
+    /// and the reveal limit is never loosened. A Keyring content type isn't
+    /// kept either, because the new value is plain.
+    pub(crate) fn over(mut self, versions: &[SecretItem], now: i64) -> Self {
+        let Some(cur) = versions.first() else {
+            return self;
+        };
+        let mut tags = cur.tags().clone();
+        if self.tags.keys().any(|k| crate::reveal_limit::is_tag(k)) {
+            tags = crate::reveal_limit::with(&tags, crate::reveal_limit::Limit::Open);
+        }
+        tags.extend(self.tags);
+        self.tags = crate::routes::reveal_limit::carry_current(tags, versions);
+        self.content_type = self.content_type.or_else(|| {
+            cur.content_type
+                .clone()
+                .filter(|c| classify(Some(c)) == ContentKind::Plain)
+        });
+        let (new, old) = (&mut self.attributes, &cur.attributes);
+        new.enabled = Some(new.enabled.unwrap_or(true) && old.is_enabled());
+        new.not_before = new.not_before.or(old.not_before);
+        new.expires = new.expires.or(old.expires.filter(|e| *e > now));
+        self
+    }
+
+    /// After [`Self::over`]: would the version start on or after its expiry?
+    /// A pair the secret already has is left alone.
+    pub(crate) fn dates_clash(&self, versions: &[SecretItem]) -> bool {
+        let dates = |a: &Attributes| (a.not_before, a.expires);
+        let new = dates(&self.attributes);
+        matches!(new, (Some(start), Some(end)) if start >= end)
+            && versions.first().map(|v| dates(&v.attributes)) != Some(new)
+    }
+}
+
+/// Said when a date that was given and one that was kept don't fit.
+pub(crate) const DATES_CLASH: &str = "The start date would be on or after the expiry date, counting the one this secret already has. Set both dates.";
 
 /// A date from the form, kept at the current version's exact time when the
 /// calendar day is the same. The form only shows days, so without this an
@@ -267,7 +311,7 @@ fn properties(
     errors: &mut FieldErrors,
 ) -> Properties {
     let content_type = form.content_type.trim();
-    if content_type.len() > MAX_CONTENT_TYPE {
+    if value_len(content_type) > MAX_CONTENT_TYPE {
         errors.push("content_type", "Content type can be up to 255 characters.");
     }
     let expires = parse_date("expires", &form.expires, "Expiry date").unwrap_or_else(|e| {
@@ -343,7 +387,16 @@ pub(crate) fn with_fields(
     errors: &mut FieldErrors,
 ) -> BTreeMap<String, String> {
     let tags = owner::with_owners(tags, current, owners, rules, errors);
-    match description::clean(note).and_then(|n| description::merge(&tags, n.as_deref())) {
+    // A note posted back as it was is kept to the byte, whatever is in it, so
+    // one set in the portal never blocks, or is changed by, another edit.
+    // An empty field always removes it, even one that was only spaces.
+    let untouched =
+        description::of(current).filter(|s| !note.is_empty() && description::same(s, note));
+    let note = match untouched {
+        Some(stored) => Ok(Some(stored.to_owned())),
+        None => description::clean(note),
+    };
+    match note.and_then(|n| description::merge(&tags, n.as_deref())) {
         Ok(t) => t,
         Err(m) => {
             errors.push("description", m);
@@ -917,5 +970,27 @@ mod tests {
     #[test]
     fn debug_hides_value() {
         assert!(!format!("{:?}", form()).contains("hunter2"));
+    }
+
+    /// Key and certificate Edit details have no later check of the total.
+    #[test]
+    fn a_kept_note_still_counts_towards_the_tag_limit() {
+        let current = BTreeMap::from([("description".to_owned(), "note".to_owned())]);
+        let run = |n: usize| {
+            let tags = (0..n).map(|i| (format!("t{i}"), String::new())).collect();
+            let mut errors = FieldErrors::new();
+            let owners = owner::Posted {
+                owner: None,
+                notify: None,
+            };
+            let rules = owner::Rules {
+                require: false,
+                allowed: None,
+            };
+            with_fields(&tags, &current, "note", owners, rules, &mut errors);
+            errors.error_for("description").is_some()
+        };
+        assert!(!run(MAX_TAGS - 1));
+        assert!(run(MAX_TAGS));
     }
 }

@@ -355,8 +355,8 @@ async fn one_query_per_workspace_however_many_items() {
         assert!(!q.contains("s-07") && !q.contains("itemName"));
     }
     assert!(html.contains("in 2 of 2 Log Analytics workspaces"));
-    // The same caller in both workspaces, added up.
-    assert!(row(&html, "s-07").contains("(Person, 2,"));
+    // Each workspace has a full copy of the log: one read, not two.
+    assert!(row(&html, "s-07").contains("(Person, 1,"));
 }
 
 #[tokio::test]

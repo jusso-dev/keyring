@@ -1354,9 +1354,15 @@ async fn read_mine(state: &AppState, session: &CurrentSession, vault: &str) -> O
                     if a.span.when(now_ts()) == crate::azure::pim::When::Over {
                         continue;
                     }
+                    let ends = a.span.ends.map(|e| e.div_euclid(86_400) * 86_400);
                     match with_me.iter_mut().find(|(s, ..)| s.eq_ignore_ascii_case(&secret)) {
-                        Some(row) => row.3 = true,
-                        None => with_me.push((secret, None, a.span.ends.map(|e| e.div_euclid(86_400) * 86_400), true)),
+                        // Azure lists a PIM assignment among the role
+                        // assignments too, there without its end date.
+                        Some(row) => {
+                            row.2 = row.2.or(ends);
+                            row.3 = true;
+                        }
+                        None => with_me.push((secret, None, ends, true)),
                     }
                 }
             }

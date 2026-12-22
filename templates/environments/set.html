@@ -41,6 +41,8 @@
   {% let field_name = "allow_duplicate" %}{% include "_field_error.html" %}
   {% endif %}
 
+  <p class="notice">Where the secret already exists, anything you leave blank below keeps what each vault has now, such as its owner, tags or expiry date. An expiry date that has passed is dropped. A disabled secret stays disabled.</p>
+
   {% call ui::description_field(form.description, "secret") %}{% endcall %}
   {% call ui::owner_fields(form.owners, owner_options) %}{% endcall %}
   {% call ui::reveal_field(form.reveal, "secret") %}{% endcall %}
@@ -53,7 +55,7 @@
 
   {% let field_name = "not_before" %}
   <label for="not_before">Active from <span class="muted">(optional)</span></label>
-  <p class="field-help" id="not_before-help">YYYY-MM-DD (UTC). Leave blank to be active straight away.</p>
+  <p class="field-help" id="not_before-help">YYYY-MM-DD (UTC). Left blank, a new secret is active straight away and an existing one keeps its date.</p>
   <input id="not_before" name="not_before" type="text" value="{{ form.not_before }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("not_before", "not_before-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 

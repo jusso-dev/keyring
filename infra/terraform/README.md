@@ -1,6 +1,6 @@
 # Enterprise Terraform Packaging for Keyring
 
-Modular Terraform (`>= 1.6`, `azurerm ~> 5.15`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
+Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `azurerm ~> 5.15`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
 
 - **Zero standing user-vault roles:** Keyring's user-assigned managed identity only receives `Key Vault Secrets User` on its own config vault, `Monitoring Metrics Publisher` on its own audit DCR (when enabled), and the two-action ACS email sender role on its own Communication Services resource (when enabled).
 - **No secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment.

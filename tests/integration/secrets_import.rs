@@ -332,3 +332,29 @@ async fn confirm_refuses_same_version_policy_and_managed_state_changes() {
     assert_eq!(w.kv.state.version_count("policy"), 1);
     assert_eq!(w.kv.state.version_count("managed"), 1);
 }
+
+/// A file can't say everything a secret has. What it leaves blank is kept.
+#[tokio::test]
+async fn importing_over_a_secret_keeps_what_the_file_leaves_blank() {
+    let w = support::world_with(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    let later = keyring::azure::secrets::now_ts() + 90 * 86_400;
+    w.kv.state.put_with("DB-PASSWORD", "old", |v| {
+        v.content_type = Some("text/plain".into());
+        v.enabled = false;
+        v.exp = Some(later);
+        v.tags.insert("owner".into(), "sam@example.com".into());
+        v.tags.insert("env".into(), "prod".into());
+    });
+    let file = "name,value,tags\nDB_PASSWORD,new,env=test\n";
+    let (_, html) = preview(&w, file.as_bytes(), "secrets.csv").await;
+    assert!(html.contains("keeps what the secret has now"), "{html}");
+    let (_, html) = confirm(&w, &html).await;
+    assert!(html.contains("Imported 1 secret"), "{html}");
+    let v = w.kv.state.current("DB-PASSWORD").unwrap();
+    assert_eq!(v.value, "new");
+    assert_eq!(v.content_type.as_deref(), Some("text/plain"));
+    assert_eq!(v.exp, Some(later));
+    assert!(!v.enabled, "a disabled secret isn't turned back on");
+    assert_eq!(v.tags["owner"], "sam@example.com");
+    assert_eq!(v.tags["env"], "test", "what the file says wins");
+}

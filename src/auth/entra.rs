@@ -30,7 +30,9 @@ const CONSENT_CODES: [u64; 3] = [65001, 65004, 650057];
 /// `invalid_grant` numbers that a fresh sign-in fixes. Any other
 /// `invalid_grant`, for example a wrong `ENTRA_API_SCOPE`, is a setting:
 /// signing in again would only land the person on the same page.
-const SIGN_IN_AGAIN_CODES: [u64; 12] = [
+const SIGN_IN_AGAIN_CODES: [u64; 14] = [
+    50072,  // MFA registration required before this sign-in can go on
+    50074,  // strong authentication required and not done
     50076,  // MFA required
     50078,  // MFA registration or a fresh MFA required
     50079,  // MFA registration required
@@ -49,7 +51,7 @@ const SIGN_IN_AGAIN_CODES: [u64; 12] = [
 /// usually MFA. A fresh sign-in that reuses Entra's single sign-on session
 /// would only bring back the same token, so the next sign-in must ask for
 /// MFA. All are also in [`SIGN_IN_AGAIN_CODES`].
-pub const MFA_CODES: [u64; 4] = [50076, 50078, 50079, 50158];
+pub const MFA_CODES: [u64; 6] = [50072, 50074, 50076, 50078, 50079, 50158];
 
 /// True if Entra's error numbers say the sign-in needs MFA.
 pub fn needs_mfa(codes: &[u64]) -> bool {

@@ -377,3 +377,39 @@ async fn interactive_edit_and_bulk_patch_share_the_same_item_claim() {
         "ops"
     );
 }
+
+/// A certificate Keyring has just created holds its claim until someone
+/// sees that it finished. A bulk change looks, as every other change does.
+#[tokio::test]
+async fn a_certificate_just_created_can_be_changed_in_bulk() {
+    let w = support::world().await;
+    let hold = |on: bool| *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = on;
+    hold(true);
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &[
+                ("name", "web-tls"),
+                ("common_name", "keyring.test"),
+                ("issuer", "Self"),
+                ("validity_months", "12"),
+                ("key", "RSA-2048"),
+                ("exportable", "on"),
+                ("format", "pfx"),
+                ("renewal", "auto"),
+                ("renew_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    w.page("/v/kv-test/certificates/web-tls").await;
+    hold(false);
+    let f = [
+        ("item", "web-tls"),
+        ("op", "tag_set"),
+        ("tag_name", "team"),
+        ("tag_value", "web"),
+    ];
+    let (_, html) = post(&w, "/v/kv-test/certificates/-/bulk/apply", &f).await;
+    assert!(html.contains("Changed 1 certificate"), "{html}");
+}

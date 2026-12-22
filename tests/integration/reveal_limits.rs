@@ -283,6 +283,9 @@ async fn no_copy_option_weakens_copy_only() {
         );
     }
     target.put_with("strict", "x", |v| v.tags = limit("none"));
+    let review = format!("{SECRET}/copy/review?to_vault=kv-prod&to_name=strict&tags=on");
+    let (_, html) = w.page(&review).await;
+    let seen = support::hidden_value(&html, "seen").unwrap();
     let (s, _) = post(
         &w,
         &format!("{SECRET}/copy"),
@@ -290,6 +293,7 @@ async fn no_copy_option_weakens_copy_only() {
             ("to_vault", "kv-prod"),
             ("to_name", "strict"),
             ("tags", "on"),
+            ("seen", &seen),
         ],
     )
     .await;

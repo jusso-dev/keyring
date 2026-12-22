@@ -35,7 +35,9 @@ use crate::auth::CurrentSession;
 use crate::description;
 use crate::owner;
 use crate::routes::forms::FieldErrors;
-use crate::routes::secrets::form::{DESCRIPTION_IS_A_FIELD, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS};
+use crate::routes::secrets::form::{
+    DESCRIPTION_IS_A_FIELD, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, value_len,
+};
 
 /// Said when `owner` or `notify` is typed as an ordinary tag name.
 pub(crate) const OWNER_IS_A_FIELD: &str = "The owner and notify tags are set with the Owner and Notify fields. Put the addresses there, not in Tags.";
@@ -273,12 +275,12 @@ pub(crate) fn check(
                 value_id,
                 "A tag value can't have a line break in it.".to_owned(),
             ))
-        } else if name.len() > MAX_TAG_NAME {
+        } else if value_len(name) > MAX_TAG_NAME {
             Some((
                 name_id,
                 format!("Tag names can be up to {MAX_TAG_NAME} characters."),
             ))
-        } else if value.len() > MAX_TAG_VALUE {
+        } else if value_len(value) > MAX_TAG_VALUE {
             Some((
                 value_id,
                 format!("Tag values can be up to {MAX_TAG_VALUE} characters."),
@@ -935,5 +937,22 @@ mod tests {
         let cur = tags(&[("owner", "a@example.com")]);
         let (_, e) = checked(&TagPost::rows(&[("owner", "a@example.com")]), &cur);
         assert_eq!(e.error_for("tag-name-1"), Some(OWNER_IS_A_FIELD));
+    }
+
+    /// Key Vault counts a tag's length in UTF-16 units, as a browser does.
+    #[test]
+    fn tag_limits_count_characters_not_bytes() {
+        let of = |v: &str| {
+            let mut errors = FieldErrors::new();
+            check(
+                &TagPost::rows(&[("note", v)]),
+                &BTreeMap::new(),
+                &mut errors,
+            );
+            errors.is_empty()
+        };
+        assert!(of(&"\u{65e5}".repeat(MAX_TAG_VALUE)));
+        assert!(!of(&"\u{65e5}".repeat(MAX_TAG_VALUE + 1)));
+        assert!(!of(&"\u{1f511}".repeat(MAX_TAG_VALUE / 2 + 1)));
     }
 }

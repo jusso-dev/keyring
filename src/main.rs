@@ -101,6 +101,7 @@ async fn main() -> ExitCode {
     let audit_sink = state.audit_sink.clone();
     let notifier = state.notifier.clone();
     let health = state.health.clone();
+    let activity = state.activity.clone();
 
     let listener = match tokio::net::TcpListener::bind(listen).await {
         Ok(listener) => listener,
@@ -122,12 +123,14 @@ async fn main() -> ExitCode {
 
     let app = keyring::app(state);
     let served = keyring::serve::serve(listener, app, shutdown_signal()).await;
-    // After the last request: stop the health timer, then send queued
-    // email, so its audit
-    // events reach the sink, then the sink's own queue, each for up to ten
-    // seconds.
+    // After the last request: stop the health timer, let the reads of vault
+    // owners queue their email, then send queued email, so its audit events
+    // reach the sink, then the sink's own queue, each for up to ten seconds.
     if let Some(h) = health {
         h.shutdown().await;
+    }
+    if let Some(a) = activity {
+        a.shutdown().await;
     }
     if let Some(n) = notifier {
         n.shutdown().await;

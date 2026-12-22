@@ -82,7 +82,7 @@ impl Usage {
     }
 
     pub(crate) fn limits(&self) -> &'static str {
-        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. Listing an item or reading its properties isn't counted."
+        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. Listing an item or reading its properties isn't counted. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events."
     }
 
     /// The callers of one item, from every workspace that answered.
@@ -103,16 +103,18 @@ impl Usage {
         };
         let mut lists: Vec<Vec<Caller>> = Vec::new();
         let (mut more, mut cut) = (false, false);
-        for a in &self.answers {
-            for k in &keys {
+        for k in &keys {
+            let mut copies: Vec<Vec<Caller>> = Vec::new();
+            for a in &self.answers {
                 cut |= a.cut_before(k);
                 if let Some(ItemUse { callers, capped }) = a.items.get(k) {
                     more |= *capped;
-                    lists.push(callers.clone());
+                    copies.push(callers.clone());
                 }
             }
+            lists.push(used_by::merge(copies).0);
         }
-        let (mut callers, _) = used_by::merge(lists);
+        let mut callers = used_by::add(lists);
         if callers.len() > review::MAX_PER_ITEM {
             callers.truncate(review::MAX_PER_ITEM);
             more = true;
@@ -217,6 +219,24 @@ pub(crate) struct Row {
     pub open_url: String,
 }
 
+impl Row {
+    /// For a certificate, which part of it a role given on the item reaches:
+    /// its secret (the private key) or its key. `None` for a role on the item
+    /// the row names.
+    pub(crate) fn through(&self, e: &Entry) -> Option<&'static str> {
+        if self.kind != ItemType::Certificate {
+            return None;
+        }
+        let scope = e.scope.to_ascii_lowercase();
+        let (rest, _) = scope.trim_end_matches('/').rsplit_once('/')?;
+        match rest.rsplit_once('/')?.1 {
+            "secrets" => Some("secret, which holds the private key"),
+            "keys" => Some("key"),
+            _ => None,
+        }
+    }
+}
+
 /// The whole report.
 pub(crate) struct Report {
     pub vault: String,
@@ -307,10 +327,22 @@ impl AccessIndex {
         }
     }
 
-    fn own(&self, kind: ItemType, name: &str) -> &[Entry] {
-        self.by_item
-            .get(&(kind, name.to_ascii_lowercase()))
-            .map_or(&[], Vec::as_slice)
+    /// The roles given on the item itself. A certificate's private key is
+    /// read through the secret of the same name and used through the key, and
+    /// neither has a row of its own, so roles on those count as its own.
+    fn own(&self, kind: ItemType, name: &str) -> Vec<Entry> {
+        let kinds: &[ItemType] = match kind {
+            ItemType::Certificate => &[ItemType::Certificate, ItemType::Secret, ItemType::Key],
+            ItemType::Secret => &[ItemType::Secret],
+            ItemType::Key => &[ItemType::Key],
+        };
+        let name = name.to_ascii_lowercase();
+        kinds
+            .iter()
+            .filter_map(|k| self.by_item.get(&(*k, name.clone())))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn access_cell(&self, kind: ItemType, name: &str) -> AccessCell {
@@ -321,7 +353,7 @@ impl AccessIndex {
         if own.is_empty() {
             AccessCell::AsVault
         } else {
-            AccessCell::Own(own.to_vec())
+            AccessCell::Own(own)
         }
     }
 
@@ -386,7 +418,7 @@ impl AccessIndex {
 #[cfg(test)]
 fn access_all(access: &Access, kind: ItemType, name: &str) -> String {
     let idx = AccessIndex::build(access);
-    idx.access_all(kind, idx.own(kind, name))
+    idx.access_all(kind, &idx.own(kind, name))
 }
 
 #[cfg(test)]
@@ -832,8 +864,16 @@ mod tests {
             AccessCell::Own(l) => assert_eq!(l.len(), 1),
             _ => panic!("own"),
         }
+        // A certificate's private key is reached through its secret and key.
+        match access_cell(&access, ItemType::Certificate, "db") {
+            AccessCell::Own(l) => {
+                let who: Vec<&str> = l.iter().map(|e| e.principal_id.as_str()).collect();
+                assert_eq!(who, ["b", "c"]);
+            }
+            _ => panic!("own"),
+        }
         assert!(matches!(
-            access_cell(&access, ItemType::Certificate, "db"),
+            access_cell(&access, ItemType::Certificate, "other"),
             AccessCell::AsVault
         ));
         let all = access_all(&access, ItemType::Secret, "db");

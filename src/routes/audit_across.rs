@@ -142,11 +142,10 @@ async fn load(
 ) -> Result<Loaded, AzureError> {
     let chosen = every_vault::choose(state, session, "").await?;
     let vaults_total = chosen.vault_names.len();
-    let vaults: Vec<(String, String)> = chosen
+    let (vaults, unusable): (Vec<(String, String)>, Vec<_>) = chosen
         .ids
         .into_iter()
-        .filter(|(_, id)| audit::is_safe_resource_id(id))
-        .collect();
+        .partition(|(_, id)| audit::is_safe_resource_id(id));
     let limits = stage_limits(state.fanout);
     let ids: HashMap<String, String> = vaults.iter().cloned().collect();
     let names: HashMap<String, String> = vaults
@@ -197,6 +196,10 @@ async fn load(
             },
             name: s.vault,
         })
+        .chain(unusable.into_iter().map(|(name, _)| NotRead {
+            name,
+            reason: "Its Azure resource ID has characters Keyring doesn't use in a request, such as accented letters in the resource group's name".into(),
+        }))
         .collect();
 
     // One query per workspace and table.
@@ -243,7 +246,7 @@ async fn load(
     };
     let mut ok = Vec::new();
     let mut workspaces_not_read = Vec::new();
-    let mut vaults_read = 0;
+    let mut vaults_read = std::collections::HashSet::new();
     let mut first_error = None;
     for (key, result) in answers.read {
         let Some(group) = by_key.get(&key) else {
@@ -251,7 +254,7 @@ async fn load(
         };
         match result {
             Ok(a) => {
-                vaults_read += group.vault_ids.len();
+                vaults_read.extend(group.vault_ids.iter().map(|id| id.to_ascii_lowercase()));
                 if a.partial {
                     workspaces_not_read.push(WorkspaceNotRead {
                         partial: true,
@@ -304,7 +307,7 @@ async fn load(
     Ok(Loaded {
         answer,
         capped,
-        vaults_read,
+        vaults_read: vaults_read.len(),
         workspaces_read,
         no_logging,
         settings_not_read,

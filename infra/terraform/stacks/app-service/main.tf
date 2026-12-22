@@ -17,11 +17,18 @@ locals {
   session_secret_ref = "@Microsoft.KeyVault(VaultName=${module.config_vault.vault_name};SecretName=session-secret)"
   client_secret_ref  = "@Microsoft.KeyVault(VaultName=${module.config_vault.vault_name};SecretName=entra-client-secret)"
 
+  # The provider wants the registry apart from the image. A first part with a
+  # dot or a port is a registry; anything else is on Docker Hub.
+  image_parts    = split("/", var.image)
+  image_has_host = length(local.image_parts) > 1 && can(regex("[.:]|^localhost$", local.image_parts[0]))
+  image_registry = local.image_has_host ? local.image_parts[0] : "index.docker.io"
+  image_name     = local.image_has_host ? join("/", slice(local.image_parts, 1, length(local.image_parts))) : var.image
+
   app_settings = merge(
     {
       WEBSITES_PORT                       = "3000"
       WEBSITES_ENABLE_APP_SERVICE_STORAGE = "false"
-      # Time to stop before the container is killed: Keyring needs up to 40
+      # Time to stop before the container is killed: Keyring needs up to 50
       # seconds to finish requests and send queued email and audit events.
       WEBSITES_CONTAINER_STOP_TIME_LIMIT = "60"
       ENTRA_TENANT_ID                    = local.tenant_id
@@ -36,6 +43,7 @@ locals {
       KEYRING_MANAGED_IDENTITY_CLIENT_ID = module.config_vault.identity_client_id
     } : {},
     var.use_federated_credential ? {} : { ENTRA_CLIENT_SECRET = local.client_secret_ref },
+    var.client_secret_expires != "" ? { KEYRING_CLIENT_SECRET_EXPIRES = var.client_secret_expires } : {},
     var.api_scope != "" ? { ENTRA_API_SCOPE = var.api_scope } : {},
     var.log_level != "" ? { KEYRING_LOG_LEVEL = var.log_level } : {},
     var.log_format != "" ? { KEYRING_LOG_FORMAT = var.log_format } : {},
@@ -64,6 +72,10 @@ locals {
       var.notify_types != "" ? { KEYRING_NOTIFY_TYPES = var.notify_types } : {},
       var.notify_admins != "" ? { KEYRING_NOTIFY_ADMINS = var.notify_admins } : {},
       var.notify_allowed_domains != "" ? { KEYRING_NOTIFY_ALLOWED_DOMAINS = var.notify_allowed_domains } : {},
+      var.notify_rate_per_hour > 0 ? { KEYRING_NOTIFY_RATE_PER_HOUR = tostring(var.notify_rate_per_hour) } : {},
+      var.notify_burst_threshold > 0 ? { KEYRING_NOTIFY_BURST_THRESHOLD = tostring(var.notify_burst_threshold) } : {},
+      var.notify_audit_recipients ? { KEYRING_NOTIFY_AUDIT_RECIPIENTS = "true" } : {},
+      var.notify_owner_on_read ? { KEYRING_NOTIFY_OWNER_ON_READ = "true" } : {},
       local.has_expiry && local.eg_subs != "" ? { KEYRING_EVENTGRID_SUBSCRIPTIONS = local.eg_subs } : {},
       local.has_expiry && var.eventgrid_audience != "" ? { KEYRING_EVENTGRID_AUDIENCE = var.eventgrid_audience } : {},
     ) : {}
@@ -147,6 +159,8 @@ resource "azurerm_linux_web_app" "this" {
     minimum_tls_version     = "1.2"
     scm_minimum_tls_version = "1.2"
     health_check_path       = "/healthz"
+    # The provider refuses the path without this. 10 minutes is Azure's default.
+    health_check_eviction_time_in_min = 10
     # Only the trusted ranges reach the app and its deployment (SCM) site.
     ip_restriction_default_action     = "Deny"
     scm_ip_restriction_default_action = "Deny"
@@ -166,13 +180,43 @@ resource "azurerm_linux_web_app" "this" {
     container_registry_managed_identity_client_id = var.use_managed_identity_for_registry ? module.config_vault.identity_client_id : null
 
     application_stack {
-      docker_image_name = var.image
+      docker_image_name   = local.image_name
+      docker_registry_url = "https://${local.image_registry}"
     }
   }
 
   app_settings = local.app_settings
 
+  # With no workspace to send to, keep the log, Keyring's audit events
+  # included, on the app for a week.
+  dynamic "logs" {
+    for_each = var.log_analytics_workspace_id == "" ? [1] : []
+    content {
+      application_logs {
+        file_system_level = "Information"
+      }
+      http_logs {
+        file_system {
+          retention_in_days = 7
+          retention_in_mb   = 35
+        }
+      }
+    }
+  }
+
   lifecycle {
+    precondition {
+      condition     = local.use_audit_sink || !var.audit_required
+      error_message = "audit_required needs audit_workspace_id."
+    }
+    precondition {
+      condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)
+      error_message = "The other notify_ settings need notify_domain."
+    }
+    precondition {
+      condition     = var.client_secret_expires == "" || !var.use_federated_credential
+      error_message = "client_secret_expires is only for a client secret. With use_federated_credential there is none to expire."
+    }
     precondition {
       condition     = var.replicas == 1 || var.write_lock_account != ""
       error_message = "Multiple replicas require write_lock_account."

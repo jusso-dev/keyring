@@ -18,6 +18,7 @@ struct MultiEnvWorld {
     app: axum::Router,
     cookie: String,
     csrf: String,
+    state: keyring::AppState,
     dev: Arc<KvState>,
     test: Arc<KvState>,
     prod: Arc<KvState>,
@@ -90,9 +91,10 @@ async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
         },
     );
     let csrf = state.sessions.get(&session_id).unwrap().csrf_token();
-    let app = keyring::app(state);
+    let app = keyring::app(state.clone());
     MultiEnvWorld {
         app,
+        state,
         cookie: format!("keyring_session={session_id}"),
         csrf,
         dev,
@@ -608,7 +610,7 @@ async fn set_fails_closed_when_versions_check_errors_and_blocks_structured_secre
     assert_eq!(status, StatusCode::OK, "{res_html}");
     assert!(res_html.contains("1 environment written, 2 not written"));
     assert!(res_html.contains(">Typed secret<"));
-    assert!(res_html.contains("/v/kv-payments-prod/secrets/app-cred/set"));
+    assert!(res_html.contains("/v/kv-payments-prod/secrets/app-cred/value"));
     assert!(res_html.contains("verify existing secret metadata"));
 
     // Verify `dev` updated, while `test` kept `none` and `prod` kept its structured JSON!
@@ -625,4 +627,174 @@ async fn set_fails_closed_when_versions_check_errors_and_blocks_structured_secre
         Some("application/vnd.keyring.login+json;v=1")
     );
     assert!(prod_cur.value.contains("\"username\":\"svc\""));
+}
+
+/// Anything left blank on the form keeps what each vault has now, as Set a
+/// new value does, so rotating a value never loses its owner or expiry.
+#[tokio::test]
+async fn setting_an_existing_secret_keeps_what_was_left_blank() {
+    let w = multi_world(&[]).await;
+    let later = keyring::azure::secrets::now_ts() + 90 * DAY;
+    w.prod.put_with("db-pass", "old-prod", |v| {
+        v.content_type = Some("text/plain".into());
+        v.enabled = false;
+        v.nbf = Some(1_700_000_000);
+        v.exp = Some(later);
+        for (k, t) in [
+            ("owner", "sam@example.com"),
+            ("description", "Settlement login"),
+            ("rotation", "quarterly"),
+        ] {
+            v.tags.insert(k.into(), t.into());
+        }
+    });
+    // A date that has passed isn't brought: the new version couldn't be read.
+    w.dev.put_with("db-pass", "old-dev", |v| {
+        v.exp = Some(1_700_000_000);
+        v.tags.insert("team".into(), "dev".into());
+    });
+    let fields = [
+        ("vaults", "kv-payments-dev,kv-payments-prod"),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "NewDev!11"),
+        ("env-vault-2", "kv-payments-prod"),
+        ("env-val-2", "NewProd!22"),
+        ("description", "Shared note"),
+        ("enabled", "1"),
+    ];
+    let (status, html) = w.post("/environments/set", &fields).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("2 environments written"), "{html}");
+
+    let prod = w.prod.current("db-pass").unwrap();
+    assert_eq!(prod.value, "NewProd!22");
+    assert_eq!(prod.content_type.as_deref(), Some("text/plain"));
+    assert_eq!((prod.nbf, prod.exp), (Some(1_700_000_000), Some(later)));
+    assert!(!prod.enabled, "a disabled secret isn't turned back on");
+    assert_eq!(prod.tags["owner"], "sam@example.com");
+    assert_eq!(prod.tags["rotation"], "quarterly");
+    assert_eq!(
+        prod.tags["description"], "Shared note",
+        "what was typed wins"
+    );
+
+    let dev = w.dev.current("db-pass").unwrap();
+    assert_eq!(dev.exp, None);
+    assert!(dev.enabled);
+    assert_eq!(dev.tags["team"], "dev");
+}
+
+/// The form says what blank means, and keeps saying what each vault has
+/// after a mistake.
+#[tokio::test]
+async fn the_set_form_says_what_blank_keeps_even_after_an_error() {
+    let w = multi_world(&[]).await;
+    w.prod.put("db-pass", "old-prod");
+    let (_, html) = w
+        .get("/environments/set?vaults=kv-payments-dev,kv-payments-prod&name=db-pass")
+        .await;
+    assert!(html.contains("keeps what each vault has now"), "{html}");
+    assert!(html.contains("will add a new version"));
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", "kv-payments-dev,kv-payments-prod"),
+                ("name", "db-pass"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("will add a new version"), "{html}");
+}
+
+/// Each vault gets one event that says who stopped it: Azure (`denied`) or
+/// Keyring (`refused`).
+#[tokio::test]
+async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let leak = |s: String| -> &'static str { s.leak() };
+    let w = multi_world(&[
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID,
+        ),
+        ("IDENTITY_ENDPOINT", leak(identity.endpoint())),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER),
+        (
+            "KEYRING_AUDIT_INGESTION_ENDPOINT",
+            "https://keyring-x1.australiaeast-1.ingest.monitor.azure.com",
+        ),
+        ("KEYRING_AUDIT_DCR_ID", support::ingestion::DCR_ID),
+        ("KEYRING_AUDIT_STREAM", support::ingestion::STREAM),
+        ("KEYRING_TEST_AUDIT_INGESTION_URL", leak(ingest.url())),
+    ])
+    .await;
+    w.dev.fail_each.lock().unwrap().push((
+        Method::GET,
+        "/secrets/db-pass/versions".into(),
+        403,
+        "ForbiddenByRbac",
+    ));
+    w.test.put("db-pass", "old");
+    w.prod.add_cert("db-pass", true, "UEZY");
+    let fields = [
+        (
+            "vaults",
+            "kv-payments-dev,kv-payments-test,kv-payments-prod",
+        ),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "NewDev!11"),
+        ("env-vault-2", "kv-payments-test"),
+        ("env-val-2", "NewTest!22"),
+        ("env-vault-3", "kv-payments-prod"),
+        ("env-val-3", "NewProd!33"),
+        ("enabled", "1"),
+    ];
+    let (status, html) = w.post("/environments/set", &fields).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let mut seen: Vec<String> = ingest
+        .state
+        .rows()
+        .iter()
+        .filter(|r| r["Action"] == "secret.set")
+        .map(|r| {
+            let f = |k: &str| r[k].as_str().unwrap_or_default().to_owned();
+            format!("{} {} {}", f("Vault"), f("Outcome"), f("ReasonCode"))
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "kv-payments-dev denied ForbiddenByRbac",
+            "kv-payments-prod refused managed_item",
+            "kv-payments-test success ",
+        ]
+    );
+}
+
+/// A typed expiry is checked against the start date the secret keeps.
+#[tokio::test]
+async fn an_expiry_before_the_kept_start_date_is_refused() {
+    let w = multi_world(&[]).await;
+    let start = keyring::azure::secrets::now_ts() + 60 * DAY;
+    w.prod.put_with("db-pass", "old", |v| v.nbf = Some(start));
+    let expires = support::iso_date_in_days(30);
+    let fields = [
+        ("vaults", "kv-payments-prod"),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-prod"),
+        ("env-val-1", "NewProd!22"),
+        ("expires", expires.as_str()),
+        ("enabled", "1"),
+    ];
+    let (_, html) = w.post("/environments/set", &fields).await;
+    assert!(html.contains("start date would be on or after"), "{html}");
+    assert_eq!(w.prod.current("db-pass").unwrap().value, "old");
 }
