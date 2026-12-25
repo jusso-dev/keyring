@@ -15,6 +15,7 @@ pub(crate) struct Certificates;
 
 impl Lifecycle for Certificates {
     const KIND: Kind = Kind::Certificate;
+    const READ: Need = Need::ReadCertificates;
     const MANAGE: Need = Need::ManageCertificates;
 
     /// Make sure there's something to delete before asking for the name.

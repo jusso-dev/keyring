@@ -34,7 +34,7 @@ use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::{AzureClient, AzureError};
 use crate::config::Thresholds;
 use crate::defender::VaultDefender;
-use crate::health::{self, Count, Kind, Lifecycle, Reads, Row, Status, lower_first};
+use crate::health::{self, Count, Kind, Lifecycle, Reads, Row, Status};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
@@ -190,14 +190,8 @@ async fn read_vault(
         let lifecycle = if failed.len() == 3 {
             Err(reason(failed[0].1))
         } else {
-            let partly = (!failed.is_empty()).then(|| {
-                let kinds: Vec<&str> = failed.iter().map(|(k, _)| *k).collect();
-                format!(
-                    "Its {} couldn't be read: {}",
-                    kinds.join(" and "),
-                    lower_first(&reason(failed[0].1))
-                )
-            });
+            let partly = (!failed.is_empty())
+                .then(|| every_vault::partly_read(&failed, |why| format!(": {why}")));
             Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
         };
         if failed.is_empty() {

@@ -37,6 +37,12 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A vault can be opened by its name on **Vaults**. Azure doesn't list a vault to people whose only role is on what's in it, such as Key Vault Secrets User, and they were told they had none.
 - **Audit**, **My access** and **My shares** said a vault didn't exist when Azure only doesn't list it for you, and **Search**, **Expiry** and **Age** said nothing matched when there was no vault to look in. They say which it is, and what to ask for.
 - "Can't reach this vault" says that there may be no vault with that name.
+- **Share** was offered on a secret with a reveal limit, and **Copy to another vault** on a disabled one, where each is always refused.
+- An item that isn't there offered only **Try again**. It leads to the list it isn't in as well.
+- A vault read in part said "you don't have a Key Vault role on it" to people who have one, gave the first reason for every kind, and Home said it had read 0 vaults above the counts it had read.
+- An owner or notify tag written another way, such as without a space after the comma, was called "not plain addresses" on the edit form.
+- A refused list of deleted items told people to ask for an Officer role, which lets them change and delete. Seeing deleted items needs only the role that lists the others, so that is what it names.
+- Someone eligible through PIM only for an Officer role wasn't offered it on a list they couldn't read. It's offered now when the smaller role isn't there.
 - **Set across environments** said that an empty owner or notify field removes what a vault has. It keeps it, and only the forms that remove one say so now.
 - Refusals that trying again can't change, such as a permanent delete in a vault with purge protection, offered **Try again**. They link to what helps instead.
 - When nothing of Defender's could be read, Home and the executive report still counted "0 high", and the report "at least 0 open alerts". They say it wasn't read.

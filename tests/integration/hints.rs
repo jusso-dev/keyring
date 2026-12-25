@@ -556,6 +556,71 @@ async fn a_refusal_that_wont_change_doesnt_say_try_again() {
     }
 }
 
+/// One that isn't there leads to the list, and one just recovered can be
+/// tried again.
+#[tokio::test]
+async fn an_item_that_isnt_there_leads_to_its_list() {
+    let w = crate::hardening::seeded().await;
+    for (kind, under) in [
+        ("secrets", "edit"),
+        ("certificates", "details"),
+        ("keys", "details"),
+    ] {
+        let list = format!("/v/kv-test/{kind}");
+        let link = |url: &str, label: &str| format!("href=\"{url}\">{label}</a>");
+        let see = link(&list, &format!("See all {kind}"));
+        for path in [format!("{list}/nope"), format!("{list}/nope/{under}")] {
+            let (status, html) = w.page(&path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert!(html.contains(&see), "{path}: {html}");
+            assert!(html.contains(">Try again</a>"), "{path}: {html}");
+        }
+        let gone = format!("{list}/-/deleted");
+        let (status, html) = w.page(&format!("{gone}/nope")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        assert!(
+            html.contains(&link(&gone, &format!("See deleted {kind}"))),
+            "{gone}: {html}"
+        );
+        assert!(!html.contains("Try again"), "{gone}: {html}");
+    }
+}
+
+/// A link that can only end in a refusal isn't offered.
+#[tokio::test]
+async fn share_and_copy_are_offered_only_where_they_can_work() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let s = &w.kv.state;
+    s.put_with("off", "x", |v| v.enabled = false);
+    for (name, limit) in [("no-reveal", "none"), ("copy-only", "copy-only")] {
+        s.put_with(name, "x", |v| {
+            v.tags.insert("keyring-reveal".into(), limit.into());
+        });
+    }
+    for (name, share, copy) in [
+        ("db-password", true, true),
+        ("off", true, false),
+        ("no-reveal", false, false),
+        ("copy-only", false, true),
+    ] {
+        let item = format!("/v/kv-test/secrets/{name}");
+        let html = page(&w, &item).await;
+        for (what, offered) in [("share", share), ("copy", copy)] {
+            let link = format!("href=\"{item}/{what}\"");
+            assert_eq!(html.contains(&link), offered, "{name} {what}");
+            // The page itself agrees.
+            let (status, _) = w.page(&format!("{item}/{what}")).await;
+            assert_eq!(status == StatusCode::OK, offered, "{name} {what}: {status}");
+        }
+        assert_eq!(
+            html.contains("Keyring won't share this secret while it has a reveal limit"),
+            !share,
+            "{name}"
+        );
+    }
+}
+
 /// What an empty field does depends on the page: on an item's own form it
 /// removes the owner, across environments it keeps each vault's, and on a
 /// new item there is none to remove.

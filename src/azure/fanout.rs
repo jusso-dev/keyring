@@ -69,6 +69,9 @@ impl Limits {
     };
 }
 
+/// [`reason`] for a refusal that a role would lift.
+pub const NO_ROLE: &str = "You don't have a Key Vault role on it";
+
 /// Plain words for why a vault couldn't be read. Never Azure's message.
 pub fn reason(err: &AzureError) -> String {
     match err {
@@ -80,7 +83,7 @@ pub fn reason(err: &AzureError) -> String {
         {
             "Blocked by the vault's firewall".into()
         }
-        AzureError::Status { status: 403, .. } => "You don't have a Key Vault role on it".into(),
+        AzureError::Status { status: 403, .. } => NO_ROLE.into(),
         AzureError::Status { status: 429, .. } => {
             "Azure was throttling requests. Try again in a minute".into()
         }

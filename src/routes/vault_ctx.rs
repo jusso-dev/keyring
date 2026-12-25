@@ -1,12 +1,13 @@
 //! Helpers shared by the secrets, certificates and keys pages: the chosen
 //! vault, name checks and turning Azure errors into pages.
 
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::vaults::is_valid_vault_name;
-use crate::routes::error::{Halt, Need, OpenByName, PageError, Problem};
+use crate::routes::error::{Halt, Need, NextStep, OpenByName, PageError, Problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::shell::{Section, Shell};
 
@@ -42,8 +43,43 @@ pub(crate) fn vault_path(vault: &str, rest: &str) -> String {
 }
 
 /// Turn a failed Azure call into an error page that offers to retry `path`.
+///
+/// For an item that isn't there it leads to the list it isn't in, with
+/// "Try again" beside it: one just recovered or made can take a moment.
 pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &str) -> Halt {
-    PageError::new(shell, Problem::from_azure(err, need).returning_to(path)).into()
+    let mut problem = Problem::from_azure(err, need).returning_to(path);
+    if problem.status == StatusCode::NOT_FOUND
+        && let Some((list, label)) = list_of(path)
+    {
+        problem = problem.leading_to(&list, label);
+        if list != path {
+            problem = problem.with_also(NextStep::Retry(path.to_owned()));
+        }
+    }
+    PageError::new(shell, problem).into()
+}
+
+/// The list that holds the item at `path` (`/v/{vault}/secrets/{name}` and
+/// what is under it), or the list of deleted ones for `.../-/deleted`.
+fn list_of(path: &str) -> Option<(String, &'static str)> {
+    let mut parts = path.strip_prefix("/v/")?.split(['/', '?']);
+    let vault = parts.next()?;
+    let base = parts.next()?;
+    let (kind, all, gone) = [
+        (Kind::Secret, "See all secrets", "See deleted secrets"),
+        (
+            Kind::Certificate,
+            "See all certificates",
+            "See deleted certificates",
+        ),
+        (Kind::Key, "See all keys", "See deleted keys"),
+    ]
+    .into_iter()
+    .find(|(k, ..)| k.plural() == base)?;
+    match parts.next()? {
+        "-" => (parts.next() == Some("deleted")).then(|| (kind.deleted_list_url(vault), gone)),
+        _ => Some((kind.list_url(vault), all)),
+    }
 }
 
 /// [`azure_problem`] for a list of `kind`. Someone let in to one item can't

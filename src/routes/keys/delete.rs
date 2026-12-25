@@ -14,6 +14,7 @@ pub(crate) struct Keys;
 
 impl Lifecycle for Keys {
     const KIND: Kind = Kind::Key;
+    const READ: Need = Need::ReadKeys;
     const MANAGE: Need = Need::ManageKeys;
 
     /// A certificate's key is refused, on the form and on submit.

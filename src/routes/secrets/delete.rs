@@ -15,6 +15,7 @@ pub(crate) struct Secrets;
 
 impl Lifecycle for Secrets {
     const KIND: Kind = Kind::Secret;
+    const READ: Need = Need::ReadSecrets;
     const MANAGE: Need = Need::ManageSecrets;
 
     /// Read the secret first, so a missing or certificate-owned secret gets

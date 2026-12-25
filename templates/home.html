@@ -30,7 +30,7 @@
 <p class="notice notice-warn">Only the first {{ s.total_vaults }} of {{ s.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>
 {% endif %}
 {% if s.skipped_vaults > 0 %}
-<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ crate::text::count(s.total_vaults, "visible vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout). Charts reflect the {{ crate::text::count(s.read_vaults, "vault") }} read.</p>
+<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ crate::text::count(s.total_vaults, "visible vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>
 {% endif %}
 
 <section aria-labelledby="kpi-heading" class="dash-section">

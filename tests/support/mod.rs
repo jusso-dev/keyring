@@ -935,6 +935,12 @@ pub(crate) fn role_data_actions(role: &str) -> RolePerms {
             "Microsoft.KeyVault/vaults/secrets/getSecret/action",
             "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
         ],
+        "Key Vault Certificate User" => &[
+            "Microsoft.KeyVault/vaults/certificates/read",
+            "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+            "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+            "Microsoft.KeyVault/vaults/keys/read",
+        ],
         "Key Vault Secrets Officer" => &["Microsoft.KeyVault/vaults/secrets/*"],
         "Key Vault Certificates Officer" => &[
             "Microsoft.KeyVault/vaults/certificatecas/*",

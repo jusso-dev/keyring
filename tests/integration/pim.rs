@@ -73,6 +73,105 @@ fn form_fields<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     f
 }
 
+/// The roles a 403 page offers, least first, by GUID.
+const ROLES: [(&str, &str); 7] = [
+    ("Key Vault Reader", "21090545-7ca7-4776-b22c-e363652d74d2"),
+    ("Key Vault Secrets User", SECRETS_USER),
+    (
+        "Key Vault Certificate User",
+        "db79e9a7-68ee-4b58-9aeb-b90e7c24fcba",
+    ),
+    (
+        "Key Vault Secrets Officer",
+        "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
+    ),
+    ("Key Vault Certificates Officer", support::CERT_OFFICER),
+    (
+        "Key Vault Crypto Officer",
+        "14b46e9e-c2b7-41b4-b07b-48a6ebf60603",
+    ),
+    (
+        "Key Vault Administrator",
+        "00482a5a-887f-4fb3-b363-3b7fe8e74483",
+    ),
+];
+
+fn allows(role: &str, action: &str) -> bool {
+    support::role_data_actions(role).0.iter().any(|a| {
+        let mut parts = a.split('*');
+        let (start, end) = (parts.next().unwrap(), parts.next());
+        end.map_or(a == action, |e| {
+            action.starts_with(start) && action.ends_with(e)
+        })
+    })
+}
+
+/// Being eligible for a role that allows more than the page needs still
+/// lifts the refusal, so it is offered, but only when the smaller one isn't
+/// there. What each role allows comes from Microsoft's definitions. The
+/// Administrator role isn't one Keyring turns on.
+#[tokio::test]
+async fn a_larger_role_that_covers_it_is_offered_when_the_named_one_isnt_there() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let base = "Microsoft.KeyVault/vaults";
+    let read_values: &[&str] = &["secrets/getSecret/action", "secrets/readMetadata/action"];
+    for (path, named, needs) in [
+        ("secrets", "Key Vault Secrets User", read_values),
+        ("secrets/-/deleted", "Key Vault Secrets User", read_values),
+        (
+            "secrets/-/deleted/old-secret",
+            "Key Vault Secrets User",
+            read_values,
+        ),
+        ("certificates", "Key Vault Reader", &["certificates/read"]),
+        (
+            "certificates/-/deleted",
+            "Key Vault Reader",
+            &["certificates/read"],
+        ),
+        ("keys", "Key Vault Reader", &["keys/read"]),
+        ("keys/-/deleted", "Key Vault Reader", &["keys/read"]),
+        (
+            "secrets/-/deleted/old-secret/purge",
+            "Key Vault Secrets Officer",
+            &["secrets/purge/action"],
+        ),
+    ] {
+        let covers = |role: &str| needs.iter().all(|n| allows(role, &format!("{base}/{n}")));
+        assert!(covers(named), "{path}");
+        let eligible = |roles: &[(&str, &str)]| {
+            w.arm.state.authz.lock().unwrap().pim.eligible = roles
+                .iter()
+                .map(|(_, id)| (RG.into(), (*id).into(), SCHEDULE.into()))
+                .collect();
+        };
+        let page = format!("/v/kv-test/{path}");
+        for (role, id) in ROLES {
+            eligible(&[(role, id)]);
+            let (status, html) = w.page(&page).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+            assert!(
+                html.contains(&format!("the {named} role")),
+                "{path}: {html}"
+            );
+            let offered = html.contains(&format!("role={id}"));
+            let expected = covers(role) && role != "Key Vault Administrator";
+            assert_eq!(offered, expected, "{path}: {role}: {html}");
+            assert_eq!(
+                html.contains(&format!("eligible for {role} through")),
+                offered
+            );
+        }
+        // With all of them, the one the page names.
+        eligible(&ROLES);
+        let (_, html) = w.page(&page).await;
+        let id = ROLES.iter().find(|(r, _)| *r == named).unwrap().1;
+        assert!(html.contains(&format!("role={id}")), "{path}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn without_eligibility_the_403_page_is_unchanged() {
     let w = world().await;

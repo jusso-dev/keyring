@@ -75,6 +75,31 @@ pub(crate) fn role_for(need: Need) -> Option<&'static str> {
     })
 }
 
+/// The needs whose roles also cover `need`, the least that does first. By
+/// the roles' data actions: Secrets Officer has `secrets/*`, Certificate
+/// User reads certificates, keys and secret values, and each Officer reads
+/// what it manages.
+fn covered_by(need: Need) -> &'static [Need] {
+    match need {
+        Need::ReadSecrets => &[
+            Need::ReadSecrets,
+            Need::ExportCertificate,
+            Need::ManageSecrets,
+        ],
+        Need::ReadCertificates => &[
+            Need::ReadCertificates,
+            Need::ExportCertificate,
+            Need::ManageCertificates,
+        ],
+        Need::ReadKeys => &[Need::ReadKeys, Need::ExportCertificate, Need::ManageKeys],
+        Need::ManageSecrets => &[Need::ManageSecrets],
+        Need::ExportCertificate => &[Need::ExportCertificate],
+        Need::ManageCertificates => &[Need::ManageCertificates],
+        Need::ManageKeys => &[Need::ManageKeys],
+        Need::ListVaults | Need::ReadAuditLogs => &[],
+    }
+}
+
 /// A 403 page that a PIM role might lift, carried on the response from
 /// [`PageError`]'s `into_response` to [`offer_layer`].
 #[derive(Clone)]
@@ -107,12 +132,12 @@ pub(super) async fn offer_layer(
     // calls can't change the event the request writes.
     let task = {
         let (state, vault) = (state.clone(), vault.clone());
-        tokio::spawn(async move { eligible_here(&state, &session, &vault, role).await })
+        tokio::spawn(async move { eligible_here(&state, &session, &vault, need).await })
     };
     let abort = task.abort_handle();
     let found = match tokio::time::timeout(LOOKUP_TIMEOUT, task).await {
-        Ok(Ok(Some(e))) => Some(e),
-        Ok(_) => None,
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => None,
         Err(_) => {
             abort.abort();
             tracing::info!("PIM eligibility lookup timed out; no Activate offered");
@@ -141,21 +166,22 @@ pub(super) async fn offer_layer(
         return page.into_response();
     };
     let mut page = *pending;
+    let (can, found) = found;
     page.problem.offer = Some(Offer {
-        role: need.role(),
+        role: can.role(),
         url: activate_url(&vault, &found.role, Some(&Shown::of(&found)), &back),
     });
     page.into_response()
 }
 
-/// The person's eligibility for `role` at or above `vault`, if any. Any
-/// failure is `None`.
+/// The person's eligibility at or above `vault` for the least role that
+/// covers `need`, if any, and what that role is for. Any failure is `None`.
 async fn eligible_here(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
-    role: &str,
-) -> Option<Eligibility> {
+    need: Need,
+) -> Option<(Need, Eligibility)> {
     let vault_id = super::audit::vault_id(state, session, vault).await.ok()??;
     let all = pim::my_eligibilities(
         &state.azure,
@@ -166,7 +192,10 @@ async fn eligible_here(
     .await
     .map_err(|e| tracing::info!(error = %e, "PIM eligibility lookup failed"))
     .ok()?;
-    pick(all, &vault_id, role)
+    covered_by(need).iter().find_map(|can| {
+        let found = pick(all.clone(), &vault_id, role_for(*can)?)?;
+        Some((*can, found))
+    })
 }
 
 /// The eligibility for `role` that reaches `vault_id`: the one nearest

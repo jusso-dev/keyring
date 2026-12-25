@@ -175,12 +175,6 @@ pub(super) async fn read_secrets(
     .await
 }
 
-/// "You don't have..." becomes "you don't have...", leaving names like
-/// "Key Vault" and "Azure" alone.
-fn lower_first(s: &str) -> String {
-    crate::health::lower_first(s)
-}
-
 fn tag_vec(t: &BTreeMap<String, String>) -> Vec<(String, String)> {
     t.iter().map(|(a, b)| (a.clone(), b.clone())).collect()
 }
@@ -289,14 +283,32 @@ pub(super) fn failed_reason(failed: &[(&'static str, &AzureError)]) -> Option<St
     match failed {
         [] => None,
         [(_, e), _, _] => Some(reason(e)),
-        some => {
-            let kinds: Vec<&str> = some.iter().map(|(k, _)| *k).collect();
-            Some(format!(
-                "Its {} couldn't be read ({}). The rest is included",
-                kinds.join(" and "),
-                lower_first(&reason(some[0].1))
-            ))
-        }
+        some => Some(format!(
+            "{}. The rest is included",
+            partly_read(some, |why| format!(" ({why})"))
+        )),
+    }
+}
+
+/// Which kinds of item couldn't be read, though others could, each reason
+/// put after its kinds by `because`.
+pub(super) fn partly_read(
+    failed: &[(&'static str, &AzureError)],
+    because: impl Fn(&str) -> String,
+) -> String {
+    // They have a role on the vault, or nothing would have been read.
+    let why = |e: &AzureError| match reason(e) {
+        r if r == fanout::NO_ROLE => "you don't have a Key Vault role for them".to_owned(),
+        r => crate::health::lower_first(&r),
+    };
+    let said = |kinds: &str, why: &str| format!("Its {kinds} couldn't be read{}", because(why));
+    match failed {
+        [(a, e), (b, f)] if why(e) == why(f) => said(&format!("{a} and {b}"), &why(e)),
+        _ => failed
+            .iter()
+            .map(|(kind, e)| said(kind, &why(e)))
+            .collect::<Vec<_>>()
+            .join(". "),
     }
 }
 
@@ -319,4 +331,40 @@ pub(super) async fn forget_on_change(params: RawPathParams, req: Request, next: 
     let res = next.run(req).await;
     session.0.forget_list(&vault);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partly_read_vault_says_why_for_each_kind() {
+        let status = |status, code: &str| AzureError::Status {
+            status,
+            code: Some(code.into()),
+            message: None,
+        };
+        let role = status(403, "ForbiddenByRbac");
+        let busy = status(429, "Throttled");
+        assert_eq!(failed_reason(&[]), None);
+        assert_eq!(
+            failed_reason(&[("certificates", &role), ("keys", &role)]).unwrap(),
+            "Its certificates and keys couldn't be read (you don't have a Key Vault role for them). The rest is included"
+        );
+        let two = failed_reason(&[("certificates", &role), ("keys", &busy)]).unwrap();
+        assert!(two.starts_with("Its certificates couldn't be read (you don't have"));
+        assert!(
+            two.contains("). Its keys couldn't be read (Azure was throttling"),
+            "{two}"
+        );
+        assert_eq!(
+            partly_read(&[("keys", &role)], |why| format!(": {why}")),
+            "Its keys couldn't be read: you don't have a Key Vault role for them"
+        );
+        // Nothing read: the vault as a whole.
+        assert_eq!(
+            failed_reason(&[("secrets", &role), ("certificates", &role), ("keys", &role)]).unwrap(),
+            fanout::NO_ROLE
+        );
+    }
 }

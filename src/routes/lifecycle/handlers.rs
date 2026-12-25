@@ -32,6 +32,9 @@ pub(crate) enum Stage {
 /// What one kind of item adds to delete, recover and purge.
 pub(crate) trait Lifecycle: Send + Sync + 'static {
     const KIND: Kind;
+    /// What seeing deleted items needs: Key Vault asks only for what listing
+    /// the others does.
+    const READ: Need;
     /// What delete, recover and purge need.
     const MANAGE: Need;
 
@@ -185,7 +188,7 @@ pub(crate) async fn list_deleted<L: Lifecycle>(
         Err(e) => Err(azure_problem(
             shell,
             &e,
-            L::MANAGE,
+            L::READ,
             &L::KIND.deleted_list_url(&vault),
         )),
     }
@@ -219,7 +222,7 @@ pub(crate) async fn deleted_detail<L: Lifecycle>(
         Err(e) => Err(azure_problem(
             shell,
             &e,
-            L::MANAGE,
+            L::READ,
             &L::KIND.deleted_list_url(&vault),
         )),
     }

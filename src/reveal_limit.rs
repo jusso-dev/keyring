@@ -62,6 +62,11 @@ impl Limit {
         }
     }
 
+    /// Any limit at all: Keyring gives nobody else access to the value.
+    pub fn is_on(self) -> bool {
+        self != Self::Open
+    }
+
     pub fn copy_only(self) -> bool {
         self == Self::CopyOnly
     }

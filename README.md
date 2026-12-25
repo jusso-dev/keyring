@@ -461,13 +461,13 @@ Keyring has no access of its own. Each person needs Azure roles, the same as the
 | To do this in Keyring | Role | Where |
 | --- | --- | --- |
 | See vaults in the vault list | Reader | Subscription, resource group or vault |
-| List secrets and see their details | Key Vault Secrets User (or Key Vault Reader for names and dates only) | Vault |
+| List secrets and see their details, deleted ones too | Key Vault Secrets User (or Key Vault Reader for names and dates only) | Vault |
 | Expiry dashboard, age view and search across vaults | Key Vault Reader on each vault (names and dates only), and Reader to see the vault | Vault |
 | Show and copy a secret's value | Key Vault Secrets User | Vault |
 | Add secrets, set new values, edit details, enable or disable | Key Vault Secrets Officer | Vault |
 | Roll back to an older version | Key Vault Secrets Officer | Vault |
 | Copy to another vault | Key Vault Secrets User on the source, Key Vault Secrets Officer on the target | Both vaults |
-| Delete, see deleted secrets, recover | Key Vault Secrets Officer | Vault |
+| Delete and recover secrets | Key Vault Secrets Officer | Vault |
 | Permanently delete secrets (only if `KEYRING_ALLOW_PURGE=true`) | Key Vault Secrets Officer | Vault |
 | List and view certificates, download `.cer` | Key Vault Reader | Vault |
 | Download a certificate with its private key | Key Vault Certificate User (this can also read secret values, see below) | Vault, or just that certificate |
