@@ -98,6 +98,10 @@ struct AssignmentProps {
     condition: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,11 +119,11 @@ impl From<AssignmentProps> for RoleAssignment {
             principal_id: p.principal_id,
             principal_type: p.principal_type.unwrap_or_default(),
             has_condition: p.condition.is_some_and(|c| !c.trim().is_empty()),
-            shared_until: p
-                .description
-                .as_deref()
-                .and_then(crate::azure::share::read_marker)
-                .map(|(_, until)| until),
+            shared_until: crate::azure::share::marker_by(
+                p.description.as_deref(),
+                &[&p.created_by, &p.updated_by],
+            )
+            .map(|(_, until)| until),
         }
     }
 }

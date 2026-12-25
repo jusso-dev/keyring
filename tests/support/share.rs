@@ -287,6 +287,8 @@ pub(crate) struct Requested {
 #[derive(Default)]
 pub(crate) struct ShareArm {
     pub assignments: Vec<Assigned>,
+    /// Who Azure says made an assignment, by its name.
+    pub made_by: std::collections::HashMap<String, String>,
     pub requests: Vec<Requested>,
     /// Answer the next schedule request PUT with this status and code.
     pub pim_fail: Option<(u16, &'static str)>,
@@ -436,18 +438,20 @@ pub(crate) fn answer(
             .assignments
             .iter()
             .filter(|a| {
-                let below = a.scope.to_ascii_lowercase().starts_with(&scope.to_ascii_lowercase());
-                let above = scope.to_ascii_lowercase().starts_with(&a.scope.to_ascii_lowercase());
+                let below = a
+                    .scope
+                    .to_ascii_lowercase()
+                    .starts_with(&scope.to_ascii_lowercase());
+                let above = scope
+                    .to_ascii_lowercase()
+                    .starts_with(&a.scope.to_ascii_lowercase());
                 match &principal {
                     Some(p) => a.principal_id == *p && (below || above),
                     None if query.contains("atScope()") => above,
                     None => below || above,
                 }
             })
-            .map(|a| json!({"name": a.name, "properties": {
-                "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
-                "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
-                "description": a.description}}))
+            .map(|a| s.json(a))
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }
@@ -470,11 +474,32 @@ pub(crate) fn answer(
             v["properties"]["scope"] = json!(r.scope);
             v["properties"]["status"] = json!(r.status);
             v["properties"]["createdOn"] = json!(r.created);
+            v["properties"]["requestorId"] =
+                json!(sharer(v["properties"]["justification"].as_str()));
             v["properties"]["principalType"] = json!("User");
             v
         })
         .collect();
     Some(json_response(StatusCode::OK, json!({"value": value})))
+}
+
+impl ShareArm {
+    /// An assignment as ARM lists it. Made by whoever its text names, unless a
+    /// test says who.
+    pub(crate) fn json(&self, a: &Assigned) -> Value {
+        let by = self.made_by.get(&a.name).cloned();
+        json!({"name": a.name, "properties": {
+            "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
+            "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
+            "description": a.description,
+            "createdBy": by.or_else(|| sharer(a.description.as_deref()))}})
+    }
+}
+
+/// The person Keyring's fixed text names.
+fn sharer(text: Option<&str>) -> Option<String> {
+    let rest = text?.strip_prefix("Shared by Keyring by ")?;
+    Some(rest.split(' ').next()?.to_owned())
 }
 
 fn uuid_like(n: usize) -> String {

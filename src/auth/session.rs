@@ -750,6 +750,15 @@ impl std::fmt::Debug for Session {
     }
 }
 
+impl Session {
+    /// The person, whichever of their sessions this is: their object ID, or
+    /// `sub` without one. For limits on what one person can do; never shown.
+    pub(crate) fn who(&self) -> String {
+        let (is_oid, id) = owner_key(&self.user);
+        if is_oid { id } else { format!("sub:{id}") }
+    }
+}
+
 type OwnerKey = (bool, String);
 
 /// Who a session belongs to, for [`MAX_SESSIONS_PER_USER`].

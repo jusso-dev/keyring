@@ -1105,7 +1105,7 @@ async fn write_one(
     let guard = state
         .azure
         .writes
-        .acquire(&api.vault_url, name)
+        .acquire(&api.session.who(), &api.vault_url, name)
         .await
         .inspect_err(crate::audit::note_azure_error)
         .map_err(|e| WriteError::Claim(NoClaim::of(&e).unwrap_or(NoClaim::Unreachable)))?;

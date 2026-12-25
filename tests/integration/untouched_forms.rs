@@ -155,9 +155,14 @@ fn put_an_odd_one(w: &support::World, kind: &str, r: &mut Rng) {
 
 #[tokio::test]
 async fn saving_an_untouched_form_changes_nothing() {
-    let w = support::world().await;
+    let mut w = support::world().await;
     let r = &mut Rng::from_env(0x5eed_0005);
-    for _ in 0..cases() {
+    for n in 0..cases() {
+        // Saving it as it is comes to nothing, which one person may do only
+        // so often to one item.
+        if n % 4 == 0 {
+            w = support::world().await;
+        }
         for (kind, path) in FORMS {
             put_an_odd_one(&w, kind, r);
             let before = stored(&w, kind);

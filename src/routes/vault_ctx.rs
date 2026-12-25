@@ -206,6 +206,11 @@ fn busy(shell: Shell, claim: NoClaim, check: &str) -> Halt {
             "Keyring makes one change to an item at a time, so this one wasn't sent. If you pressed the button twice, the first press is doing it. Check before you try again.",
         )
         .with_hint("A change that got no clear answer from Key Vault holds the item for up to 5 minutes, in case it is still going through."),
+        NoClaim::Tired => Problem::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Wait half a minute",
+            "Your last few tries to change this came to nothing, and nobody else can change it while Keyring looks into each. This one wasn't sent. Try again in half a minute.",
+        ),
         NoClaim::Unreachable => Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Keyring can't make changes right now",
@@ -242,7 +247,8 @@ pub(crate) async fn item_guard(
             .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
             .await;
     }
-    writes.acquire(&vault_url, name).await.map_err(|e| {
+    let who = session.0.who();
+    writes.acquire(&who, &vault_url, name).await.map_err(|e| {
         let claim = NoClaim::of(&e).unwrap_or(NoClaim::Unreachable);
         busy(shell.clone(), claim, check)
     })

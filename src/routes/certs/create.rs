@@ -603,7 +603,12 @@ pub(crate) async fn cancel_pending(
     match state
         .azure
         .writes
-        .cancel_certificate(&certs.vault_url, &name, certs.cancel_pending(&name))
+        .cancel_certificate(
+            &session.0.who(),
+            &certs.vault_url,
+            &name,
+            certs.cancel_pending(&name),
+        )
         .await
     {
         Ok(became) => {

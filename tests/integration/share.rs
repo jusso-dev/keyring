@@ -1008,6 +1008,41 @@ async fn a_pim_share_azure_hasnt_set_up_yet_is_on_the_secrets_page() {
     }
 }
 
+/// Anyone who can assign roles can write Keyring's words on an assignment.
+/// Azure's own record of who made it decides.
+#[tokio::test]
+async fn a_share_with_someone_elses_name_on_it_isnt_theirs() {
+    let World { w, .. } = world().await;
+    let name = "dddddddd-0000-0000-0000-000000000001";
+    w.arm.state.share.lock().unwrap().assignments = vec![support::share::Assigned {
+        name: name.into(),
+        scope: SECRET_SCOPE.into(),
+        role: SECRETS_USER.into(),
+        principal_id: BLAIR.into(),
+        principal_type: "User".into(),
+        description: Some(format!("Shared by Keyring by {USER_OID} until {}", dmy(5))),
+    }];
+    let page = "/v/kv-test/secrets/db-password";
+    let mine = "/v/kv-test/my-access/shares";
+    let revoke = format!("{page}/share/revoke?assignment={name}");
+    assert!(w.page(page).await.1.contains("By Alex Example"));
+    assert!(w.page(mine).await.1.contains("Blair Example"));
+    assert_eq!(w.page(&revoke).await.0, StatusCode::OK);
+
+    w.arm
+        .state
+        .share
+        .lock()
+        .unwrap()
+        .made_by
+        .insert(name.into(), GUEST.into());
+    let (_, html) = w.page(page).await;
+    assert!(html.contains("Not through Keyring"), "{html}");
+    assert!(!html.contains("By Alex Example"), "{html}");
+    assert!(!w.page(mine).await.1.contains("Blair Example"));
+    assert_eq!(w.page(&revoke).await.0, StatusCode::NOT_FOUND);
+}
+
 /// Graph names 15 at a time. Everyone is still named.
 #[tokio::test]
 async fn everyone_ive_shared_with_is_named() {

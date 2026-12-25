@@ -143,7 +143,7 @@ impl Visit for JsonVisitor<'_> {
 /// handler runs and has no query string.
 pub async fn request_log(req: Request, next: Next) -> Response {
     let method = req.method().clone();
-    let path = req.uri().path().to_owned();
+    let path = shown_path(req.uri().path());
     let started = Instant::now();
     let res = next.run(req).await;
     let status = res.status().as_u16();
@@ -154,6 +154,21 @@ pub async fn request_log(req: Request, next: Next) -> Response {
         tracing::info!(%method, %path, status, ms, "request");
     }
     res
+}
+
+/// A request's path for a log line. Anyone who can connect chooses it, and an
+/// HTTP server takes raw bytes in one, so whatever isn't plain ASCII is
+/// written as `%XX`: no terminal codes, and no other line breaks.
+pub fn shown_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_graphic() {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Replace the default panic hook, which prints the panic message to
@@ -171,7 +186,20 @@ pub fn quiet_panics() {
 
 #[cfg(test)]
 mod tests {
-    use super::build_label;
+    use super::{build_label, shown_path};
+
+    #[test]
+    fn a_logged_path_is_plain_ascii_on_one_line() {
+        assert_eq!(
+            shown_path("/v/kv-prod/secrets/a%20b"),
+            "/v/kv-prod/secrets/a%20b"
+        );
+        // A terminal control code, two line breaks and a text-direction mark.
+        assert_eq!(
+            shown_path("/a\u{9b}31m\u{85}\u{2028}\u{202e}b c"),
+            "/a%C2%9B31m%C2%85%E2%80%A8%E2%80%AEb%20c"
+        );
+    }
 
     #[test]
     fn build_label_keeps_a_version_or_commit_and_drops_the_rest() {

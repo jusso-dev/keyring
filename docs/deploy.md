@@ -751,5 +751,10 @@ checking Key Vault's latest versions, tags and diagnostics, delete only its
 claim blob. The blob name is lowercase hex SHA-256 of the UTF-8 lowercase
 string `https://<vault>.vault.azure.net/<item>`. Legacy blobs without an
 `x-ms-meta-expires_at` metadata value still fail closed until deleted manually.
+A claim is made before Key Vault is asked whether the person may make the
+change, so one that comes to nothing (refused, or out of date) still keeps
+others from the item for that moment. After ten of those on one item in half a
+minute the same person has to wait: `refused` with `rate_limited`. Changes that
+are made don't count.
 A submit from a previously opened edit form may require reopening it after an
 upgrade.

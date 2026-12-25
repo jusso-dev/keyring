@@ -1085,12 +1085,8 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
             .collect();
         // Shares (#286) are role assignments too: ARM lists them, with
         // their description, beside the rest.
-        value.extend(s.share.lock().unwrap().assignments.iter().map(|a| {
-            json!({"name": a.name, "properties": {
-                "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
-                "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
-                "description": a.description}})
-        }));
+        let shares = s.share.lock().unwrap();
+        value.extend(shares.assignments.iter().map(|a| shares.json(a)));
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }
     if path.ends_with(ELIGIBLE) {

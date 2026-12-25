@@ -910,7 +910,11 @@ pub(crate) async fn apply<K: Which>(
                         .reconcile_certificate_if_pending(&api.url, &name, || certs.pending(&name))
                         .await;
                 }
-                let guard = api.azure.writes.acquire(&api.url, &name).await?;
+                let guard = api
+                    .azure
+                    .writes
+                    .acquire(&api.session.who(), &api.url, &name)
+                    .await?;
                 let cur = api
                     .read(kind, &name)
                     .await

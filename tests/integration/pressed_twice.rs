@@ -95,3 +95,23 @@ fn writes(w: &support::World) -> Vec<String> {
     writes.sort();
     writes
 }
+
+/// Somebody with no role on the vault, trying again and again. Each try holds
+/// the item while Key Vault is asked, so after a few they have to wait, and
+/// Key Vault isn't asked again.
+#[tokio::test]
+async fn a_change_refused_over_and_over_has_to_wait() {
+    let w = seeded().await;
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let path = "/v/kv-test/secrets/db-password/enabled";
+    for _ in 0..10 {
+        let res = w.post(path, &[("state", "off")]).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    let asked = w.kv.state.log.lock().unwrap().len();
+    let res = w.post(path, &[("state", "off")]).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = support::body_text(res).await;
+    assert!(html.contains("Try again in half a minute"), "{html}");
+    assert_eq!(w.kv.state.log.lock().unwrap().len(), asked);
+}

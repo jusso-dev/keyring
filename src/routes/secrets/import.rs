@@ -692,7 +692,10 @@ pub(crate) async fn confirm(
                 // can't clear `keyring-reveal`.
                 // Key Vault may answer an unknown name with 404 or with
                 // an empty list: either way the name is free.
-                let guard = azure.writes.acquire(&api.vault_url, &row.name).await?;
+                let guard = azure
+                    .writes
+                    .acquire(&api.session.who(), &api.vault_url, &row.name)
+                    .await?;
                 let current = match api.versions(&row.name).await {
                     Ok(c) => c,
                     Err(AzureError::Status { status: 404, .. }) => Vec::new(),

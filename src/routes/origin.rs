@@ -57,7 +57,8 @@ pub(super) async fn layer(State(state): State<AppState>, req: Request, next: Nex
     if safe || exempt(req.uri().path()) || same_origin(req.headers(), &state.config.base_url) {
         return next.run(req).await;
     }
-    tracing::warn!(method = %req.method(), path = %req.uri().path(), "cross-site request refused");
+    let path = crate::telemetry::shown_path(req.uri().path());
+    tracing::warn!(method = %req.method(), %path, "cross-site request refused");
     // Refused before routing, so the action isn't known yet.
     crate::audit::set_action(crate::audit::Action::RequestRefused);
     crate::audit::refuse(crate::audit::Refusal::CrossSite);

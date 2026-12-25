@@ -16,6 +16,16 @@ use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 
 const UNAVAILABLE_CODE: &str = "WriteCoordinationUnavailable";
 const HELD_CODE: &str = "WriteInProgress";
+const TIRED_CODE: &str = "TooManyFruitlessClaims";
+
+/// How many claims on one item a person may have come to nothing within
+/// [`FRUITLESS_SECS`]: refused by Azure, or out of date. The item is held
+/// against everyone else while Azure is asked, so somebody who may not change
+/// it, asking over and over, could keep it from those who may.
+const MOST_FRUITLESS: u32 = 10;
+const FRUITLESS_SECS: u64 = 30;
+/// Most items remembered for one person. More than an import has rows.
+const MOST_ITEMS: usize = 2_000;
 
 /// Why Keyring sent nothing: it makes one change to an item at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +35,8 @@ pub(crate) enum NoClaim {
     Held,
     /// The storage that claims are kept in didn't answer, or refused.
     Unreachable,
+    /// This person's last [`MOST_FRUITLESS`] claims on it came to nothing.
+    Tired,
 }
 
 impl NoClaim {
@@ -35,6 +47,7 @@ impl NoClaim {
         match c.as_str() {
             HELD_CODE => Some(Self::Held),
             UNAVAILABLE_CODE => Some(Self::Unreachable),
+            TIRED_CODE => Some(Self::Tired),
             _ => None,
         }
     }
@@ -44,6 +57,9 @@ impl NoClaim {
         match self {
             Self::Held => {
                 "Not sent: another change to it is still going through, or got no clear answer in the last 5 minutes. Look at it before you try again."
+            }
+            Self::Tired => {
+                "Not sent: your last few tries at it came to nothing. Wait half a minute, then try again."
             }
             Self::Unreachable => {
                 "Not sent: Keyring couldn't reach the storage where it keeps track of changes in progress. Try again. If it keeps happening, tell whoever runs Keyring."
@@ -98,10 +114,15 @@ impl LocalClaim {
     }
 }
 
+type Fruitless = (u64, HashMap<String, u32>);
+
 pub(crate) struct WriteLocks {
     active: Mutex<HashMap<String, Arc<LocalClaim>>>,
     shared: Option<Shared>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// By person: since when, and how many claims on each item came to
+    /// nothing. See [`MOST_FRUITLESS`].
+    fruitless: Mutex<HashMap<String, Fruitless>>,
 }
 
 impl Default for WriteLocks {
@@ -110,6 +131,7 @@ impl Default for WriteLocks {
             active: Mutex::new(HashMap::new()),
             shared: None,
             now: Arc::new(unix_now),
+            fruitless: Mutex::default(),
         }
     }
 }
@@ -126,6 +148,9 @@ pub(crate) struct WriteGuard {
     local: Arc<LocalClaim>,
     remote: Option<Claim>,
     phase: Phase,
+    who: String,
+    /// The change was made.
+    made: bool,
 }
 
 enum Phase {
@@ -150,6 +175,14 @@ fn held() -> AzureError {
     AzureError::Status {
         status: 409,
         code: Some(HELD_CODE.into()),
+        message: None,
+    }
+}
+
+fn tired() -> AzureError {
+    AzureError::Status {
+        status: 429,
+        code: Some(TIRED_CODE.into()),
         message: None,
     }
 }
@@ -203,19 +236,53 @@ impl WriteLocks {
         }
     }
 
-    /// Claim an item for one change. On an error nothing was sent, and the
-    /// event for the change says the item was busy.
+    /// Claim an item for one change by `who` (see
+    /// [`Session::who`](crate::auth::session::Session::who)). On an error
+    /// nothing was sent, and the event for the change says why.
     pub(crate) async fn acquire(
         self: &Arc<Self>,
+        who: &str,
         vault: &str,
         name: &str,
     ) -> Result<WriteGuard, AzureError> {
-        self.claim(vault, name)
+        if self.is_tired(who, &item_key(vault, name)) {
+            crate::audit::refuse(crate::audit::Refusal::RateLimited);
+            return Err(tired());
+        }
+        self.claim(who, vault, name)
             .await
             .inspect_err(|_| crate::audit::note_item_busy())
     }
 
-    async fn claim(self: &Arc<Self>, vault: &str, name: &str) -> Result<WriteGuard, AzureError> {
+    fn is_tired(&self, who: &str, key: &str) -> bool {
+        let now = (self.now)();
+        crate::lock(&self.fruitless)
+            .get(who)
+            .filter(|(since, _)| now < since.saturating_add(FRUITLESS_SECS))
+            .and_then(|(_, items)| items.get(key))
+            .is_some_and(|n| *n >= MOST_FRUITLESS)
+    }
+
+    fn came_to_nothing(&self, who: &str, key: &str) {
+        let now = (self.now)();
+        let live = |since: u64| now < since.saturating_add(FRUITLESS_SECS);
+        let mut all = crate::lock(&self.fruitless);
+        if all.len() >= 1_000 {
+            all.retain(|_, (since, _)| live(*since));
+        }
+        let (since, items) = all.entry(who.to_owned()).or_default();
+        if !live(*since) || items.len() >= MOST_ITEMS {
+            (*since, *items) = (now, HashMap::new());
+        }
+        *items.entry(key.to_owned()).or_default() += 1;
+    }
+
+    async fn claim(
+        self: &Arc<Self>,
+        who: &str,
+        vault: &str,
+        name: &str,
+    ) -> Result<WriteGuard, AzureError> {
         let key = item_key(vault, name);
         let now = (self.now)();
         let expires_at = now.saturating_add(CLAIM_TTL_SECS);
@@ -235,6 +302,8 @@ impl WriteLocks {
             local,
             remote: None,
             phase: Phase::Ready,
+            who: who.to_owned(),
+            made: false,
         };
         if let Some(shared) = &self.shared {
             let token = shared
@@ -360,6 +429,7 @@ impl WriteLocks {
 
     pub(crate) async fn cancel_certificate(
         self: &Arc<Self>,
+        who: &str,
         vault_url: &str,
         name: &str,
         cancel: impl Future<Output = Result<Cancelled, AzureError>>,
@@ -381,7 +451,10 @@ impl WriteLocks {
         } else {
             // External operations have no pending marker. An ordinary guard also
             // prevents cancellation racing a create that is still recording its marker.
-            self.acquire(vault_url, name).await?.write(cancel).await
+            self.acquire(who, vault_url, name)
+                .await?
+                .write(cancel)
+                .await
         }
     }
 
@@ -514,6 +587,7 @@ impl WriteGuard {
     ) -> Result<T, AzureError> {
         self.phase = Phase::InFlight;
         let result = op.await;
+        self.made = result.is_ok();
         match &result {
             // In doubt: the claim stays held, and the event says so.
             Err(e) if e.may_have_applied() => crate::audit::note_outcome_unknown(),
@@ -574,6 +648,9 @@ impl Drop for WriteGuard {
                 self.locks.remove_local_if_same(&self.key, &self.local);
             }
             return;
+        }
+        if !self.made {
+            self.locks.came_to_nothing(&self.who, &self.key);
         }
         if let Some(claim) = self.remote.take() {
             tokio::spawn(claim.release());
@@ -776,6 +853,7 @@ mod tests {
                 http,
             }),
             now: Arc::new(move || clock.load(Ordering::Acquire)),
+            fruitless: Mutex::default(),
         })
     }
 
@@ -789,22 +867,22 @@ mod tests {
             test_replica(&base, clock.clone()),
         );
         let first = one
-            .acquire("https://EXAMPLE.vault.azure.net", "One")
+            .acquire("ann", "https://EXAMPLE.vault.azure.net", "One")
             .await
             .unwrap();
         assert!(
-            two.acquire("https://example.vault.azure.net", "one")
+            two.acquire("ann", "https://example.vault.azure.net", "one")
                 .await
                 .is_err()
         );
         let independent = two
-            .acquire("https://example.vault.azure.net", "two")
+            .acquire("ann", "https://example.vault.azure.net", "two")
             .await
             .unwrap();
         independent.write(async { Ok(()) }).await.unwrap();
         first.write(async { Ok(()) }).await.unwrap();
         let second = two
-            .acquire("https://example.vault.azure.net", "one")
+            .acquire("ann", "https://example.vault.azure.net", "one")
             .await
             .unwrap();
         let ambiguous: Result<(), _> = second
@@ -814,19 +892,19 @@ mod tests {
         // Within the TTL, the ambiguous claim still blocks other replicas.
         clock.fetch_add(CLAIM_TTL_SECS - 1, Ordering::AcqRel);
         assert!(
-            one.acquire("https://example.vault.azure.net", "one")
+            one.acquire("ann", "https://example.vault.azure.net", "one")
                 .await
                 .is_err()
         );
         // Once the TTL elapses, a replica reclaims the expired blob atomically.
         clock.fetch_add(1, Ordering::AcqRel);
         let reclaimed = one
-            .acquire("https://example.vault.azure.net", "one")
+            .acquire("ann", "https://example.vault.azure.net", "one")
             .await
             .unwrap();
         // While held by the new owner, another replica is still excluded.
         assert!(
-            two.acquire("https://example.vault.azure.net", "one")
+            two.acquire("ann", "https://example.vault.azure.net", "one")
                 .await
                 .is_err()
         );
@@ -842,7 +920,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        one.acquire(vault, name)
+        one.acquire("ann", vault, name)
             .await
             .unwrap()
             .write_until(async { Ok(()) }, |_| false)
@@ -852,24 +930,24 @@ mod tests {
         two.observe_certificate(vault, name, async { Ok(operation("inProgress")) })
             .await
             .unwrap();
-        assert!(two.acquire(vault, name).await.is_err());
+        assert!(two.acquire("ann", vault, name).await.is_err());
 
         // Delay one observer after its snapshot. Another replica observes completion,
         // releases generation one, and claims the same name again.
         let stale = one.observe_certificate(vault, name, async {
             two.observe_certificate(vault, name, async { Ok(operation("completed")) })
                 .await?;
-            let next = two.acquire(vault, name).await?;
+            let next = two.acquire("ann", vault, name).await?;
             next.write_until(async { Ok(()) }, |_| false).await?;
             Ok(operation("completed"))
         });
         stale.await.unwrap();
-        assert!(one.acquire(vault, name).await.is_err());
+        assert!(one.acquire("ann", vault, name).await.is_err());
 
         // After the pending certificate TTL elapses, an orphaned pending claim
         // self-heals even without observing a terminal operation.
         clock.fetch_add(PENDING_CERT_TTL_SECS, Ordering::AcqRel);
-        one.acquire(vault, name)
+        one.acquire("ann", vault, name)
             .await
             .unwrap()
             .write(async { Ok(()) })
@@ -886,27 +964,28 @@ mod tests {
             active: Mutex::new(HashMap::new()),
             shared: None,
             now: Arc::new(move || now_clock.load(Ordering::Acquire)),
+            fruitless: Mutex::default(),
         });
         let vault = "https://example.vault.azure.net";
-        let guard = locks.acquire(vault, "secret").await.unwrap();
+        let guard = locks.acquire("ann", vault, "secret").await.unwrap();
         let err: Result<(), _> = guard
             .write(async { Err(AzureError::Network("timeout".into())) })
             .await;
         assert!(err.is_err());
-        assert!(locks.acquire(vault, "secret").await.is_err());
+        assert!(locks.acquire("ann", vault, "secret").await.is_err());
 
         // Past CLAIM_TTL_SECS, a fresh writer can reclaim the item.
         clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
-        let fresh = locks.acquire(vault, "secret").await.unwrap();
+        let fresh = locks.acquire("ann", vault, "secret").await.unwrap();
         // A live stale guard acquired before a takeover and dropped afterwards
         // cannot remove the newer guard's claim.
         clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
-        let newer = locks.acquire(vault, "secret").await.unwrap();
+        let newer = locks.acquire("ann", vault, "secret").await.unwrap();
         drop(fresh);
-        assert!(locks.acquire(vault, "secret").await.is_err());
+        assert!(locks.acquire("ann", vault, "secret").await.is_err());
         newer.write(async { Ok(()) }).await.unwrap();
         locks
-            .acquire(vault, "secret")
+            .acquire("ann", vault, "secret")
             .await
             .unwrap()
             .write(async { Ok(()) })
@@ -921,7 +1000,7 @@ mod tests {
     /// "busy".
     async fn claimed_soon(locks: &Arc<WriteLocks>, item: &str, what: &str) {
         for _ in 0..100 {
-            if locks.acquire(VAULT, item).await.is_ok() {
+            if locks.acquire("ann", VAULT, item).await.is_ok() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -947,12 +1026,12 @@ mod tests {
                     test_replica(&base, clock.clone()),
                     test_replica(&base, clock),
                 );
-                let first = one.acquire(VAULT, "one").await;
+                let first = one.acquire("ann", VAULT, "one").await;
                 // Storage said no before anything was made, so there's no claim.
                 let refused = method == Method::PUT && fault == Fault::Refused;
                 assert_eq!(first.is_err(), refused, "{method} {fault:?}");
                 if let Ok(first) = first {
-                    assert!(two.acquire(VAULT, "one").await.is_err());
+                    assert!(two.acquire("ann", VAULT, "one").await.is_err());
                     first.write(async { Ok(()) }).await.unwrap();
                 }
                 claimed_soon(&two, "one", &format!("{method} {fault:?}")).await;
@@ -989,8 +1068,8 @@ mod tests {
                 test_replica(&base, clock.clone()),
                 test_replica(&base, clock),
             );
-            let guard = one.acquire(VAULT, "one").await.expect("taken over");
-            assert!(two.acquire(VAULT, "one").await.is_err(), "{fault:?}");
+            let guard = one.acquire("ann", VAULT, "one").await.expect("taken over");
+            assert!(two.acquire("ann", VAULT, "one").await.is_err(), "{fault:?}");
             guard.write(async { Ok(()) }).await.unwrap();
             claimed_soon(&two, "one", &format!("{fault:?}")).await;
             server.abort();
@@ -1031,7 +1110,8 @@ mod tests {
                         let item = rng.next(2);
                         // Time passes only between writes: none takes minutes.
                         let writing = passing.read().await;
-                        let Ok(guard) = locks.acquire(VAULT, &format!("item{item}")).await else {
+                        let Ok(guard) = locks.acquire("ann", VAULT, &format!("item{item}")).await
+                        else {
                             drop(writing);
                             tokio::time::sleep(Duration::from_micros(500)).await;
                             if rng.next(40) == 0 {
@@ -1107,7 +1187,54 @@ mod tests {
         let (base, server) = start_blob_server(claimed).await;
         let clock = Arc::new(AtomicU64::new(2_000_000_000));
         let replica = test_replica(&base, clock);
-        assert!(replica.acquire(vault, "legacy").await.is_err());
+        assert!(replica.acquire("ann", vault, "legacy").await.is_err());
         server.abort();
+    }
+
+    /// Somebody who may not change an item can't keep it from those who may by
+    /// trying over and over: the item is theirs only while Azure is asked, and
+    /// only so often.
+    #[tokio::test]
+    async fn claims_that_come_to_nothing_run_out_for_that_person_and_item() {
+        let clock = Arc::new(AtomicU64::new(1_000));
+        let now = clock.clone();
+        let locks = Arc::new(WriteLocks {
+            now: Arc::new(move || now.load(Ordering::Acquire)),
+            ..WriteLocks::default()
+        });
+        let refused = || async {
+            Err::<(), _>(AzureError::Status {
+                status: 403,
+                code: Some("ForbiddenByRbac".into()),
+                message: None,
+            })
+        };
+        for n in 0..MOST_FRUITLESS {
+            let guard = locks.acquire("mallory", VAULT, "db").await.unwrap();
+            // Refused by Azure, or let go of without a word to it.
+            if n % 2 == 0 {
+                guard.write(refused()).await.unwrap_err();
+            }
+        }
+        let err = locks.acquire("mallory", VAULT, "db").await.err().unwrap();
+        assert_eq!(NoClaim::of(&err), Some(NoClaim::Tired));
+        // Nobody else, no other item, and not for good.
+        for (who, item) in [("ann", "db"), ("mallory", "other")] {
+            let guard = locks.acquire(who, VAULT, item).await.unwrap();
+            guard.write(async { Ok(()) }).await.unwrap();
+        }
+        clock.fetch_add(FRUITLESS_SECS, Ordering::AcqRel);
+        assert!(locks.acquire("mallory", VAULT, "db").await.is_ok());
+
+        // Changes that are made don't count, however many.
+        for _ in 0..3 * MOST_FRUITLESS {
+            let guard = locks.acquire("ann", VAULT, "db").await.unwrap();
+            guard.write(async { Ok(()) }).await.unwrap();
+        }
+        // What is remembered for one person has an end.
+        for n in 0..2 * MOST_ITEMS {
+            drop(locks.acquire("mallory", VAULT, &format!("item{n}")).await);
+        }
+        assert!(locks.fruitless.lock().unwrap()["mallory"].1.len() <= MOST_ITEMS);
     }
 }

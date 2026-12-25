@@ -25,6 +25,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A crafted browser user agent could name other fields in the `text` log format, ahead of the real `vault` and `item_name`, and mislead a query that takes the first match, such as the one in the deployment guide. Everything a browser or person sends is now last on the line, and the query leaves it out. The `json` format and the `KeyringAudit_CL` table weren't affected.
 - Owners are told about a delete, purge, bulk change or PIM role that may have gone through, when Azure's answer was lost. Only clear successes sent an email, so an item could be purged with nobody told.
 - Delete, purge, bulk change and role notices went to nobody when `KEYRING_NOTIFY_ALLOWED_DOMAINS` was set and the vault's `keyring-owners` tag named only addresses outside it, so anyone who could edit that tag could silence them. They now go to the admins, as access requests do.
+- A signed-in person with no role on a vault could keep an item from everyone else in Keyring by trying to change it over and over, since each try holds the item while Key Vault is asked. After ten tries on one item in half a minute that came to nothing they have to wait.
+- **Shared with** and **My shares** took the sharer from the text on a role assignment, which anyone who can assign roles can write. A share is Keyring's only if Azure's own record names the same person as its maker.
+- A `.pem` file of unclosed headers was read once for each of them, so a small one could keep a server thread busy. It's read a fixed number of times.
+- A request's path is logged as plain ASCII, so a crafted one can't put terminal codes or line breaks in the log.
 - Behind a trusted proxy, one byte outside ASCII in an `X-Forwarded-For` header a browser sent made Keyring ignore the whole header, so its events carried the proxy's address in place of theirs. Each entry is read on its own now.
 
 ### Fixed

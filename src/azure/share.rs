@@ -375,6 +375,28 @@ struct AssignmentProps {
     principal_type: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Object IDs, from Azure's own record.
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+}
+
+/// [`read_marker`], when it was written by whom it names. Anyone who can
+/// assign roles can put any text on an assignment or a request. Keyring's are
+/// made as the sharer, so where Azure says that someone else made or changed
+/// it, the text says nothing.
+pub(super) fn marker_by(
+    text: Option<&str>,
+    azure_says: &[&Option<String>],
+) -> Option<(String, i64)> {
+    let (sharer, until) = read_marker(text?)?;
+    azure_says
+        .iter()
+        .filter_map(|id| id.as_deref())
+        .filter(|id| !id.is_empty())
+        .all(|id| id.eq_ignore_ascii_case(&sharer))
+        .then_some((sharer, until))
 }
 
 fn assignment(w: Wrapped<AssignmentProps>) -> Option<Assignment> {
@@ -392,7 +414,7 @@ fn assignment(w: Wrapped<AssignmentProps>) -> Option<Assignment> {
             .principal_type
             .filter(|t| t.bytes().all(|b| b.is_ascii_alphabetic()) && t.len() <= 32)
             .unwrap_or_default(),
-        keyring: p.description.as_deref().and_then(read_marker),
+        keyring: marker_by(p.description.as_deref(), &[&p.created_by, &p.updated_by]),
     })
 }
 
@@ -454,6 +476,8 @@ struct RequestProps {
     justification: Option<String>,
     #[serde(default)]
     created_on: Option<String>,
+    #[serde(default)]
+    requestor_id: Option<String>,
 }
 
 /// Keyring's PIM shares among the schedule requests at `scope` (`filter`
@@ -501,7 +525,9 @@ fn standing(rows: Vec<Wrapped<RequestProps>>) -> Vec<PimShare> {
         match p.request_type.as_deref() {
             // `Revoked` on a request to assign means it was taken back.
             Some("AdminAssign") if done && p.status.as_deref() != Some("Revoked") => {
-                let Some((sharer, until)) = p.justification.as_deref().and_then(read_marker) else {
+                let Some((sharer, until)) =
+                    marker_by(p.justification.as_deref(), &[&p.requestor_id])
+                else {
                     continue;
                 };
                 shares.push(PimShare {
@@ -556,6 +582,7 @@ mod tests {
     const VAULT: &str =
         "/subscriptions/sub-a/resourceGroups/rg-kv/providers/Microsoft.KeyVault/vaults/kv-test";
     const OID: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+    const OTHER: &str = "aaaaaaaa-0000-0000-0000-000000000002";
 
     #[test]
     fn scopes_come_only_from_checked_parts() {
@@ -644,6 +671,23 @@ mod tests {
                 "{bad}"
             );
             assert!(pim(bad.clone()).is_empty(), "{bad}");
+        }
+        // The text on one that Azure says someone else made, or changed, isn't
+        // Keyring's. An older answer without the fields is taken as it is.
+        let good = row(OID, OID, &scope, &role);
+        for (field, who, ours) in [
+            ("createdBy", OID.to_ascii_uppercase(), true),
+            ("createdBy", String::new(), true),
+            ("createdBy", OTHER.to_owned(), false),
+            ("updatedBy", OTHER.to_owned(), false),
+        ] {
+            let mut v = good.clone();
+            v["properties"][field] = who.clone().into();
+            let a = assignment(serde_json::from_value(v).unwrap()).unwrap();
+            assert_eq!(a.keyring.is_some(), ours, "{field} {who}");
+            let mut v = good.clone();
+            v["properties"]["requestorId"] = who.into();
+            assert_eq!(pim(v).len(), usize::from(ours));
         }
         // PIM's list is only of the one role Keyring shares.
         let reader = "/x/roleDefinitions/21090545-7ca7-4776-b22c-e363652d74d2";

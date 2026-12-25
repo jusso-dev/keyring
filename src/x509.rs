@@ -81,29 +81,25 @@ pub fn to_pem(label: &str, der: &[u8]) -> String {
     out
 }
 
-/// Every `-----BEGIN <label>-----` block in `pem`, decoded.
+/// Every `-----BEGIN <label>-----` block in `pem`, decoded. A header that is
+/// never closed is passed over, so a whole block after it still counts.
+///
+/// Looks for each END and back from there, so the text is read a fixed number
+/// of times however many headers it has: anyone signed in can upload one.
 pub fn pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let mut out = Vec::new();
     let mut rest = pem;
-    while let Some(start) = rest.find(&begin) {
-        let after = &rest[start + begin.len()..];
-        let Some(stop) = after.find(&end) else { break };
-        // If another BEGIN appears before END, the first header was unclosed;
-        // advance to the newer BEGIN so a following valid block is still decoded.
-        if let Some(next_begin) = after[..stop].find(&begin) {
-            rest = &after[next_begin..];
+    while let Some((block, after)) = rest.split_once(&end) {
+        rest = after;
+        let Some((_, body)) = block.rsplit_once(&begin) else {
             continue;
-        }
-        let body: String = after[..stop]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        };
+        let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         if let Ok(der) = STANDARD.decode(body) {
             out.push(der);
         }
-        rest = &after[stop + end.len()..];
     }
     out
 }
@@ -214,6 +210,20 @@ pub(crate) mod tests {
         assert_eq!(crate::dates::iso_date(s.not_after), "2036-01-01");
         assert!(!s.serial.is_empty());
         assert!(is_certificate(der));
+    }
+
+    /// Read once for each of a hundred thousand headers, this would take hours.
+    #[test]
+    fn unclosed_pem_headers_dont_cost_a_reading_each() {
+        let head = "-----BEGIN CERTIFICATE-----\n";
+        let pem = format!("{}{TEST_CERT_PEM}", head.repeat(150_000));
+        assert_eq!(
+            pem_blocks(&pem, "CERTIFICATE"),
+            pem_blocks(TEST_CERT_PEM, "CERTIFICATE")
+        );
+        let tail = "-----END CERTIFICATE-----\n".repeat(150_000);
+        assert!(pem_blocks(&tail, "CERTIFICATE").is_empty());
+        assert_eq!(pem_blocks(&format!("{tail}{pem}"), "CERTIFICATE").len(), 1);
     }
 
     #[test]
