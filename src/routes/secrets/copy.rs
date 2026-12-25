@@ -163,7 +163,8 @@ struct ReviewPage {
     at_target: AtTarget,
     content_type: String,
     tag_count: usize,
-    has_dates: bool,
+    has_start: bool,
+    has_expiry: bool,
     /// The source's expiry has passed, so the copy won't have one.
     expiry_dropped: bool,
     /// `KEYRING_REQUIRE_OWNER` is on and the copy would have no owner.
@@ -185,6 +186,26 @@ impl ReviewPage {
         ) && !self.owner_missing
             && self.dates_clash.is_none()
             && !self.limit.refuses_reveal()
+    }
+
+    /// What the copy will have from the source, as a sentence has it.
+    fn brings(&self) -> String {
+        let mut parts = vec!["the value".to_owned()];
+        if self.bring.content_type && !self.content_type.is_empty() {
+            parts.push(format!("the content type {}", self.content_type));
+        }
+        if self.bring.tags && self.tag_count > 0 {
+            parts.push(crate::text::count(self.tag_count, "tag"));
+        }
+        if self.bring.dates {
+            match (self.has_start, self.has_expiry && !self.expiry_dropped) {
+                (true, true) => parts.push("the start and expiry dates".into()),
+                (true, false) => parts.push("the start date".into()),
+                (false, true) => parts.push("the expiry date".into()),
+                (false, false) => {}
+            }
+        }
+        crate::text::and(&parts)
     }
 
     /// The copy's `keyring-reveal`, said on the review.
@@ -491,7 +512,8 @@ async fn review_inner(
         bring: Bring::from_form(&f),
         content_type: item.content_type.clone().unwrap_or_default(),
         tag_count: item.tags().len(),
-        has_dates: a.not_before.is_some() || a.expires.is_some(),
+        has_start: a.not_before.is_some(),
+        has_expiry: a.expires.is_some(),
         expiry_dropped: a.expires.is_some_and(|e| e <= now_ts()),
         owner_missing: owner_missing(&item, Bring::from_form(&f), state.config.require_owner),
         dates_clash: dates_clash(&item, Bring::from_form(&f), &at_target).then_some(DATES_CLASH),

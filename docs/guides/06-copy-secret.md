@@ -50,7 +50,7 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 | Keyring couldn't check the target | "Keyring couldn't check whether" the name "exists in" the vault. You can't copy until it can: check you can read secrets there, then try again |
 | Your Keyring needs an owner and the copy wouldn't have one | "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one". Give the source an owner with **Edit details**, or tick **Tags** |
 | The source belongs to a certificate | No **Copy to another vault** button. Certificates' backing secrets can't be copied |
-| The expiry date has passed | The copy brings the dates "except the expiry date, which has passed" |
+| The expiry date has passed | "It doesn't bring the expiry date, which has passed." |
 | Reason, step-up and audit checks | As for **Show value** (see [02 Secrets](02-secrets.md)) |
 | Azure refuses the write | "Not copied", naming Key Vault Secrets Officer. Nothing appears in the target |
 

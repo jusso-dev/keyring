@@ -511,3 +511,56 @@ async fn a_hundred_items_and_no_more() {
         assert_eq!(res.status(), status, "{take}");
     }
 }
+
+/// The question, its button and the page when nothing would change.
+#[tokio::test]
+async fn the_review_asks_in_plain_words() {
+    let w = support::world().await;
+    for name in ["one", "two"] {
+        w.kv.state.put_with(name, "x", |v| {
+            v.tags.insert("owner".into(), "ann@example.com".into());
+            v.tags.insert("env".into(), "dev".into());
+        });
+    }
+    for (fields, says) in [
+        (vec![("op", "disable")], Some("Disable 2 secrets")),
+        (
+            vec![("op", "owner_remove")],
+            Some("Remove the owner from 2 secrets"),
+        ),
+        (
+            vec![("op", "tag_remove"), ("tag_name", "env")],
+            Some("Remove the tag env from 2 secrets"),
+        ),
+        (
+            vec![
+                ("op", "tag_set"),
+                ("tag_name", "env"),
+                ("tag_value", "prod"),
+            ],
+            Some("Set the tag env=prod on 2 secrets"),
+        ),
+        (vec![("op", "enable")], None),
+        (vec![("op", "description_remove")], None),
+    ] {
+        let mut form = fields.clone();
+        form.extend([("item", "one"), ("item", "two")]);
+        let res = w.post("/v/kv-test/secrets/-/bulk", &form).await;
+        assert_eq!(res.status(), StatusCode::OK, "{fields:?}");
+        let html = body_text(res).await;
+        match says {
+            Some(says) => {
+                assert!(html.contains(&format!("<h1>{says}?</h1>")), "{html}");
+                assert!(html.contains(&format!(">{says}</button>")), "{html}");
+            }
+            None => {
+                assert!(
+                    html.contains("<h1>None of these secrets would change</h1>"),
+                    "{html}"
+                );
+                assert!(!html.contains("/bulk/apply"), "{fields:?}");
+                assert!(html.contains(">Back to the secrets</a>"), "{html}");
+            }
+        }
+    }
+}

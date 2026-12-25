@@ -20,9 +20,27 @@ pub(crate) fn count(n: impl Borrow<usize>, one: &str) -> String {
     format!("{n} {one}{}", s(n))
 }
 
+/// The parts as a sentence has them: "a", "a and b", "a, b and c".
+pub(crate) fn and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_are_joined_as_a_sentence_has_them() {
+        let said = |parts: &[&str]| and(&parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        assert_eq!(said(&[]), "");
+        assert_eq!(said(&["a"]), "a");
+        assert_eq!(said(&["a", "b"]), "a and b");
+        assert_eq!(said(&["a", "b", "c"]), "a, b and c");
+    }
 
     #[test]
     fn one_is_the_only_singular() {

@@ -707,12 +707,16 @@ struct ReviewPage {
 }
 
 impl ReviewPage {
-    fn noun_for(&self, n: usize) -> String {
-        if n == 1 {
-            format!("1 {}", self.kind.noun())
-        } else {
-            format!("{n} {}", self.kind.plural())
-        }
+    /// The change and how many it is for: "Set the owner on 2 secrets",
+    /// "Remove the owner from 1 key", "Disable 3 certificates".
+    fn asked(&self) -> String {
+        let joined = match self.op.as_str() {
+            "enable" | "disable" => " ",
+            op if op.ends_with("_remove") => " from ",
+            _ => " on ",
+        };
+        let these = crate::text::count(self.changing.len(), self.kind.noun());
+        format!("{}{joined}{these}", self.change)
     }
 }
 

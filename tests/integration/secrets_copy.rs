@@ -719,3 +719,87 @@ async fn a_target_write_with_no_clear_answer_is_not_called_a_failure() {
     );
     assert!(!html.contains("C0py-Me") && !html.contains("private detail"));
 }
+
+/// The review says what the copy will have, no more and no less.
+#[tokio::test]
+async fn the_review_says_what_the_copy_brings() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let now = keyring::azure::secrets::now_ts();
+    let day = 86_400;
+    let all = "tags=on&content_type=on&dates=on";
+    for (what, nbf, exp, tag, kind, ask, says, passed) in [
+        ("bare", None, None, false, None, all, "the value", false),
+        (
+            "start",
+            Some(now),
+            None,
+            false,
+            None,
+            all,
+            "the value and the start date",
+            false,
+        ),
+        (
+            "both",
+            Some(now),
+            Some(now + day),
+            true,
+            Some("text/plain"),
+            all,
+            "the value, the content type text/plain, 1 tag and the start and expiry dates",
+            false,
+        ),
+        (
+            "late",
+            None,
+            Some(now - day),
+            true,
+            None,
+            all,
+            "the value and 1 tag",
+            true,
+        ),
+        (
+            "late2",
+            Some(now - 2 * day),
+            Some(now - day),
+            false,
+            None,
+            all,
+            "the value and the start date",
+            true,
+        ),
+        (
+            "unticked",
+            Some(now),
+            Some(now - day),
+            true,
+            Some("text/plain"),
+            "",
+            "the value",
+            false,
+        ),
+    ] {
+        w.kv.state.put_with(what, "x", |v| {
+            v.nbf = nbf;
+            v.exp = exp;
+            v.content_type = kind.map(str::to_owned);
+            if tag {
+                v.tags.insert("env".into(), "prod".into());
+            }
+        });
+        let (status, html) = w
+            .page(&format!(
+                "/v/kv-test/secrets/{what}/copy/review?to_vault=kv-test&to_name=copied&{ask}"
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{what}: {html}");
+        assert!(
+            html.contains(&format!("The copy brings {says}.")),
+            "{what}: {html}"
+        );
+        let note = "It doesn't bring the expiry date, which has passed.";
+        assert_eq!(html.contains(note), passed, "{what}: {html}");
+    }
+}
