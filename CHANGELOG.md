@@ -166,6 +166,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A report of production vaults left out vaults with no environment label without a word, and other reports counted them as non-production. Both now say how many there are.
 - Environment labels in other words are recognised: `Production AU`, `prod-01` and `prod_dr` are production, `non-prod` and `prod test` aren't.
 - A secret's page read every secret in up to seven other vaults to show one row for each, after everything else on the page and with no time limit of its own. It now asks each vault for that one name, beside the page's other reads, for at most 5 seconds. "Set across environments" does the same for its notes.
+- "Refused requests" across vaults could be topped by requests with no caller, which every client of Azure's own SDKs starts with. They now come last, as "No caller given", with a line that says what they are.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

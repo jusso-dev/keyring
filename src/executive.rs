@@ -1963,6 +1963,22 @@ mod tests {
         assert_eq!(poor.posture_tone(), "danger", "{}", poor.posture_score);
     }
 
+    /// Every vault counts, whatever its plan, before nothing was read.
+    #[test]
+    fn nothing_read_is_of_every_vault() {
+        let of = |unread| DefenderSummary {
+            open: SeverityCounts::default(),
+            vaults_on: 1,
+            vaults_off: 1,
+            vaults_unknown: 1,
+            alerts_error: None,
+            vaults_alerts_unread: unread,
+            top: Vec::new(),
+        };
+        assert!(of(3).nothing_read());
+        assert!(!of(1).nothing_read() && !of(2).nothing_read());
+    }
+
     #[test]
     fn a_vault_without_soft_delete_is_a_risk_and_an_action() {
         let mut v = make_vault("kv-a", "prod", true, true, true);

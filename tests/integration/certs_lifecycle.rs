@@ -532,6 +532,48 @@ async fn a_cancel_that_goes_wrong_half_way_says_what_is_known() {
     }
 }
 
+/// A request Keyring made holds the certificate until it ends. One that was
+/// gone when Keyring came to remove it may have been replaced by another, so
+/// the hold stays while a request is under way there.
+#[tokio::test]
+async fn a_cancelled_request_that_was_replaced_keeps_its_hold() {
+    use axum::http::Method;
+    for (gone, held) in [(false, false), (true, true)] {
+        let w = support::world().await;
+        let s = &w.kv.state;
+        s.cert_extra
+            .issuers
+            .lock()
+            .unwrap()
+            .push("DigiCert-OV".into());
+        w.post(
+            "/v/kv-test/certificates/-/new",
+            &create_fields("pub-tls", "DigiCert-OV"),
+        )
+        .await;
+        if gone {
+            s.fail_each.lock().unwrap().push((
+                Method::DELETE,
+                "/certificates/pub-tls/pending".into(),
+                404,
+                "PendingCertificateNotFound",
+            ));
+        }
+        let cancel = "/v/kv-test/certificates/pub-tls/pending/cancel";
+        assert_eq!(w.post(cancel, &[]).await.status(), StatusCode::SEE_OTHER);
+        s.fail_each.lock().unwrap().clear();
+        s.certs.lock().unwrap().get_mut("pub-tls").unwrap().pending =
+            Some(serde_json::json!({"status": "inProgress", "issuer": {"name": "DigiCert-OV"}}));
+        let res = w
+            .post(
+                "/v/kv-test/certificates/pub-tls/delete",
+                &[("confirm_name", "pub-tls")],
+            )
+            .await;
+        assert_eq!(res.status() == StatusCode::CONFLICT, held, "{gone}");
+    }
+}
+
 #[tokio::test]
 async fn existing_name_check_reads_both_key_vault_replies() {
     // Real Key Vault: 200 with an empty list for an unknown name.

@@ -465,7 +465,7 @@ async fn a_delete_cut_off_by_the_time_limit_is_in_doubt() {
 
 #[tokio::test]
 async fn a_bulk_change_is_one_email_with_up_to_50_names() {
-    let (w, acs) = world_with("destructive", &[]).await;
+    let (w, acs) = world_with("destructive", &[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;
     owners(&w, "lead@example.com");
     let names: Vec<String> = (0..60).map(|i| format!("s{i:02}")).collect();
     for n in &names {
@@ -484,6 +484,7 @@ async fn a_bulk_change_is_one_email_with_up_to_50_names() {
     assert_eq!(m.len(), 1, "one email for the request");
     let t = text(&m[0]);
     assert!(t.contains("Changed: 60"), "{t}");
+    assert!(t.contains("From address: 203.0.113.7"), "{t}");
     assert!(t.contains("- s00\n") && t.contains("- s49\n"), "{t}");
     assert!(!t.contains("- s50"), "{t}");
     assert!(t.contains("and 10 more"), "{t}");

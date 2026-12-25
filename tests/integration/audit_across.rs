@@ -422,6 +422,28 @@ async fn a_slow_workspace_is_listed_and_the_rest_still_show() {
 }
 
 /// A 202 Accepted is allowed in every report, never counted as refused; a
+/// Azure's SDKs start with a request that has no token. However many there
+/// are, the people refused come first, and the page says what these are.
+#[tokio::test]
+async fn requests_with_no_caller_come_after_the_people_refused() {
+    let w = support::world().await;
+    setup(&w);
+    let (_, html) = w.page("/audit?report=refused&range=7d").await;
+    assert!(!html.contains("No caller given"));
+    w.arm.state.workspace_events.lock().unwrap()[0]
+        .1
+        .extend((0..9).map(|i| {
+            let t = format!("2026-11-09T14:0{i}:00Z");
+            RawEvent::new("kv-a", &t, "", "SecretGet", "db", 401)
+        }));
+    let (_, html) = w.page("/audit?report=refused&range=7d").await;
+    let at = |t: &str| html.find(t).unwrap_or_else(|| panic!("no {t}: {html}"));
+    assert!(at("eve@example.com") < at("No caller given"));
+    assert!(html.contains("send their first request without one and are refused (401)"));
+    let csv = body_text(w.get("/audit.csv?report=refused&range=7d").await).await;
+    assert!(csv.contains("\r\nkv-a,No caller given,9,"), "{csv}");
+}
+
 /// 401 is refused; a 429 is a failure, not a refusal.
 #[tokio::test]
 async fn reports_use_the_same_outcome_rule() {

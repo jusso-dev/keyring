@@ -354,6 +354,8 @@ pub(super) struct Row {
 
 pub(super) struct RefusalRow {
     pub vault: String,
+    /// The request had no token, or not one Key Vault could read.
+    pub no_caller: bool,
     pub who: String,
     pub count: u64,
     pub last: String,
@@ -412,8 +414,9 @@ fn refusal_rows(
             RefusalRow {
                 detail_url: detail_url(&vault, range, "", &r.who, ""),
                 vault,
+                no_caller: r.who.is_empty(),
                 who: if r.who.is_empty() {
-                    "Unknown".into()
+                    "No caller given".into()
                 } else {
                     r.who.clone()
                 },
@@ -462,6 +465,10 @@ struct AcrossPage {
 }
 
 impl AcrossPage {
+    fn some_without_caller(&self) -> bool {
+        self.refusals.iter().any(|r| r.no_caller)
+    }
+
     fn is_report(&self, r: &Report) -> bool {
         self.report == Some(*r)
     }

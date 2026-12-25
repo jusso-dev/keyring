@@ -93,7 +93,7 @@ impl Report {
                 "Every delete, permanent delete (purge) and recovery of a secret, certificate or key, allowed or refused."
             }
             Self::Refused => {
-                "Requests Key Vault refused (401 or 403), counted by person and vault, most refused first."
+                "Requests Key Vault refused (401 or 403), counted by person and vault, most refused first. Requests with no caller come last."
             }
             Self::Person => {
                 "Everything one person did, by part of their sign-in name, email or ID."
@@ -150,7 +150,8 @@ impl Report {
                 "audit\n\
                  | where Outcome == '{refused}'\n\
                  | summarize Refused = count(), LastSeen = max(TimeGenerated), Operations = strcat_array(make_set(OperationName, 10), ', ') by VaultId, Who\n\
-                 | order by Refused desc\n\
+                 | extend NoCaller = isempty(Who)\n\
+                 | order by NoCaller asc, Refused desc\n\
                  | take {MAX_ROWS}",
                 refused = Outcome::Refused.kql()
             ),
@@ -376,8 +377,10 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
         }
         let mut list: Vec<Refusal> = by.into_values().collect();
         list.sort_by(|a, b| {
-            b.count
-                .cmp(&a.count)
+            // Requests with no caller come last: every client of Azure's own
+            // SDKs starts with one, so there are always many.
+            (a.who.is_empty().cmp(&b.who.is_empty()))
+                .then_with(|| b.count.cmp(&a.count))
                 .then_with(|| log_time_key(&b.last).cmp(log_time_key(&a.last)))
         });
         capped |= list.len() > max;
@@ -526,6 +529,7 @@ mod tests {
         }
         assert!(k(Report::Refused).contains("summarize Refused = count()"));
         assert!(k(Report::Refused).contains("by VaultId, Who"));
+        assert!(k(Report::Refused).contains("| order by NoCaller asc, Refused desc\n"));
         assert!(k(Report::Person).contains("| where Who contains who"));
         assert!(k(Report::Person).contains("let who = \"alex\";"));
         assert!(k(Report::Person).contains("strlen(who) >= 8 and ObjectId contains who"));

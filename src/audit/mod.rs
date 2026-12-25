@@ -1198,6 +1198,13 @@ mod tests {
 
     use super::*;
 
+    /// Outside a request there is no change it could be about.
+    #[test]
+    fn no_request_has_no_unknown_outcome() {
+        note_outcome_unknown();
+        assert!(!is_outcome_unknown());
+    }
+
     #[test]
     fn action_names_are_dotted_and_unique() {
         let names: std::collections::BTreeSet<&str> =

@@ -2239,6 +2239,8 @@ impl World {
         let req = axum::http::Request::post(path)
             .header("origin", "http://localhost:3000")
             .header("cookie", &self.cookie)
+            // Read only with KEYRING_TRUSTED_PROXY_HOPS set.
+            .header("x-forwarded-for", "203.0.113.7")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(axum::body::Body::from(body))
             .unwrap();

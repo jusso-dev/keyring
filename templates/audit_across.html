@@ -91,6 +91,7 @@
   </tbody>
 </table>
 {% endcall %}
+{% if some_without_caller() %}<p class="muted">"No caller given" is a request with no token, or not one Key Vault could read. Azure's own SDKs send their first request without one and are refused (401) before they sign in, so a steady number of these is usual.</p>{% endif %}
 {% endif %}
 {% else %}
 {% if rows.is_empty() %}
