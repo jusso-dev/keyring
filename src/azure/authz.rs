@@ -687,6 +687,18 @@ mod tests {
         assert!(def("x", &["*/read"]).has_key_vault_data_actions());
         assert!(def("x", &["*/getSecret/action"]).has_key_vault_data_actions());
         assert!(!def("x", &["*/blobs/write"]).has_key_vault_data_actions());
+        // One Keyring doesn't use itself still reaches the vault, unless any
+        // one of the exclusions covers it.
+        let storage = "Microsoft.KeyVault/vaults/storageaccounts/read";
+        let mut role = def("x", &[storage]);
+        assert!(role.has_key_vault_data_actions());
+        role.sets[0].not_data_actions = vec!["Microsoft.Storage/*".into()];
+        assert!(role.has_key_vault_data_actions());
+        role.sets[0]
+            .not_data_actions
+            .push("Microsoft.KeyVault/vaults/storageaccounts/*".into());
+        assert!(!role.has_key_vault_data_actions());
+        assert!(!def("x", &["", " "]).has_key_vault_data_actions());
     }
 
     #[test]
@@ -878,6 +890,20 @@ mod tests {
         assert!(!same_origin(arm, "https://user@management.azure.com/x"));
         assert!(!same_origin(arm, "http://management.azure.com/x"));
         assert!(!same_origin(arm, "not a url"));
+        assert!(same_origin(arm, "https://management.azure.com/a%20b"));
+        for bad in [
+            // A URL parser reads each of these as an address on ARM.
+            "https:management.azure.com/x",
+            "https:/management.azure.com/x",
+            "https://management.azure.com/x\ny",
+            "https://management.azure.com\\x",
+            "https://management.azure.com/a/../x",
+            "https://management.azure.com/./x",
+            "https://management.azure.com/a/%2e%2e/x",
+            "https://management.azure.com/a/.%2E/x",
+        ] {
+            assert!(!same_origin(arm, bad), "{bad:?}");
+        }
     }
 
     #[test]

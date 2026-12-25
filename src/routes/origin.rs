@@ -133,6 +133,11 @@ mod tests {
             &h(Some("http://localhost:3000"), None),
             "http://localhost:3000"
         ));
+        // No origin of our own to compare with: nothing matches it.
+        let mut m = h(Some("keyring.example.com"), None);
+        assert!(!same_origin(&m, "keyring.example.com"));
+        m.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!same_origin(&m, "keyring.example.com"));
     }
 
     #[test]

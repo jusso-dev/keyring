@@ -285,6 +285,13 @@ mod tests {
 
     #[test]
     fn claims_are_checked() {
+        // Other roles beside ours are Entra's business.
+        assert_eq!(
+            with(|c| {
+                c.insert("roles".into(), json!(["Other", EVENT_GRID_APP_ROLE]));
+            }),
+            Ok(())
+        );
         assert_eq!(with(|_| {}), Ok(()));
         assert_eq!(
             with(|c| {

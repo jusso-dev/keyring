@@ -288,6 +288,15 @@ mod tests {
             "http://127.0.0.1:5000/kv-test",
             "http://127.0.0.1:5000/kv-test/secrets?x"
         ));
+        // Percent-encoding that isn't a dot is ordinary.
+        assert!(same_vault(
+            v,
+            "https://kv-prod.vault.azure.net/secrets/a%20b"
+        ));
+        assert!(same_vault(
+            v,
+            "https://kv-prod.vault.azure.net/secrets/a%2Fb"
+        ));
     }
 
     #[test]
@@ -302,6 +311,14 @@ mod tests {
             "https://kv-other.vault.azure.net/secrets",
             "/secrets",
             "",
+            // What a URL parser would quietly tidy away.
+            "https://kv-prod.vault.azure.net/sec\nrets",
+            "https://kv-prod.vault.azure.net/secrets\u{7f}",
+            "https://kv-prod.vault.azure.net\\secrets",
+            "https://kv-prod.vault.azure.net/keys/../secrets",
+            "https://kv-prod.vault.azure.net/./secrets",
+            "https://kv-prod.vault.azure.net/keys/%2e%2e/secrets",
+            "https://kv-prod.vault.azure.net/keys/.%2E/secrets",
         ] {
             assert!(!same_vault(v, bad), "{bad}");
         }

@@ -473,22 +473,29 @@ mod tests {
         assert_eq!(modulus_bits(&[0, 0, 0x80, 0]), 16);
         assert_eq!(modulus_bits(&[0x01]), 1);
         assert_eq!(modulus_bits(&[0, 0]), 0);
-        // Clock skew either side.
+        // Clock skew either side, to the second.
         assert!(
             with(|c| {
-                c.insert("exp".into(), json!(NOW - 60));
+                c.insert("exp".into(), json!(NOW - CLOCK_SKEW_SECS + 1));
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            with(|c| {
+                c.insert("exp".into(), json!(NOW - CLOCK_SKEW_SECS));
+            })
+            .unwrap_err(),
+            JwtError::Expired
+        );
+        assert!(
+            with(|c| {
+                c.insert("nbf".into(), json!(NOW + CLOCK_SKEW_SECS));
             })
             .is_ok()
         );
         assert!(
             with(|c| {
-                c.insert("nbf".into(), json!(NOW + 60));
-            })
-            .is_ok()
-        );
-        assert!(
-            with(|c| {
-                c.insert("iat".into(), json!(NOW + 60));
+                c.insert("iat".into(), json!(NOW + CLOCK_SKEW_SECS));
             })
             .is_ok()
         );

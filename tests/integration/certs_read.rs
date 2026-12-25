@@ -352,6 +352,11 @@ async fn a_pem_certificate_downloads_as_pem() {
     let path = "/v/kv-test/certificates/web-tls/download-key";
     let (_, html) = w.page(path).await;
     assert!(html.contains("a PEM file"));
+    // The page still says which file after a mistyped name.
+    let res = w.post(path, &[("confirm_name", "web")]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("a PEM file") && !html.contains("a .pfx file"));
     let res = w.post(path, &[("confirm_name", "web-tls")]).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "application/x-pem-file");

@@ -432,6 +432,10 @@ mod tests {
         let p = policy(RequireReason::All, Some("^CHG-[0-9]+$"));
         assert!(p.check("Changing things", "CHG-42").is_ok());
         assert!(p.check("Changing things", "CHG-42-x").is_err());
+        // The longest pattern accepted, counted in characters.
+        let longest = "é".repeat(MAX_PATTERN_CHARS);
+        assert!(TicketPattern::new(&longest).is_ok());
+        assert!(TicketPattern::new(&format!("{longest}é")).is_err());
         // Too long, whatever the pattern.
         let p = policy(RequireReason::All, Some(".*"));
         assert!(p.check("Changing things", &"a".repeat(64)).is_ok());

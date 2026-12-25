@@ -85,9 +85,6 @@ pub fn read_marker(text: &str) -> Option<(String, i64)> {
         return None;
     }
     let (d, m, y) = (&date[0..2], &date[3..5], &date[6..10]);
-    if &date[2..3] != "-" || &date[5..6] != "-" {
-        return None;
-    }
     let day = crate::dates::parse_iso_date(&format!("{y}-{m}-{d}"))?;
     // Exactly what [`marker`] writes, and nothing more.
     (marker(oid, day) == text).then(|| (oid.to_ascii_lowercase(), day))
@@ -481,7 +478,14 @@ pub async fn pim_shares(
     let url = format!(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests?api-version={PIM_API}&$filter={filter}"
     );
-    let rows: Vec<Wrapped<RequestProps>> = list_all(azure, session, management_url, url).await?;
+    Ok(standing(
+        list_all(azure, session, management_url, url).await?,
+    ))
+}
+
+/// The shares still standing among PIM's schedule requests. Rows with
+/// anything but plain IDs are dropped.
+fn standing(rows: Vec<Wrapped<RequestProps>>) -> Vec<PimShare> {
     let mut shares: Vec<PimShare> = Vec::new();
     let mut removed: Vec<(String, String, Option<i64>)> = Vec::new();
     for w in rows {
@@ -530,7 +534,7 @@ pub async fn pim_shares(
                 }
         })
     });
-    Ok(shares)
+    shares
 }
 
 /// The Azure code that means PIM can't be used for this share, so Keyring
@@ -604,6 +608,115 @@ mod tests {
             assert_eq!(read_marker(bad), None, "{bad}");
         }
         assert_eq!(end_of_day(day), "2026-11-25T23:59:59Z");
+    }
+
+    /// ARM's rows name who is shared with and what: one with an ID that
+    /// isn't an ID is dropped, not shown or acted on.
+    #[test]
+    fn rows_with_anything_but_plain_ids_are_dropped() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        let row = |name: &str, principal: &str, scope: &str, role: &str| {
+            serde_json::json!({"name": name, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": principal,
+                "principalType": "User", "description": marker(OID, day),
+                "requestType": "AdminAssign", "status": "Provisioned",
+                "justification": marker(OID, day), "createdOn": "2026-11-18T00:00:00Z",
+            }})
+        };
+        let good = row(OID, &OID.to_ascii_uppercase(), &scope, &role);
+        let a = assignment(serde_json::from_value(good.clone()).unwrap()).unwrap();
+        assert_eq!(a.principal_id, OID);
+        assert_eq!(a.keyring, Some((OID.to_owned(), day)));
+        let pim = |v: serde_json::Value| standing(vec![serde_json::from_value(v).unwrap()]);
+        assert_eq!(pim(good).len(), 1);
+
+        assert!(
+            assignment(serde_json::from_value(row("x", OID, &scope, &role)).unwrap()).is_none()
+        );
+        for bad in [
+            row(OID, "someone", &scope, &role),
+            row(OID, OID, "/subscriptions/s/../t", &role),
+            row(OID, OID, "", &role),
+            row(OID, OID, &scope, "/x/roleDefinitions/owner"),
+        ] {
+            assert!(
+                assignment(serde_json::from_value(bad.clone()).unwrap()).is_none(),
+                "{bad}"
+            );
+            assert!(pim(bad.clone()).is_empty(), "{bad}");
+        }
+        // PIM's list is only of the one role Keyring shares.
+        let reader = "/x/roleDefinitions/21090545-7ca7-4776-b22c-e363652d74d2";
+        assert!(pim(row(OID, OID, &scope, reader)).is_empty());
+    }
+
+    /// Whatever order ARM lists them in, a share stands unless it was taken
+    /// back or removed after it was made.
+    #[test]
+    fn a_later_removal_ends_a_share_and_an_earlier_one_does_not() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        let row = |kind: &str, status: &str, created: Option<&str>, scope: &str| {
+            serde_json::json!({"name": OID, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": OID,
+                "requestType": kind, "status": status,
+                "justification": marker(OID, day), "createdOn": created,
+            }})
+        };
+        let count = |rows: &[&serde_json::Value]| {
+            standing(
+                rows.iter()
+                    .map(|v| serde_json::from_value((*v).clone()).unwrap())
+                    .collect(),
+            )
+            .len()
+        };
+        let early = Some("2026-11-18T01:00:00Z");
+        let late = Some("2026-11-18T02:00:00Z");
+        let share = row("AdminAssign", "Provisioned", early, &scope);
+        for (removal, left, why) in [
+            (row("AdminRemove", "Revoked", late, &scope), 0, "later"),
+            (
+                row("AdminRemove", "Revoked", early, &scope),
+                0,
+                "same second",
+            ),
+            (
+                row("AdminRemove", "Revoked", None, &scope),
+                0,
+                "no time given",
+            ),
+            (
+                row("AdminRemove", "Revoked", late, &scope.to_ascii_uppercase()),
+                0,
+                "scope in another case",
+            ),
+            (
+                row("AdminRemove", "Failed", late, &scope),
+                1,
+                "never applied",
+            ),
+            (
+                row("AdminRemove", "Revoked", late, &format!("{scope}2")),
+                1,
+                "another secret",
+            ),
+        ] {
+            assert_eq!(count(&[&share, &removal]), left, "{why}");
+            assert_eq!(count(&[&removal, &share]), left, "{why}, listed first");
+        }
+        let again = row("AdminAssign", "Provisioned", late, &scope);
+        let removed = row("AdminRemove", "Revoked", early, &scope);
+        assert_eq!(count(&[&again, &removed]), 1, "shared again since");
+        assert_eq!(count(&[&row("AdminAssign", "Revoked", early, &scope)]), 0);
+        assert_eq!(count(&[&row("AdminAssign", "Denied", early, &scope)]), 0);
+        assert_eq!(
+            count(&[&row("SelfActivate", "Provisioned", early, &scope)]),
+            0
+        );
     }
 
     #[test]

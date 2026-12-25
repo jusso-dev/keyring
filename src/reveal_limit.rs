@@ -306,6 +306,27 @@ mod tests {
         assert!(!is_tag("keyring-reveals"));
     }
 
+    /// The audit event names a limit only when Keyring wrote it, and never
+    /// quotes what someone else put there.
+    #[test]
+    fn the_audit_word_is_from_a_fixed_set() {
+        for (pairs, want) in [
+            (&[][..], "unset"),
+            (&[("env", "prod")], "unset"),
+            (&[("keyring-reveal", "copy-only")], "copy-only"),
+            (&[("keyring-reveal", "none"), ("env", "prod")], "none"),
+            (&[("keyring-reveal", "maybe")], "other"),
+            (&[("Keyring-Reveal", "copy-only")], "other"),
+            (&[("Keyring-Reveal", "none")], "other"),
+            (
+                &[("keyring-reveal", "none"), ("KEYRING-REVEAL", "none")],
+                "other",
+            ),
+        ] {
+            assert_eq!(word(&tags(pairs)), want, "{pairs:?}");
+        }
+    }
+
     #[test]
     fn strictest_of_versions() {
         let cur = tags(&[("keyring-reveal", "none")]);
