@@ -228,6 +228,14 @@ impl Range {
     pub(crate) fn kql(self) -> &'static str {
         self.slug()
     }
+    /// Whole days, for how far back a log should go. An hour counts as one.
+    pub(crate) fn days(self) -> u32 {
+        match self {
+            Self::Hour | Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+        }
+    }
     /// ISO 8601 duration for the API's `timespan` parameter.
     pub fn iso(self) -> &'static str {
         match self {
@@ -250,6 +258,8 @@ pub struct AuditQuery {
     pub operation: Option<String>,
     /// Who: part of a UPN, app ID or object ID. See [`WHO_MATCHES_KQL`].
     pub person: Option<String>,
+    /// Only what is older than this (Unix seconds).
+    before: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -291,6 +301,7 @@ impl AuditQuery {
             item: (!item.is_empty()).then(|| item.to_owned()),
             operation: (!operation.is_empty()).then(|| operation.to_owned()),
             person: (!person.is_empty()).then(|| person.to_owned()),
+            before: None,
         })
     }
 
@@ -303,23 +314,20 @@ impl AuditQuery {
         q.push_str(&format!("let itemName = {};\n", lit(&self.item)));
         q.push_str(&format!("let op = {};\n", lit(&self.operation)));
         q.push_str(&format!("let who = {};\n", lit(&self.person)));
-        let vault_filter = if resource_specific {
-            "_ResourceId endswith strcat('/vaults/', tolower(vaultName))"
-        } else {
-            "Resource =~ vaultName"
-        };
-        q.push_str(&kv_source_kql(
-            "",
+        q.push_str(&kv_vault_events_kql(
             resource_specific,
             self.range.kql(),
-            vault_filter,
+            self.before,
         ));
+        q.push_str("let events = vaultEvents\n");
         q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&format!("| where isempty(who) or {WHO_MATCHES_KQL}\n"));
         q.push_str("| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n");
         q.push_str("| where isempty(itemName) or Item =~ itemName\n");
         q.push_str("| where isempty(op) or OperationName == op\n");
-        q.push_str(&format!("| order by TimeGenerated desc\n| take {MAX_ROWS}"));
+        q.push_str(&format!(
+            "| order by TimeGenerated desc\n| take {MAX_ROWS};\nunion events, {VAULT_SUMMARY_KQL}"
+        ));
         q
     }
 }
@@ -449,7 +457,7 @@ pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool
 /// queries. `before` (Unix seconds) leaves out what is no older.
 pub(crate) fn kv_vault_events_kql(
     resource_specific: bool,
-    days: u32,
+    range: &str,
     before: Option<i64>,
 ) -> String {
     let mut vault_filter = if resource_specific {
@@ -467,7 +475,7 @@ pub(crate) fn kv_vault_events_kql(
     kv_source_kql(
         "let vaultEvents = ",
         resource_specific,
-        &format!("{days}d"),
+        range,
         &vault_filter,
     )
 }
@@ -494,6 +502,8 @@ where
     let now = crate::azure::secrets::now_ts();
     let first = ask(resource_specific, None).await;
     let before = match &first {
+        // A quiet day is common, and a change of table within it isn't.
+        Ok(a) if oldest(a).is_empty() && days <= 1 => return first,
         Ok(a) if oldest(a).is_empty() => now,
         Ok(a) => match starts_late(oldest(a), days, now) {
             Some(t) => t,
@@ -770,7 +780,7 @@ pub(crate) fn outcome_kql() -> String {
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct QueryResult {
     #[serde(default)]
     pub(crate) error: Option<Value>,
@@ -823,10 +833,10 @@ impl Table {
     }
 }
 
-/// Added to the callers a query finds: how much of the vault's log there is in
+/// Added to what a query finds with `union`: how much of the vault's log there is in
 /// the period, whatever it holds. An empty list can then be told apart from
 /// logs that haven't arrived, or that don't go back far enough.
-pub(crate) const VAULT_SUMMARY_KQL: &str = "union callers, (vaultEvents | summarize VaultEvents = count(), Oldest = min(TimeGenerated), Newest = max(TimeGenerated))";
+pub(crate) const VAULT_SUMMARY_KQL: &str = "(vaultEvents | summarize VaultEvents = count(), Oldest = min(TimeGenerated), Newest = max(TimeGenerated))";
 
 pub(crate) struct VaultSummary {
     /// The column that only this row has something in.
@@ -908,12 +918,25 @@ pub(crate) async fn run_kql(
         .await
 }
 
-fn parse_events(result: QueryResult) -> Vec<Event> {
+fn parse_events(result: QueryResult) -> VaultLog {
+    let partial = result.error.is_some();
     let Some(t) = result.tables.into_iter().next() else {
-        return Vec::new();
+        return VaultLog {
+            partial,
+            ..VaultLog::default()
+        };
     };
-    let cols = t.event_cols();
-    t.rows.iter().map(|r| cols.row(r)).collect()
+    let (cols, vault) = (t.event_cols(), t.vault_summary());
+    VaultLog {
+        events: t
+            .rows
+            .iter()
+            .filter(|r| row_text(r, vault.col).is_empty())
+            .map(|r| cols.row(r))
+            .collect(),
+        oldest: vault.oldest,
+        partial,
+    }
 }
 
 /// An HTTP status from a query result cell: a number, or a string of one.
@@ -940,26 +963,68 @@ pub struct QueryRows<T> {
     pub partial: bool,
 }
 
+/// What one workspace has of a vault's log, for a time range and filters.
+#[derive(Debug, Default)]
+pub struct VaultLog {
+    pub events: Vec<Event>,
+    /// Time of the vault's first event in the range, whatever the filters.
+    pub oldest: String,
+    /// Log Analytics left some of the answer out.
+    pub partial: bool,
+}
+
+impl VaultLog {
+    /// With `earlier`, the log for the time before this one's first event.
+    fn after(mut self, earlier: Self) -> Self {
+        self.events.extend(earlier.events);
+        self.oldest = earlier.oldest;
+        self.partial |= earlier.partial;
+        self
+    }
+}
+
+/// Longest, from the start of the query, to wait for what a vault logged to its
+/// other table.
+const EARLIER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub async fn query(
     azure: &AzureClient,
     session: &Session,
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &AuditQuery,
-) -> Result<QueryRows<Vec<Event>>, AzureError> {
-    let result = run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &workspace.resource_id,
-        q.kql(workspace.resource_specific),
-        q.range.iso(),
+) -> Result<VaultLog, AzureError> {
+    let answer = both_tables(
+        workspace.resource_specific,
+        q.range.days(),
+        tokio::time::Instant::now() + EARLIER_LIMIT,
+        |resource_specific, before| {
+            let q = AuditQuery {
+                before,
+                ..q.clone()
+            };
+            async move {
+                run_kql(
+                    azure,
+                    session,
+                    loganalytics_url,
+                    &workspace.resource_id,
+                    q.kql(resource_specific),
+                    q.range.iso(),
+                )
+                .await
+                .map(parse_events)
+            }
+        },
+        |a: &VaultLog| &a.oldest,
+        VaultLog::after,
     )
-    .await?;
-    Ok(QueryRows {
-        partial: result.error.is_some(),
-        rows: parse_events(result),
-    })
+    .await;
+    match answer {
+        // Neither table is there until the first event reaches it.
+        Err(e) if super::used_by::is_missing_table(&e) => Ok(VaultLog::default()),
+        answer => answer,
+    }
 }
 
 #[cfg(test)]
@@ -1408,7 +1473,7 @@ mod tests {
             "rows": [["2026-11-09T10:00:00Z", "alex@example.com", "SecretGet", "db-password", "OK", "203.0.113.5"]]
         }]}))
         .unwrap();
-        let e = parse_events(r);
+        let e = parse_events(r).events;
         assert_eq!(e[0].who, "alex@example.com");
         assert_eq!(e[0].operation, "SecretGet");
         assert_eq!((e[0].status, e[0].outcome()), (None, Outcome::Allowed));
@@ -1419,7 +1484,7 @@ mod tests {
             "rows": [["2026-11-17T03:12:45Z", "alex@example.com", "CertificateCreate", "web-tls", "Accepted", "203.0.113.5", 202, "Success"]]
         }]}))
         .unwrap();
-        let e = parse_events(r);
+        let e = parse_events(r).events;
         assert_eq!(e[0].status, Some(202));
         assert_eq!(e[0].result_type, "Success");
         assert_eq!(e[0].outcome(), Outcome::Accepted);

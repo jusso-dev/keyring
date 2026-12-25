@@ -48,6 +48,7 @@
 </form>
 
 {% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}
+{% if let Some(s) = since %}<p class="notice">{{ s }}</p>{% endif %}
 {% if is_no_logging() %}
 <div class="empty-state">
   <p><strong>This vault isn't sending its audit logs anywhere Keyring can read.</strong></p>

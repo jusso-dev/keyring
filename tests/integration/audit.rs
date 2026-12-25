@@ -582,3 +582,90 @@ async fn mixed_partial_and_unread_workspaces_have_separate_export_rows() {
             .any(|l| l.starts_with("PARTIAL,") && l.contains("logs-a") && !l.contains("logs-b"))
     );
 }
+
+/// An event as each table keeps it.
+fn raw(table: &str, days_ago: i64, who: &str) -> serde_json::Value {
+    let time = support::RawEvent::days_ago(days_ago);
+    let uri = "https://kv-test.vault.azure.net/secrets/db-password?api-version=7.6";
+    let upn = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn";
+    if table == "AZKVAuditLogs" {
+        serde_json::json!({"Type": table, "TimeGenerated": time, "OperationName": "SecretGet",
+            "RequestUri": uri, "Identity": {"claim": {upn: who}}, "HttpStatusCode": 200,
+            "ResultSignature": "OK", "ResultType": "Success", "CallerIpAddress": "203.0.113.5"})
+    } else {
+        serde_json::json!({"Type": table, "TimeGenerated": time, "OperationName": "SecretGet",
+            "requestUri_s": uri, "httpStatusCode_d": 200.0,
+            "identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s": who,
+            "ResultSignature": "OK", "ResultType": "Success", "CallerIPAddress": "203.0.113.5"})
+    }
+}
+
+/// Changing the diagnostic setting's table leaves the events from before in
+/// the other. They are on the page, and one in both is there once.
+#[tokio::test]
+async fn events_from_before_a_change_of_table_are_listed() {
+    for (dedicated, new, old) in [
+        (true, "AZKVAuditLogs", "AzureDiagnostics"),
+        (false, "AzureDiagnostics", "AZKVAuditLogs"),
+    ] {
+        let w = support::world().await;
+        setup(&w);
+        *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(dedicated));
+        *w.arm.state.audit_raw.lock().unwrap() = vec![
+            raw(old, 29, "sam@example.com"),
+            raw(old, 5, "alex@example.com"),
+            raw(new, 5, "alex@example.com"),
+            raw(new, 1, "kim@example.com"),
+        ];
+        let (status, html) = w.page("/v/kv-test/audit?range=30d").await;
+        assert_eq!(status, StatusCode::OK);
+        for who in ["sam@example.com", "alex@example.com", "kim@example.com"] {
+            assert_eq!(
+                html.matches(&format!(">{who}<")).count(),
+                1,
+                "{who}: {html}"
+            );
+        }
+        assert!(html.contains("<strong>3 events</strong>"));
+        assert!(!html.contains("The first event from this vault"));
+        // The last day is all in the table the setting names.
+        let before = w.arm.state.audit_queries.lock().unwrap().len();
+        let _ = w.page("/v/kv-test/audit?range=24h").await;
+        assert_eq!(w.arm.state.audit_queries.lock().unwrap().len(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_starts_inside_the_range_says_since_when() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.audit_raw.lock().unwrap() = vec![raw("AZKVAuditLogs", 5, "alex@example.com")];
+    let day = keyring::dates::format_date(support::now_unix() - 5 * 86_400);
+    let why = format!(
+        "The first event from this vault in its log is from {day}. Nothing from before then is here."
+    );
+    let (_, html) = w.page("/v/kv-test/audit?range=30d").await;
+    assert!(html.contains(&why), "{html}");
+    let csv = body_text(w.get("/v/kv-test/audit.csv?range=30d").await).await;
+    assert!(csv.contains(&format!("\r\nNOT READ,{why},")), "{csv}");
+    let (_, html) = w.page("/v/kv-test/audit?range=24h").await;
+    assert!(!html.contains("The first event from this vault"));
+}
+
+/// Until the first event arrives there is no table to read, and that isn't an
+/// error: the setting may be minutes old.
+#[tokio::test]
+async fn a_table_that_isnt_there_yet_is_an_empty_log() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs".into(), 400)];
+    for path in ["/v/kv-test/audit", "/audit?report=reads"] {
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(
+            html.contains("New events can take a few minutes to arrive."),
+            "{path}"
+        );
+        assert!(!html.contains("notice-warn"), "{path}: {html}");
+    }
+}

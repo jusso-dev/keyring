@@ -1462,7 +1462,7 @@ async fn arm_fallback(
             .iter()
             .map(|r| json!([r[0], r[1], r[2], r[3], r[4], r[5], null, ""]))
             .collect();
-        let resource_specific = query.contains("\nAZKVAuditLogs\n");
+        let resource_specific = query.contains("AZKVAuditLogs\n");
         rows.extend(
             s.audit_raw
                 .lock()
@@ -1478,13 +1478,26 @@ async fn arm_fallback(
                 })
                 .map(|r| project_raw(r, resource_specific)),
         );
+        let time = |r: &serde_json::Value| r[0].as_str().unwrap_or_default().to_owned();
+        let before = before(&query);
+        rows.retain(|r| before.is_none_or(|t| time(r).as_str() < t));
+        // The query's `take`, and its row about all of the vault's events.
+        let (oldest, newest) = (rows.iter().map(time).min(), rows.iter().map(time).max());
+        let in_log = rows.len();
+        rows.sort_by_key(|r| std::cmp::Reverse(time(r)));
+        rows.truncate(keyring::azure::audit::MAX_ROWS as usize);
+        rows.push(json!([
+            null, null, null, null, null, null, null, null, in_log, oldest, newest
+        ]));
         return json_response(
             StatusCode::OK,
             json!({"error": (*s.audit_partial.lock().unwrap()).then(|| json!({"code":"PartialError"})), "tables": [{"name": "PrimaryResult", "columns": [
                 {"name": "TimeGenerated", "type": "datetime"}, {"name": "Who", "type": "string"},
                 {"name": "OperationName", "type": "string"}, {"name": "Item", "type": "string"},
                 {"name": "ResultSignature", "type": "string"}, {"name": "CallerIpAddress", "type": "string"},
-                {"name": "Status", "type": "int"}, {"name": "ResultType", "type": "string"}
+                {"name": "Status", "type": "int"}, {"name": "ResultType", "type": "string"},
+                {"name": "VaultEvents", "type": "long"}, {"name": "Oldest", "type": "datetime"},
+                {"name": "Newest", "type": "datetime"}
             ], "rows": rows}]}),
         );
     }
@@ -1658,10 +1671,7 @@ impl RawEvent {
     /// Whether `query` reads the table it is in and, when it asks for what
     /// is before a time, that time is later.
     fn read_by(&self, query: &str) -> bool {
-        let before = query
-            .split_once("TimeGenerated < datetime(")
-            .and_then(|(_, r)| r.split_once(')'))
-            .map(|(t, _)| t);
+        let before = before(query);
         self.table.is_none_or(|t| query.contains(&format!("{t}\n")))
             && before.is_none_or(|t| self.time.as_str() < t)
     }
@@ -1690,6 +1700,12 @@ impl RawEvent {
             _ => "Error",
         }
     }
+}
+
+/// The time a query asks for what is before.
+fn before(query: &str) -> Option<&str> {
+    let (_, rest) = query.split_once("TimeGenerated < datetime(")?;
+    Some(rest.split_once(')')?.0)
 }
 
 /// The string in `let <name> = "...";`, unescaped.

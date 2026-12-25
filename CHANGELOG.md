@@ -166,6 +166,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A report of production vaults left out vaults with no environment label without a word, and other reports counted them as non-production. Both now say how many there are.
 - Environment labels in other words are recognised: `Production AU`, `prod-01` and `prod_dr` are production, `non-prod` and `prod test` aren't.
 - A secret's page read every secret in up to seven other vaults to show one row for each, after everything else on the page and with no time limit of its own. It now asks each vault for that one name, beside the page's other reads, for at most 5 seconds. "Set across environments" does the same for its notes.
+- A vault's **Audit** page read only the table its diagnostic setting names now, so events from before the setting changed tables were missing without a word. For 7 and 30 days it looks in the other table too, and says when the vault's log starts inside the time range, on the page and in the CSV.
+- With a diagnostic setting so new that its table isn't in the workspace yet, the **Audit** page and the reports across vaults showed an error from Azure. They show an empty log.
 - "Refused requests" across vaults could be topped by requests with no caller, which every client of Azure's own SDKs starts with. They now come last, as "No caller given", with a line that says what they are.
 
 ### Added

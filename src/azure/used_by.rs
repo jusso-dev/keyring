@@ -141,7 +141,11 @@ impl UsedByQuery {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        q.push_str(&kv_vault_events_kql(resource_specific, DAYS, self.before));
+        q.push_str(&kv_vault_events_kql(
+            resource_specific,
+            &format!("{DAYS}d"),
+            self.before,
+        ));
         let item_expr = if resource_specific {
             "tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])"
         } else {
@@ -161,7 +165,7 @@ impl UsedByQuery {
             "| summarize Reads = count(), LastRead = max(TimeGenerated), Managed = countif(isnotempty(ManagedId)), ClientInfo = strcat_array(make_set(ClientInfo, {MAX_SEEN}), ', '), CallerIp = strcat_array(make_set(CallerIp, {MAX_SEEN}), ', ') by ObjectId, AppId, Upn\n\
              | order by LastRead desc\n\
              | take {MAX_CALLERS};\n\
-             {VAULT_SUMMARY_KQL}"
+             union callers, {VAULT_SUMMARY_KQL}"
         ));
         q
     }

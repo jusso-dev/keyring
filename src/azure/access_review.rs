@@ -70,7 +70,11 @@ impl ReviewQuery {
             .map(|o| format!("'{o}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        q.push_str(&kv_vault_events_kql(resource_specific, DAYS, self.before));
+        q.push_str(&kv_vault_events_kql(
+            resource_specific,
+            &format!("{DAYS}d"),
+            self.before,
+        ));
         let item_expr = if resource_specific {
             "tolower(tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2]))"
         } else {
@@ -95,7 +99,7 @@ impl ReviewQuery {
              | extend Rank = row_number(1, prev(Use) != Use or prev(Item) != Item)\n\
              | where Rank <= {per_item}\n\
              | take {rows};\n\
-             {VAULT_SUMMARY_KQL}",
+             union callers, {VAULT_SUMMARY_KQL}",
             per_item = MAX_PER_ITEM + 1,
             rows = MAX_ROWS + 1,
         ));

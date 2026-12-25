@@ -146,6 +146,9 @@ pub(super) struct Loaded {
     pub failed: usize,
     partial_workspaces: Vec<String>,
     unread_workspaces: Vec<String>,
+    /// The day of the vault's first event, when it leaves part of the time
+    /// range out.
+    since: Option<String>,
 }
 
 impl Loaded {
@@ -158,6 +161,14 @@ impl Loaded {
             format!(
                 "Azure returned partial results from {}. Some events may be missing.",
                 self.partial_workspaces.join(", ")
+            )
+        })
+    }
+
+    fn since_notice(&self) -> Option<String> {
+        self.since.as_ref().map(|day| {
+            format!(
+                "The first event from this vault in its log is from {day}. Nothing from before then is here."
             )
         })
     }
@@ -195,6 +206,8 @@ struct AuditPage {
     unavailable: Option<Unavailable>,
     /// Some workspaces couldn't be read, in plain words.
     partial: Option<String>,
+    /// Where the log starts, when that is inside the time range.
+    since: Option<String>,
     capped: bool,
     csv_url: String,
     /// A filter that isn't valid, tied to its field.
@@ -301,6 +314,7 @@ pub(super) async fn load(
         return Ok(Err(Unavailable::Logging));
     }
     let mut events = Vec::new();
+    let mut oldest = Vec::new();
     let mut partial_workspaces = Vec::new();
     let mut unread_workspaces = Vec::new();
     let mut denied = 0;
@@ -324,7 +338,8 @@ pub(super) async fn load(
                 if result.partial {
                     partial_workspaces.push(ws_id);
                 }
-                events.push(result.rows);
+                events.push(result.events);
+                oldest.push(result.oldest);
             }
             Ok((ws_id, Err(AzureError::Status { status: 403, .. }))) => {
                 unread_workspaces.push(ws_id);
@@ -355,6 +370,9 @@ pub(super) async fn load(
         crate::dates::log_time_key(&b.time).cmp(crate::dates::log_time_key(&a.time))
     });
     events.truncate(audit::MAX_ROWS as usize);
+    let first = crate::routes::used_by::first_event(oldest.iter().map(String::as_str));
+    let since = audit::starts_late(&first, q.range.days(), crate::azure::secrets::now_ts())
+        .map(crate::dates::format_date);
     Ok(Ok(Loaded {
         events,
         workspaces: ws_count,
@@ -362,6 +380,7 @@ pub(super) async fn load(
         unread_workspaces,
         denied,
         failed,
+        since,
     }))
 }
 
@@ -399,6 +418,7 @@ fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter)
         rows: Vec::new(),
         unavailable: None,
         partial: None,
+        since: None,
         capped: false,
         errors: FieldErrors::new(),
         keyring_activity: state.config.audit_workspace_id.is_some(),
@@ -429,6 +449,7 @@ pub(super) async fn page(
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
+            page.since = loaded.since_notice();
             page.partial = (!notices.is_empty()).then(|| notices.join(" "));
         }
         Ok(Err(u)) => page.unavailable = Some(u),
@@ -508,6 +529,7 @@ pub(super) async fn csv(
         ("NOT READ", capped),
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
+        ("NOT READ", loaded.since_notice()),
     ] {
         let Some(note) = notice else { continue };
         w.raw(status);

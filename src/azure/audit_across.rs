@@ -332,7 +332,12 @@ pub async fn query(
         q.kql(&group.vault_ids, group.workspace.resource_specific),
         q.range.iso(),
     )
-    .await?;
+    .await;
+    let result = match result {
+        // The table isn't there until the first event reaches it.
+        Err(e) if super::used_by::is_missing_table(&e) => QueryResult::default(),
+        result => result?,
+    };
     Ok(super::audit::QueryRows {
         partial: result.error.is_some(),
         rows: parse(result, q.report.grouped()),
