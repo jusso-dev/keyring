@@ -35,7 +35,7 @@ use crate::azure::AzureError;
 use crate::azure::certs::CertsApi;
 use crate::azure::keys::KeysApi;
 use crate::azure::secrets::{
-    DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, UpdateSecret, now_ts,
+    Attributes, DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, now_ts,
 };
 use crate::dates;
 use crate::routes::assets::render;
@@ -298,6 +298,25 @@ pub(crate) struct Current {
     pub managed: bool,
 }
 
+impl Current {
+    fn of(name: &str, version: &str, a: &Attributes, tags: &BTreeMap<String, String>) -> Self {
+        Self {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            enabled: a.is_enabled(),
+            expires: a.expires,
+            not_before: a.not_before,
+            tags: tags.clone(),
+            managed: false,
+        }
+    }
+
+    fn managed(mut self, managed: Option<bool>) -> Self {
+        self.managed = managed.unwrap_or(false);
+        self
+    }
+}
+
 /// Why an item is left alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Blocked {
@@ -527,52 +546,26 @@ impl Vault {
 
     /// Every item of `kind`, from the list call: names and properties.
     async fn list(&self, kind: Kind) -> Result<Vec<Current>, AzureError> {
+        let of = Current::of;
         Ok(match kind {
-            Kind::Secret => self
-                .secrets()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                })
-                .collect(),
-            Kind::Certificate => self
-                .certs()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: false,
-                })
-                .collect(),
-            Kind::Key => self
-                .keys()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                })
-                .collect(),
+            Kind::Secret => {
+                let all = self.secrets().list().await?;
+                all.iter()
+                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed))
+                    .collect()
+            }
+            Kind::Certificate => {
+                let all = self.certs().list().await?;
+                all.iter()
+                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()))
+                    .collect()
+            }
+            Kind::Key => {
+                let all = self.keys().list().await?;
+                all.iter()
+                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed))
+                    .collect()
+            }
         })
     }
 
@@ -580,42 +573,21 @@ impl Vault {
     /// use. For a secret that is the versions list, which never carries a
     /// value.
     async fn read(&self, kind: Kind, name: &str) -> Result<Current, AzureError> {
+        let none = BTreeMap::new();
         Ok(match kind {
             Kind::Secret => {
                 let i = self.secrets().properties(name).await?;
-                Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                }
+                Current::of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed)
             }
             Kind::Certificate => {
                 let b = self.certs().get_cert(name, None).await?;
-                Current {
-                    name: name.to_owned(),
-                    version: b.version().to_owned(),
-                    enabled: b.attributes.is_enabled(),
-                    expires: b.attributes.expires,
-                    not_before: b.attributes.not_before,
-                    tags: b.tags.clone().unwrap_or_default(),
-                    managed: false,
-                }
+                let tags = b.tags.as_ref().unwrap_or(&none);
+                Current::of(name, b.version(), &b.attributes, tags)
             }
             Kind::Key => {
                 let b = self.keys().get(name, None).await?;
-                Current {
-                    name: name.to_owned(),
-                    version: b.version().to_owned(),
-                    enabled: b.attributes.is_enabled(),
-                    expires: b.attributes.expires,
-                    not_before: b.attributes.not_before,
-                    tags: b.tags.clone().unwrap_or_default(),
-                    managed: b.managed.unwrap_or(false),
-                }
+                let tags = b.tags.as_ref().unwrap_or(&none);
+                Current::of(name, b.version(), &b.attributes, tags).managed(b.managed)
             }
         })
     }
@@ -627,17 +599,11 @@ impl Vault {
         body: UpdateProperties,
     ) -> Result<(), AzureError> {
         match kind {
-            Kind::Secret => {
-                let body = UpdateSecret {
-                    content_type: None,
-                    attributes: body.attributes,
-                    tags: body.tags,
-                };
-                self.secrets()
-                    .update(&cur.name, &cur.version, &body)
-                    .await
-                    .map(|_| ())
-            }
+            Kind::Secret => self
+                .secrets()
+                .update(&cur.name, &cur.version, &body)
+                .await
+                .map(|_| ()),
             Kind::Certificate => self
                 .certs()
                 .update(&cur.name, &cur.version, &body)
@@ -665,6 +631,44 @@ fn bad_form(shell: Shell, kind: Kind, vault: &str, message: String) -> Halt {
         .returning_to(&kind.list_url(vault)),
     )
     .into()
+}
+
+/// A posted form that is fit to act on.
+struct Checked {
+    vault: String,
+    shell: Shell,
+    p: Posted,
+    op: Op,
+    names: Vec<String>,
+}
+
+/// The checks both posts start with: the vault, the form token, the change
+/// asked for, and the items it is for.
+fn checked(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    kind: Kind,
+    vault: &str,
+    body: &Bytes,
+    now: Timestamp,
+) -> Result<Checked, Halt> {
+    let (vault, shell) = vault_ctx::path_vault(session, shell, kind.section(), vault)?;
+    let p = Posted::parse(body);
+    let shell = check_csrf(session, &vault, &p.csrf, shell)?;
+    let wanted = p
+        .op(kind, now, crate::owner::Rules::of(&state.config))
+        .and_then(|op| Ok((op, p.items(kind)?)));
+    match wanted {
+        Ok((op, names)) => Ok(Checked {
+            vault,
+            shell,
+            p,
+            op,
+            names,
+        }),
+        Err(m) => Err(bad_form(shell, kind, &vault, m)),
+    }
 }
 
 /// One row of the review page.
@@ -722,18 +726,14 @@ pub(crate) async fn review<K: Which>(
     body: Bytes,
 ) -> PageResult {
     let kind = K::KIND;
-    let (vault, shell) = vault_ctx::path_vault(&session, shell, kind.section(), &vault)?;
-    let p = Posted::parse(&body);
-    let shell = check_csrf(&session, &vault, &p.csrf, shell)?;
     let now = now_ts();
-    let op = match p.op(kind, now, crate::owner::Rules::of(&state.config)) {
-        Ok(op) => op,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
-    let names = match p.items(kind) {
-        Ok(n) => n,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
+    let Checked {
+        vault,
+        shell,
+        p,
+        op,
+        names,
+    } = checked(&state, &session, shell, kind, &vault, &body, now)?;
     let all = match Vault::new(&state, &session, &vault).list(kind).await {
         Ok(all) => all,
         Err(err) => {
@@ -859,18 +859,14 @@ pub(crate) async fn apply<K: Which>(
     body: Bytes,
 ) -> PageResult {
     let kind = K::KIND;
-    let (vault, shell) = vault_ctx::path_vault(&session, shell, kind.section(), &vault)?;
-    let p = Posted::parse(&body);
-    let shell = check_csrf(&session, &vault, &p.csrf, shell)?;
     let now = now_ts();
-    let op = match p.op(kind, now, crate::owner::Rules::of(&state.config)) {
-        Ok(op) => op,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
-    let names = match p.items(kind) {
-        Ok(n) => n,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
+    let Checked {
+        vault,
+        shell,
+        p,
+        op,
+        names,
+    } = checked(&state, &session, shell, kind, &vault, &body, now)?;
     if op == Op::Disable && p.confirm_count.trim() != names.len().to_string() {
         audit::refuse(Refusal::TypedNameMismatch);
         return Err(PageError::new(
