@@ -281,20 +281,24 @@ pub async fn my_pending(
     let rows: Vec<Wrapped<InstanceProps>> = list_all(azure, session, management_url, first).await?;
     Ok(rows
         .into_iter()
-        .filter_map(|w| {
-            let p = w.properties;
-            let status = p.status.filter(|s| is_word(s))?;
-            let activating = p
-                .request_type
-                .is_some_and(|t| t.eq_ignore_ascii_case("SelfActivate"));
-            (activating && Outcome::of(&status) == Outcome::Waiting).then_some(())?;
-            Some(Pending {
-                scope: p.scope,
-                role: role_guid(&p.role_definition_id)?.to_ascii_lowercase(),
-                status,
-            })
-        })
+        .filter_map(|w| waiting(w.properties))
         .collect())
+}
+
+/// A request the person made to turn a role on, that someone still has to
+/// approve. `None` for any other: one that's done or refused, a request to
+/// turn a role off, or an admin's.
+fn waiting(p: InstanceProps) -> Option<Pending> {
+    let status = p.status.filter(|s| is_word(s))?;
+    let activating = p
+        .request_type
+        .is_some_and(|t| t.eq_ignore_ascii_case("SelfActivate"));
+    (activating && Outcome::of(&status) == Outcome::Waiting).then_some(())?;
+    Some(Pending {
+        scope: p.scope,
+        role: role_guid(&p.role_definition_id)?.to_ascii_lowercase(),
+        status,
+    })
 }
 
 #[derive(Deserialize)]
@@ -842,6 +846,32 @@ mod tests {
             status: 400,
             code: Some(code.into()),
             message: Some(message.into()),
+        }
+    }
+
+    #[test]
+    fn only_a_request_to_turn_a_role_on_can_be_waiting() {
+        let role = "4633458B-17DE-408A-B874-0445C86B69E6";
+        let row = |kind: &str, status: &str| {
+            waiting(
+                serde_json::from_value(serde_json::json!({
+                    "scope": "/subscriptions/s", "status": status, "requestType": kind,
+                    "roleDefinitionId": format!("/x/roleDefinitions/{role}"),
+                }))
+                .unwrap(),
+            )
+        };
+        let p = row("SelfActivate", "PendingApproval").unwrap();
+        assert_eq!(p.role, role.to_ascii_lowercase());
+        assert!(row("selfactivate", "PendingAdminDecision").is_some());
+        for (kind, status) in [
+            ("SelfDeactivate", "PendingApproval"),
+            ("AdminAssign", "PendingApproval"),
+            ("SelfActivate", "Provisioned"),
+            ("SelfActivate", "Denied"),
+            ("SelfActivate", "Pending Approval"),
+        ] {
+            assert!(row(kind, status).is_none(), "{kind} {status}");
         }
     }
 

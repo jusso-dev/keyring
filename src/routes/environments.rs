@@ -36,6 +36,7 @@ use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
 use crate::routes::forms::{FieldErrors, name_problem};
 use crate::routes::lifecycle::Kind;
+use crate::routes::paging::{Pager, paginate};
 use crate::routes::secrets::form::{
     DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
 };
@@ -53,7 +54,8 @@ pub(super) struct EnvQuery {
     /// Comma-separated list of vault names (2 to 8). Overrides `group`.
     #[serde(default)]
     pub vaults: String,
-    /// Repeated `v=<vault>` checkboxes from the custom vault picker form.
+    /// Text in the secret's name. (The vault picker's repeated `v=<vault>`
+    /// boxes are read from the address by [`repeated_vaults`].)
     #[serde(default)]
     pub q: String,
     #[serde(default)]
@@ -64,9 +66,25 @@ pub(super) struct EnvQuery {
     /// "Owned by me" filter (`1`).
     #[serde(default)]
     pub mine: String,
+    #[serde(default)]
+    pub page: Option<usize>,
 }
 
 impl EnvQuery {
+    /// The filters as a query string, for `vaults`, with `parity` picked.
+    /// Never the page: a changed filter starts at the first.
+    fn link(&self, path: &str, vaults: &str, parity: &str) -> String {
+        let enc = crate::auth::return_to::encode;
+        format!(
+            "{path}?vaults={}&q={}&tag={}&parity={}{}",
+            enc(vaults),
+            enc(&self.q),
+            enc(&self.tag),
+            enc(parity),
+            if self.mine_on() { "&mine=1" } else { "" }
+        )
+    }
+
     pub(super) fn mine_on(&self) -> bool {
         owner::mine_on(&self.mine)
     }
@@ -221,6 +239,7 @@ struct MatrixPage {
     vault_picks: Vec<VaultPick>,
     columns: Vec<MatrixColumn>,
     rows: Vec<MatrixRow>,
+    pager: Pager,
     counts: MatrixCounts,
     query: EnvQuery,
     vaults_csv: String,
@@ -248,15 +267,7 @@ impl MatrixPage {
     }
 
     fn filter_url(&self, parity: &str) -> String {
-        let enc = crate::auth::return_to::encode;
-        format!(
-            "/environments?vaults={}&q={}&tag={}&parity={}{}",
-            enc(&self.vaults_csv),
-            enc(&self.query.q),
-            enc(&self.query.tag),
-            enc(parity),
-            if self.query.mine_on() { "&mine=1" } else { "" }
-        )
+        self.query.link("/environments", &self.vaults_csv, parity)
     }
 
     fn create_href(&self, vault: &str, name: &str, type_slug: &str) -> String {
@@ -421,14 +432,9 @@ pub(super) async fn page(
         })
         .collect();
 
-    let csv_url = format!(
-        "/environments.csv?vaults={}&q={}&tag={}&parity={}{}",
-        enc(&vaults_csv),
-        enc(&query.q),
-        enc(&query.tag),
-        enc(&query.parity),
-        if query.mine_on() { "&mine=1" } else { "" }
-    );
+    let csv_url = query.link("/environments.csv", &vaults_csv, &query.parity);
+    let here = query.link("/environments", &vaults_csv, &query.parity);
+    let (rows, pager) = paginate(rows, query.page, "secrets", |p| format!("{here}&page={p}"));
     let set_url = if vaults_csv.is_empty() {
         "/environments/set".to_owned()
     } else {
@@ -446,6 +452,7 @@ pub(super) async fn page(
         vault_picks,
         columns: matrix.columns,
         rows,
+        pager,
         counts: matrix.counts,
         query,
         vaults_csv,

@@ -843,6 +843,35 @@ async fn the_most_tags_and_the_longest_value_fit() {
     }
 }
 
+/// A long comparison is paged like the other lists. The tiles and the CSV
+/// still count every secret, and a page keeps the filters.
+#[tokio::test]
+async fn a_long_comparison_is_paged() {
+    let w = multi_world(&[]).await;
+    for i in 0..130 {
+        w.dev.put(&format!("s{i:03}"), "x");
+    }
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let rows = |html: &str| html.matches("data-filter-text=").count();
+    let (_, html) = w
+        .get(&format!("/environments?vaults={vaults}&parity=missing"))
+        .await;
+    assert_eq!(rows(&html), 100);
+    assert!(
+        html.contains("<span class=\"tile-n\">130</span><span class=\"tile-label\">Total secrets")
+    );
+    assert!(html.contains("Page 1 of 2, secrets 1 to 100"), "{html}");
+    let next = "/environments?vaults=kv-payments-dev%2Ckv-payments-prod&#38;q=&#38;tag=&#38;parity=missing&#38;page=2";
+    assert!(
+        html.contains(&format!("<a href=\"{next}\">Next</a>")),
+        "{html}"
+    );
+    let (_, html) = w.get(&next.replace("&#38;", "&")).await;
+    assert_eq!(rows(&html), 30);
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    assert!(csv.contains("s000") && csv.contains("s129"));
+}
+
 /// The comparison's own links stay with the vaults picked.
 #[tokio::test]
 async fn the_comparison_links_keep_its_vaults() {

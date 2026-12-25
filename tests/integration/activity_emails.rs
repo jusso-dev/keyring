@@ -148,6 +148,35 @@ async fn a_watched_reveal_emails_the_notify_list_not_the_actor() {
     assert!(acs.state.violations().is_empty());
 }
 
+/// The ticket is quoted only when it's the plain kind: the pattern is the
+/// deployer's, and could let through something a mail client links.
+#[tokio::test]
+async fn a_plain_ticket_is_in_the_email_and_a_linkable_one_is_not() {
+    for (ticket, quoted) in [("CHG-1234_a#2", true), ("evil.example", false)] {
+        let (w, acs) = world_with(
+            "watched-reads",
+            &[
+                ("KEYRING_REQUIRE_REASON", "reveal"),
+                ("KEYRING_REASON_TICKET_PATTERN", ".+"),
+            ],
+        )
+        .await;
+        w.kv.state.put("db-password", "x");
+        tag(&w, "db-password", "notify", "sam@example.com");
+        let res = w
+            .post(
+                "/v/kv-test/secrets/db-password/reveal",
+                &[("reason", "Looking into an outage"), ("ticket", ticket)],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let t = text(&mails(&acs, 1).await[0]).to_owned();
+        assert_eq!(t.contains(&format!("Ticket: {ticket}")), quoted, "{t}");
+        assert_eq!(t.contains(ticket), quoted, "{t}");
+        assert!(!t.contains("outage"), "the reason stays in the log");
+    }
+}
+
 #[tokio::test]
 async fn the_owner_gets_it_with_the_setting_and_the_actor_when_alone() {
     let (w, acs) = world_with("watched-reads", &[("KEYRING_NOTIFY_OWNER_ON_READ", "true")]).await;

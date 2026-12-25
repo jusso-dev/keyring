@@ -196,6 +196,58 @@ impl RateLimit {
 mod tests {
     use super::*;
 
+    /// Against the plain rule: so many in an hour from the first, for each
+    /// mailbox and type, and nobody new once the map is full. An address in
+    /// other capitals or with a `+tag` is the same mailbox.
+    #[test]
+    fn prop_matches_the_rule_written_plainly() {
+        let window = Duration::from_secs(60);
+        let (per_window, most) = (3, 8);
+        let mut decided: HashMap<&str, usize> = HashMap::new();
+        for seed in 0..40 {
+            let r = &mut crate::test_rng::Rng(seed);
+            let limit = RateLimit::new(per_window, window, most);
+            let mut model: HashMap<(NotifyType, usize), (Instant, u32)> = HashMap::new();
+            let mut now = Instant::now();
+            for _ in 0..300 {
+                now += Duration::from_secs(if r.next(40) == 0 {
+                    60
+                } else {
+                    r.next(4) as u64
+                });
+                let who = r.next(6);
+                let to = [
+                    format!("user{who}@example.com"),
+                    format!("User{who}@EXAMPLE.com"),
+                    format!("user{who}+x{}@example.com", r.next(9)),
+                ];
+                let to = Address::parse(&to[r.next(3)]).unwrap();
+                let kind = [NotifyType::Expiry, NotifyType::Health][r.next(2)];
+                model.retain(|_, (first, _)| now.duration_since(*first) < window);
+                let full = model.len() >= most;
+                let why = match model.get_mut(&(kind, who)) {
+                    Some((_, n)) if *n >= per_window => "over",
+                    Some((_, n)) => {
+                        *n += 1;
+                        "another"
+                    }
+                    None if full => "full",
+                    None => {
+                        model.insert((kind, who), (now, 1));
+                        "first"
+                    }
+                };
+                *decided.entry(why).or_default() += 1;
+                let sent = matches!(why, "first" | "another");
+                assert_eq!(limit.allow_at(kind, &to, now), sent, "seed {seed}: {why}");
+                assert_eq!(limit.tracked(), model.len(), "seed {seed}");
+            }
+        }
+        for why in ["over", "another", "full", "first"] {
+            assert!(decided.get(why) > Some(&50), "{why}: {decided:?}");
+        }
+    }
+
     fn a(s: &str) -> Address {
         Address::parse(s).unwrap()
     }

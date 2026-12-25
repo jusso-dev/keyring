@@ -195,6 +195,8 @@ mod tests {
     fn names_are_cleaned_and_cut() {
         assert_eq!(clean("a\u{0}b\u{1b}[31m\u{202E}c\n"), "ab[31mc");
         let long = "x".repeat(500);
+        let most = "x".repeat(MAX_NAME_CHARS);
+        assert_eq!(clean(&most), most, "just fits, so no ellipsis");
         let c = clean(&long);
         assert_eq!(c.chars().count(), MAX_NAME_CHARS + 1);
         assert!(c.ends_with('…'));

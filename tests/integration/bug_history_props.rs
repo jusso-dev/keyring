@@ -496,14 +496,11 @@ fn prop_step_up_claims_always_contains_acrs() {
 // (commits eec3eb5 #312, 16a1df1 #282)
 // ---------------------------------------------------------------------------
 #[test]
-fn prop_rate_limit_and_request_limit_match_reference_model() {
-    let mut rng = Rng::from_env(0x100b);
+fn prop_request_limit_matches_reference_model() {
+    // RateLimit with per_window == 0 never allows and never fills map. (The
+    // rest of RateLimit is checked against a model in src/notify/rate.rs,
+    // where a test can set the time.)
     let window = Duration::from_secs(60);
-    let max_entries = 12;
-    let per_window = 3;
-    let rl = RateLimit::new(per_window, window, max_entries);
-
-    // RateLimit with per_window == 0 never allows and never fills map
     let zero_rl = RateLimit::new(0, window, 2);
     for i in 0..5 {
         let a = Address::parse(&format!("u{i}@example.com")).unwrap();
@@ -511,44 +508,51 @@ fn prop_rate_limit_and_request_limit_match_reference_model() {
     }
     assert_eq!(zero_rl.tracked(), 0);
 
-    // RequestLimit reference model equivalence
+    // RequestLimit reference model equivalence: the plain rules over a map
+    // of when each request was taken. How often each rule decided is
+    // counted, so the walk is known to reach all of them.
+    let mut rng = Rng::from_env(0x100b);
+    let max_entries = MAX_PER_PERSON + 5;
     let lim = RequestLimit::new(window, max_entries);
     let mut ref_map: HashMap<String, Instant> = HashMap::new();
-    let t0 = Instant::now();
-    let mut now = t0;
-
-    for _ in 0..500 {
-        now += Duration::from_secs(rng.usize(15) as u64);
-        let person = format!("p{}", rng.usize(4));
+    let mut now = Instant::now();
+    let mut decided: HashMap<&str, usize> = HashMap::new();
+    for _ in 0..4_000 {
+        // Quiet spells let the window pass; bursts fill it.
+        now += Duration::from_secs(if rng.usize(60) == 0 {
+            61
+        } else {
+            rng.usize(4) as u64
+        });
+        // One busy person, so their own limit is met before the map fills.
+        let person = if rng.usize(8) == 0 { "p1" } else { "p0" };
         let key = format!("{person}|v{}|r{}", rng.usize(6), rng.usize(4));
-        if rng.usize(5) == 0 {
+        if rng.usize(8) == 0 {
             lim.release(&key);
             ref_map.remove(&key);
             continue;
         }
-        // Reference semantics:
         ref_map.retain(|_, t| now.duration_since(*t) < window);
-        let ref_ok = if ref_map.contains_key(&key) || ref_map.len() >= max_entries {
-            false
+        let theirs = ref_map
+            .keys()
+            .filter(|k| k.split_once('|').is_some_and(|(p, _)| p == person))
+            .count();
+        let why = if ref_map.contains_key(&key) {
+            "asked already"
+        } else if ref_map.len() >= max_entries {
+            "full"
+        } else if theirs >= MAX_PER_PERSON {
+            "their most"
         } else {
-            let theirs = ref_map
-                .keys()
-                .filter(|k| k.split_once('|').map_or(k.as_str(), |(p, _)| p) == person)
-                .count();
-            if theirs >= MAX_PER_PERSON {
-                false
-            } else {
-                ref_map.insert(key.clone(), now);
-                true
-            }
+            ref_map.insert(key.clone(), now);
+            "taken"
         };
-        let got_ok = lim.take_at(&key, now);
-        assert_eq!(
-            got_ok, ref_ok,
-            "RequestLimit diverged from reference model on {key}"
-        );
+        *decided.entry(why).or_default() += 1;
+        assert_eq!(lim.take_at(&key, now), why == "taken", "{why}: {key}");
     }
-    let _ = rl;
+    for why in ["asked already", "full", "their most", "taken"] {
+        assert!(decided.get(why) > Some(&20), "{why}: {decided:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
