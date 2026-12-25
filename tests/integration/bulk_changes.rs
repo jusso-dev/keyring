@@ -618,4 +618,13 @@ async fn a_mistake_in_the_change_keeps_what_was_ticked() {
         );
     }
     assert_eq!(patches(&w), 0);
+    // Certificates too, but not their expiry, which their policy sets.
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    for (op, field, asked_again) in [("tag_set", "tag_name", true), ("expiry", "expires", false)] {
+        let mut f = items(&["web-tls"]);
+        f.extend([("op", op), (field, "")]);
+        let (_, html) = post(&w, "/v/kv-test/certificates/-/bulk", &f).await;
+        let ticked = html.contains("name=\"item\" value=\"web-tls\"");
+        assert_eq!(ticked, asked_again, "{op}: {html}");
+    }
 }

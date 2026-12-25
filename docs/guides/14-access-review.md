@@ -29,9 +29,9 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 4. Read **Who has access to the whole vault**. It includes roles given on the resource group or subscription, with **Eligible** for PIM assignments. Everything listed reaches every item, except a role marked with the kinds it is for, such as "(keys only)".
 
-5. Work down **Items**. Each row has **Name**, **Type**, **Expires**, **Owner**, **Description**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role, active or eligible, on that item alone. Disabled items are marked **Disabled**.
+5. Work down **Items**. Each row has **Name**, **Type**, **Expires**, **Owner**, **Description**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role, active or eligible, on that item alone. Disabled items are marked **Disabled**. The page shows 100 items at a time, with **Next** and **Previous** below the table.
 
-6. Select **Download CSV** to keep a copy with the review record. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row, up to 50 entries (past that it says how many more, and the vault's **Access** CSV has them all). Anything Keyring couldn't read is a `NOT READ` row at the end. The last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show.
+6. Select **Download CSV** to keep a copy with the review record. It has every item, whichever page you are on. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row, up to 50 entries (past that it says how many more, and the vault's **Access** CSV has them all). Anything Keyring couldn't read is a `NOT READ` row at the end. The last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show.
 
 7. Ask the vault's owners to confirm each assignment and each item, and have whoever looks after Azure roles remove what isn't needed. Keyring doesn't change role assignments.
 

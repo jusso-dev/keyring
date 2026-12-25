@@ -206,6 +206,12 @@ async fn a_production_report_names_the_vaults_with_no_label() {
     let (_, html) = w.page("/reports/executive?submitted=1").await;
     assert!(html.contains("1 prod · 0 non-prod · 1 not labelled"));
     assert!(html.contains("so it is weighed as non-production here"));
+    // One labelled as something else was left out on purpose.
+    let mut dev = support::vault_row("kv-payments-dev", "sub-a", true);
+    dev["tags"] = serde_json::json!({"env": "dev"});
+    w.arm.state.vaults.lock().unwrap().push(dev);
+    let (_, html) = w.page("/reports/executive?submitted=1&scope=prod").await;
+    assert!(html.contains(note), "{html}");
 }
 
 /// A vault that couldn't be read is said to be, on the page and in the

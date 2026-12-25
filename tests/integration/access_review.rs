@@ -831,6 +831,30 @@ async fn many_item_assignments_are_capped_in_the_csv_cell() {
     );
 }
 
+/// The page shows a hundred items at a time, and the CSV has them all.
+#[tokio::test]
+async fn a_long_review_is_paged() {
+    let w = support::world().await;
+    for i in 0..130 {
+        w.kv.state.put(&format!("s{i:03}"), "x");
+    }
+    let rows = |html: &str| {
+        html.matches("<th scope=\"row\" class=\"item-name\">")
+            .count()
+    };
+    let html = page(&w).await;
+    assert_eq!(rows(&html), 100);
+    assert!(html.contains("Items <span class=\"muted\">(130)</span>"));
+    assert!(html.contains("Page 1 of 2, items 1 to 100"), "{html}");
+    let next = "/v/kv-test/access/review?page=2#review-items-heading";
+    assert!(html.contains(&format!("<a href=\"{next}\">Next</a>")));
+    let (_, html) = w.page("/v/kv-test/access/review?page=2").await;
+    assert_eq!(rows(&html), 30);
+    assert!(html.contains(">s129</a>") && !html.contains(">s099</a>"));
+    let (_, csv) = get_csv(&w).await;
+    assert_eq!(csv.matches("kv-test,Secret,s").count(), 130);
+}
+
 #[tokio::test]
 async fn reached_from_the_access_page() {
     let w = world(true).await;

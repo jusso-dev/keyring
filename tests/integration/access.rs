@@ -456,6 +456,21 @@ async fn any_role_that_can_grant_access_is_listed_and_flagged() {
     }
 }
 
+/// A key can have a secret's name, and what was given on it isn't access to
+/// the secret.
+#[tokio::test]
+async fn a_secrets_page_leaves_out_the_key_with_its_name() {
+    let w = world(true).await;
+    w.kv.state.put("db", "x");
+    w.arm.state.authz.lock().unwrap().assignments = vec![
+        a(&format!("{VAULT}/secrets/db"), SECRETS_USER, ALICE, "User"),
+        a(&format!("{VAULT}/keys/db"), SECRETS_USER, CAROL, "User"),
+    ];
+    let (_, html) = page(&w, "/v/kv-test/secrets/db").await;
+    assert_eq!(html.matches(ALICE).count(), 2, "listed once, with its link");
+    assert!(!html.contains(CAROL), "{html}");
+}
+
 /// A certificate's private key is read through its secret, so its page
 /// counts what was given there, for roles and for policies.
 #[tokio::test]

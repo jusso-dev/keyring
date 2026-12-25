@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 
 use crate::AppState;
@@ -40,6 +40,7 @@ use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
 use crate::routes::assets::render;
 use crate::routes::lifecycle::Kind;
+use crate::routes::paging::{PageQuery, Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::used_by::{
     CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, first_event,
@@ -893,7 +894,12 @@ fn notes(r: &Report) -> Vec<String> {
 struct ReviewPage {
     shell: Shell,
     vault: String,
+    /// With one page of the rows: a vault of thousands is a page of
+    /// megabytes otherwise. The CSV has them all.
     report: Report,
+    /// Every row there is.
+    total: usize,
+    pager: Pager,
     access: Access,
     csv_url: String,
     access_url: String,
@@ -904,11 +910,20 @@ pub(super) async fn page(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
+    Query(asked): Query<PageQuery>,
 ) -> crate::routes::error::PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
     let mut report = read(&state, &session, &vault).await;
     let access = std::mem::take(&mut report.access);
+    let total = report.rows.len();
+    let here = vault_ctx::vault_path(&vault, "/access/review");
+    let (rows, pager) = paginate(report.rows, asked.page, "items", |p| {
+        format!("{here}?page={p}#review-items-heading")
+    });
+    report.rows = rows;
     Ok(render(&ReviewPage {
+        total,
+        pager,
         csv_url: vault_ctx::vault_path(&vault, "/access/review.csv"),
         access_url: vault_ctx::vault_path(&vault, "/access"),
         shell,
