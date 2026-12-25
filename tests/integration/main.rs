@@ -37,6 +37,7 @@ mod executive_reports;
 mod expiry;
 mod fault_sweep;
 mod federated;
+mod filters;
 mod generator;
 mod hardening;
 mod hints;

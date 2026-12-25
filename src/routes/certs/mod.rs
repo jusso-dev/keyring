@@ -389,7 +389,7 @@ impl PendingView {
                 "inprogress" if self_signed => "Being created".into(),
                 "inprogress" => "Waiting for the issuer".into(),
                 "failed" => "Failed".into(),
-                "cancelled" => "Cancelled".into(),
+                "cancelled" | "canceled" => "Cancelled".into(),
                 _ => status,
             },
             details: op
@@ -597,5 +597,36 @@ mod tests {
         assert_eq!(p.status, "Waiting for the issuer");
         assert!(!p.creating);
         assert!(PendingView::from_op(&op("completed", "Self")).is_none());
+        for spelling in ["cancelled", "canceled"] {
+            let p = PendingView::from_op(&op(spelling, "Self")).unwrap();
+            assert_eq!((p.status.as_str(), p.creating), ("Cancelled", false));
+        }
+    }
+
+    /// An error from the issuer is a failure even while Key Vault still says
+    /// "in progress", so the page doesn't keep telling people to wait.
+    #[test]
+    fn a_pending_request_with_an_error_has_failed() {
+        let op = |status: &str, code: Option<&str>| Operation {
+            status: Some(status.into()),
+            issuer: Some(crate::azure::certs::IssuerProps {
+                name: Some("Self".into()),
+            }),
+            error: code.map(|c| crate::azure::certs::OperationError {
+                code: Some(c.into()),
+            }),
+            ..Operation::default()
+        };
+        for (status, code, failed) in [
+            ("inProgress", None, false),
+            ("inProgress", Some("IssuerDown"), true),
+            ("failed", None, true),
+            ("failed", Some("IssuerDown"), true),
+        ] {
+            let p = PendingView::from_op(&op(status, code)).unwrap();
+            assert_eq!(p.failed, failed, "{status} {code:?}");
+            assert_eq!(p.creating, !failed, "{status} {code:?}");
+            assert_eq!(p.details.contains("IssuerDown"), code.is_some());
+        }
     }
 }

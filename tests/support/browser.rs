@@ -99,23 +99,79 @@ fn text_area(v: &str) -> String {
         .replace('\n', "\r\n")
 }
 
+/// Every form on the page: its own tag, and where its content is.
+fn forms(html: &str) -> Vec<(Tag, std::ops::Range<usize>)> {
+    html.match_indices("<form")
+        .map(|(at, _)| {
+            let (tag, start) = tag_at(html, at + 1);
+            let stop = start + html[start..].find("</form>").expect("the form ends");
+            (tag, start..stop)
+        })
+        .collect()
+}
+
+pub(crate) struct FilterForm {
+    pub action: String,
+    /// Each field, and what could be picked in it.
+    pub fields: Vec<(String, Vec<String>)>,
+    /// What it would send as it stands.
+    pub now: Vec<(String, String)>,
+}
+
+/// Every filter form on the page. `typed` is the pick for a box to type in.
+pub(crate) fn filter_forms(html: &str, typed: &str) -> Vec<FilterForm> {
+    forms(html)
+        .into_iter()
+        .filter(|(form, _)| {
+            form.get("class") == Some("filters") && form.get("method") == Some("get")
+        })
+        .map(|(form, at)| {
+            let now = fields_in(html, at.clone());
+            let mut fields: Vec<(String, Vec<String>)> = Vec::new();
+            let mut in_list = false;
+            for (lt, _) in html[at.clone()].match_indices('<') {
+                let (tag, _) = tag_at(html, at.start + lt + 1);
+                let value = tag.get("value").unwrap_or("on").to_owned();
+                match (tag.name.as_str(), tag.get("name")) {
+                    ("datalist", _) => in_list = true,
+                    ("select", Some(name)) => {
+                        in_list = false;
+                        fields.push((name.to_owned(), Vec::new()));
+                    }
+                    ("option", _) if !in_list => fields.last_mut().unwrap().1.push(value),
+                    ("input", Some(name)) => {
+                        let picks = match tag.get("type").unwrap_or("text") {
+                            "hidden" => continue,
+                            "checkbox" | "radio" => value,
+                            _ => typed.to_owned(),
+                        };
+                        fields.push((name.to_owned(), vec![picks]));
+                    }
+                    _ => {}
+                }
+            }
+            let action = form.get("action").unwrap().to_owned();
+            FilterForm {
+                action,
+                fields,
+                now,
+            }
+        })
+        .collect()
+}
+
 /// The fields of the form that posts to `action`, in order.
 pub(crate) fn untouched_form(html: &str, action: &str) -> Vec<(String, String)> {
-    let mut at = 0;
-    let start = loop {
-        let form = at
-            + html[at..]
-                .find("<form")
-                .unwrap_or_else(|| panic!("no form to {action}"));
-        let (tag, end) = tag_at(html, form + 1);
-        if tag.get("action") == Some(action) {
-            break end;
-        }
-        at = end;
-    };
-    let stop = start + html[start..].find("</form>").expect("the form ends");
+    let (_, at) = forms(html)
+        .into_iter()
+        .find(|(form, _)| form.get("action") == Some(action))
+        .unwrap_or_else(|| panic!("no form to {action}"));
+    fields_in(html, at)
+}
+
+fn fields_in(html: &str, at: std::ops::Range<usize>) -> Vec<(String, String)> {
     let mut fields = Vec::new();
-    let mut i = start;
+    let (mut i, stop) = (at.start, at.end);
     // The select being read: its name, its first option, the chosen one.
     let mut select: Option<(String, Option<String>, Option<String>)> = None;
     while let Some(lt) = html[i..stop].find('<') {

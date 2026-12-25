@@ -51,8 +51,21 @@ async fn list_shows_expiry_bands_and_thumbprints() {
     let thumb =
         keyring::azure::certs::thumbprint_hex(Some(&support::certs::thumb(der.as_ref().unwrap())));
     assert!(html.contains(&thumb));
-    let (_, html) = w.page("/v/kv-test/certificates?show=30").await;
-    assert!(html.contains(">soon<") && html.contains(">expired<") && !html.contains(">quarter<"));
+    for (show, listed) in [
+        ("", &["expired", "soon", "quarter", "fine", "off"][..]),
+        ("expired", &["expired"]),
+        ("30", &["expired", "soon"]),
+        ("90", &["expired", "soon", "quarter"]),
+        ("disabled", &["off"]),
+    ] {
+        let (_, html) = w
+            .page(&format!("/v/kv-test/certificates?show={show}"))
+            .await;
+        for name in ["expired", "soon", "quarter", "fine", "off"] {
+            let there = html.contains(&format!("/certificates/{name}\">"));
+            assert_eq!(there, listed.contains(&name), "{name} with show={show}");
+        }
+    }
     let bearers = w.kv.state.bearers.lock().unwrap().clone();
     assert!(
         bearers
