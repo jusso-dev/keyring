@@ -65,10 +65,7 @@ async fn the_event_for_a_change_says_what_happened_to_it() {
             // Setting up deleted a certificate and a key.
             let skip = events(&w, &ingest, 0, 2).await.len();
             let before = crate::hardening::kv_snapshot(&w);
-            *w.kv.state.fault.lock().unwrap() = how.map(|how| Fault {
-                how,
-                writes_only: true,
-            });
+            *w.kv.state.fault.lock().unwrap() = how.map(Fault::writes);
             let status = w.post(&path, &fields).await.status();
             let changed = before != crate::hardening::kv_snapshot(&w);
             if how.is_none() {

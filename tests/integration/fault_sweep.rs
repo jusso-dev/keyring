@@ -50,10 +50,7 @@ async fn try_change(pattern: &str, get: bool, how: Option<Broken>) -> (Answer, b
     }
     let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let before = crate::hardening::kv_snapshot(&w);
-    *w.kv.state.fault.lock().unwrap() = how.map(|how| Fault {
-        how,
-        writes_only: true,
-    });
+    *w.kv.state.fault.lock().unwrap() = how.map(Fault::writes);
     let answer = read(w.post(&path, &fields).await).await;
     (answer, before != crate::hardening::kv_snapshot(&w))
 }
@@ -127,10 +124,7 @@ async fn pages_say_what_could_not_be_read() {
             let w = crate::hardening::seeded().await;
             *w.arm.state.vaults.lock().unwrap() =
                 vec![support::vault_row("kv-test", "sub-a", true)];
-            let fault = Some(Fault {
-                how,
-                writes_only: false,
-            });
+            let fault = Some(Fault::every_request(how));
             if key_vault {
                 *w.kv.state.fault.lock().unwrap() = fault;
             } else {

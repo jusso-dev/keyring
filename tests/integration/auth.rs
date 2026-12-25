@@ -1019,3 +1019,49 @@ async fn nothing_in_the_request_asks_for_mfa() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(html.contains("Please sign in again"), "{html}");
 }
+
+/// Entra broken in each place Keyring asks it something, in every way: a
+/// page that says so, never a session, and a sign-in that failed at the end
+/// doesn't get in the way of the next.
+#[tokio::test]
+async fn a_broken_entra_never_signs_anyone_in() {
+    use support::fault::{Broken, Fault};
+    let set = |h: &Harness, f| *h.idp.state.fault.lock().unwrap() = f;
+    let signed_in = |res: &Response<Body>| {
+        set_cookies(res)
+            .iter()
+            .any(|c| c.starts_with("keyring_session=") && !c.starts_with("keyring_session=;"))
+    };
+    for how in Broken::ALL {
+        // Before Entra's page: where it is, and which keys it signs with.
+        for place in ["/openid-configuration", "/keys"] {
+            let h = Harness::new().await;
+            set(&h, Some(Fault::at(place, how)));
+            let res = h.get("/auth/start?return_to=/vaults", &[]).await;
+            assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{place} {how:?}");
+            assert!(!signed_in(&res));
+            let html = body(res).await;
+            assert!(html.contains("Can&#39;t reach Microsoft sign-in"), "{html}");
+            assert!(!html.contains("LEAKED-"), "{place} {how:?}: {html}");
+        }
+        // After it: the code is swapped for tokens.
+        let h = Harness::new().await;
+        let (url, login) = h.start("/vaults").await;
+        *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
+        let state = query(&url, "state").unwrap();
+        set(&h, Some(Fault::at("/token", how)));
+        let res = h
+            .get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+            .await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{how:?}");
+        assert!(!signed_in(&res), "{how:?}");
+        let html = body(res).await;
+        assert!(
+            html.contains("Entra ID didn&#39;t answer"),
+            "{how:?}: {html}"
+        );
+        assert!(!html.contains("LEAKED-"), "{how:?}: {html}");
+        set(&h, None);
+        h.sign_in("/vaults").await;
+    }
+}

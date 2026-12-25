@@ -270,7 +270,12 @@ pub(super) async fn callback(
             crate::audit::set_action(crate::audit::Action::SessionSignInFailed);
             sign_in_failure(&err);
             let (heading, message, detail) = describe(&err);
-            problem(StatusCode::BAD_REQUEST, heading, message, detail, "/")
+            // Entra not answering isn't the browser's doing.
+            let status = match err {
+                SignInError::Unreachable(_) => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            problem(status, heading, message, detail, "/")
         }
     };
     if consumed {

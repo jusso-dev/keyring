@@ -228,6 +228,8 @@ pub(crate) struct IdpState {
     pub discovery_hits: Mutex<usize>,
     /// Make discovery answer 503.
     pub discovery_down: Mutex<bool>,
+    /// Broken answers, by path.
+    pub fault: Mutex<Option<fault::Fault>>,
     /// Entra rolled its signing keys: publish and sign with the second key.
     pub rolled_over: Mutex<bool>,
     /// Delay before answering token requests, so tests can overlap them.
@@ -342,6 +344,7 @@ pub(crate) async fn start_idp() -> MockIdp {
         grant_expires_in: Mutex::new(3600),
         discovery_hits: Mutex::new(0),
         discovery_down: Mutex::new(false),
+        fault: Mutex::new(None),
         rolled_over: Mutex::new(false),
         token_delay: Mutex::new(Duration::ZERO),
         user: Mutex::new(None),
@@ -356,7 +359,14 @@ pub(crate) async fn start_idp() -> MockIdp {
         .route("/keys", get(jwks))
         .route("/token", post(token))
         .route(&format!("/{TENANT}/oauth2/v2.0/token"), post(token))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn({
+            let s = state.clone();
+            move |req, next| {
+                let s = s.clone();
+                async move { fault::answer(&s.fault, req, next).await }
+            }
+        }));
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });

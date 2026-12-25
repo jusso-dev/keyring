@@ -1,6 +1,6 @@
 //! Broken answers from a mock service, for checking that Keyring says so:
 //! what a failing Azure service, a proxy or a captive portal in between
-//! would send. Set on `KvState` or `ArmState`; `None` is a healthy service.
+//! would send. Set on `KvState`, `ArmState` or `IdpState`; `None` is a healthy service.
 
 use std::sync::Mutex;
 
@@ -58,9 +58,32 @@ impl Broken {
 /// Which requests break, and how.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fault {
-    pub how: Broken,
+    how: Broken,
     /// Only requests that change something.
-    pub writes_only: bool,
+    writes_only: bool,
+    /// Only requests whose path ends so.
+    path: &'static str,
+}
+
+impl Fault {
+    pub(crate) fn every_request(how: Broken) -> Self {
+        Self::at("", how)
+    }
+
+    pub(crate) fn writes(how: Broken) -> Self {
+        Self {
+            writes_only: true,
+            ..Self::at("", how)
+        }
+    }
+
+    pub(crate) fn at(path: &'static str, how: Broken) -> Self {
+        Self {
+            how,
+            writes_only: false,
+            path,
+        }
+    }
 }
 
 const PAGE: &str = "<html><head><title>LEAKED-GATEWAY-PAGE</title></head><body>x</body></html>";
@@ -70,7 +93,7 @@ pub(crate) async fn answer(fault: &Mutex<Option<Fault>>, req: Request, next: Nex
         return next.run(req).await;
     };
     let read = *req.method() == Method::GET || req.uri().path().contains("ResourceGraph");
-    if f.writes_only && read {
+    if f.writes_only && read || !req.uri().path().ends_with(f.path) {
         return next.run(req).await;
     }
     let ok = |body: String, kind: &str| {
