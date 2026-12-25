@@ -478,10 +478,13 @@ async fn assignments(
         });
     }
     if unread_roles > 0 {
+        let (uses, reaches, listed) = if unread_roles == 1 {
+            ("assignment uses", "it reaches", "It is")
+        } else {
+            ("assignments use", "they reach", "They are")
+        };
         access.notes.push(format!(
-            "{unread_roles} assignment{} use a role Keyring couldn't look up, so it can't tell whether it reaches the vault's contents. {} listed as \"Role not read\".",
-            if unread_roles == 1 { "" } else { "s" },
-            if unread_roles == 1 { "It is" } else { "They are" },
+            "{unread_roles} {uses} a role Keyring couldn't look up, so it can't tell whether {reaches} the vault's contents. {listed} listed as \"Role not read\"."
         ));
     }
     entries.sort_by(|a, b| {

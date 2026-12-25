@@ -44,8 +44,11 @@ pub(super) struct Row {
     pub who: String,
     pub action: String,
     pub item: String,
-    /// `ok`, `denied`, `refused`, `failed` or empty.
+    /// `success`, `denied`, `refused`, `failed` or empty.
     pub outcome: String,
+    /// Recorded as failed, but Azure gave no clear answer, or the request
+    /// ended before one came, so it may have been done.
+    pub unknown: bool,
     pub reason_code: String,
     pub client_ip: String,
     /// Free text a person typed. Askama escapes it.
@@ -69,6 +72,8 @@ impl Row {
             action: e.action.clone(),
             item: e.item_name.clone(),
             outcome: e.outcome.clone(),
+            unknown: [crate::audit::OUTCOME_UNKNOWN, crate::audit::CANCELLED]
+                .contains(&e.reason_code.as_str()),
             reason_code: e.reason_code.clone(),
             client_ip: e.client_ip.clone(),
             reason: e.reason.clone(),

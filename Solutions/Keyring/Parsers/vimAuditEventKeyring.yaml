@@ -1,8 +1,8 @@
 id: 5b4c0e3a-8d6f-4a14-83e7-9f0a1b2c3d01
 Parser:
   Title: Audit Event ASIM filtering parser for Keyring
-  Version: '1.0.0'
-  LastUpdated: '2026-11-21'
+  Version: '1.1.0'
+  LastUpdated: '2026-12-25'
 Product:
   Name: Keyring
 Normalization:
@@ -90,6 +90,7 @@ ParserQuery: |
       EventResultDetails = case(
           Outcome == "denied", "Denied by Azure",
           Outcome == "refused", "Refused by Keyring",
+          ReasonCode in ("outcome_unknown", "cancelled"), "Unknown",
           Outcome == "failed", "Failed",
           ""),
       EventOriginalResultDetails = ReasonCode,

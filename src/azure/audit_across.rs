@@ -639,6 +639,30 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].count, r[0].last.as_str()), (3, "2026-11-02"));
         assert_eq!(r[0].operations, "SecretGet, KeyGet");
+        // An operation both copies name is listed once, wherever it comes.
+        let (a, _) = merge(
+            vec![
+                Answer::Refusals(vec![refusal(1, "2026-11-01", "SecretGet, KeyGet")]),
+                Answer::Refusals(vec![refusal(
+                    1,
+                    "2026-11-01",
+                    "KeyGet, SecretList, SecretGet",
+                )]),
+            ],
+            true,
+        );
+        let Answer::Refusals(r) = a else { panic!() };
+        assert_eq!(r[0].operations, "SecretGet, KeyGet, SecretList");
+        // A full answer may have been cut short, so it says so.
+        for (n, cut) in [(MAX_ROWS - 1, false), (MAX_ROWS, true)] {
+            let full = (0..n)
+                .map(|i| Refusal {
+                    who: format!("p{i}"),
+                    ..refusal(1, "2026-11-01", "SecretGet")
+                })
+                .collect();
+            assert_eq!(merge(vec![Answer::Refusals(full)], true).1, cut, "{n}");
+        }
 
         let ev = |t: &str| VaultEvent {
             vault_id: KV_A.into(),

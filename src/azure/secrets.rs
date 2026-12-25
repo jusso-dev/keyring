@@ -570,7 +570,12 @@ mod tests {
         };
         assert_eq!(a(None).expiry_state(now), ExpiryState::None);
         assert_eq!(a(Some(now - 1)).expiry_state(now), ExpiryState::Expired);
+        assert_eq!(a(Some(now)).expiry_state(now), ExpiryState::Expired);
+        assert_eq!(a(Some(now + 1)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(now + 86_400)).expiry_state(now), ExpiryState::Soon);
+        let soon = now + EXPIRING_SOON.as_secs() as i64;
+        assert_eq!(a(Some(soon)).expiry_state(now), ExpiryState::Soon);
+        assert_eq!(a(Some(soon + 1)).expiry_state(now), ExpiryState::Ok);
         assert_eq!(
             a(Some(now + 90 * 86_400)).expiry_state(now),
             ExpiryState::Ok

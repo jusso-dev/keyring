@@ -58,7 +58,8 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     5, "secret.bulk_update", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "many", "kv-52", "", "",
     5, "secret.reveal", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "smtp", "kv-53", "", "",
     // Shares (#286). Fay made one share, to a guest; Gus made six in the
-    // hour, all to members; Hal had one refused and made one.
+    // hour, all to members; Hal had one refused and made one. Azure gave no
+    // clear answer to Ivy's, to a guest; Jo's, to a guest, was denied.
     20, "share.grant", "success", "", "f6", "fay@example.com", "192.0.2.60", "Edge", "kv-one", "secret", "db-password", "", "p-guest", "guest",
     30, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s1", "", "p1", "user",
     29, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s2", "", "p2", "user",
@@ -68,6 +69,8 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     25, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s6", "", "p6", "user",
     24, "share.grant", "refused", "share_to_self", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "h8", "user",
     23, "share.grant", "success", "", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "p7", "user",
+    22, "share.grant", "failed", "outcome_unknown", "i9", "ivy@example.com", "192.0.2.90", "Edge", "kv-one", "secret", "s8", "", "p-guest2", "guest",
+    21, "share.grant", "denied", "AuthorizationFailed", "j10", "jo@example.com", "192.0.2.91", "Edge", "kv-one", "secret", "s9", "", "p-guest3", "guest",
 ]
 | extend TimeGenerated = ago(MinutesAgo * 1m)
 | project-away MinutesAgo;

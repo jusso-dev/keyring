@@ -48,6 +48,7 @@ mod owner_tags;
 mod password_policy;
 mod pim;
 mod pins;
+mod proxy;
 mod reason;
 mod reveal_limits;
 mod rotation_tags;

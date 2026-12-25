@@ -302,7 +302,15 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
         Outcome::Failed,
     ]
     .map(Outcome::as_str);
-    let refusals: BTreeSet<&str> = Refusal::ALL.iter().map(|r| r.as_str()).collect();
+    let reasons: BTreeSet<&str> = Refusal::ALL
+        .iter()
+        .map(|r| r.as_str())
+        .chain([
+            keyring::audit::OUTCOME_UNKNOWN,
+            keyring::audit::CANCELLED,
+            keyring::audit::ITEM_BUSY,
+        ])
+        .collect();
     for (file, s) in literals() {
         // A dotted lower-case literal is an action or an action prefix.
         let dotted = s.contains('.')
@@ -321,7 +329,7 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
     for (file, q) in all_queries() {
         for (column, allowed) in [
             ("Outcome", outcomes.iter().copied().collect::<BTreeSet<_>>()),
-            ("ReasonCode", refusals.clone()),
+            ("ReasonCode", reasons.clone()),
         ] {
             for s in compared_with(&q, column) {
                 assert!(

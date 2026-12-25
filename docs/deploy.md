@@ -659,7 +659,7 @@ Unset means no policy: the forms behave as they did before. An unknown part, a p
 
 **Emails**, with `shares` in `KEYRING_NOTIFY_TYPES`: one to the person shared with (their Graph `mail`; groups get none) and a receipt to the sharer, through the usual allow-list and rate limit. Each has the secret, the vault, the end date and a link to the secret's page. Never the value, the reason, or anything Azure said. A name from Graph is cleaned and kept in its own labelled field.
 
-**Sentinel**: `rules/shares.kql` (`enableShares`) alerts on a share to a guest account, or more than `shareThreshold` shares by one person in `shareWindowMinutes`.
+**Sentinel**: `rules/shares.kql` (`enableShares`) alerts on a share to a guest account, or more than `shareThreshold` shares by one person in `shareWindowMinutes`. It counts a share Azure gave no clear answer to, because it may have been made.
 
 ## First run against a real tenant
 

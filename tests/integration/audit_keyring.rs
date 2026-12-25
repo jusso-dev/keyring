@@ -93,6 +93,58 @@ async fn shows_keyring_events_read_as_the_person() {
     assert!(q.contains("\nKeyringAudit_CL\n") && q.ends_with("| take 500"));
 }
 
+/// "Failed" is only for what certainly wasn't done. A change Azure gave no
+/// clear answer to is recorded as failed with a reason code that says so.
+#[tokio::test]
+async fn a_change_that_may_have_been_made_isnt_shown_as_failed() {
+    for (code, badge) in [
+        ("outcome_unknown", "badge-warn\">Unknown"),
+        ("cancelled", "badge-warn\">Unknown"),
+        ("item_busy", "badge-muted\">Failed"),
+        ("ForbiddenByRbac", "badge-muted\">Failed"),
+    ] {
+        let w = world().await;
+        let mut e = event("kv-test", "secret.set", "failed");
+        e.push(("ReasonCode", json!(code)));
+        *w.arm.state.keyring_rows.lock().unwrap() = vec![e];
+        let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+        let rows = rows_of(&html);
+        assert!(
+            rows.contains(badge) && rows.contains(code),
+            "{code}: {rows}"
+        );
+        assert_eq!(rows.matches("class=\"badge").count(), 1, "{code}");
+    }
+}
+
+/// Only an event with nobody on it is Keyring's own. One with just an
+/// object ID, or just a sign-in name, is a person's.
+#[tokio::test]
+async fn an_event_is_keyrings_own_only_when_nobody_is_on_it() {
+    let oid = "11111111-1111-1111-1111-111111111111";
+    for (upn, id, who, system) in [
+        ("alex@example.com", oid, "alex@example.com", false),
+        ("alex@example.com", "", "alex@example.com", false),
+        ("", oid, oid, false),
+        ("", "", "Keyring <span", true),
+    ] {
+        let w = world().await;
+        let mut e = event("kv-test", "secret.reveal", "success");
+        for (k, v) in &mut e {
+            match *k {
+                "ActorUpn" => *v = json!(upn),
+                "ActorObjectId" => *v = json!(id),
+                _ => {}
+            }
+        }
+        *w.arm.state.keyring_rows.lock().unwrap() = vec![e];
+        let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+        let rows = rows_of(&html);
+        assert!(rows.contains(who), "{upn:?} {id:?}: {rows}");
+        assert_eq!(rows.contains(">System<"), system, "{upn:?} {id:?}: {rows}");
+    }
+}
+
 #[tokio::test]
 async fn reason_and_ticket_are_shown_as_text() {
     let w = world().await;

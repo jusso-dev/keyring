@@ -844,6 +844,10 @@ pub fn note_outcome_unknown() {
     note(|d| d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned())));
 }
 
+/// The reason code of a request that ended before Keyring could answer it.
+/// Anything it had sent may have been done.
+pub const CANCELLED: &str = "cancelled";
+
 /// The reason code of a change that wasn't sent, because another change to
 /// the item was in progress, or the shared claims couldn't be reached.
 pub const ITEM_BUSY: &str = "item_busy";
@@ -1021,7 +1025,7 @@ impl Drop for Pending {
 /// `cancelled`, unless a guard had already said how it ended.
 fn finish_cancelled(mut d: Draft) -> Option<AuditEvent> {
     d.outcome
-        .get_or_insert((Outcome::Failed, "cancelled".to_owned()));
+        .get_or_insert((Outcome::Failed, CANCELLED.to_owned()));
     finish(d, axum::http::StatusCode::INTERNAL_SERVER_ERROR)
 }
 

@@ -32,8 +32,8 @@
   {
     "rule": "shares",
     "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet shareThreshold = 5;",
-    "rows": 2,
-    "why": "Fay shared with a guest; Gus made six shares in the hour. Hal made one share to a member and had one refused"
+    "rows": 3,
+    "why": "Fay shared with a guest, and Ivy may have; Gus made six shares in the hour. Hal made one share to a member and had one refused, and Jo's to a guest was denied"
   },
   {
     "rule": "audit-gap",

@@ -276,6 +276,8 @@ mod tests {
             ));
             // No item name: one query covers every item.
             assert!(!k.contains("itemName"));
+            // The page doesn't show where a read came from, so it isn't asked for.
+            assert!(!k.contains("CallerIp") && !k.contains("ClientInfo"));
         }
         assert!(q.kql(true).contains("AZKVAuditLogs") && !q.kql(true).contains("AzureDiagnostics"));
         assert!(q.kql(false).contains("identity_claim_appid_g"));

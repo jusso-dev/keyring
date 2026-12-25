@@ -954,6 +954,47 @@ mod tests {
         assert!(matches!(u.of(ItemType::Key, "x"), UseCell::NotKnown));
     }
 
+    /// Each list is within the limit, but a certificate's two together
+    /// aren't: the cell is cut and says there are more.
+    #[test]
+    fn callers_of_a_certificate_are_cut_after_its_two_lists_are_added() {
+        let used = |from: usize, n: usize| review::ItemUse {
+            callers: (from..from + n)
+                .map(|i| Caller {
+                    upn: String::new(),
+                    app_id: String::new(),
+                    object_id: format!("p{i}"),
+                    managed: false,
+                    reads: 1,
+                    last: "2026-11-01T00:00:00Z".into(),
+                    client_info: String::new(),
+                    ip: String::new(),
+                })
+                .collect(),
+            capped: false,
+        };
+        let cell = |keys: usize| {
+            let mut a = Answer::default();
+            a.items
+                .insert((review::SECRET.into(), "x".into()), used(0, 1));
+            a.items
+                .insert((review::KEY.into(), "x".into()), used(1, keys));
+            let u = Usage {
+                answers: vec![a],
+                ..Usage::default()
+            };
+            match u.of(ItemType::Certificate, "X") {
+                UseCell::Callers { callers, more, .. } => (callers.len(), more),
+                _ => panic!("callers"),
+            }
+        };
+        assert_eq!(
+            cell(review::MAX_PER_ITEM - 1),
+            (review::MAX_PER_ITEM, false)
+        );
+        assert_eq!(cell(review::MAX_PER_ITEM), (review::MAX_PER_ITEM, true));
+    }
+
     #[test]
     fn csv_rows_line_up_with_the_header() {
         assert_eq!(CSV_HEADER.trim_end().split(',').count(), CSV_COLUMNS);
