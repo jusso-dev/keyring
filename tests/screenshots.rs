@@ -48,25 +48,6 @@ fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The certificate in `pem`, valid from `from` to `to` rather than on the
-/// dates it was made with, which are fixed while the demo's move with the
-/// day. The signature no longer matches, and nothing here checks it.
-fn der(pem: &str, from: i64, to: i64) -> Option<Vec<u8>> {
-    let mut der = support::pem_first_cert(pem)?;
-    // Both dates are a UTCTime (tag 0x17) of 13 characters, YYMMDDHHMMSSZ.
-    let mut at = 0;
-    for t in [from, to] {
-        at += der[at..].windows(2).position(|w| w == [0x17, 13])? + 2;
-        let utc: String = keyring::dates::rfc3339(t)
-            .chars()
-            .skip(2)
-            .filter(|c| c.is_ascii_digit() || *c == 'Z')
-            .collect();
-        der[at..at + 13].copy_from_slice(utc.as_bytes());
-    }
-    Some(der)
-}
-
 /// The vault the main screenshots use.
 fn seed_payments(kv: &KvState) {
     let n = now();
@@ -170,7 +151,7 @@ fn seed_payments(kv: &KvState) {
     };
     let version = kv.add_cert_version(
         "payments-api-tls",
-        der(DEMO_CERT_PEM, n - 12 * DAY, n + 353 * DAY),
+        support::dated_cert(DEMO_CERT_PEM, n - 12 * DAY, n + 353 * DAY),
         policy(
             "CN=payments-api.demo.example",
             true,
@@ -191,7 +172,7 @@ fn seed_payments(kv: &KvState) {
 
     let version = kv.add_cert_version(
         "internal-gateway",
-        der(DEMO_CERT_SOON_PEM, n - 353 * DAY, n + 12 * DAY),
+        support::dated_cert(DEMO_CERT_SOON_PEM, n - 353 * DAY, n + 12 * DAY),
         policy(
             "CN=internal-gateway.demo.example",
             false,
@@ -398,7 +379,7 @@ fn seed_identity(kv: &KvState) {
     });
     let version = kv.add_cert_version(
         "sso-signing",
-        der(DEMO_CERT_PEM, n - 40 * DAY, n + 50 * DAY),
+        support::dated_cert(DEMO_CERT_PEM, n - 40 * DAY, n + 50 * DAY),
         support::certs::default_policy(false, false),
         |v| {
             v.created = n - 40 * DAY;

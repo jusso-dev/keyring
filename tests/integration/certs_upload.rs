@@ -36,6 +36,35 @@ async fn preview(
     (status, body_text(res).await)
 }
 
+/// The preview says when a certificate can't be used now, whichever end of
+/// its dates that is.
+#[tokio::test]
+async fn the_preview_says_when_a_certificate_isnt_valid_now() {
+    const DAY: i64 = 86_400;
+    let now = support::now_unix();
+    let expired = "This certificate has already expired.";
+    let early = "This certificate isn't valid yet.";
+    for (from, to, says) in [
+        (now - 20 * DAY, now - DAY, Some(expired)),
+        (now + 9 * DAY, now + 90 * DAY, Some(early)),
+        (now - DAY, now + 90 * DAY, None),
+    ] {
+        let der = support::dated_cert(BUNDLE, from, to).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let key = &BUNDLE[BUNDLE.find("-----BEGIN PRIVATE KEY").unwrap()..];
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n{key}");
+        let w = support::world().await;
+        let (status, html) = preview(&w, pem.as_bytes(), "web.pem", &[]).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("CN=keyring.test"), "{html}");
+        for notice in [expired, early] {
+            assert_eq!(html.contains(notice), says == Some(notice), "{html}");
+        }
+        let starts = format!("before {} may", keyring::dates::format_datetime(from));
+        assert_eq!(html.contains(&starts), says == Some(early), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn pfx_with_password_previews_then_imports() {
     let w = support::world().await;

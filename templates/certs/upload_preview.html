@@ -21,6 +21,7 @@
   {% endif %}
   {% if let Some(c) = cert %}
   {% if c.expired %}<p class="notice notice-error">This certificate has already expired.{% if kind == ".pfx" %} Key Vault doesn't take an expired one in a .pfx, so uploading it will probably be refused.{% endif %}</p>{% endif %}
+  {% if c.early %}<p class="notice notice-warn">This certificate isn't valid yet. Anything that gets it before {{ c.valid_from }} may be refused.</p>{% endif %}
   {% if !leaf_sure %}<p class="muted">Keyring couldn't tell which certificate in the file is the main one, so this is the first certificate in the file.</p>{% endif %}
   <dl class="props">
     <dt>Subject</dt><dd class="mono">{{ c.subject }}</dd>

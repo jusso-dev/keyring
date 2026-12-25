@@ -2345,6 +2345,24 @@ pub(crate) fn pem_first_cert(pem: &str) -> Option<Vec<u8>> {
         .next()
 }
 
+/// The certificate in `pem`, valid from `from` to `to` rather than on the
+/// dates it was made with. The signature no longer matches, and nothing here checks it.
+pub(crate) fn dated_cert(pem: &str, from: i64, to: i64) -> Option<Vec<u8>> {
+    let mut der = pem_first_cert(pem)?;
+    // Both dates are a UTCTime (tag 0x17) of 13 characters, YYMMDDHHMMSSZ.
+    let mut at = 0;
+    for t in [from, to] {
+        at += der[at..].windows(2).position(|w| w == [0x17, 13])? + 2;
+        let utc: String = keyring::dates::rfc3339(t)
+            .chars()
+            .skip(2)
+            .filter(|c| c.is_ascii_digit() || *c == 'Z')
+            .collect();
+        der[at..at + 13].copy_from_slice(utc.as_bytes());
+    }
+    Some(der)
+}
+
 /// One part of a multipart form.
 pub(crate) enum Part<'a> {
     Text(&'a str, &'a str),

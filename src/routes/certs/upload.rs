@@ -93,12 +93,15 @@ pub(crate) struct PreviewCert {
     pub valid_from: String,
     pub valid_to: String,
     pub expired: bool,
+    /// It is valid only from a day still to come.
+    pub early: bool,
 }
 
 impl PreviewCert {
     fn from_summary(s: x509::Summary, now: i64) -> Self {
         Self {
             expired: s.not_after <= now,
+            early: s.not_before > now,
             valid_from: dates::format_datetime(s.not_before),
             valid_to: dates::format_datetime(s.not_after),
             subject: s.subject,

@@ -102,6 +102,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | The file can't be read | "Keyring can't show what's in this file, but Key Vault may still accept it." Key Vault checks it on upload |
 | The `.pfx` has a password | "This .pfx is protected by its password, so Keyring can't show what's inside without opening it." Key Vault says if the password is wrong |
 | The certificate has already expired | "This certificate has already expired." on the preview |
+| The certificate starts later | "This certificate isn't valid yet", and from when, on the preview. Until then its page says **Not active yet** |
 | The key stays in Key Vault | **The private key can't be downloaded**: "You can still download the public certificate." |
 | Not issued yet | **No certificate yet**: "Check the pending request on its page." |
 | A request for the name hasn't finished | "A request for" the name "hasn't finished, and Key Vault takes nothing else for that name until it has." Wait for it, or cancel it on the certificate's page |
