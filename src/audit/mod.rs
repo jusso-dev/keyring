@@ -441,6 +441,8 @@ pub struct Facts<'a> {
     pub watched: Option<&'a crate::notify::activity::Watched>,
     /// Item names a bulk change changed, each already a checked name.
     pub changed: &'a [String],
+    /// Those it may have changed: Key Vault gave no clear answer.
+    pub unsure: &'a [String],
 }
 
 /// Several observers, each called in turn.
@@ -595,8 +597,10 @@ struct Draft {
     session: Option<Arc<Session>>,
     /// A watched item's recipients, for observers only.
     watched: Option<crate::notify::activity::Watched>,
-    /// Names a bulk change changed, for observers only.
+    /// Names a bulk change changed, and those it may have, for observers
+    /// only.
     changed: Vec<String>,
+    unsure: Vec<String>,
 }
 
 tokio::task_local! {
@@ -673,9 +677,10 @@ pub fn note_watched(w: crate::notify::activity::Watched) {
     note(|d| d.watched = Some(w));
 }
 
-/// The item names a bulk change changed. Each must be a checked name.
-pub fn note_changed(names: Vec<String>) {
-    note(|d| d.changed = names);
+/// The item names a bulk change changed, and those it may have. Each must
+/// be a checked name.
+pub fn note_changed(names: Vec<String>, unsure: Vec<String>) {
+    note(|d| (d.changed, d.unsure) = (names, unsure));
 }
 
 /// The person from a verified ID token, before any session is made for
@@ -974,12 +979,14 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let session = d.session.take();
     let watched = d.watched.take();
     let changed = std::mem::take(&mut d.changed);
+    let unsure = std::mem::take(&mut d.unsure);
     let reservation = d.reservation.take();
     if let Some(ev) = finish(d, res.status()) {
         let facts = Facts {
             session: session.as_ref(),
             watched: watched.as_ref(),
             changed: &changed,
+            unsure: &unsure,
         };
         record_with(
             reservation,

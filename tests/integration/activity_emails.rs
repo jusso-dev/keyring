@@ -337,6 +337,87 @@ async fn a_delete_emails_the_vault_owners_or_the_admins() {
     none(&acs).await;
 }
 
+/// A change whose answer was lost may have gone through, and a purge can't
+/// be taken back. The owners are told, and told that nobody knows. What
+/// Azure clearly refused, or was never asked, is no news.
+#[tokio::test]
+async fn a_delete_that_may_have_happened_is_told_as_that() {
+    use support::fault::{Broken, Fault};
+    for (path, what) in [
+        ("/v/kv-test/secrets/db-password/delete", "deleted a secret"),
+        (
+            "/v/kv-test/secrets/-/deleted/db-password/purge",
+            "purged (permanently deleted) a secret",
+        ),
+    ] {
+        for (how, told) in [
+            (Broken::CutShort, true),
+            (Broken::Status(500), true),
+            (Broken::Status(403), false),
+        ] {
+            // Purge answers with nothing, so there is nothing to cut off.
+            if how == Broken::CutShort && path.ends_with("purge") {
+                continue;
+            }
+            let (w, acs) = world_with("destructive", &[("KEYRING_ALLOW_PURGE", "true")]).await;
+            owners(&w, "lead@example.com");
+            w.kv.state.put("db-password", "v");
+            if path.ends_with("purge") {
+                w.kv.state.soft_delete("db-password");
+            }
+            *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(how));
+            let _ = w.post(path, &[("confirm_name", "db-password")]).await;
+            if !told {
+                none(&acs).await;
+                continue;
+            }
+            let m = mails(&acs, 1).await;
+            assert_eq!(to(&m[0]), ["lead@example.com"]);
+            let t = text(&m[0]);
+            assert!(t.contains("An item may have been deleted"), "{t}");
+            assert!(t.contains(&format!("What: {what}")), "{t}");
+            assert!(t.contains("Result: Not known"), "{t}");
+            assert!(!t.contains("An item was deleted"), "{t}");
+            // Held by that change, so this one is never sent.
+            *w.kv.state.fault.lock().unwrap() = None;
+            let _ = w.post(path, &[("confirm_name", "db-password")]).await;
+            assert_eq!(mails(&acs, 1).await.len(), 1, "{path}");
+        }
+    }
+}
+
+/// The items of a bulk change that nobody can tell about are in its email,
+/// marked, even when they are all there is.
+#[tokio::test]
+async fn a_bulk_change_names_what_may_have_changed() {
+    use support::fault::{Broken, Fault};
+    let (w, acs) = world_with("destructive", &[]).await;
+    owners(&w, "lead@example.com");
+    for n in ["one", "two"] {
+        w.kv.state.put(n, "v");
+    }
+    let form = [
+        ("item", "one"),
+        ("item", "two"),
+        ("op", "tag_set"),
+        ("tag_name", "rota"),
+        ("tag_value", "x"),
+    ];
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::Status(500)));
+    let _ = support::body_text(w.post("/v/kv-test/secrets/-/bulk/apply", &form).await).await;
+    let m = mails(&acs, 1).await;
+    let t = text(&m[0]);
+    assert!(
+        t.contains("Several items may have been changed at once"),
+        "{t}"
+    );
+    assert!(
+        t.contains("Changed: 0\n") && t.contains("May have changed: 2"),
+        "{t}"
+    );
+    assert!(t.contains("- one (may have changed)\n"), "{t}");
+}
+
 #[tokio::test]
 async fn a_bulk_change_is_one_email_with_up_to_50_names() {
     let (w, acs) = world_with("destructive", &[]).await;
@@ -400,6 +481,27 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     assert!(t.contains("Justification: Given."), "{t}");
     assert!(!acs.state.all_bodies().contains("JUSTIFYLEAK"));
     assert!(!acs.state.all_bodies().contains("evil.example"));
+    assert!(t.contains("A PIM role was turned on"), "{t}");
+
+    // PIM's answer is lost: the role may be on, and they hear that.
+    w.arm.state.authz.lock().unwrap().pim.reply = Some((500, json!({})));
+    let _ = w
+        .post(
+            "/v/kv-test/my-access/activate",
+            &[
+                ("role", SECRETS_USER),
+                ("scope", RG),
+                ("schedule", SCHEDULE),
+                ("back", "/v/kv-test/secrets"),
+                ("minutes", "90"),
+                ("justification", "Trying again"),
+            ],
+        )
+        .await;
+    let m = mails(&acs, 2).await;
+    let t = text(&m[1]);
+    assert!(t.contains("A PIM role may have been turned on"), "{t}");
+    assert!(t.contains("Result: Not known"), "{t}");
     let _ = VAULT_ID;
 }
 

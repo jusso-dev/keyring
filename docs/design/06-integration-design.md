@@ -72,7 +72,7 @@ The identity side is drawn in chapter 7. The notification flows are drawn here: 
 | Client secret expiry | `health` | Timer, from `KEYRING_CLIENT_SECRET_EXPIRES` | `KEYRING_NOTIFY_ADMINS` only | Built |
 | Access request | `access-requests` | The Request access form (`access.request`) | The vault's `keyring-owners` held to `KEYRING_NOTIFY_ALLOWED_DOMAINS`, or `KEYRING_NOTIFY_ADMINS`; a separate copy, with its own wording and no links, to the requester's sign-in name | Built |
 | Watched read | `watched-reads` | A successful `secret.reveal`, `certificate.download_private_key`, `secret.copy.read` or `secret.rollback` | The item's `notify` addresses, and its `owner` with `KEYRING_NOTIFY_OWNER_ON_READ=true`. At most 4 an hour per item | Built |
-| Delete, purge or bulk change | `destructive` | A successful delete or purge, or a bulk change that changed at least one item (one email per request, up to 50 names) | The vault's `keyring-owners`, or `KEYRING_NOTIFY_ADMINS` | Built |
+| Delete, purge or bulk change | `destructive` | A delete or purge that went through or may have, or a bulk change that changed or may have changed at least one item (one email per request, up to 50 names) | The vault's `keyring-owners`, or `KEYRING_NOTIFY_ADMINS` | Built |
 | Role use | `role-use` | `role.activate` once the role is on, and `role.deactivate` | The vault's `keyring-owners`, or `KEYRING_NOTIFY_ADMINS`; the admins as well when the role is at a scope above the vault | Built |
 | Secret shared | `shares` | A successful `share.grant` (none while a PIM request waits for approval) | The recipient's Graph `mail` (groups get none) and a receipt to the sharer | Built (pull request #289) |
 

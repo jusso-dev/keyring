@@ -944,18 +944,22 @@ pub(crate) async fn apply<K: Which>(
             ResultRow { name, done, why }
         })
         .collect();
-    let changed = rows.iter().filter(|r| r.done == Done::Changed).count();
-    audit::note_changed(
+    let named = |done: Done| -> Vec<String> {
         rows.iter()
-            .filter(|r| r.done == Done::Changed)
+            .filter(|r| r.done == done)
             .map(|r| r.name.clone())
-            .collect(),
-    );
+            .collect()
+    };
+    let (changed, unsure) = (named(Done::Changed), named(Done::Unknown));
+    let (changed, unknown) = {
+        let counts = (changed.len(), unsure.len());
+        audit::note_changed(changed, unsure);
+        counts
+    };
     let failed: Vec<&ResultRow> = rows
         .iter()
         .filter(|r| !matches!(r.done, Done::Changed | Done::NoChange))
         .collect();
-    let unknown = rows.iter().filter(|r| r.done == Done::Unknown).count();
     // The request's own event says how the change as a whole went.
     if !failed.is_empty() {
         let outcome = if changed == 0 && failed.iter().all(|r| r.done == Done::Denied) {
