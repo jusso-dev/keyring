@@ -33,6 +33,8 @@ pub const MAX_RESULTS: usize = 10;
 pub const MAX_NAME_CHARS: usize = 120;
 /// Most IDs named in one `$filter=id in (...)` lookup, as Graph allows.
 pub const MAX_IDS_PER_LOOKUP: usize = 15;
+/// Most of those lookups for one page, one after another.
+const MAX_LOOKUPS: usize = 8;
 
 /// Graph's `ConsistencyLevel` header, which `$search` on directory objects
 /// needs.
@@ -426,9 +428,9 @@ pub async fn principal_by_id(
     group_by_id(azure, session, graph_url, id).await
 }
 
-/// Display names for up to [`MAX_IDS_PER_LOOKUP`] object IDs, people and
-/// groups, in one call for each. IDs Graph doesn't return are left out.
-/// Failures leave the names out: the panel shows object IDs instead.
+/// Display names for object IDs, people and groups. IDs Graph doesn't
+/// return, and any past the first 120, are left out. A lookup that fails
+/// leaves its names out and is the last: the page shows object IDs instead.
 pub async fn names(
     azure: &AzureClient,
     session: &Session,
@@ -439,11 +441,26 @@ pub async fn names(
         .iter()
         .filter(|i| is_guid(i))
         .map(|i| i.to_ascii_lowercase())
-        .take(MAX_IDS_PER_LOOKUP)
         .collect();
-    if ids.is_empty() {
-        return Vec::new();
+    let mut found = Vec::new();
+    for some in ids.chunks(MAX_IDS_PER_LOOKUP).take(MAX_LOOKUPS) {
+        let (named, all_read) = names_of(azure, session, graph_url, some).await;
+        found.extend(named);
+        if !all_read {
+            break;
+        }
     }
+    found
+}
+
+/// The names of up to [`MAX_IDS_PER_LOOKUP`] checked IDs, with one call for
+/// people and one for groups, and whether Graph answered both.
+async fn names_of(
+    azure: &AzureClient,
+    session: &Session,
+    graph_url: &str,
+    ids: &[String],
+) -> (Vec<Principal>, bool) {
     let list = ids
         .iter()
         .map(|i| format!("'{i}'"))
@@ -459,6 +476,7 @@ pub async fn names(
         azure.get_json::<Page<UserRow>>(session, Resource::Graph, &users),
         azure.get_json::<Page<GroupRow>>(session, Resource::Graph, &groups),
     );
+    let all_read = u.is_ok() && g.is_ok();
     let mut out: Vec<Principal> = u
         .map(|p| p.value.into_iter().filter_map(UserRow::checked).collect())
         .unwrap_or_default();
@@ -472,7 +490,7 @@ pub async fn names(
         .unwrap_or_default(),
     );
     out.retain(|p| ids.contains(&p.id));
-    out
+    (out, all_read)
 }
 
 #[cfg(test)]

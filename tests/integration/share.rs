@@ -965,6 +965,74 @@ async fn a_pim_share_is_listed_until_its_last_day_is_over() {
     }
 }
 
+/// Azure can take a while to list the assignment PIM makes. Until then the
+/// share comes from PIM's own list: by name, once, and beside whatever else
+/// the person or anyone else has on the secret.
+#[tokio::test]
+async fn a_pim_share_azure_hasnt_set_up_yet_is_on_the_secrets_page() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let set_up = std::mem::take(&mut w.arm.state.share.lock().unwrap().assignments);
+    let direct = |n: u32, who: &str, role: &str| support::share::Assigned {
+        name: format!("dddddddd-0000-0000-0000-00000000000{n}"),
+        scope: SECRET_SCOPE.into(),
+        role: role.into(),
+        principal_id: who.into(),
+        principal_type: "User".into(),
+        description: None,
+    };
+    let reader = || direct(1, BLAIR, support::READER_ROLE);
+    let guest = || direct(2, GUEST, SECRETS_USER);
+    for (what, listed) in [
+        ("nothing else", vec![]),
+        ("someone else's role", vec![guest()]),
+        ("another role of their own", vec![reader()]),
+        ("both", vec![guest(), reader()]),
+        ("the share itself", set_up),
+    ] {
+        w.arm.state.share.lock().unwrap().assignments = listed;
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        let revoke = format!("/share/revoke?principal={BLAIR}");
+        assert_eq!(html.matches(&revoke).count(), 1, "{what}: {html}");
+        let at = html.find(&revoke).unwrap();
+        let row = &html[html[..at].rfind("<tr").unwrap()..at];
+        assert!(row.contains("Blair Example"), "{what}: {row}");
+        assert!(row.contains(&dmy(5)), "{what}: {row}");
+    }
+}
+
+/// Graph names 15 at a time. Everyone is still named.
+#[tokio::test]
+async fn everyone_ive_shared_with_is_named() {
+    let World { w, graph } = world().await;
+    let who = |n: usize| format!("aaaaaaaa-0000-0000-0000-0000000001{n:02}");
+    for n in 0..40 {
+        graph.add(Person::user(
+            &who(n),
+            &format!("Person {n:02}"),
+            &format!("person{n}@example.com"),
+        ));
+    }
+    w.arm.state.share.lock().unwrap().assignments = (0..40)
+        .map(|n| support::share::Assigned {
+            name: format!("dddddddd-0000-0000-0000-0000000000{n:02}"),
+            scope: format!("{VAULT_ID}/secrets/shared-{n}"),
+            role: SECRETS_USER.into(),
+            principal_id: who(n),
+            principal_type: "User".into(),
+            description: Some(format!("Shared by Keyring by {USER_OID} until {}", dmy(9))),
+        })
+        .collect();
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    for n in 0..40 {
+        assert!(html.contains(&format!("Person {n:02}")), "{n}: {html}");
+        assert!(!html.contains(&who(n)), "{n}: {html}");
+    }
+}
+
 /// Someone took the share back in the Azure portal, not through Keyring.
 #[tokio::test]
 async fn a_pim_share_removed_in_the_portal_is_no_longer_listed() {

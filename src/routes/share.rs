@@ -921,13 +921,14 @@ async fn read_shared_with(
             Vec::new()
         }
     };
-    let mut ids: Vec<String> = assigned.iter().map(|a| a.principal_id.clone()).collect();
-    ids.extend(
-        assigned
-            .iter()
-            .filter_map(|a| a.keyring.as_ref().map(|k| k.0.clone())),
-    );
-    ids.extend(pim.iter().map(|p| p.sharer.clone()));
+    let mut ids: Vec<String> = Vec::new();
+    for a in &assigned {
+        ids.push(a.principal_id.clone());
+        ids.extend(a.keyring.as_ref().map(|(by, _)| by.clone()));
+    }
+    for p in &pim {
+        ids.extend([p.principal_id.clone(), p.sharer.clone()]);
+    }
     ids.sort();
     ids.dedup();
     let names = graph::names(&state.azure, &session.0, &state.config.graph_url, &ids).await;
@@ -941,6 +942,7 @@ async fn read_shared_with(
     };
     let today = today();
     let mut rows: Vec<SharedRow> = Vec::new();
+    let mut set_up: Vec<&str> = Vec::new();
     for a in &assigned {
         let is_su = a.role == share::SECRETS_USER;
         // A PIM share past its date has ended: an assignment still there
@@ -963,6 +965,9 @@ async fn read_shared_with(
             overdue: false,
             revoke_url: String::new(),
         };
+        if is_su {
+            set_up.push(&a.principal_id);
+        }
         if let (true, Some((by, until))) = (is_su, &a.keyring) {
             row.shared_by = name_of(by);
             row.until = dmy(*until);
@@ -980,10 +985,11 @@ async fn read_shared_with(
         }
         rows.push(row);
     }
-    // A PIM share that hasn't shown up as an assignment yet (waiting for
-    // approval or being set up).
+    // A PIM share that hasn't shown up as an assignment yet, whatever else
+    // that person has here.
     for p in &pim {
-        if !rows.iter().any(|r| r.principal_id == p.principal_id) && p.until >= today {
+        if !set_up.contains(&p.principal_id.as_str()) && p.until >= today {
+            set_up.push(&p.principal_id);
             rows.push(SharedRow {
                 principal_id: p.principal_id.clone(),
                 name: name_of(&p.principal_id),
