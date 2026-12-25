@@ -1,6 +1,7 @@
 //! Security checks across every route that changes something.
 
 use crate::support;
+use keyring::auth::step_up::{SignInFacts, unix};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -64,22 +65,89 @@ pub(crate) async fn seeded() -> support::World {
         .await
 }
 
-/// [`seeded`] with every check that adds to a page or a post turned on.
+/// The settings of [`seeded`], and every check that adds to a page or a post.
+pub(crate) const STRICT: [(&str, &str); 8] = [
+    ("KEYRING_ALLOW_PURGE", "true"),
+    ("KEYRING_SHARING", "true"),
+    ("KEYRING_REQUIRE_REASON", "all"),
+    ("KEYRING_REASON_TICKET_PATTERN", "(INC|CHG)[0-9]{7}"),
+    ("KEYRING_PASSWORD_POLICY", "min=14,upper,lower,digit,symbol"),
+    ("KEYRING_REQUIRE_OWNER", "true"),
+    ("KEYRING_STEP_UP_MAX_AGE", "720"),
+    ("KEYRING_STALE_AFTER_DAYS", "1"),
+];
+
+/// What a form needs besides [`fields_for`] to get past [`STRICT`].
+pub(crate) const STRICT_FIELDS: [(&str, &str); 4] = [
+    ("reason", "Checking every form"),
+    ("ticket", "INC0012345"),
+    ("owner", "ann@example.com"),
+    ("value", "Long-Enough-Value-1!"),
+];
+
+/// [`seeded`] with every check in [`STRICT`] on, by someone who has just
+/// signed in, so step-up asks for nothing more.
 pub(crate) async fn seeded_strict() -> support::World {
-    seed(
-        support::world_with(&[
-            ("KEYRING_ALLOW_PURGE", "true"),
-            ("KEYRING_SHARING", "true"),
-            ("KEYRING_REQUIRE_REASON", "all"),
-            ("KEYRING_REASON_TICKET_PATTERN", "(INC|CHG)[0-9]{7}"),
-            ("KEYRING_PASSWORD_POLICY", "min=14,upper,lower,digit,symbol"),
-            ("KEYRING_REQUIRE_OWNER", "true"),
-            ("KEYRING_STEP_UP_MAX_AGE", "720"),
-            ("KEYRING_STALE_AFTER_DAYS", "1"),
-        ])
-        .await,
-    )
-    .await
+    let w = support::world_with(&STRICT).await;
+    just_signed_in(&w);
+    seed(w).await
+}
+
+pub(crate) fn just_signed_in(w: &support::World) {
+    signed_in_at(w, unix(std::time::SystemTime::now()));
+}
+
+/// So long ago that step-up asks for it again.
+pub(crate) fn signed_in_long_ago(w: &support::World) {
+    signed_in_at(w, 1);
+}
+
+fn signed_in_at(w: &support::World, at: i64) {
+    let id = w.cookie.split_once('=').unwrap().1;
+    let facts = SignInFacts {
+        auth_time: Some(at),
+        ..SignInFacts::default()
+    };
+    w.state.sessions.get(id).unwrap().set_sign_in_facts(facts);
+}
+
+/// A form posted to `path` that makes a real change: what [`fields_for`]
+/// says, what the page itself carries, and what this route needs besides.
+/// `strict`: enough to get past [`STRICT`] too.
+pub(crate) async fn form_that_works(
+    w: &support::World,
+    path: &str,
+    strict: bool,
+) -> Vec<(&'static str, String)> {
+    let mut form = fields_for(path.trim_start_matches("/v/kv-test"));
+    if strict {
+        form.retain(|(k, _)| !STRICT_FIELDS.iter().any(|(s, _)| s == k));
+        form.extend(STRICT_FIELDS.map(|(k, v)| (k, v.to_owned())));
+    }
+    form.push(("description", "Changed by a sweep".into()));
+    let more: &[(&str, &str)] = match path.rsplit('/').next().unwrap() {
+        "renewal" => &[("renewal", "email"), ("renew_days", "21")],
+        "rotation" => &[
+            ("rotate_when", "create"),
+            ("rotate_days", "90"),
+            ("expiry", "365"),
+            ("notify_before", "30"),
+        ],
+        _ => &[],
+    };
+    form.extend(more.iter().map(|(k, v)| (*k, (*v).to_owned())));
+    if path.ends_with("/rollback") {
+        let versions: Vec<String> = w.kv.state.secrets.lock().unwrap()["db-password"]
+            .versions
+            .iter()
+            .map(|v| v.version.clone())
+            .collect();
+        form.push(("version", versions[0].clone()));
+        form.push(("current", versions.last().unwrap().clone()));
+    } else {
+        form.extend(crate::route_sweep::shown_by(w, path).await);
+    }
+    form
 }
 
 /// A secret, a certificate and a key in use, and one of each deleted.
@@ -93,14 +161,14 @@ pub(crate) async fn seed(w: support::World) -> support::World {
     s.add_cert("old-cert", false, "x");
     w.post(
         "/v/kv-test/certificates/old-cert/delete",
-        &[("confirm_name", "old-cert")],
+        &[&[("confirm_name", "old-cert")][..], &STRICT_FIELDS].concat(),
     )
     .await;
     s.add_key_with("app-key", "RSA", |_| {});
     s.add_key_with("old-key", "RSA", |_| {});
     w.post(
         "/v/kv-test/keys/old-key/delete",
-        &[("confirm_name", "old-key")],
+        &[&[("confirm_name", "old-key")][..], &STRICT_FIELDS].concat(),
     )
     .await;
     let _ = v1;
@@ -159,44 +227,17 @@ async fn post_raw(w: &support::World, path: &str, csrf: &str, origin: Option<&st
         .status()
 }
 
+/// Everything Key Vault holds, so any change at all shows.
 pub(crate) fn kv_snapshot(w: &support::World) -> String {
     let s = &w.kv.state;
     format!(
         "{:?} {:?} {:?} {:?} {:?} {:?}",
-        s.secrets
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (
-                k.clone(),
-                v.versions.len(),
-                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
-            ))
-            .collect::<Vec<_>>(),
-        s.deleted.lock().unwrap().keys().collect::<Vec<_>>(),
-        s.certs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (
-                k.clone(),
-                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
-            ))
-            .collect::<Vec<_>>(),
-        s.deleted_certs.lock().unwrap().keys().collect::<Vec<_>>(),
-        s.keys
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    v.versions.len(),
-                    v.versions.last().map(|x| (x.enabled, x.tags.clone())),
-                )
-            })
-            .collect::<Vec<_>>(),
-        s.deleted_keys.lock().unwrap().keys().collect::<Vec<_>>(),
+        s.secrets.lock().unwrap(),
+        s.deleted.lock().unwrap(),
+        s.certs.lock().unwrap(),
+        s.deleted_certs.lock().unwrap(),
+        s.keys.lock().unwrap(),
+        s.deleted_keys.lock().unwrap(),
     )
 }
 

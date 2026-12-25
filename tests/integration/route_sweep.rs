@@ -395,7 +395,7 @@ pub(crate) async fn shown_by(w: &support::World, path: &str) -> Vec<(&'static st
 async fn any_form_gets_an_answer() {
     let r = &mut Rng::from_env(0x5eed_0002);
     let mut answers = Vec::new();
-    for (pattern, get, post) in routes() {
+    for (pattern, _, post) in routes() {
         if !post {
             continue;
         }
@@ -410,18 +410,12 @@ async fn any_form_gets_an_answer() {
             if n % 2 == 0 {
                 // A body that would do it, with whatever was picked above
                 // in its place: past the first check, into the handler.
-                let mut good = crate::hardening::fields_for(path.trim_start_matches("/v/kv-test"));
-                good.extend([
-                    ("reason", "Sweeping every form".to_owned()),
-                    ("ticket", "INC0012345".to_owned()),
-                    ("owner", "ann@example.com".to_owned()),
-                ]);
-                let shown = if get {
-                    shown_by(&w, &path).await
-                } else {
-                    Vec::new()
-                };
-                for (k, v) in good.into_iter().chain(shown) {
+                let strict = n >= rounds() / 2;
+                if strict && r.usize(4) == 0 {
+                    crate::hardening::signed_in_long_ago(&w);
+                }
+                let good = crate::hardening::form_that_works(&w, &path, strict).await;
+                for (k, v) in good {
                     if !form.iter().any(|(name, _)| *name == k) {
                         form.push((k, v));
                     }

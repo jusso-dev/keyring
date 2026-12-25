@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::audit_sink::sink_settings;
 use crate::bug_history_props::Rng;
-use crate::route_sweep::{fill, routes, shown_by};
+use crate::route_sweep::{fill, routes};
 use crate::support;
 use keyring::audit::OUTCOME_UNKNOWN;
 use support::fault::{Broken, Fault};
@@ -34,10 +34,41 @@ async fn events(
 
 #[tokio::test]
 async fn the_event_for_a_change_says_what_happened_to_it() {
+    check_events(false).await;
+}
+
+/// The same with every optional check on. The event also has the reason and
+/// ticket given.
+#[tokio::test]
+async fn the_event_for_a_change_says_so_with_every_check_on() {
+    check_events(true).await;
+}
+
+/// Forms that change nothing in Key Vault, or take more than one post or
+/// vault: `tests/audit_events.rs` and each page's own tests have them.
+const ELSEWHERE: [&str; 12] = [
+    "/-/bulk",
+    "/-/bulk/apply",
+    "/-/upload",
+    "/-/upload/cancel",
+    "/-/upload/confirm",
+    "/-/import",
+    "/-/import/cancel",
+    "/-/import/confirm",
+    "/{name}/copy",
+    "/{name}/reveal",
+    "/{name}/download-key",
+    "/pending/cancel",
+];
+
+async fn check_events(strict: bool) {
     let mut covered = 0;
-    for (pattern, get, post) in routes() {
+    for (pattern, _, post) in routes() {
         // Changes to items in Key Vault. Roles and shares have their own.
-        if !post || !pattern.starts_with("/v/") || pattern.contains("/my-access/") {
+        let roles = ["/my-access/", "/share"]
+            .iter()
+            .any(|r| pattern.contains(r));
+        if !post || !pattern.starts_with("/v/") || roles {
             continue;
         }
         for how in [
@@ -49,18 +80,22 @@ async fn the_event_for_a_change_says_what_happened_to_it() {
             let ingest = ingestion::start().await;
             let identity = support::start_identity().await;
             let mut settings = sink_settings(&ingest, &identity);
-            settings.push(("KEYRING_ALLOW_PURGE", "true".into()));
-            settings.push(("KEYRING_SHARING", "true".into()));
+            if strict {
+                settings.extend(crate::hardening::STRICT.map(|(k, v)| (k, v.to_owned())));
+            } else {
+                settings.push(("KEYRING_ALLOW_PURGE", "true".into()));
+                settings.push(("KEYRING_SHARING", "true".into()));
+            }
             let w = support::world_configured(settings, |c| {
                 c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
             })
             .await;
+            if strict {
+                crate::hardening::just_signed_in(&w);
+            }
             let w = crate::hardening::seed(w).await;
             let path = fill(&mut Rng::from_env(1), &pattern, true);
-            let mut form = crate::hardening::fields_for(path.trim_start_matches("/v/kv-test"));
-            if get {
-                form.extend(shown_by(&w, &path).await);
-            }
+            let form = crate::hardening::form_that_works(&w, &path, strict).await;
             let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
             // Setting up deleted a certificate and a key.
             let skip = events(&w, &ingest, 0, 2).await.len();
@@ -69,8 +104,9 @@ async fn the_event_for_a_change_says_what_happened_to_it() {
             let status = w.post(&path, &fields).await.status();
             let changed = before != crate::hardening::kv_snapshot(&w);
             if how.is_none() {
+                let elsewhere = ELSEWHERE.iter().any(|e| pattern.ends_with(e));
+                assert_ne!(changed, elsewhere, "{pattern}: {status}");
                 if !changed {
-                    // Not a change, or a form this doesn't fill in.
                     break;
                 }
                 covered += 1;
@@ -94,12 +130,16 @@ async fn the_event_for_a_change_says_what_happened_to_it() {
                 assert!(!value.is_empty(), "no {column}: {what}");
             }
             assert_eq!(row["Vault"], "kv-test", "{what}");
+            if strict {
+                assert_eq!(row["Reason"], "Checking every form", "{what}");
+                assert_eq!(row["Ticket"], "INC0012345", "{what}");
+            }
             if want.0 == "success" {
                 assert!(changed && status.is_redirection(), "{what}");
             }
         }
     }
-    assert!(covered >= 15, "only {covered} changes were checked");
+    assert!(covered >= 21, "only {covered} changes were checked");
 }
 
 /// A world with the audit sink on, writing to `ingest`.

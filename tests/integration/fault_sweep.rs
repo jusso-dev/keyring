@@ -9,7 +9,7 @@
 use axum::http::StatusCode;
 
 use crate::bug_history_props::Rng;
-use crate::route_sweep::{fill, routes, shown_by};
+use crate::route_sweep::{fill, routes};
 use crate::support;
 use support::fault::{Broken, Fault};
 
@@ -46,14 +46,15 @@ fn swept(pattern: &str) -> bool {
 
 /// Post a form that would work, with every change Key Vault is asked for
 /// going wrong in one way (or, with `None`, going right). Also whether
-/// Key Vault changed.
-async fn try_change(pattern: &str, get: bool, how: Option<Broken>) -> (Answer, bool) {
-    let w = crate::hardening::seeded().await;
+/// Key Vault changed. `strict`: with every optional check on.
+async fn try_change(strict: bool, pattern: &str, how: Option<Broken>) -> (Answer, bool) {
     let path = fill(&mut Rng::from_env(1), pattern, true);
-    let mut form = crate::hardening::fields_for(path.trim_start_matches("/v/kv-test"));
-    if get {
-        form.extend(shown_by(&w, &path).await);
-    }
+    let w = if strict {
+        crate::hardening::seeded_strict().await
+    } else {
+        crate::hardening::seeded().await
+    };
+    let form = crate::hardening::form_that_works(&w, &path, strict).await;
     let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let before = crate::hardening::kv_snapshot(&w);
     *w.kv.state.fault.lock().unwrap() = how.map(Fault::writes);
@@ -65,11 +66,12 @@ async fn try_change(pattern: &str, get: bool, how: Option<Broken>) -> (Answer, b
 async fn a_change_is_never_called_done_unless_key_vault_says_so() {
     let r = &mut Rng::from_env(0x5eed_0003);
     let mut covered = 0;
-    for (pattern, get, post) in routes() {
+    for (pattern, _, post) in routes() {
         if !post || !swept(&pattern) {
             continue;
         }
-        let (healthy, changed) = try_change(&pattern, get, None).await;
+        let strict = r.usize(2) == 0;
+        let (healthy, changed) = try_change(strict, &pattern, None).await;
         if !changed {
             // This form needs more than the sweep fills in, or changes
             // nothing in Key Vault.
@@ -87,8 +89,11 @@ async fn a_change_is_never_called_done_unless_key_vault_says_so() {
             if how == Broken::WrongTypes {
                 continue;
             }
-            let (a, changed) = try_change(&pattern, get, Some(how)).await;
-            let what = format!("{pattern} with {how:?}: {} {}", a.status, a.to);
+            let (a, changed) = try_change(strict, &pattern, Some(how)).await;
+            let what = format!(
+                "{pattern} (strict: {strict}) with {how:?}: {} {}",
+                a.status, a.to
+            );
             assert_eq!(changed, how.carried_out(), "{what}");
             // Purge answers with no body, so there is nothing to cut off
             // and nothing to miss.
@@ -113,7 +118,7 @@ async fn a_change_is_never_called_done_unless_key_vault_says_so() {
             );
         }
     }
-    assert!(covered >= 15, "only {covered} changes were swept");
+    assert!(covered >= 21, "only {covered} changes were swept");
 }
 
 #[tokio::test]
