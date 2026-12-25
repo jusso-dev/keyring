@@ -47,18 +47,18 @@
 <div class="empty-state"><p>{% if report.lists_not_read.is_some() %}Keyring couldn't list this vault's secrets, certificates or keys, so there is nothing to show.{% else %}This vault has no secrets, certificates or keys you can list.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("review-caption") %}
-<table class="ledger">
+<table class="ledger review-items">
   <caption class="visually-hidden" id="review-caption">Access review of the secrets, certificates and keys in {{ vault }}</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Expires</th><th scope="col">Owner</th><th scope="col">Description</th><th scope="col">Value changed</th><th scope="col">Used by (90 days)</th><th scope="col">Access on this item</th><th scope="col">Rotation</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Expires</th><th scope="col">Owner</th><th scope="col" class="col-p3">Description</th><th scope="col">Value changed</th><th scope="col">Used by (90 days)</th><th scope="col">Access on this item</th><th scope="col">Rotation</th></tr></thead>
   <tbody>
     {% for r in report.rows %}
     <tr{% if !r.enabled %} class="row-muted"{% endif %}>
       <th scope="row" class="item-name"><a href="{{ r.open_url }}">{{ r.name }}</a>{% if !r.enabled %} <span class="badge badge-muted">Disabled</span>{% endif %}</th>
       <td>{{ r.kind.label() }}</td>
-      <td class="nowrap">{% call ui::expires(r.expires, r.expires_note) %}{% endcall %}</td>
-      <td class="owner-cell">{% call ui::owner_value(r.owner) %}{% endcall %}</td>
-      <td>{% call ui::note_cell(r.description) %}{% endcall %}</td>
-      <td class="nowrap">{% call ui::changed(r.changed, r.changed_note, r.stale) %}{% endcall %}</td>
+      <td>{% call ui::expires(r.expires, r.expires_note) %}{% endcall %}</td>
+      <td class="owner-cell">{% call ui::owner_cell(r.owner) %}{% endcall %}</td>
+      <td class="col-p3">{% call ui::note_cell(r.description) %}{% endcall %}</td>
+      <td>{% call ui::changed(r.changed, r.changed_note, r.stale) %}{% endcall %}</td>
       <td class="small">{% match r.used %}
         {% when crate::routes::access_review::UseCell::NotKnown %}<span class="muted">Not known</span>
         {% when crate::routes::access_review::UseCell::NoneFound with { .. } %}<span class="muted">{{ r.used.none_found() }}</span>

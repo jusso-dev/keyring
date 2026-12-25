@@ -409,6 +409,25 @@ mod tests {
         }
     }
 
+    /// The last event is the newer table's, when that has any.
+    #[test]
+    fn an_earlier_answer_goes_behind() {
+        let of = |newest: &str, reads: u64| Answer {
+            callers: vec![caller("o1", "sam@example.com", reads, newest, "10.0.0.1")],
+            vault_events: 1,
+            oldest: format!("first before {newest}"),
+            newest: newest.into(),
+            incomplete: false,
+        };
+        let (new, old) = ("2026-11-20T00:00:00Z", "2026-11-01T00:00:00Z");
+        let a = of(new, 2).after(of(old, 3));
+        assert_eq!((a.newest.as_str(), a.vault_events), (new, 2));
+        assert_eq!(a.oldest, format!("first before {old}"));
+        assert_eq!((a.callers.len(), a.callers[0].reads), (1, 5));
+        let a = Answer::default().after(of(old, 3));
+        assert_eq!(a.newest, old);
+    }
+
     #[test]
     fn names_are_checked_first() {
         assert!(UsedByQuery::new("kv-test", "db-password", Usage::SecretReads).is_ok());

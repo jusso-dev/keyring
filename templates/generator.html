@@ -38,7 +38,7 @@
     <div class="checkbox"><input id="kind-api" name="kind" type="radio" value="api_key"{% if is("api_key") %} checked{% endif %}><label for="kind-api">API key</label></div>
   </fieldset>
 
-  <fieldset>
+  <fieldset class="gen-password">
     <legend>Password options</legend>
     {% let field_name = "length" %}
     <label for="length">Length</label>
@@ -57,7 +57,7 @@
     <div class="checkbox"><input id="no_look_alikes" name="no_look_alikes" type="checkbox"{% if form.no_look_alikes.is_some() %} checked{% endif %}><label for="no_look_alikes">Leave out characters that look alike (0 and O, 1, l and I)</label></div>
   </fieldset>
 
-  <fieldset>
+  <fieldset class="gen-key">
     <legend>API key options</legend>
     {% let field_name = "bytes" %}
     <label for="bytes">Random bytes</label>

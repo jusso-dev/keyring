@@ -258,6 +258,22 @@ test("a table wrapper is a tab stop only while its table overflows", () => {
   assert.equal(narrow.hasAttribute("tabindex"), false);
 });
 
+test("a table's edge is marked while there is more past it", () => {
+  const p = tables([[900, 400], [300, 400]]);
+  const [wide, narrow] = p.main.querySelectorAll("[data-table-wrap]");
+  assert.equal(wide.hasAttribute("data-more"), true);
+  assert.equal(narrow.hasAttribute("data-more"), false);
+  wide.scrollLeft = 200;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), true);
+  wide.scrollLeft = 499.5;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), false, "at the end, give or take a rounded pixel");
+  wide.scrollLeft = 0;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), true);
+});
+
 test("the tab stop follows the table when the window is resized", () => {
   const p = tables([[300, 400]]);
   const wrap = p.main.querySelector("[data-table-wrap]");

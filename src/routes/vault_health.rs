@@ -34,7 +34,7 @@ use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::{AzureClient, AzureError};
 use crate::config::Thresholds;
 use crate::defender::VaultDefender;
-use crate::health::{self, Count, Kind, Lifecycle, Reads, Row, Status};
+use crate::health::{self, Count, Finding, Kind, Lifecycle, Reads, Row, Status};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
@@ -422,6 +422,33 @@ struct HealthPage {
     max_item_checks: usize,
     expiry_warn_days: u32,
     stale_after_days: u32,
+}
+
+impl HealthPage {
+    /// What to look at that is the same in every vault, word for word, such
+    /// as a setting of the one subscription they are in: said once.
+    fn everywhere(&self) -> Vec<&Finding> {
+        let Some((first, rest)) = self.rows.split_first() else {
+            return Vec::new();
+        };
+        let mut out = first.issues();
+        out.retain(|f| {
+            !rest.is_empty() && rest.iter().all(|r| r.issues().iter().any(|x| same(x, f)))
+        });
+        out
+    }
+
+    /// The rest of what to look at in one of them.
+    fn own<'a>(&self, r: &'a Row) -> Vec<&'a Finding> {
+        let shared = self.everywhere();
+        let mut out = r.issues();
+        out.retain(|f| !shared.iter().any(|x| same(x, f)));
+        out
+    }
+}
+
+fn same(a: &Finding, b: &Finding) -> bool {
+    a.kind == b.kind && a.status == b.status && a.detail == b.detail
 }
 
 fn csv_url(filter: &HealthFilter) -> String {

@@ -30,7 +30,7 @@
       <tr>
         <th scope="row" class="item-name">{{ p.subscription }}</th>
         <td>{{ p.vaults }}</td>
-        <td><span class="badge {{ p.plan.css() }}">{{ p.plan.label() }}</span>{% if !p.plan.reason().is_empty() %} <span class="muted small">{{ p.plan.reason() }}</span>{% endif %}</td>
+        <td class="cell-wrap"><span class="badge {{ p.plan.css() }}">{{ p.plan.label() }}</span>{% if !p.plan.reason().is_empty() %} <span class="muted small">{{ p.plan.reason() }}</span>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

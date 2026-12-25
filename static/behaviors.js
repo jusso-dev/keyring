@@ -254,19 +254,20 @@
   }
 
   // A table wrapper is a tab stop, for keyboard scrolling, only while its
-  // table is wider than the box. Without this script every one is a stop.
+  // table is wider than the box; without this script every one is. The style
+  // sheet fades the right edge while there is more past it (data-more).
   function tableStops(wraps) {
     var resizing = null;
+    function mark(w, name, value, on) { if (on) w.setAttribute(name, value); else w.removeAttribute(name); }
+    function edge(w) { mark(w, "data-more", "", w.scrollLeft + w.clientWidth < w.scrollWidth - 1); }
     function fit() {
       wraps.forEach(function (w) {
-        if (w.scrollWidth > w.clientWidth) {
-          w.setAttribute("tabindex", "0");
-        } else {
-          w.removeAttribute("tabindex");
-        }
+        mark(w, "tabindex", "0", w.scrollWidth > w.clientWidth);
+        edge(w);
       });
     }
     fit();
+    wraps.forEach(function (w) { w.addEventListener("scroll", function () { edge(w); }, { passive: true }); });
     window.addEventListener("resize", function () {
       clearTimeout(resizing);
       resizing = setTimeout(fit, 150);

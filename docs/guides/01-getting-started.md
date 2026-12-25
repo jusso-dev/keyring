@@ -35,7 +35,7 @@ Everyone who uses Keyring.
 
 3. Look at the home page, headed **Keyring**.
 
-   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are a summary of every vault you can see (its score, what is expired or expiring, and the vaults most at risk) and **Workspace modules**, with a card for each main page.
+   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are a summary of every vault you can see (its score, what is expired or expiring, and the vaults most at risk) and **Everything in Keyring**, with a card for each main page.
 
    ![The home page.](../images/screenshots/home.png)
 

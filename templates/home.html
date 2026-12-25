@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head">
 <div class="title-row"><h1>Keyring</h1><span class="badge">Zero-storage PAM</span></div>
-<p class="page-desc">Organisation-wide Azure Key Vault security posture, credential lifecycle telemetry and privileged operations. Everything you do here happens as you.</p>
+<p class="page-desc">What's expiring, what needs attention and who has access, across every Azure Key Vault you can see. Everything you do here happens as you.</p>
 </div>
 
 {#- Pinned and recently opened, filled in by static/pins.js. -#}
@@ -230,7 +230,6 @@
         <th scope="col">Environment</th>
         <th scope="col">Risk</th>
         <th scope="col">Credentials</th>
-        <th scope="col">Expired / 30d</th>
         <th scope="col">Posture gaps</th>
       </tr>
     </thead>
@@ -241,7 +240,6 @@
         <td><span class="badge {% if v.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ v.env_label }}</span></td>
         <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
         <td>{{ v.items() }}</td>
-        <td>{{ v.expiring() }}</td>
         <td class="cell-wrap">{{ v.issues_summary }}</td>
       </tr>
       {% endfor %}
@@ -253,7 +251,7 @@
 {% endif %}
 
 <section aria-labelledby="modules-heading" class="dash-section">
-  <h2 id="modules-heading">Workspace modules</h2>
+  <h2 id="modules-heading">Everything in Keyring</h2>
   <ul class="card-list home-grid">
     {% for s in sections %}
     <li><a href="{{ shell.nav_path(s) }}"><span class="card-head"><span class="card-icon">{{ ui::icon(s.icon_name(), "icon") }}</span><span class="card-title">{{ s.label() }}</span></span><p>{{ s.summary() }}</p></a></li>

@@ -111,7 +111,7 @@
   <thead>
     <tr>
       <th scope="col">Secret</th>
-      <th scope="col">Parity</th>
+      <th scope="col" class="env-parity">Parity</th>
       {% for col in columns %}
       <th scope="col">
         <a class="item-name" href="/v/{{ col.vault }}/secrets">{{ col.vault }}</a>
@@ -125,7 +125,7 @@
     {% for row in rows %}
     <tr data-filter-text="{{ row.filter_text }}">
       <th scope="row" class="item-name">{{ row.name }}</th>
-      <td class="nowrap">
+      <td class="nowrap env-parity">
         <span class="badge {{ row.parity.badge_class() }}">{{ row.parity.label() }}</span>
         {% if !row.drift_notes.is_empty() %}<div class="muted small">{{ row.drift_summary() }}</div>{% endif %}
       </td>
@@ -134,14 +134,13 @@
       <td class="env-cell">
         {% match cell %}
         {% when crate::environments::CellState::Present with (p) %}
-          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}<span class="visually-hidden">: open {{ row.name }} in {{ col.vault }}</span></a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
-          {% if !p.changed.is_empty() %}<div class="muted small">Changed {{ p.changed }}</div>{% endif %}
+          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}{% if !p.changed.is_empty() %}<span class="env-changed">Changed {{ p.changed }}</span>{% endif %}<span class="visually-hidden">: open {{ row.name }} in {{ col.vault }}</span></a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
           {% if !p.expires.is_empty() %}<div class="muted small">Expires {{ p.expires }}</div>{% endif %}
         {% when crate::environments::CellState::Missing %}
           <div><span class="badge badge-error">Missing</span></div>
           <div class="small env-cell-actions">
             <a href="{{ self.create_href(col.vault, row.name, row.type_slug) }}">Create<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>
-            {% if let Some(src) = row.copy_source %} · <a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ src }}</a>{% endif %}
+            {% if let Some(src) = row.copy_source %}<a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ src }}</a>{% endif %}
           </div>
         {% when crate::environments::CellState::Managed %}
           <a href="/v/{{ col.vault }}/certificates/{{ row.name }}">Certificate<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>

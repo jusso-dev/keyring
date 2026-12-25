@@ -429,10 +429,20 @@ pub struct EnvDistribution {
 
 impl EnvDistribution {
     pub(crate) fn shown(&self) -> String {
-        let shown = format!(
-            "{} ({}S \u{b7} {}C \u{b7} {}K)",
-            self.total_items, self.secrets, self.certs, self.keys
-        );
+        let kinds: Vec<String> = [
+            (self.secrets, "secret"),
+            (self.certs, "cert"),
+            (self.keys, "key"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| crate::text::count(n, what))
+        .collect();
+        let shown = if kinds.is_empty() {
+            "Empty".to_owned()
+        } else {
+            kinds.join(", ")
+        };
         at_least(shown, self.total_items == 0, self.unread)
     }
 }
@@ -484,9 +494,15 @@ impl VaultRiskRow {
         self.counted(self.total_items.to_string())
     }
 
-    /// Expired, then expiring within 30 days.
+    /// How many have expired, and how many will within 30 days.
     pub(crate) fn expiring(&self) -> String {
-        self.counted(format!("{} / {}", self.expired, self.expiring_30))
+        let shown = match (self.expired, self.expiring_30) {
+            (0, 0) if self.read_error.is_none() => "None soon".to_owned(),
+            (0, soon) => format!("{soon} within 30 days"),
+            (gone, 0) => format!("{gone} expired"),
+            (gone, soon) => format!("{gone} expired, {soon} within 30 days"),
+        };
+        self.counted(shown)
     }
 }
 
@@ -1127,13 +1143,13 @@ impl OrgSnapshot {
         // Credential health SVG donut (radius 48 -> circumference 301.59)
         let donut_raw: [(&str, usize, &'static str, &'static str); 5] = [
             ("Over 90 days left", active_healthy, "chart-ok", "#117a49"),
+            ("31 to 90 days left", expiring_90, "chart-warn", "#d97706"),
             (
-                "Within 90 days",
-                expiring_30 + expiring_90,
-                "chart-warn",
-                "#d97706",
+                "Expired or within 30 days",
+                expired + expiring_30,
+                "chart-danger",
+                "#c81e32",
             ),
-            ("Expired", expired, "chart-danger", "#c81e32"),
             ("No expiry set", no_expiry, "chart-accent", "#0e5ae5"),
             ("Disabled", disabled, "chart-muted", "#94a3b8"),
         ];

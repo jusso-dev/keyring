@@ -12,8 +12,8 @@
 </div>
 
 <div class="commandbar">
-  <a class="button" href="{{ html_export_url }}">Download executive HTML / PDF pack</a>
-  <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_export_url }}">Download executive CSV</a></span>
+  <a class="button" href="{{ html_export_url }}">Download HTML report</a>
+  <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_export_url }}">Download CSV</a></span>
   <span class="cmd-item">{{ ui::icon("download") }}<a class="button cmd" href="{{ json_export_url }}">Download JSON snapshot</a></span>
 </div>
 
@@ -81,7 +81,7 @@
 
       <div class="actions">
         <button type="submit">Update preview</button>
-        <a class="button button-secondary" href="{{ html_export_url }}">Download HTML / PDF pack</a>
+        <button type="submit" formaction="/reports/executive/export" class="button-secondary">Download HTML report</button>
       </div>
     </form>
 

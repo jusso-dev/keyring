@@ -204,6 +204,11 @@ async fn a_production_report_names_the_vaults_with_no_label() {
         .await;
     assert!(support::body_text(res).await.contains(note));
     let (_, html) = w.page("/reports/executive?submitted=1").await;
+    // The button beside the settings sends what is typed there.
+    assert!(
+        html.contains("<button type=\"submit\" formaction=\"/reports/executive/export\""),
+        "{html}"
+    );
     assert!(html.contains("1 prod · 0 non-prod · 1 not labelled"));
     assert!(html.contains("so it is weighed as non-production here"));
     // One labelled as something else was left out on purpose.
@@ -335,7 +340,7 @@ async fn charts_and_groups_say_what_wasnt_read() {
     for page in ["/", report] {
         let (_, html) = w.page(page).await;
         assert!(html.contains("None to check"), "{page}: {html}");
-        assert!(html.contains("1 (1S · 0C · 0K)"), "{page}: {html}");
+        assert!(html.contains(">1 secret</span>"), "{page}: {html}");
         assert!(
             !html.contains("None read") && !html.contains("\u{2265}1"),
             "{page}"
@@ -355,7 +360,7 @@ async fn charts_and_groups_say_what_wasnt_read() {
     w.arm.state.vaults.lock().unwrap()[0]["tags"]["env"] = "dev".into();
     for page in ["/", report] {
         let (_, html) = w.page(page).await;
-        assert!(html.contains("\u{2265}1 (1S · 0C · 0K)"), "{page}: {html}");
+        assert!(html.contains(">\u{2265}1 secret</span>"), "{page}: {html}");
         assert!(html.contains("None read"), "{page}: {html}");
         assert!(!html.contains("None to check"), "{page}: {html}");
     }

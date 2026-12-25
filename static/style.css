@@ -259,7 +259,7 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   width: 100%;
   min-width: 0;
   padding-left: 2.125rem;
-  border-color: var(--color-chrome-border);
+  border-color: var(--color-rule-strong);
   background: var(--color-chrome-2);
   color: var(--color-chrome-ink);
   border-radius: var(--radius);
@@ -537,8 +537,9 @@ details.menu > summary {
   white-space: nowrap;
 }
 details.menu > summary::-webkit-details-marker { display: none; }
-details.menu > summary::after {
+details.menu > summary::after, details.bulk > summary::after {
   content: "";
+  flex: none;
   width: 0.375rem;
   height: 0.375rem;
   margin-top: -0.25rem;
@@ -794,7 +795,7 @@ tbody th a.item-name, tbody th.item-name { word-break: keep-all; }
 .card-list {
   list-style: none;
   padding: 0;
-  margin: var(--space-sm) 0 0;
+  margin: var(--space-sm) 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr));
   gap: var(--space-xs);
@@ -1080,8 +1081,14 @@ details.bulk > summary {
   font-weight: 600;
   color: var(--color-ink);
 }
+details.bulk > summary { list-style: none; }
+details.bulk > summary::-webkit-details-marker { display: none; }
+details.bulk[open] > summary::after { margin-top: 0.125rem; transform: rotate(225deg); }
 details.bulk > .filters { border-left: 0; border-right: 0; border-radius: 0; background: var(--color-paper); }
 details.bulk:not([open]) + .table-wrap table, details.bulk + .table-wrap table { border-top-left-radius: 0; border-top-right-radius: 0; }
+
+/* There is more of the table past the edge (static/behaviors.js says so). */
+.table-wrap[data-more] { mask-image: linear-gradient(to left, transparent, black 2rem); }
 
 /* Elevated enterprise PAM data tables */
 .table-wrap { overflow-x: auto; position: relative; }
@@ -1251,6 +1258,7 @@ table.ledger th.mono,
 .clip-sm { max-width: 8rem; }
 .clip-md { max-width: 12rem; }
 .clip-lg { max-width: 16rem; }
+.review-items .owner-cell .clip-lg { max-width: 9rem; }
 td.note-cell, td.owner-cell, td.owner-cell .mono, td.tech, td.tag-cell { white-space: nowrap; overflow-wrap: normal; }
 td.note-cell .clip { font-size: var(--text-caption); line-height: var(--lh-caption); }
 td .badge + .mono.small { font-size: var(--text-caption); }
@@ -1265,6 +1273,10 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   /* A row's name, with room for a badge beside the start of it. */
   th.cell-fluid { min-width: 10rem; }
   td.cell-who { min-width: 9rem; }
+  td.cell-wide, .item-list th.cell-fluid { width: 26%; }
+  /* The 20 characters that ui::clip_more shows whole there. */
+  td.cell-wide { min-width: 12rem; }
+  .item-list td.owner-cell { width: 22%; }
   td.cell-why, td.cell-item { min-width: 8.75rem; }
   td.cell-fluid:has(> .cell-more[open]) { max-width: none; }
   .cell-fluid > .clip, .cell-fluid > a.clip,
@@ -1272,7 +1284,7 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   .cell-fluid .clip { min-width: 0; }
 }
 table.check-grid thead th { white-space: normal; min-width: 0; vertical-align: bottom; }
-table.check-grid th, table.check-grid td { padding-left: var(--space-2xs); padding-right: var(--space-2xs); }
+table.check-grid th, table.check-grid td { padding-left: 0.375rem; padding-right: 0.375rem; }
 table.check-grid td.cell-fluid { min-width: 5rem; }
 table.check-grid tbody th { min-width: 7.5rem; }
 table.one-line tbody td.cell-wrap { white-space: normal; min-width: 8rem; }
@@ -1340,7 +1352,6 @@ a.tag:hover, a.tag:focus-visible { border-color: var(--color-accent); background
 .tag-locked { margin: 0 0 var(--space-xs); }
 
 .row-muted th, .row-muted td { color: var(--color-ink-2); }
-.row-muted th a { color: var(--color-ink-2); }
 
 /* Facts: clean label and value rows inside elevated cards */
 .props {
@@ -1470,6 +1481,7 @@ select[aria-invalid="true"],
 textarea[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: inset 0 0 0 1px var(--color-danger); }
 .field-row { display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); }
 .field-row input { width: 12rem; max-width: 100%; }
+.field-row + .field-help { margin-top: var(--space-3xs); }
 .checkbox { display: flex; align-items: center; gap: var(--space-2xs); margin-top: var(--space-xs); }
 .checkbox label { margin: 0; font-weight: 400; }
 .checkbox input { flex: none; }
@@ -1709,11 +1721,18 @@ section[aria-labelledby^="group-"] h2 { font-variant-numeric: tabular-nums; }
 .tile-label { font-size: var(--text-caption); line-height: var(--lh-caption); font-weight: 500; color: var(--color-ink-2); }
 .env-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-3xs) var(--space-sm); margin: var(--space-2xs) 0; }
 .env-cell { vertical-align: top; min-width: 10rem; }
+.env-changed { display: block; margin-top: 2px; font-size: var(--text-caption); line-height: var(--lh-caption); text-decoration: underline; }
 .env-cell-actions { margin-top: 4px; }
+.env-cell-actions a { display: flex; align-items: center; min-height: 1.5rem; }
 .env-value-row { padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule); }
 .env-value-row:last-child { border-bottom: none; }
 .env-siblings { margin: var(--space-sm) 0; }
 .env-siblings .title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2xs); }
+
+/* The generator: only the options of what is being made. Without :has, all. */
+form:has(#kind-guid:checked) :is(.gen-password, .gen-key),
+form:has(#kind-password:checked) .gen-key,
+form:has(#kind-api:checked) .gen-password { display: none; }
 
 /* Executive home dashboard KPIs, SVG charts and white-label report builder */
 .dash-section { margin: 0 0 var(--space-md); }
@@ -1816,7 +1835,7 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   gap: var(--space-sm);
   align-items: start;
 }
-@media (min-width: 68rem) {
+@media (min-width: 90rem) {
   .report-layout { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
 }
 .report-layout .stacked { max-width: none; }
@@ -1870,8 +1889,13 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .site-header { position: static; flex-wrap: wrap; padding: var(--space-2xs) var(--space-sm); }
   /* A label holding a long name wraps rather than run out of its button. */
   .button, button { white-space: normal; }
+  td .button { white-space: nowrap; }
   .account { flex: 0 1 auto; margin-left: 0; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
+  /* What fits beside a name is worth more than the end of a long one. */
+  tbody th .clip-lg { max-width: 10rem; }
+  .env-parity { display: none; }
+  #env-table tbody th { min-width: 8rem; }
   /* The table scrolls anyway, and a taller row pushes the rest off. */
   table.one-line tbody td.cell-wrap { min-width: 14rem; }
   .site-search { flex: 0 1 auto; margin-left: 0; width: 100%; }

@@ -333,8 +333,9 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
                 if n == 1 { "has" } else { "have" }
             ),
             (x, n) => format!(
-                "{} expired and {n} more expire within {days} days",
-                items(x)
+                "{} expired and {n} more {} within {days} days",
+                items(x),
+                if n == 1 { "expires" } else { "expire" }
             ),
         };
         Finding::warn(
@@ -1077,7 +1078,7 @@ mod tests {
         assert_eq!(e.status, Status::Warn);
         assert!(
             e.detail
-                .starts_with("1 item expired and 1 more expire within 14 days"),
+                .starts_with("1 item expired and 1 more expires within 14 days"),
             "{}",
             e.detail
         );

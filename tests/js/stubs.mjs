@@ -71,6 +71,7 @@ export class Element {
     // Layout sizes, for the table wrapper. Tests set them by hand.
     this.scrollWidth = 0;
     this.clientWidth = 0;
+    this.scrollLeft = 0;
     this.texts = []; // Every textContent set, in order, for live region checks.
     this._text = "";
     for (const [k, v] of Object.entries(attrs)) {

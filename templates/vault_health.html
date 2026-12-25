@@ -1,5 +1,12 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{% macro findings(list) %}
+  <ul class="health-list">
+    {% for f in list %}
+    <li><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span> <strong>{{ f.kind.label() }}</strong>: {{ f.detail }}. <a href="{{ f.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ f.kind.label() }}</span></a></li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
 {% block title %}Vault health - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -65,13 +72,14 @@
 {% if warnings + unknowns > 0 %}
 <section aria-labelledby="issues">
   <h2 id="issues">What to look at</h2>
-  {% for r in rows %}{% let found = r.issues() %}{% if !found.is_empty() %}
+  {% let shared = self.everywhere() %}
+  {% if !shared.is_empty() %}
+  <h3>In all {{ rows.len() }} vaults <span class="muted">({{ shared.len() }})</span></h3>
+  {% call findings(shared) %}{% endcall %}
+  {% endif %}
+  {% for r in rows %}{% let found = self.own(r) %}{% if !found.is_empty() %}
   <h3>{% if per_item_checks %}<span class="item-name">{{ r.vault }}</span>{% else %}<a class="item-name" href="/vault-health?vault={{ r.vault }}">{{ r.vault }}<span class="visually-hidden">: check it on its own</span></a>{% endif %} <span class="muted">({{ found.len() }})</span></h3>
-  <ul class="health-list">
-    {% for f in found %}
-    <li><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span> <strong>{{ f.kind.label() }}</strong>: {{ f.detail }}. <a href="{{ f.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ f.kind.label() }}</span></a></li>
-    {% endfor %}
-  </ul>
+  {% call findings(found) %}{% endcall %}
   {% endif %}{% endfor %}
 </section>
 {% endif %}

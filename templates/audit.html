@@ -79,9 +79,9 @@
     {% for r in rows %}
     <tr>
       <td class="cell-time">{{ ui::when(r.when) }}</td>
-      <td class="cell-text cell-fluid"><span class="clip clip-lg">{{ r.who }}</span></td>
+      <td class="cell-text cell-fluid cell-wide">{% call ui::clip_more(r.who, "lg", 20, "name") %}{% endcall %}</td>
       <th scope="row" class="cell-text cell-fluid"><span class="clip clip-md">{{ r.what }}</span>{% if r.operation != r.what %}<span class="visually-hidden"> ({{ r.operation }})</span>{% endif %}</th>
-      <td class="cell-text item-name cell-fluid"><span class="clip clip-md">{{ ui::or_none(r.item) }}</span></td>
+      <td class="cell-text item-name cell-fluid cell-wide">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "lg", 20, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(r) %}{% endcall %}</td>
       <td class="mono small nowrap">{{ ui::or_none(r.client_ip) }}</td>
     </tr>

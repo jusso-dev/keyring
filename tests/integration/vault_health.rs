@@ -293,6 +293,11 @@ async fn all_vaults_leave_per_item_checks_for_the_one_vault_view() {
     assert!(
         html.contains("Certificate renewal and key rotation are checked when you pick one vault")
     );
+    // What both have the same of is said once, under a heading of its own.
+    let list = html.split("What to look at</h2>").nth(1).unwrap();
+    assert!(list.contains("<h3>In all 2 vaults "), "{list}");
+    assert_eq!(list.matches("Secret expiry: ").count(), 1, "{list}");
+    assert!(!list.contains("vault=kv-a"), "nothing of its own: {list}");
     let log = w.kv.state.log.lock().unwrap().clone();
     assert!(
         !log.iter()
@@ -310,6 +315,13 @@ async fn all_vaults_leave_per_item_checks_for_the_one_vault_view() {
     );
     let kv_bearers = w.kv.state.bearers.lock().unwrap().clone();
     assert!(kv_bearers.iter().all(|b| b.starts_with("Bearer obo:")));
+    // And what only one has, under its name.
+    w.arm.state.vaults.lock().unwrap()[0]["tags"] = json!({});
+    let (_, html) = page(&w, "/vault-health").await;
+    assert!(issues_of(&html, "kv-a").contains("Owners: "), "{html}");
+    let list = html.split("What to look at</h2>").nth(1).unwrap();
+    assert!(list.contains("<h3>In all 2 vaults "), "{list}");
+    assert!(!list.contains("vault=kv-b"), "{list}");
 }
 
 #[tokio::test]
