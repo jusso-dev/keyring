@@ -187,11 +187,21 @@ impl ManagedIdentityTokens {
         {
             return Ok(token.clone());
         }
+        // The one there is lasts a few minutes more, and will do while no new
+        // one can be had.
+        let old = cached
+            .token
+            .as_ref()
+            .filter(|(_, expires_at)| *expires_at > SystemTime::now())
+            .map(|(token, _)| token.clone());
         if let Some((at, err)) = cached.failed.as_ref()
-            && *at >= started
             && at.elapsed() < FAILURE_MEMORY
         {
-            return Err(err.clone());
+            match old {
+                Some(token) => return Ok(token),
+                None if *at >= started => return Err(err.clone()),
+                None => {}
+            }
         }
         match self.fetch(resource).await {
             Ok((token, expires_at)) => {
@@ -200,14 +210,8 @@ impl ManagedIdentityTokens {
                 Ok(token)
             }
             Err(e) => {
-                // The old one is good for a few minutes more.
-                if let Some((token, expires_at)) = cached.token.as_ref()
-                    && *expires_at > SystemTime::now()
-                {
-                    return Ok(token.clone());
-                }
                 cached.failed = Some((Instant::now(), e.clone()));
-                Err(e)
+                old.ok_or(e)
             }
         }
     }

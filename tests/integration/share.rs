@@ -577,6 +577,23 @@ async fn azures_own_demand_for_mfa_leads_to_that_sign_in() {
     }
 }
 
+/// It is still a refusal, and the audit log has Azure's own code for it.
+#[tokio::test]
+async fn azures_demand_for_mfa_is_logged_as_denied() {
+    use support::fault::{Broken, Fault};
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let World { w, .. } = world_with(&crate::audit_sink::sink_settings(&ingest, &identity)).await;
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::writes(Broken::WantsMfa(403)));
+    let res = share_with(&w, BLAIR, "", &in_days(7)).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let row = rows.iter().find(|r| r["Action"] == "share.grant").unwrap();
+    assert_eq!(row["Outcome"], "denied", "{row:#?}");
+    assert_eq!(row["ReasonCode"], "RequestDisallowedByPolicy", "{row:#?}");
+}
+
 #[tokio::test]
 async fn a_403_names_who_can_share_and_hides_azures_message() {
     let World { w, .. } = world().await;

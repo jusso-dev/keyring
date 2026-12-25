@@ -983,18 +983,7 @@ pub(super) async fn activate(
 /// with a page or redirect that isn't an error status would be recorded
 /// as a success.
 fn end_with_azure(err: &AzureError) {
-    let (outcome, code) = match err {
-        AzureError::Status { status, code, .. } => (
-            if matches!(status, 401 | 403) {
-                AuditOutcome::Denied
-            } else {
-                AuditOutcome::Failed
-            },
-            code.clone().unwrap_or_else(|| format!("http_{status}")),
-        ),
-        AzureError::Token(_) => (AuditOutcome::Denied, "token".to_owned()),
-        _ => (AuditOutcome::Failed, "network".to_owned()),
-    };
+    let (outcome, code) = crate::audit::of_azure_error(err);
     crate::audit::end(outcome, &crate::audit::safe_code(&code));
 }
 
@@ -1127,7 +1116,7 @@ fn arm_note(what: &str, e: &AzureError) -> String {
         } => format!(
             "{what} aren't listed: PIM isn't available here, or isn't licensed in this tenant."
         ),
-        AzureError::Token(TokenError::SignInAgain) => {
+        AzureError::Token(TokenError::SignInAgain | TokenError::WantsMore { .. }) => {
             format!("{what} aren't listed: sign in again.")
         }
         _ => format!("{what} aren't listed: Keyring couldn't read them from Azure."),

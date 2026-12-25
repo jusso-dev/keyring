@@ -334,6 +334,46 @@ async fn a_step_up_without_a_fresh_sign_in_is_refused() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
+/// Each new sign-in takes the place of the one before, so it asks for what
+/// that one had as well: the context when Azure wants MFA, and MFA when a
+/// step-up is due.
+#[tokio::test]
+async fn a_new_sign_in_keeps_what_the_old_one_had() {
+    let (w, _, _) = seeded(&[CONTEXT]).await;
+    let claims_of = async |path: &str| {
+        let asked = query(&location(&w.get(path).await), "claims").unwrap();
+        serde_json::from_str::<serde_json::Value>(&asked).unwrap()
+    };
+    let wanted: serde_json::Value = serde_json::from_str(support::fault::MFA_WANTED).unwrap();
+    // Azure wants MFA, and this session hasn't met the context: only that.
+    met(&w, &[], None);
+    session(&w).set_recovery(Some(support::fault::MFA_WANTED), true);
+    assert_eq!(claims_of("/auth/start?return_to=%2F").await, wanted);
+    // It has: both.
+    met(&w, &["c1"], None);
+    let asked = claims_of("/auth/start?return_to=%2F").await;
+    assert_eq!(asked["access_token"], wanted["access_token"]);
+    assert_eq!(asked["id_token"]["acrs"]["value"], "c1");
+
+    // Signed in with MFA, and now a step-up is due. What comes of it still
+    // counts as a sign-in that asked for MFA.
+    session(&w).set_recovery(None, false);
+    session(&w).set_mfa_asked();
+    let asked = claims_of("/auth/start?return_to=%2F&reason=step_up").await;
+    assert_eq!(asked["access_token"]["amr"]["values"][0], "mfa");
+    assert_eq!(asked["id_token"]["acrs"]["value"], "c1");
+    let res = step_up_round_trip(&w, Some(vec!["c1".into()]), None).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let id = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|v| v.to_str().unwrap().strip_prefix("keyring_session="))
+        .and_then(|v| v.split(';').next())
+        .unwrap();
+    assert!(w.state.sessions.get(id).unwrap().signed_in_for_mfa());
+}
+
 #[tokio::test]
 async fn an_ordinary_sign_in_is_not_held_to_the_step_up_rules() {
     let (w, _, _) = seeded(&[CONTEXT]).await;

@@ -370,14 +370,12 @@ fn claims_challenge(headers: &HeaderMap) -> Option<String> {
 /// already asked for that, another one would only lead back here.
 fn stronger_sign_in(session: &Session, claims: &str, code: Option<String>) -> TokenError {
     let mfa = claims.contains("\"acrs\"");
+    let code = crate::audit::safe_code(code.as_deref().unwrap_or("insufficient_claims"));
     if mfa && session.signed_in_for_mfa() {
-        let code = code.unwrap_or_else(|| "insufficient_claims".into());
-        return TokenError::MfaStillNeeded {
-            code: crate::audit::safe_code(&code),
-        };
+        return TokenError::MfaStillNeeded { code };
     }
     session.set_recovery(Some(claims), mfa);
-    TokenError::SignInAgain
+    TokenError::WantsMore { code }
 }
 
 /// The header Key Vault records as the caller's request ID.

@@ -204,6 +204,9 @@ pub enum TokenError {
     /// The user must sign in again: their session ran out, or Entra wants
     /// fresh sign-in (MFA or a conditional access policy).
     SignInAgain,
+    /// The service refused, and said what it wants of the sign-in: the next
+    /// one asks for it. `code` is the service's.
+    WantsMore { code: String },
     /// Entra still wants a stronger sign-in (MFA) after a sign-in that
     /// already asked for it. Signing in again would loop, so the person is
     /// told what else to try. `code` is the OAuth error with the Entra
@@ -221,6 +224,7 @@ impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SignInAgain => f.write_str("user needs to sign in again"),
+            Self::WantsMore { code } => write!(f, "stronger sign-in wanted: {code}"),
             Self::MfaStillNeeded { code } => {
                 write!(f, "MFA still required after asking for it: {code}")
             }

@@ -116,7 +116,10 @@ pub(super) async fn start(
         .and_then(|id| state.sessions.get(id));
     // One record, read once, so the challenge and the MFA ask always come
     // from the same refusal.
-    let recovery = current.and_then(|s| s.recovery()).unwrap_or_default();
+    let recovery = current
+        .as_ref()
+        .and_then(|s| s.recovery())
+        .unwrap_or_default();
     let (challenge, mfa_needed) = (recovery.claims, recovery.mfa);
     let unsaved = q.reason.as_deref() == Some(REASON_UNSAVED);
     // A step-up sign-in before a sensitive action. What it asks for comes
@@ -126,10 +129,16 @@ pub(super) async fn start(
         .then_some(StepUpAsk {
             max_age: policy.max_age,
         });
-    // Step-up is left as it was. Otherwise, if Entra wanted MFA, ask for a
-    // fresh sign-in, with Entra's own challenge when it sent one and an
-    // explicit MFA request when it didn't (#294).
-    let mfa = step_up.is_none() && mfa_needed;
+    // If Entra or Azure wanted MFA, ask for a fresh sign-in, with the challenge
+    // when one was sent and an explicit MFA request when it wasn't (#294). The
+    // new sign-in takes the place of this one, so a step-up asks for the MFA
+    // this one had, and an MFA sign-in for the context.
+    let had_mfa = current.as_ref().is_some_and(|s| s.signed_in_for_mfa());
+    let had_context = policy.auth_context.as_ref().is_some_and(|c| {
+        let facts = current.as_ref().map(|s| s.sign_in_facts());
+        facts.is_some_and(|f| f.acrs.contains(c))
+    });
+    let mfa = mfa_needed || (step_up.is_some() && had_mfa);
     if mfa {
         // Whether Entra sent a challenge, never the challenge itself.
         tracing::info!(
@@ -137,12 +146,15 @@ pub(super) async fn start(
             "asking Entra for MFA on the next sign-in"
         );
     }
-    let claims = if step_up.is_some() {
-        policy.claims(challenge.as_deref())
-    } else if mfa {
+    let claims = if mfa {
         Some(challenge.unwrap_or_else(|| MFA_CLAIMS.to_owned()))
     } else {
         challenge
+    };
+    let claims = if step_up.is_some() || (mfa && had_context) {
+        policy.claims(claims.as_deref())
+    } else {
+        claims
     };
     match state
         .oidc

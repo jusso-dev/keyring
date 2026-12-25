@@ -827,7 +827,14 @@ pub fn note_reason(given: &crate::reason::Given) {
 
 /// A failed Azure call. Only the status and code are kept.
 pub fn note_azure_error(err: &AzureError) {
-    let (outcome, code) = match err {
+    let (outcome, code) = of_azure_error(err);
+    note(|d| d.azure = Some((outcome, safe_code(&code))));
+}
+
+/// How a call that ended so is recorded: `denied` when Azure or Entra said no,
+/// and `failed` for anything else, with their code, never their message.
+pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
+    match err {
         AzureError::Status { status, code, .. } => (
             if matches!(status, 401 | 403) {
                 Outcome::Denied
@@ -837,6 +844,7 @@ pub fn note_azure_error(err: &AzureError) {
             code.clone().unwrap_or_else(|| format!("http_{status}")),
         ),
         AzureError::Token(TokenError::SignInAgain) => (Outcome::Failed, "sign_in_again".into()),
+        AzureError::Token(TokenError::WantsMore { code }) => (Outcome::Denied, code.clone()),
         AzureError::Token(TokenError::MfaStillNeeded { .. }) => {
             (Outcome::Denied, "mfa_still_needed".into())
         }
@@ -847,8 +855,7 @@ pub fn note_azure_error(err: &AzureError) {
         }
         AzureError::Network(_) => (Outcome::Failed, "network".into()),
         AzureError::Unreadable => (Outcome::Failed, "unreadable".into()),
-    };
-    note(|d| d.azure = Some((outcome, safe_code(&code))));
+    }
 }
 
 /// The reason code of a change that may have been made: it was sent, and

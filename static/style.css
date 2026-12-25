@@ -1619,6 +1619,8 @@ section[aria-labelledby^="group-"] h2 { font-variant-numeric: tabular-nums; }
 }
 
 .table-wrap:focus-visible { outline-offset: 0; }
+/* The fade would take a ring outside the box with it. */
+.table-wrap[data-more]:focus-visible { outline-offset: -3px; }
 
 /* Pinned and recently opened */
 .pin-row { margin: 0 0 var(--space-2xs); }
@@ -1721,6 +1723,7 @@ section[aria-labelledby^="group-"] h2 { font-variant-numeric: tabular-nums; }
 .tile-label { font-size: var(--text-caption); line-height: var(--lh-caption); font-weight: 500; color: var(--color-ink-2); }
 .env-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-3xs) var(--space-sm); margin: var(--space-2xs) 0; }
 .env-cell { vertical-align: top; min-width: 10rem; }
+.env-why { display: none; font-weight: 400; }
 .env-changed { display: block; margin-top: 2px; font-size: var(--text-caption); line-height: var(--lh-caption); text-decoration: underline; }
 .env-cell-actions { margin-top: 4px; }
 .env-cell-actions a { display: flex; align-items: center; min-height: 1.5rem; }
@@ -1895,6 +1898,7 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   /* What fits beside a name is worth more than the end of a long one. */
   tbody th .clip-lg { max-width: 10rem; }
   .env-parity { display: none; }
+  .env-why { display: block; }
   #env-table tbody th { min-width: 8rem; }
   /* The table scrolls anyway, and a taller row pushes the rest off. */
   table.one-line tbody td.cell-wrap { min-width: 14rem; }
@@ -1922,4 +1926,5 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   [data-secret-value] { visibility: hidden; }
   .site-header, .side-nav, .skip-link, .commandbar, .tabs { display: none; }
   .layout { display: block; }
+  .table-wrap[data-more] { mask-image: none; }
 }

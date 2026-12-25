@@ -333,7 +333,7 @@ impl Problem {
 
     pub fn from_token(err: &TokenError) -> Self {
         match err {
-            TokenError::SignInAgain => Self::new(
+            TokenError::SignInAgain | TokenError::WantsMore { .. } => Self::new(
                 StatusCode::UNAUTHORIZED,
                 "Please sign in again",
                 "Your organisation wants you to sign in again before carrying on, for example to check a second factor.",
@@ -347,7 +347,7 @@ impl Problem {
                 "Keyring asked Microsoft for multi-factor authentication when you signed in, but Entra ID still won't let Keyring reach Azure for you. Signing in again here won't change that.",
             )
             .with_hint(format!(
-                "Sign in to the Azure portal (portal.azure.com) once with multi-factor authentication, then come back. If that doesn't help, ask your admin to check the Conditional Access policy for Azure management. Entra ID gave the code {code}."
+                "Sign in to the Azure portal (portal.azure.com) once with multi-factor authentication, then come back. If that doesn't help, ask your admin to check the Conditional Access policy for Azure management. Microsoft gave the code {code}."
             ))
             // A fixed link home: `returning_to` would turn `Home` into
             // "Try again" on the page that just failed.

@@ -268,16 +268,17 @@ async fn a_busy_identity_endpoint_is_asked_again() {
         source().assertion().await.unwrap_err();
         assert_eq!(*state.calls.lock().unwrap(), calls, "{statuses:?}");
     }
-    // Inside the last five minutes a new one is asked for each time.
+    // Inside the last five minutes a new one is asked for, but not by each of
+    // many at once when there is none to be had.
     tries(&[]);
     *state.expires_in.lock().unwrap() = 120;
     let old = source();
     let first = old.assertion().await.unwrap();
-    tries(&[500, 500, 500, 400]);
-    for _ in 0..2 {
+    tries(&[400, 400, 400]);
+    for _ in 0..3 {
         assert_eq!(old.assertion().await.unwrap().expose(), first.expose());
     }
-    assert_eq!(*state.calls.lock().unwrap(), 4);
+    assert_eq!(*state.calls.lock().unwrap(), 1);
 }
 
 #[tokio::test]

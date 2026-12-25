@@ -131,7 +131,9 @@ impl GraphProblem {
     pub fn of(e: &AzureError) -> Self {
         match e {
             AzureError::Token(TokenError::ConsentNeeded) => Self::NoConsent,
-            AzureError::Token(TokenError::SignInAgain) => Self::SignInAgain,
+            AzureError::Token(TokenError::SignInAgain | TokenError::WantsMore { .. }) => {
+                Self::SignInAgain
+            }
             // Graph answers 403 Authorization_RequestDenied when the token
             // lacks the permission, and to a guest, who may not search.
             AzureError::Status { status: 403, .. } => Self::NoConsent,
