@@ -32,6 +32,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - On shutdown, audit events waiting out Keyring's own retry backoff were dropped without a last try or a log line.
 - Turning a PIM role on or off that ended in a server error or a dropped connection was reported as a plain failure, although PIM may have done it. The page now says so and links to My access.
 - When PIM holds a share, or its revoke, for approval, the audit log called it done, and a revoke said the share was gone while the person still had access. Both now say it waits for approval, with `reason_code` `PendingApproval`. An answer from PIM that Keyring doesn't know was called a refusal; the page now says it can't tell.
+- Search didn't find a tag by its name and value together when the name has an `=` in it.
 - Home and the executive report write "1 vault" and "2 vaults" in place of "vault(s)".
 - A reason that was too short was wiped from the form that asked for a better one. When the form held a value, which Keyring doesn't repeat, the page said to go back to the form but linked to the list; it links to the form now.
 - **Expiry** and **Age** put every item on one page: 20 vaults of 1,000 secrets made 14.6 MB of HTML. Each group now shows its first 100, and **Show all** opens the group on its own, 100 to a page. The CSV still has everything. **Environments** is paged the same way. On the age view, picking one group made the others say 0.

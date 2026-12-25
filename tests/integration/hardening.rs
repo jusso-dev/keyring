@@ -327,6 +327,13 @@ async fn oversized_bodies_are_refused() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let html = support::body_text(res).await;
+    assert!(html.contains("That was too much to send"), "{html}");
+    // Anything else a form can't be is another page.
+    let res = w.get("/v/kv-test/secrets?page=x").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let html = support::body_text(res).await;
+    assert!(html.contains("Keyring couldn&#39;t read that"), "{html}");
 }
 
 #[tokio::test]

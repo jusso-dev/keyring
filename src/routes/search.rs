@@ -110,7 +110,9 @@ fn tag_pair_contains_ci(k: &str, v: &str, needle_lc: &str, ascii: bool) -> bool 
     if !ascii {
         return format!("{k}={v}").to_lowercase().contains(needle_lc);
     }
-    needle_lc.split_once('=').is_some_and(|(lk, lv)| {
+    // Any of its `=` can be the one between a name and a value.
+    needle_lc.match_indices('=').any(|(at, _)| {
+        let (lk, lv) = (&needle_lc[..at], &needle_lc[at + 1..]);
         let (kb, vb) = (k.as_bytes(), v.as_bytes());
         kb.len() >= lk.len()
             && vb.len() >= lv.len()
@@ -319,6 +321,27 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    /// The quick way finds what looking through `name=value` in lower case
+    /// finds, wherever the `=` signs are.
+    #[test]
+    fn a_tag_is_found_as_its_name_and_value_written_together() {
+        let pieces = ["a", "B", "ab", "=", "é", "É", " "];
+        let mut found = 0;
+        for seed in 0..20_000 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let (k, v) = (rng.text(&pieces, 4), rng.text(&pieces, 4));
+            let needle = rng.text(&pieces, 4).to_lowercase();
+            let plain = format!("{k}={v}").to_lowercase().contains(&needle);
+            found += usize::from(plain);
+            assert_eq!(
+                tag_pair_contains_ci(&k, &v, &needle, needle.is_ascii()),
+                plain,
+                "seed {seed}: {needle:?} in {k:?}={v:?}"
+            );
+        }
+        assert!((2_000..18_000).contains(&found), "{found}");
+    }
 
     fn item(kind: ItemType, name: &str) -> Item {
         Item {

@@ -298,3 +298,64 @@ fn download_response(content_type: &'static str, disposition: &str, body: String
     }
     no_store(res)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything but the branding is in a report nobody has set up yet.
+    /// Once the form is sent, a box counts only if it was ticked.
+    #[test]
+    fn each_box_turns_on_its_own_part() {
+        let parts = |q: &ReportQuery| {
+            let o = q.options(1_790_000_000);
+            [
+                o.white_label,
+                o.include_charts,
+                o.include_vaults,
+                o.include_environments,
+                o.include_actions,
+            ]
+        };
+        assert_eq!(
+            parts(&ReportQuery::default()),
+            [false, true, true, true, true]
+        );
+        let sent = ReportQuery {
+            submitted: "1".into(),
+            ..ReportQuery::default()
+        };
+        assert_eq!(parts(&sent), [false; 5]);
+        for part in 0..5 {
+            for (value, on) in [
+                ("1", true),
+                ("on", true),
+                ("True", true),
+                ("0", false),
+                ("False", false),
+            ] {
+                for submitted in ["", "1"] {
+                    let mut q = ReportQuery {
+                        submitted: submitted.into(),
+                        ..ReportQuery::default()
+                    };
+                    let boxes = [
+                        &mut q.white_label,
+                        &mut q.charts,
+                        &mut q.vaults,
+                        &mut q.envs,
+                        &mut q.actions,
+                    ];
+                    for (i, b) in boxes.into_iter().enumerate() {
+                        *b = if (i == part) == on { "1" } else { "0" }.into();
+                        if i == part {
+                            *b = value.into();
+                        }
+                    }
+                    let want: [bool; 5] = std::array::from_fn(|i| (i == part) == on);
+                    assert_eq!(parts(&q), want, "{part} {value} {submitted}");
+                }
+            }
+        }
+    }
+}
