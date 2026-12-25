@@ -12,7 +12,7 @@ use crate::azure::fanout::Skipped;
 use crate::azure::vaults::Vault;
 use crate::config::Thresholds;
 use crate::dates;
-use crate::defender::{self, Defender, PlanState, SeverityCounts};
+use crate::defender::{self, Defender, PlanState, SeverityCounts, VaultDefender};
 use crate::environments::{self, EnvLabel};
 use crate::expiry::{Item, ItemType};
 use crate::owner;
@@ -637,21 +637,110 @@ pub struct OrgSnapshot {
     pub defender: DefenderSummary,
 }
 
+/// What there is of secrets, certificates and keys, in one vault or in all.
+/// The secrets and keys behind a certificate aren't counted.
 #[derive(Default, Clone, Copy)]
-struct VaultItemCounts {
+struct ItemCounts {
     secrets: usize,
     certs: usize,
     keys: usize,
-    expired: usize,
-    expiring_30: usize,
-    expiring_warn: usize,
+    unowned: usize,
+    disabled: usize,
+    // From here on, only the enabled ones.
     stale: usize,
+    /// Stale, with no expiry, or both.
+    neglected: usize,
+    /// Expiring within `KEYRING_EXPIRY_WARN_DAYS`, not yet expired.
+    expiring_warn: usize,
+    // Each one is in exactly one of these.
     no_expiry: usize,
+    expired: usize,
+    within_30: usize,
+    within_90: usize,
+    within_180: usize,
+    later: usize,
 }
 
-impl VaultItemCounts {
-    fn total(self) -> usize {
+impl ItemCounts {
+    fn add(&mut self, item: &Item, t: Thresholds, now: i64) {
+        *match item.kind {
+            ItemType::Secret => &mut self.secrets,
+            ItemType::Certificate => &mut self.certs,
+            ItemType::Key => &mut self.keys,
+        } += 1;
+        self.unowned += usize::from(item.owner().trim().is_empty());
+        if !item.enabled {
+            self.disabled += 1;
+            return;
+        }
+        let stale = crate::age::is_stale(item.created, t.stale_after_days, now);
+        self.stale += usize::from(stale);
+        self.neglected += usize::from(stale || item.expires.is_none());
+        let within = |days: u32| {
+            item.expires
+                .is_some_and(|e| e > now && dates::within_days(e, now, days.into()))
+        };
+        self.expiring_warn += usize::from(within(t.expiry_warn_days));
+        *match item.expires {
+            None => &mut self.no_expiry,
+            Some(e) if e <= now => &mut self.expired,
+            Some(_) if within(30) => &mut self.within_30,
+            Some(_) if within(90) => &mut self.within_90,
+            Some(_) if within(180) => &mut self.within_180,
+            Some(_) => &mut self.later,
+        } += 1;
+    }
+
+    fn total(&self) -> usize {
         self.secrets + self.certs + self.keys
+    }
+
+    fn enabled(&self) -> usize {
+        self.total() - self.disabled
+    }
+
+    /// Enabled, with more than 90 days left.
+    fn healthy(&self) -> usize {
+        self.within_180 + self.later
+    }
+}
+
+/// How many vaults have each setting as it should be. Soft delete, the
+/// network and Defender are counted only where Azure gave a known setting.
+#[derive(Default)]
+struct SettingCounts {
+    vaults: usize,
+    rbac: usize,
+    soft_delete: usize,
+    soft_delete_known: usize,
+    purge_protection: usize,
+    network: usize,
+    network_known: usize,
+    private_endpoint: usize,
+    owners: usize,
+    defender_on: usize,
+    defender_off: usize,
+    defender_unknown: usize,
+    alerts_unread: usize,
+}
+
+impl SettingCounts {
+    fn add(&mut self, row: &VaultRiskRow, plan: &PlanState) {
+        self.vaults += 1;
+        self.rbac += usize::from(row.rbac);
+        self.soft_delete += usize::from(row.soft_delete == Some(true));
+        self.soft_delete_known += usize::from(row.soft_delete.is_some());
+        self.purge_protection += usize::from(row.purge_protection);
+        self.network += usize::from(row.network_restricted == Some(true));
+        self.network_known += usize::from(row.network_restricted.is_some());
+        self.private_endpoint += usize::from(row.private_endpoint);
+        self.owners += usize::from(row.has_owners);
+        *match plan {
+            PlanState::On => &mut self.defender_on,
+            PlanState::Off => &mut self.defender_off,
+            PlanState::Unknown(_) => &mut self.defender_unknown,
+        } += 1;
+        self.alerts_unread += usize::from(row.defender_unread.is_some());
     }
 }
 
@@ -694,6 +783,564 @@ fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
     }
 }
 
+/// A vault's row: its settings, what is in it and how much it is at risk.
+fn vault_row(
+    v: &Vault,
+    env: &EnvLabel,
+    n: ItemCounts,
+    defender: VaultDefender,
+    read_error: Option<&str>,
+) -> VaultRiskRow {
+    let is_prod = env.is_production();
+    let soft_del = v.health.soft_delete;
+    let network = v.health.network_restricted();
+    let owners_ok = !owner::vault_owners(&v.tags).is_empty();
+    let v_alerts = defender.open.clone().unwrap_or_default();
+    let defender_unread = defender.open.err();
+
+    let mut issues = Vec::new();
+    let mut risk: u32 = 0;
+    if n.expired > 0 {
+        risk = risk.saturating_add((n.expired as u32).saturating_mul(5));
+        issues.push(format!("{} expired", n.expired));
+    }
+    if n.within_30 > 0 {
+        risk = risk.saturating_add((n.within_30 as u32).saturating_mul(3));
+        issues.push(format!("{} within 30 days", n.within_30));
+    }
+    if !v.purge_protection {
+        risk = risk.saturating_add(if is_prod { 6 } else { 3 });
+        issues.push("No purge protection".into());
+    }
+    match network {
+        Some(true) => {}
+        Some(false) => {
+            risk = risk.saturating_add(if is_prod { 5 } else { 2 });
+            issues.push("Public network open".into());
+        }
+        None => issues.push("Network setting unknown".into()),
+    }
+    match soft_del {
+        Some(true) => {}
+        Some(false) => {
+            risk = risk.saturating_add(if is_prod { 6 } else { 3 });
+            issues.push("Soft delete off".into());
+        }
+        None => issues.push("Soft delete unknown".into()),
+    }
+    if !v.rbac {
+        risk = risk.saturating_add(3);
+        issues.push("Legacy access policy".into());
+    }
+    if !owners_ok {
+        risk = risk.saturating_add(2);
+        issues.push("No vault owner".into());
+    }
+    if n.stale > 0 {
+        risk = risk.saturating_add(n.stale as u32);
+        issues.push(format!("{} stale", n.stale));
+    }
+    if v_alerts.total() > 0 {
+        let alert_risk = (v_alerts.high as u32)
+            .saturating_mul(6)
+            .saturating_add((v_alerts.medium as u32).saturating_mul(3))
+            .saturating_add((v_alerts.low + v_alerts.informational) as u32);
+        risk = risk.saturating_add(alert_risk);
+        issues.push(count(v_alerts.total(), "Defender alert"));
+    }
+    if defender_unread.is_some() {
+        issues.push("Defender alerts not read".into());
+    }
+    if defender.plan == PlanState::Off {
+        risk = risk.saturating_add(if is_prod { 3 } else { 1 });
+        issues.push("Defender for Key Vault off".into());
+    }
+    if read_error.is_some() {
+        let how = if n.total() == 0 {
+            "Vault not read"
+        } else {
+            "Vault read in part"
+        };
+        issues.push(how.into());
+    }
+
+    // Something Keyring couldn't read is never shown as a green Low:
+    // a higher risk found stays, and otherwise the row says Unknown.
+    let unread = defender_unread.is_some()
+        || read_error.is_some()
+        || network.is_none()
+        || soft_del.is_none();
+    let (risk_label, risk_badge) = if risk >= 12 {
+        ("High", "badge-error")
+    } else if risk >= 5 {
+        ("Medium", "badge-warn")
+    } else if unread {
+        ("Unknown", "badge-muted")
+    } else {
+        ("Low", "badge-ok")
+    };
+
+    VaultRiskRow {
+        name: v.name.clone(),
+        env_label: if env.is_empty() {
+            "unlabelled".to_owned()
+        } else {
+            env.name.clone()
+        },
+        is_prod,
+        subscription: if v.subscription_name.is_empty() {
+            v.subscription_id.clone()
+        } else {
+            v.subscription_name.clone()
+        },
+        location: v.location.clone(),
+        total_items: n.total(),
+        expired: n.expired,
+        expiring_30: n.within_30,
+        stale: n.stale,
+        no_expiry: n.no_expiry,
+        rbac: v.rbac,
+        soft_delete: soft_del,
+        purge_protection: v.purge_protection,
+        network_restricted: network,
+        private_endpoint: v.health.has_approved_private_endpoint(),
+        has_owners: owners_ok,
+        expiring_warn: n.expiring_warn,
+        defender_open: defender_unread.is_none().then(|| v_alerts.total()),
+        defender_unread,
+        read_error: read_error.map(str::to_owned),
+        risk_score: risk,
+        risk_label,
+        risk_badge,
+        issues_summary: if issues.is_empty() {
+            "No gaps found".to_owned()
+        } else {
+            issues.join(", ")
+        },
+    }
+}
+
+/// The security controls, each as how much of what it covers passes.
+fn controls(
+    n: &ItemCounts,
+    s: &SettingCounts,
+    skipped_vaults: usize,
+    stale_after_days: u32,
+) -> Vec<ControlBar> {
+    vec![
+        control_bar("Azure RBAC enabled", s.rbac, s.vaults),
+        // Vaults Azure didn't give a known setting for aren't counted
+        // either way, here and for the network and Defender.
+        control_bar("Soft delete enabled", s.soft_delete, s.soft_delete_known).of_vaults(s.vaults),
+        control_bar("Purge protection enabled", s.purge_protection, s.vaults),
+        control_bar(
+            "Network lockdown (deny / private)",
+            s.network,
+            s.network_known,
+        )
+        .of_vaults(s.vaults),
+        control_bar("Approved private endpoint", s.private_endpoint, s.vaults),
+        control_bar("Named vault owners", s.owners, s.vaults),
+        control_bar(
+            "Defender for Key Vault on",
+            s.defender_on,
+            s.defender_on + s.defender_off,
+        )
+        .of_vaults(s.vaults),
+        control_bar(
+            "Credentials with valid expiry",
+            n.enabled() - n.no_expiry - n.expired,
+            n.enabled(),
+        )
+        .of_items(skipped_vaults),
+        control_bar(
+            &format!("Rotated within {stale_after_days} days"),
+            n.enabled() - n.stale,
+            n.enabled(),
+        )
+        .of_items(skipped_vaults),
+    ]
+}
+
+/// The average of the controls that apply, and how it is shown.
+struct Posture {
+    score: u32,
+    label: &'static str,
+    badge: &'static str,
+    /// The ring's `stroke-dasharray`.
+    dash: String,
+}
+
+impl Posture {
+    fn of(controls: &[ControlBar], vaults: usize) -> Self {
+        let scored: Vec<u32> = controls
+            .iter()
+            .filter(|c| c.total > 0)
+            .map(|c| c.pct)
+            .collect();
+        let score = if scored.is_empty() {
+            0
+        } else {
+            // Rounded as pct() is: 100 only when every control is.
+            let sum: usize = scored.iter().map(|&p| p as usize).sum();
+            pct(sum, scored.len() * 100)
+        };
+        let (label, badge) = if vaults == 0 {
+            ("No vaults", "badge-muted")
+        } else if score >= 80 && controls.iter().any(|c| c.not_read() || c.partly) {
+            // As for a vault's risk: what wasn't read is never a green tick.
+            ("Strong where read", "badge-muted")
+        } else if score >= 80 {
+            ("Strong", "badge-ok")
+        } else if score >= 55 {
+            ("Moderate", "badge-warn")
+        } else {
+            ("Needs attention", "badge-error")
+        };
+        let gauge_circ = 2.0 * std::f64::consts::PI * 44.0;
+        let gauge_fill = (f64::from(score) / 100.0) * gauge_circ;
+        let dash = format!("{gauge_fill:.2} {:.2}", (gauge_circ - gauge_fill).max(0.0));
+        Self {
+            score,
+            label,
+            badge,
+            dash,
+        }
+    }
+}
+
+/// The credential health ring (radius 48, so 301.59 round).
+fn health_donut(n: &ItemCounts) -> Vec<DonutSlice> {
+    let total = n.total();
+    let donut_raw: [(&str, usize, &'static str, &'static str); 5] = [
+        ("Over 90 days left", n.healthy(), "chart-ok", "#117a49"),
+        ("31 to 90 days left", n.within_90, "chart-warn", "#d97706"),
+        (
+            "Expired or within 30 days",
+            n.expired + n.within_30,
+            "chart-danger",
+            "#c81e32",
+        ),
+        ("No expiry set", n.no_expiry, "chart-accent", "#0e5ae5"),
+        ("Disabled", n.disabled, "chart-muted", "#94a3b8"),
+    ];
+    let donut_circ = 2.0 * std::f64::consts::PI * 48.0;
+    let mut offset = 0.0_f64;
+    let mut slices = Vec::new();
+    for (label, count, css_class, hex) in donut_raw {
+        let p = pct(count, total);
+        let seg = if total == 0 {
+            0.0
+        } else {
+            (count as f64 / total as f64) * donut_circ
+        };
+        let gap = (donut_circ - seg).max(0.0);
+        slices.push(DonutSlice {
+            label: label.to_owned(),
+            count,
+            pct: p,
+            dash_array: format!("{seg:.2} {gap:.2}"),
+            dash_offset: format!("{:.2}", -offset),
+            css_class,
+            hex,
+        });
+        offset += seg;
+    }
+    slices
+}
+
+/// The expiry horizon: six upright bars in a viewBox of 0 0 420 176.
+fn horizon(n: &ItemCounts) -> Vec<HorizonBar> {
+    let horizon_raw: [(&str, &str, usize, &'static str, &'static str, &'static str); 6] = [
+        (
+            "Expired",
+            "Expired",
+            n.expired,
+            "bar-danger",
+            "#c81e32",
+            "/expiry?group=expired",
+        ),
+        (
+            "Next 30 days",
+            "0-30d",
+            n.within_30,
+            "bar-danger",
+            "#dc2626",
+            // Two of the dashboard's groups: 7 days, and 8 to 30.
+            "/expiry",
+        ),
+        (
+            "31 to 90 days",
+            "31-90d",
+            n.within_90,
+            "bar-warn",
+            "#d97706",
+            "/expiry?group=90",
+        ),
+        (
+            "91 to 180 days",
+            "91-180d",
+            n.within_180,
+            "bar-ok",
+            "#117a49",
+            "/expiry?group=later",
+        ),
+        (
+            "Over 180 days",
+            "180d+",
+            n.later,
+            "bar-ok",
+            "#0f766e",
+            "/expiry?group=later",
+        ),
+        (
+            "No expiry",
+            "None",
+            n.no_expiry,
+            "bar-accent",
+            "#0e5ae5",
+            "/expiry?group=none",
+        ),
+    ];
+    let max_h = horizon_raw.iter().map(|x| x.2).max().unwrap_or(1).max(1);
+    let max_bar_px = 112.0_f64;
+    let baseline_y = 144_u32;
+    horizon_raw
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, short_label, count, css_class, hex, href))| {
+            let h = if count == 0 {
+                3
+            } else {
+                ((count as f64 / max_h as f64) * max_bar_px)
+                    .round()
+                    .max(8.0) as u32
+            };
+            let x = 18 + (i as u32) * 66;
+            let y = baseline_y.saturating_sub(h);
+            HorizonBar {
+                label,
+                short_label,
+                count,
+                x,
+                y,
+                height: h,
+                label_x: x + 21,
+                count_y: y.saturating_sub(6),
+                css_class,
+                hex,
+                href,
+            }
+        })
+        .collect()
+}
+
+/// By rank, name and whether it is production: how many vaults an
+/// environment has, what is in them, and how many weren't read in full.
+type EnvCounts = BTreeMap<(u8, String, bool), (usize, ItemCounts, usize)>;
+
+fn env_distribution(envs: EnvCounts) -> Vec<EnvDistribution> {
+    let most = envs.values().map(|(_, n, _)| n.total()).max();
+    let most = most.unwrap_or(1).max(1);
+    envs.into_iter()
+        .map(
+            |((_, label, is_prod), (vaults, n, unread))| EnvDistribution {
+                label,
+                is_prod,
+                vaults,
+                secrets: n.secrets,
+                certs: n.certs,
+                keys: n.keys,
+                total_items: n.total(),
+                bar_width: if n.total() == 0 {
+                    4
+                } else {
+                    ((n.total() as f64 / most as f64) * 200.0).round().max(8.0) as u32
+                },
+                unread,
+            },
+        )
+        .collect()
+}
+
+/// The workloads whose vaults share a name but for the environment.
+fn env_groups(
+    vaults: &[Vault],
+    by_vault: &BTreeMap<&str, ItemCounts>,
+    unread: &BTreeMap<&str, &str>,
+) -> Vec<EnvGroupSummary> {
+    environments::discover_groups(vaults)
+        .into_iter()
+        .map(|g| {
+            let names: Vec<String> = g.vaults.into_iter().map(|ev| ev.vault.name).collect();
+            let of = |f: fn(&ItemCounts) -> usize| {
+                let each = names.iter().filter_map(|v| by_vault.get(v.as_str()));
+                each.map(f).sum()
+            };
+            EnvGroupSummary {
+                name: g.name,
+                total_items: of(ItemCounts::total),
+                expired_or_soon: of(|n| n.expired + n.within_30),
+                unread: names
+                    .iter()
+                    .filter(|v| unread.contains_key(v.as_str()))
+                    .count(),
+                vaults: names,
+            }
+        })
+        .collect()
+}
+
+/// Defender for Key Vault, only for the vaults in this snapshot.
+fn defender_summary(d: &Defender, vaults: &[Vault], s: &SettingCounts) -> DefenderSummary {
+    let ours: BTreeSet<String> = vaults.iter().map(|v| v.name.to_ascii_lowercase()).collect();
+    let mine: Vec<defender::Alert> = d
+        .alerts
+        .iter()
+        .flatten()
+        .filter(|a| a.vault.as_ref().is_some_and(|v| ours.contains(v)))
+        .cloned()
+        .collect();
+    let mut open = SeverityCounts::default();
+    for a in mine.iter().filter(|a| a.status.is_open()) {
+        open.add(a.severity);
+    }
+    let top = defender::most_urgent(&mine, 5)
+        .into_iter()
+        .map(|a| AlertBrief {
+            title: a.title,
+            severity: a.severity.label(),
+            severity_css: a.severity.css(),
+            vault: a.vault.unwrap_or_default(),
+            time: a.time.short,
+            portal_url: a.portal_url,
+        })
+        .collect();
+    DefenderSummary {
+        open,
+        vaults_on: s.defender_on,
+        vaults_off: s.defender_off,
+        vaults_unknown: s.defender_unknown,
+        alerts_error: d.alerts.as_ref().err().cloned(),
+        vaults_alerts_unread: s.alerts_unread,
+        top,
+    }
+}
+
+/// What to do about it all, the most pressing first.
+fn actions(
+    n: &ItemCounts,
+    s: &SettingCounts,
+    open: SeverityCounts,
+    t: Thresholds,
+) -> Vec<ActionItem> {
+    let (warn_days, stale_days) = (t.expiry_warn_days, t.stale_after_days);
+    let mut actions = Vec::new();
+    if open.high + open.medium > 0 {
+        actions.push(ActionItem {
+            priority: "Critical",
+            badge_class: "badge-error",
+            title: format!(
+                "Investigate {}",
+                count(
+                    open.high + open.medium,
+                    "open high or medium Defender for Key Vault alert"
+                )
+            ),
+            detail: "Defender saw unusual use of these vaults, such as secrets listed and read in bulk or access from a suspicious address. Confirm who it was and rotate anything exposed.".to_owned(),
+            href: "/defender",
+        });
+    }
+    if n.expired > 0 {
+        actions.push(ActionItem {
+            priority: "Critical",
+            badge_class: "badge-error",
+            title: format!("Rotate or disable {}", count(n.expired, "expired credential")),
+            detail: "Expired secrets, certificates or keys indicate either active outage risk or orphaned credentials that should be cleaned up.".to_owned(),
+            href: "/expiry?group=expired",
+        });
+    }
+    if n.expiring_warn > 0 {
+        actions.push(ActionItem {
+            priority: "High",
+            badge_class: "badge-error",
+            title: format!("Schedule renewal for {} expiring within {warn_days} days", count(n.expiring_warn, "credential")),
+            detail: "Confirm owners and notify lists on each expiring item and rotate before expiry to prevent service disruption.".to_owned(),
+            // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
+            // group holds "within N days": link to all of it, soonest first.
+            href: "/expiry",
+        });
+    }
+    let no_soft_delete = s.soft_delete_known - s.soft_delete;
+    if no_soft_delete > 0 {
+        actions.push(ActionItem {
+            priority: "High",
+            badge_class: "badge-error",
+            title: format!("Turn on soft delete for {}", count(no_soft_delete, "Key Vault")),
+            detail: "Without soft delete, a deleted secret, certificate or key is gone at once and can't be recovered. Purge protection needs it too.".to_owned(),
+            href: "/vault-health",
+        });
+    }
+    let no_purge = s.vaults - s.purge_protection;
+    if no_purge > 0 {
+        actions.push(ActionItem {
+            priority: "High",
+            badge_class: "badge-error",
+            title: format!("Enable Purge Protection on {}", count(no_purge, "Key Vault")),
+            detail: "Without purge protection, any privileged account or compromised principal can permanently destroy soft-deleted credentials before retention expires.".to_owned(),
+            href: "/vault-health",
+        });
+    }
+    if s.defender_off > 0 {
+        actions.push(ActionItem {
+            priority: "High",
+            badge_class: "badge-error",
+            title: format!("Turn on Defender for Key Vault for {}", count(s.defender_off, "vault")),
+            detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
+            href: "/defender",
+        });
+    }
+    let open_net = s.network_known - s.network;
+    if open_net > 0 {
+        actions.push(ActionItem {
+            priority: "Medium",
+            badge_class: "badge-warn",
+            title: format!("Restrict public network access on {}", count(open_net, "Key Vault")),
+            detail: "Set default firewall action to Deny or disable public access and route workloads and Keyring over Azure Private Endpoints.".to_owned(),
+            href: "/vault-health",
+        });
+    }
+    let unowned_vaults = s.vaults - s.owners;
+    if unowned_vaults > 0 {
+        actions.push(ActionItem {
+            priority: "Medium",
+            badge_class: "badge-warn",
+            title: format!("Assign keyring-owners ARM tag to {}", count(unowned_vaults, "vault")),
+            detail: "Named vault owners receive access requests, destructive-change alerts and access review accountability.".to_owned(),
+            href: "/vault-health",
+        });
+    }
+    if n.stale > 0 {
+        actions.push(ActionItem {
+            priority: "Medium",
+            badge_class: "badge-warn",
+            title: format!("Review {} unchanged for over {stale_days} days", count(n.stale, "stale credential")),
+            detail: "Long-lived static credentials widen blast radius; rotate or migrate workloads to Managed Identities where possible.".to_owned(),
+            href: "/expiry/age",
+        });
+    }
+    if n.no_expiry > 0 {
+        actions.push(ActionItem {
+            priority: "Standard",
+            badge_class: "badge-muted",
+            title: format!("Set expiry dates on {} without an expiry", count(n.no_expiry, "enabled credential")),
+            detail: "Credentials with no expiry date never appear in Event Grid expiry alerts or renewal queues.".to_owned(),
+            href: "/expiry?group=none",
+        });
+    }
+    actions
+}
+
 impl OrgSnapshot {
     /// Not one secret, certificate or key was read, of any vault.
     pub(crate) fn items_unread(&self) -> bool {
@@ -730,338 +1377,50 @@ impl OrgSnapshot {
         defender: &Defender,
         now: i64,
     ) -> Self {
-        let stale_after_days = thresholds.stale_after_days;
-        let expiry_warn_days = thresholds.expiry_warn_days;
-        let in_snapshot: BTreeSet<String> =
-            vaults.iter().map(|v| v.name.to_ascii_lowercase()).collect();
-        let skipped_map: BTreeMap<&str, &str> = skipped
+        // Why each vault that couldn't be read in full couldn't.
+        let unread: BTreeMap<&str, &str> = skipped
             .iter()
             .map(|s| (s.vault.as_str(), s.reason.as_str()))
             .collect();
 
-        let total_vaults = vaults.len();
-        let skipped_vaults = vaults
-            .iter()
-            .filter(|v| skipped_map.contains_key(v.name.as_str()))
-            .count();
-        let read_vaults = total_vaults.saturating_sub(skipped_vaults);
-
-        let subs: BTreeSet<&str> = vaults.iter().map(|v| v.subscription_id.as_str()).collect();
-        let subscriptions = subs.len();
-
-        let mut prod_vaults = 0usize;
-        let mut non_prod_vaults = 0usize;
-        let mut unlabelled_vaults = 0usize;
-        for v in vaults {
-            let env = EnvLabel::of(v);
-            unlabelled_vaults += usize::from(env.is_empty());
-            if env.is_production() {
-                prod_vaults += 1;
-            } else {
-                non_prod_vaults += 1;
-            }
-        }
-
-        // Single-pass aggregation of global and per-vault item counts.
-        let mut by_vault: BTreeMap<&str, VaultItemCounts> = BTreeMap::new();
-        let mut secrets_count = 0usize;
-        let mut certs_count = 0usize;
-        let mut keys_count = 0usize;
-
-        let mut active_healthy = 0usize;
-        let mut expired = 0usize;
-        let mut expiring_30 = 0usize;
-        let mut expiring_90 = 0usize;
-        let mut expiring_180 = 0usize;
-        let mut expiring_later = 0usize;
-        let mut no_expiry = 0usize;
-        let mut disabled = 0usize;
-        let mut stale = 0usize;
-        let mut neglected = 0usize;
-        let mut unowned_items = 0usize;
-        let mut enabled_items = 0usize;
-        let mut enabled_with_valid_expiry = 0usize;
-        let mut enabled_fresh = 0usize;
-        let mut expiring_warn = 0usize;
-
+        let mut n = ItemCounts::default();
+        let mut by_vault: BTreeMap<&str, ItemCounts> = BTreeMap::new();
         for item in items.iter().filter(|i| !i.managed) {
-            let vc = by_vault.entry(item.vault.as_str()).or_default();
-            match item.kind {
-                ItemType::Secret => {
-                    secrets_count += 1;
-                    vc.secrets += 1;
-                }
-                ItemType::Certificate => {
-                    certs_count += 1;
-                    vc.certs += 1;
-                }
-                ItemType::Key => {
-                    keys_count += 1;
-                    vc.keys += 1;
-                }
-            }
-            unowned_items += usize::from(item.owner().trim().is_empty());
-
-            if !item.enabled {
-                disabled += 1;
-                continue;
-            }
-            enabled_items += 1;
-
-            let is_stale = crate::age::is_stale(item.created, stale_after_days, now);
-            neglected += usize::from(is_stale || item.expires.is_none());
-            if is_stale {
-                stale += 1;
-                vc.stale += 1;
-            } else {
-                enabled_fresh += 1;
-            }
-
-            if item
-                .expires
-                .is_some_and(|e| e > now && dates::within_days(e, now, expiry_warn_days.into()))
-            {
-                expiring_warn += 1;
-                vc.expiring_warn += 1;
-            }
-            match item.expires {
-                None => {
-                    no_expiry += 1;
-                    vc.no_expiry += 1;
-                }
-                Some(exp) if exp <= now => {
-                    expired += 1;
-                    vc.expired += 1;
-                }
-                Some(exp) if dates::within_days(exp, now, 30) => {
-                    expiring_30 += 1;
-                    vc.expiring_30 += 1;
-                    enabled_with_valid_expiry += 1;
-                }
-                Some(exp) if dates::within_days(exp, now, 90) => {
-                    expiring_90 += 1;
-                    enabled_with_valid_expiry += 1;
-                }
-                Some(exp) if dates::within_days(exp, now, 180) => {
-                    expiring_180 += 1;
-                    enabled_with_valid_expiry += 1;
-                    active_healthy += 1;
-                }
-                Some(_) => {
-                    expiring_later += 1;
-                    enabled_with_valid_expiry += 1;
-                    active_healthy += 1;
-                }
-            }
+            n.add(item, thresholds, now);
+            by_vault
+                .entry(item.vault.as_str())
+                .or_default()
+                .add(item, thresholds, now);
         }
-        let total_items = secrets_count + certs_count + keys_count;
 
-        // Vault control pass counts
-        let mut pass_rbac = 0usize;
-        let (mut pass_soft_delete, mut soft_delete_known) = (0usize, 0usize);
-        let mut pass_purge = 0usize;
-        let (mut pass_network, mut network_known) = (0usize, 0usize);
-        let mut pass_pe = 0usize;
-        let mut pass_owners = 0usize;
-        let mut pass_defender = 0usize;
-        let mut defender_known = 0usize;
-        let (mut vaults_on, mut vaults_off, mut vaults_unknown) = (0usize, 0usize, 0usize);
-        let mut vaults_alerts_unread = 0usize;
-
-        type EnvBucketKey = (u8, String, bool);
-        type EnvBucketCounts = (usize, usize, usize, usize, usize);
-        let mut env_buckets: BTreeMap<EnvBucketKey, EnvBucketCounts> = BTreeMap::new();
+        let mut settings = SettingCounts::default();
+        let mut envs = EnvCounts::new();
+        let mut skipped_vaults = 0;
+        let mut prod_vaults = 0;
+        let mut unlabelled_vaults = 0;
         let mut vault_rows = Vec::with_capacity(vaults.len());
-
         for v in vaults {
             let env = EnvLabel::of(v);
-            let env_name = if env.is_empty() {
-                "unlabelled".to_owned()
-            } else {
-                env.name.clone()
-            };
-            let is_prod = env.is_production();
-
-            let soft_del = v.health.soft_delete;
-            let network = v.health.network_restricted();
-            let pe_ok = v.health.has_approved_private_endpoint();
-            let owners_ok = !owner::vault_owners(&v.tags).is_empty();
-
-            if v.rbac {
-                pass_rbac += 1;
-            }
-            pass_soft_delete += usize::from(soft_del == Some(true));
-            soft_delete_known += usize::from(soft_del.is_some());
-            if v.purge_protection {
-                pass_purge += 1;
-            }
-            pass_network += usize::from(network == Some(true));
-            network_known += usize::from(network.is_some());
-            if pe_ok {
-                pass_pe += 1;
-            }
-            if owners_ok {
-                pass_owners += 1;
-            }
-            let plan = defender.plan_for(&v.subscription_id);
-            match plan {
-                PlanState::On => {
-                    vaults_on += 1;
-                    pass_defender += 1;
-                    defender_known += 1;
-                }
-                PlanState::Off => {
-                    vaults_off += 1;
-                    defender_known += 1;
-                }
-                PlanState::Unknown(_) => vaults_unknown += 1,
-            }
-            let v_open = defender.for_vault(&v.name, &v.subscription_id).open;
-            let v_alerts = v_open.clone().unwrap_or_default();
-            let defender_unread = v_open.err();
-            if defender_unread.is_some() {
-                vaults_alerts_unread += 1;
-            }
-
-            let vc = by_vault.get(v.name.as_str()).copied().unwrap_or_default();
-            let (v_sec, v_cert, v_key) = (vc.secrets, vc.certs, vc.keys);
-            let (v_expired, v_exp30, v_stale, v_no_exp, v_warn) = (
-                vc.expired,
-                vc.expiring_30,
-                vc.stale,
-                vc.no_expiry,
-                vc.expiring_warn,
-            );
-
-            let entry = env_buckets
-                .entry((env.rank(), env_name.clone(), is_prod))
-                .or_insert((0, 0, 0, 0, 0));
-            entry.0 += 1;
-            entry.1 += v_sec;
-            entry.2 += v_cert;
-            entry.3 += v_key;
-            entry.4 += usize::from(skipped_map.contains_key(v.name.as_str()));
-
-            let mut issues = Vec::new();
-            let mut risk: u32 = 0;
-            if v_expired > 0 {
-                risk = risk.saturating_add((v_expired as u32).saturating_mul(5));
-                issues.push(format!("{v_expired} expired"));
-            }
-            if v_exp30 > 0 {
-                risk = risk.saturating_add((v_exp30 as u32).saturating_mul(3));
-                issues.push(format!("{v_exp30} within 30 days"));
-            }
-            if !v.purge_protection {
-                risk = risk.saturating_add(if is_prod { 6 } else { 3 });
-                issues.push("No purge protection".into());
-            }
-            match network {
-                Some(true) => {}
-                Some(false) => {
-                    risk = risk.saturating_add(if is_prod { 5 } else { 2 });
-                    issues.push("Public network open".into());
-                }
-                None => issues.push("Network setting unknown".into()),
-            }
-            match soft_del {
-                Some(true) => {}
-                Some(false) => {
-                    risk = risk.saturating_add(if is_prod { 6 } else { 3 });
-                    issues.push("Soft delete off".into());
-                }
-                None => issues.push("Soft delete unknown".into()),
-            }
-            if !v.rbac {
-                risk = risk.saturating_add(3);
-                issues.push("Legacy access policy".into());
-            }
-            if !owners_ok {
-                risk = risk.saturating_add(2);
-                issues.push("No vault owner".into());
-            }
-            if v_stale > 0 {
-                risk = risk.saturating_add(v_stale as u32);
-                issues.push(format!("{v_stale} stale"));
-            }
-            if v_alerts.total() > 0 {
-                let alert_risk = (v_alerts.high as u32)
-                    .saturating_mul(6)
-                    .saturating_add((v_alerts.medium as u32).saturating_mul(3))
-                    .saturating_add((v_alerts.low + v_alerts.informational) as u32);
-                risk = risk.saturating_add(alert_risk);
-                issues.push(count(v_alerts.total(), "Defender alert"));
-            }
-            if defender_unread.is_some() {
-                issues.push("Defender alerts not read".into());
-            }
-            if plan == PlanState::Off {
-                risk = risk.saturating_add(if is_prod { 3 } else { 1 });
-                issues.push("Defender for Key Vault off".into());
-            }
-            let read_error = skipped_map.get(v.name.as_str()).map(|s| (*s).to_owned());
-            if read_error.is_some() {
-                let how = if vc.total() == 0 {
-                    "Vault not read"
-                } else {
-                    "Vault read in part"
-                };
-                issues.push(how.into());
-            }
-
-            // Something Keyring couldn't read is never shown as a green Low:
-            // a higher risk found stays, and otherwise the row says Unknown.
-            let unread = defender_unread.is_some()
-                || read_error.is_some()
-                || network.is_none()
-                || soft_del.is_none();
-            let (risk_label, risk_badge) = if risk >= 12 {
-                ("High", "badge-error")
-            } else if risk >= 5 {
-                ("Medium", "badge-warn")
-            } else if unread {
-                ("Unknown", "badge-muted")
-            } else {
-                ("Low", "badge-ok")
-            };
-
-            vault_rows.push(VaultRiskRow {
-                name: v.name.clone(),
-                env_label: env_name,
-                is_prod,
-                subscription: if v.subscription_name.is_empty() {
-                    v.subscription_id.clone()
-                } else {
-                    v.subscription_name.clone()
-                },
-                location: v.location.clone(),
-                total_items: vc.total(),
-                expired: v_expired,
-                expiring_30: v_exp30,
-                stale: v_stale,
-                no_expiry: v_no_exp,
-                rbac: v.rbac,
-                soft_delete: soft_del,
-                purge_protection: v.purge_protection,
-                network_restricted: network,
-                private_endpoint: pe_ok,
-                has_owners: owners_ok,
-                expiring_warn: v_warn,
-                defender_open: defender_unread.is_none().then(|| v_alerts.total()),
-                defender_unread,
-                read_error,
-                risk_score: risk,
-                risk_label,
-                risk_badge,
-                issues_summary: if issues.is_empty() {
-                    "No gaps found".to_owned()
-                } else {
-                    issues.join(", ")
-                },
-            });
+            let read_error = unread.get(v.name.as_str()).copied();
+            let in_it = by_vault.get(v.name.as_str()).copied().unwrap_or_default();
+            let guard = defender.for_vault(&v.name, &v.subscription_id);
+            let plan = guard.plan.clone();
+            let row = vault_row(v, &env, in_it, guard, read_error);
+            settings.add(&row, &plan);
+            skipped_vaults += usize::from(read_error.is_some());
+            prod_vaults += usize::from(row.is_prod);
+            unlabelled_vaults += usize::from(env.is_empty());
+            let (vaults, here, unread) = envs
+                .entry((env.rank(), row.env_label.clone(), row.is_prod))
+                .or_default();
+            *vaults += 1;
+            here.secrets += in_it.secrets;
+            here.certs += in_it.certs;
+            here.keys += in_it.keys;
+            *unread += usize::from(read_error.is_some());
+            vault_rows.push(row);
         }
-
-        // Sort vault rows by highest risk first, then production first, then name.
+        // Highest risk first, then production, then by name.
         vault_rows.sort_by(|a, b| {
             b.risk_score
                 .cmp(&a.risk_score)
@@ -1069,430 +1428,55 @@ impl OrgSnapshot {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let controls = vec![
-            control_bar("Azure RBAC enabled", pass_rbac, total_vaults),
-            // Vaults Azure didn't give a known setting for aren't counted
-            // either way, here and for the network and Defender.
-            control_bar("Soft delete enabled", pass_soft_delete, soft_delete_known)
-                .of_vaults(total_vaults),
-            control_bar("Purge protection enabled", pass_purge, total_vaults),
-            control_bar(
-                "Network lockdown (deny / private)",
-                pass_network,
-                network_known,
-            )
-            .of_vaults(total_vaults),
-            control_bar("Approved private endpoint", pass_pe, total_vaults),
-            control_bar("Named vault owners", pass_owners, total_vaults),
-            control_bar("Defender for Key Vault on", pass_defender, defender_known)
-                .of_vaults(total_vaults),
-            control_bar(
-                "Credentials with valid expiry",
-                enabled_with_valid_expiry,
-                enabled_items,
-            )
-            .of_items(skipped_vaults),
-            control_bar(
-                &format!("Rotated within {stale_after_days} days"),
-                enabled_fresh,
-                enabled_items,
-            )
-            .of_items(skipped_vaults),
-        ];
-
-        // Posture score: average of applicable control percentages.
-        let scored: Vec<u32> = controls
-            .iter()
-            .filter(|c| c.total > 0)
-            .map(|c| c.pct)
-            .collect();
-        let posture_score = if scored.is_empty() {
-            0
-        } else {
-            // Rounded as pct() is: 100 only when every control is.
-            let sum: usize = scored.iter().map(|&p| p as usize).sum();
-            pct(sum, scored.len() * 100)
-        };
-        let (posture_label, posture_badge) = if total_vaults == 0 {
-            ("No vaults", "badge-muted")
-        } else if posture_score >= 80 && controls.iter().any(|c| c.not_read() || c.partly) {
-            // As for a vault's risk: what wasn't read is never a green tick.
-            ("Strong where read", "badge-muted")
-        } else if posture_score >= 80 {
-            ("Strong", "badge-ok")
-        } else if posture_score >= 55 {
-            ("Moderate", "badge-warn")
-        } else {
-            ("Needs attention", "badge-error")
-        };
-        let gauge_circ = 2.0 * std::f64::consts::PI * 44.0;
-        let gauge_fill = (f64::from(posture_score) / 100.0) * gauge_circ;
-        let posture_dash = format!("{gauge_fill:.2} {:.2}", (gauge_circ - gauge_fill).max(0.0));
-
-        // Credential health SVG donut (radius 48 -> circumference 301.59)
-        let donut_raw: [(&str, usize, &'static str, &'static str); 5] = [
-            ("Over 90 days left", active_healthy, "chart-ok", "#117a49"),
-            ("31 to 90 days left", expiring_90, "chart-warn", "#d97706"),
-            (
-                "Expired or within 30 days",
-                expired + expiring_30,
-                "chart-danger",
-                "#c81e32",
-            ),
-            ("No expiry set", no_expiry, "chart-accent", "#0e5ae5"),
-            ("Disabled", disabled, "chart-muted", "#94a3b8"),
-        ];
-        let donut_circ = 2.0 * std::f64::consts::PI * 48.0;
-        let mut offset = 0.0_f64;
-        let mut health_donut = Vec::new();
-        for (label, count, css_class, hex) in donut_raw {
-            let p = pct(count, total_items);
-            let seg = if total_items == 0 {
-                0.0
-            } else {
-                (count as f64 / total_items as f64) * donut_circ
-            };
-            let gap = (donut_circ - seg).max(0.0);
-            health_donut.push(DonutSlice {
-                label: label.to_owned(),
-                count,
-                pct: p,
-                dash_array: format!("{seg:.2} {gap:.2}"),
-                dash_offset: format!("{:.2}", -offset),
-                css_class,
-                hex,
-            });
-            offset += seg;
-        }
-
-        // Expiry horizon vertical bar chart (6 columns in viewBox 0 0 420 176)
-        let horizon_raw: [(&str, &str, usize, &'static str, &'static str, &'static str); 6] = [
-            (
-                "Expired",
-                "Expired",
-                expired,
-                "bar-danger",
-                "#c81e32",
-                "/expiry?group=expired",
-            ),
-            (
-                "Next 30 days",
-                "0-30d",
-                expiring_30,
-                "bar-danger",
-                "#dc2626",
-                // Two of the dashboard's groups: 7 days, and 8 to 30.
-                "/expiry",
-            ),
-            (
-                "31 to 90 days",
-                "31-90d",
-                expiring_90,
-                "bar-warn",
-                "#d97706",
-                "/expiry?group=90",
-            ),
-            (
-                "91 to 180 days",
-                "91-180d",
-                expiring_180,
-                "bar-ok",
-                "#117a49",
-                "/expiry?group=later",
-            ),
-            (
-                "Over 180 days",
-                "180d+",
-                expiring_later,
-                "bar-ok",
-                "#0f766e",
-                "/expiry?group=later",
-            ),
-            (
-                "No expiry",
-                "None",
-                no_expiry,
-                "bar-accent",
-                "#0e5ae5",
-                "/expiry?group=none",
-            ),
-        ];
-        let max_h = horizon_raw.iter().map(|x| x.2).max().unwrap_or(1).max(1);
-        let max_bar_px = 112.0_f64;
-        let baseline_y = 144_u32;
-        let horizon: Vec<HorizonBar> = horizon_raw
-            .into_iter()
-            .enumerate()
-            .map(|(i, (label, short_label, count, css_class, hex, href))| {
-                let h = if count == 0 {
-                    3
-                } else {
-                    ((count as f64 / max_h as f64) * max_bar_px)
-                        .round()
-                        .max(8.0) as u32
-                };
-                let x = 18 + (i as u32) * 66;
-                let y = baseline_y.saturating_sub(h);
-                HorizonBar {
-                    label,
-                    short_label,
-                    count,
-                    x,
-                    y,
-                    height: h,
-                    label_x: x + 21,
-                    count_y: y.saturating_sub(6),
-                    css_class,
-                    hex,
-                    href,
-                }
-            })
-            .collect();
-
-        // Environment distribution bars
-        let max_env_items = env_buckets
-            .values()
-            .map(|x| x.1 + x.2 + x.3)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let env_distribution: Vec<EnvDistribution> = env_buckets
-            .into_iter()
-            .map(|((_, label, is_prod), (vc, sc, cc, kc, unread))| {
-                let tot = sc + cc + kc;
-                let bar_width = if tot == 0 {
-                    4
-                } else {
-                    ((tot as f64 / max_env_items as f64) * 200.0)
-                        .round()
-                        .max(8.0) as u32
-                };
-                EnvDistribution {
-                    label,
-                    is_prod,
-                    vaults: vc,
-                    secrets: sc,
-                    certs: cc,
-                    keys: kc,
-                    total_items: tot,
-                    bar_width,
-                    unread,
-                }
-            })
-            .collect();
-
-        // Discovered multi-environment workload groups
-        let env_groups: Vec<EnvGroupSummary> = environments::discover_groups(vaults)
-            .into_iter()
-            .map(|g| {
-                let mut g_items = 0usize;
-                let mut g_urgent = 0usize;
-                let names_unread = g
-                    .vaults
-                    .iter()
-                    .filter(|ev| skipped_map.contains_key(ev.vault.name.as_str()))
-                    .count();
-                let names: Vec<String> = g.vaults.iter().map(|ev| ev.vault.name.clone()).collect();
-                for vn in &names {
-                    if let Some(vc) = by_vault.get(vn.as_str()) {
-                        g_items += vc.total();
-                        g_urgent += vc.expired + vc.expiring_30;
-                    }
-                }
-                EnvGroupSummary {
-                    name: g.name,
-                    vaults: names,
-                    total_items: g_items,
-                    expired_or_soon: g_urgent,
-                    unread: names_unread,
-                }
-            })
-            .collect();
-
-        // Defender for Key Vault, only for the vaults in this snapshot.
-        let mut open = SeverityCounts::default();
-        let alerts_error = defender.alerts.as_ref().err().cloned();
-        let mut top = Vec::new();
-        if let Ok(list) = &defender.alerts {
-            let mine: Vec<defender::Alert> = list
-                .iter()
-                .filter(|a| a.vault.as_ref().is_some_and(|v| in_snapshot.contains(v)))
-                .cloned()
-                .collect();
-            for a in mine.iter().filter(|a| a.status.is_open()) {
-                open.add(a.severity);
-            }
-            top = defender::most_urgent(&mine, 5)
-                .into_iter()
-                .map(|a| AlertBrief {
-                    title: a.title,
-                    severity: a.severity.label(),
-                    severity_css: a.severity.css(),
-                    vault: a.vault.unwrap_or_default(),
-                    time: a.time.short,
-                    portal_url: a.portal_url,
-                })
-                .collect();
-        }
-        let defender_summary = DefenderSummary {
-            open,
-            vaults_on,
-            vaults_off,
-            vaults_unknown,
-            alerts_error,
-            vaults_alerts_unread,
-            top,
-        };
-
-        // Executive remediation action items, the most pressing first.
-        let mut actions = Vec::new();
-        if open.high + open.medium > 0 {
-            actions.push(ActionItem {
-                priority: "Critical",
-                badge_class: "badge-error",
-                title: format!(
-                    "Investigate {}",
-                    count(
-                        open.high + open.medium,
-                        "open high or medium Defender for Key Vault alert"
-                    )
-                ),
-                detail: "Defender saw unusual use of these vaults, such as secrets listed and read in bulk or access from a suspicious address. Confirm who it was and rotate anything exposed.".to_owned(),
-                href: "/defender",
-            });
-        }
-        if expired > 0 {
-            actions.push(ActionItem {
-                priority: "Critical",
-                badge_class: "badge-error",
-                title: format!("Rotate or disable {}", count(expired, "expired credential")),
-                detail: "Expired secrets, certificates or keys indicate either active outage risk or orphaned credentials that should be cleaned up.".to_owned(),
-                href: "/expiry?group=expired",
-            });
-        }
-        if expiring_warn > 0 {
-            actions.push(ActionItem {
-                priority: "High",
-                badge_class: "badge-error",
-                title: format!("Schedule renewal for {} expiring within {expiry_warn_days} days", count(expiring_warn, "credential")),
-                detail: "Confirm owners and notify lists on each expiring item and rotate before expiry to prevent service disruption.".to_owned(),
-                // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
-                // group holds "within N days": link to all of it, soonest first.
-                href: "/expiry",
-            });
-        }
-        let no_soft_delete = soft_delete_known.saturating_sub(pass_soft_delete);
-        if no_soft_delete > 0 {
-            actions.push(ActionItem {
-                priority: "High",
-                badge_class: "badge-error",
-                title: format!("Turn on soft delete for {}", count(no_soft_delete, "Key Vault")),
-                detail: "Without soft delete, a deleted secret, certificate or key is gone at once and can't be recovered. Purge protection needs it too.".to_owned(),
-                href: "/vault-health",
-            });
-        }
-        let no_purge = total_vaults.saturating_sub(pass_purge);
-        if no_purge > 0 {
-            actions.push(ActionItem {
-                priority: "High",
-                badge_class: "badge-error",
-                title: format!("Enable Purge Protection on {}", count(no_purge, "Key Vault")),
-                detail: "Without purge protection, any privileged account or compromised principal can permanently destroy soft-deleted credentials before retention expires.".to_owned(),
-                href: "/vault-health",
-            });
-        }
-        if vaults_off > 0 {
-            actions.push(ActionItem {
-                priority: "High",
-                badge_class: "badge-error",
-                title: format!("Turn on Defender for Key Vault for {}", count(vaults_off, "vault")),
-                detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
-                href: "/defender",
-            });
-        }
-        let open_net = network_known.saturating_sub(pass_network);
-        if open_net > 0 {
-            actions.push(ActionItem {
-                priority: "Medium",
-                badge_class: "badge-warn",
-                title: format!("Restrict public network access on {}", count(open_net, "Key Vault")),
-                detail: "Set default firewall action to Deny or disable public access and route workloads and Keyring over Azure Private Endpoints.".to_owned(),
-                href: "/vault-health",
-            });
-        }
-        let unowned_vaults = total_vaults.saturating_sub(pass_owners);
-        if unowned_vaults > 0 {
-            actions.push(ActionItem {
-                priority: "Medium",
-                badge_class: "badge-warn",
-                title: format!("Assign keyring-owners ARM tag to {}", count(unowned_vaults, "vault")),
-                detail: "Named vault owners receive access requests, destructive-change alerts and access review accountability.".to_owned(),
-                href: "/vault-health",
-            });
-        }
-        if stale > 0 {
-            actions.push(ActionItem {
-                priority: "Medium",
-                badge_class: "badge-warn",
-                title: format!("Review {} unchanged for over {stale_after_days} days", count(stale, "stale credential")),
-                detail: "Long-lived static credentials widen blast radius; rotate or migrate workloads to Managed Identities where possible.".to_owned(),
-                href: "/expiry/age",
-            });
-        }
-        if no_expiry > 0 {
-            actions.push(ActionItem {
-                priority: "Standard",
-                badge_class: "badge-muted",
-                title: format!("Set expiry dates on {} without an expiry", count(no_expiry, "enabled credential")),
-                detail: "Credentials with no expiry date never appear in Event Grid expiry alerts or renewal queues.".to_owned(),
-                href: "/expiry?group=none",
-            });
-        }
-
-        let top_risks = vault_rows.iter().take(6).cloned().collect();
+        let total_vaults = vaults.len();
+        let controls = controls(&n, &settings, skipped_vaults, thresholds.stale_after_days);
+        let posture = Posture::of(&controls, total_vaults);
+        let defender = defender_summary(defender, vaults, &settings);
+        let subscriptions: BTreeSet<&str> =
+            vaults.iter().map(|v| v.subscription_id.as_str()).collect();
 
         Self {
             total_vaults,
-            read_vaults,
+            read_vaults: total_vaults - skipped_vaults,
             skipped_vaults,
             capped: visible_vaults > total_vaults,
             visible_vaults,
-            subscriptions,
+            subscriptions: subscriptions.len(),
             prod_vaults,
-            non_prod_vaults,
+            non_prod_vaults: total_vaults - prod_vaults,
             unlabelled_vaults,
             unlabelled_left_out: 0,
-            env_groups,
-            total_items,
-            secrets_count,
-            certs_count,
-            keys_count,
-            active_healthy,
-            expired,
-            expiring_30,
-            expiring_90,
-            expiring_180,
-            expiring_later,
-            no_expiry,
-            disabled,
-            stale,
-            neglected,
-            unowned_items,
-            posture_score,
-            posture_label,
-            posture_badge,
-            posture_dash,
-            health_donut,
+            env_groups: env_groups(vaults, &by_vault, &unread),
+            total_items: n.total(),
+            secrets_count: n.secrets,
+            certs_count: n.certs,
+            keys_count: n.keys,
+            active_healthy: n.healthy(),
+            expired: n.expired,
+            expiring_30: n.within_30,
+            expiring_90: n.within_90,
+            expiring_180: n.within_180,
+            expiring_later: n.later,
+            no_expiry: n.no_expiry,
+            disabled: n.disabled,
+            stale: n.stale,
+            neglected: n.neglected,
+            unowned_items: n.unowned,
+            posture_score: posture.score,
+            posture_label: posture.label,
+            posture_badge: posture.badge,
+            posture_dash: posture.dash,
+            health_donut: health_donut(&n),
             controls,
-            horizon,
-            env_distribution,
+            horizon: horizon(&n),
+            env_distribution: env_distribution(envs),
+            top_risks: vault_rows.iter().take(6).cloned().collect(),
             vault_rows,
-            top_risks,
-            actions,
-            stale_after_days,
-            expiry_warn_days,
-            expiring_warn,
-            defender: defender_summary,
+            actions: actions(&n, &settings, defender.open, thresholds),
+            stale_after_days: thresholds.stale_after_days,
+            expiry_warn_days: thresholds.expiry_warn_days,
+            expiring_warn: n.expiring_warn,
+            defender,
         }
     }
 
@@ -2001,7 +1985,22 @@ mod tests {
                 .filter(|_| below(4) == 0)
                 .collect();
             let plan = ["Standard", "Free"][below(2) as usize];
-            let d = Defender::from_rows(Ok(vec![("sub-1".into(), plan.into())]), Ok(vec![]));
+            let plans = [vec![("sub-1".into(), plan.into())], vec![]][below(2) as usize].clone();
+            let alerts = (0..below(4))
+                .map(|_| crate::defender::RawAlert {
+                    subscription_id: "sub-1".into(),
+                    display_name: "An unusual caller".into(),
+                    severity: ["High", "Medium", "Low"][below(3) as usize].into(),
+                    status: ["Active", "Dismissed"][below(2) as usize].into(),
+                    time_generated: "2026-11-20T00:00:00Z".into(),
+                    compromised_entity: format!("kv-{}", below(6)),
+                    ..Default::default()
+                })
+                .collect();
+            let d = match below(5) {
+                0 => Defender::not_read("No role"),
+                _ => Defender::from_rows(Ok(plans), Ok(alerts)),
+            };
             let s = snapshot(&vaults, &items, &skipped, &d);
 
             let shown = items.iter().filter(|i| !i.managed).count();
