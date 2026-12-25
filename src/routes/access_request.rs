@@ -204,6 +204,18 @@ fn named(role: &str, kind: &str, item: &str) -> Option<Named> {
     })
 }
 
+/// [`crate::azure::secrets::SecretsApi::is_theirs`], within the limit.
+async fn is_theirs(state: &AppState, session: &CurrentSession, vault: &str) -> bool {
+    let secrets = crate::azure::secrets::SecretsApi {
+        azure: &state.azure,
+        session: &session.0,
+        vault_url: state.config.vault_url(vault),
+    };
+    tokio::time::timeout(READ_TIMEOUT, secrets.is_theirs())
+        .await
+        .unwrap_or(false)
+}
+
 fn off(shell: Shell) -> Halt {
     crate::audit::refuse(Refusal::InvalidRequest);
     PageError::new(shell, Problem::not_found()).into()
@@ -387,8 +399,11 @@ pub(super) async fn send(
             .into_response());
     }
 
-    // The vault as the person sees it in Resource Graph. A vault they
-    // can't see is "not found"; one that can't be read goes to the admins.
+    // The vault as the person sees it in Resource Graph. One that can't be
+    // read goes to the admins. So does one it doesn't list for them, which
+    // is anyone with no role on the vault yet, if Key Vault says it is a
+    // vault of this organisation. Any other name is refused, so that nobody
+    // is emailed about a vault that isn't there.
     let read = tokio::time::timeout(
         READ_TIMEOUT,
         crate::azure::vaults::list_vaults(&state.azure, &session.0, &state.config.management_url),
@@ -400,6 +415,12 @@ pub(super) async fn send(
             .find(|v| v.name.eq_ignore_ascii_case(&vault))
         {
             Some(v) => Some(v),
+            None if is_theirs(&state, &session, &vault).await => {
+                tracing::info!(
+                    "access request: Azure doesn't list the vault for them; sending to the admins"
+                );
+                None
+            }
             None => {
                 state.access_requests.release(&key);
                 crate::audit::refuse(Refusal::InvalidRequest);

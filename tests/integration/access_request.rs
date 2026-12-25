@@ -371,11 +371,44 @@ async fn posts_the_form_never_makes_send_nothing() {
     }
 }
 
-/// A vault the person can't see is not found, and asking again once they
-/// can isn't held against them.
+/// Someone with no role on the vault yet is who this is for, and Azure
+/// doesn't list the vault for them. Key Vault refusing them for want of a
+/// role shows that it is one of ours, so the admins hear of it.
+#[tokio::test]
+async fn a_newcomer_azure_lists_no_vault_for_can_ask() {
+    for (answer, sent) in [
+        (Some((403, "ForbiddenByRbac")), true),
+        (Some((403, "AccessDenied")), true),
+        (None, true),
+        // Not there, another organisation's, or no way to tell.
+        (Some((401, "Unauthorized")), false),
+        (Some((404, "VaultNotFound")), false),
+        (Some((403, "ForbiddenByFirewall")), false),
+        (Some((500, "InternalServerError")), false),
+    ] {
+        let r = rig(Some("owner@example.com")).await;
+        r.w.arm.state.vaults.lock().unwrap().clear();
+        *r.w.kv.state.fail.lock().unwrap() = answer;
+        let status = r.w.post(FORM, &fields(&[])).await.status();
+        if sent {
+            assert_eq!(status, StatusCode::OK, "{answer:?}");
+            let mail = until_mail(&r, 2).await;
+            assert_eq!(recipients(&mail[0]), ["ops@example.com"], "{answer:?}");
+            assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{answer:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(r.acs.state.attempts().is_empty(), "{answer:?}");
+        }
+    }
+}
+
+/// A vault nobody can vouch for is not found, and asking again once they
+/// can see it isn't held against them.
 #[tokio::test]
 async fn a_vault_out_of_sight_does_not_use_up_the_request() {
     let r = rig(Some("owner@example.com")).await;
+    *r.w.kv.state.fail.lock().unwrap() = Some((404, "VaultNotFound"));
     let row = std::mem::take(&mut *r.w.arm.state.vaults.lock().unwrap());
     assert_eq!(
         r.w.post(FORM, &fields(&[])).await.status(),
@@ -402,4 +435,29 @@ async fn one_request_per_person_vault_and_role_an_hour() {
     assert_eq!(other.status(), StatusCode::OK);
     until_mail(&r, 4).await;
     assert_eq!(r.acs.state.attempts().len(), 4);
+}
+
+/// Key Vault's refusal, which vouches for the vault, isn't how the request
+/// ended: that was sent.
+#[tokio::test]
+async fn a_newcomers_request_is_logged_as_sent() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let extra: Vec<(&'static str, &str)> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with("access-requests", None, &extra).await;
+    r.w.arm.state.vaults.lock().unwrap().clear();
+    assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+    r.w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let row = rows
+        .iter()
+        .find(|r| r["Action"] == "access.request")
+        .unwrap_or_else(|| panic!("{rows:#?}"));
+    assert_eq!(row["Outcome"], "success", "{row:#?}");
+    assert_eq!(
+        row["ReasonCode"].as_str().unwrap_or_default(),
+        "",
+        "{row:#?}"
+    );
 }

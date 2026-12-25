@@ -190,6 +190,10 @@ mod tests {
         // Only a rotator says when or how it went. "Quarterly" isn't one.
         let only = Rotation::from_tags(&tags(&[("rotation", "quarterly")])).unwrap();
         assert!(!only.reported);
+        for one in [("rotation-last", "2026-11-02"), ("rotation-status", "ok")] {
+            let r = Rotation::from_tags(&tags(&[("rotation", "bot"), one])).unwrap();
+            assert!(r.reported, "{one:?}");
+        }
         let f = |s| {
             Rotation::from_tags(&tags(&[("rotation-status", s)]))
                 .unwrap()

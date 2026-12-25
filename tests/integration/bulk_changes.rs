@@ -488,3 +488,26 @@ async fn the_audit_event_never_calls_a_change_in_doubt_none() {
         .collect();
     assert_eq!(codes, ["partly_changed", "none_changed"]);
 }
+
+/// The page says "up to 100", so a hundred is fine and one more isn't.
+#[tokio::test]
+async fn a_hundred_items_and_no_more() {
+    let w = support::world().await;
+    let names: Vec<String> = (0..101).map(|i| format!("s{i:03}")).collect();
+    for n in &names {
+        w.kv.state.put(n, "v");
+    }
+    for (take, status) in [
+        (100, StatusCode::OK),
+        (101, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let mut form: Vec<(&str, &str)> = names
+            .iter()
+            .take(take)
+            .map(|n| ("item", n.as_str()))
+            .collect();
+        form.extend([("op", "tag_set"), ("tag_name", "rota"), ("tag_value", "x")]);
+        let res = w.post("/v/kv-test/secrets/-/bulk", &form).await;
+        assert_eq!(res.status(), status, "{take}");
+    }
+}

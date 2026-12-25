@@ -257,3 +257,46 @@ async fn an_import_azure_refused_whole_is_logged_as_denied() {
     assert_eq!(whole["Outcome"], "denied", "{rows:#?}");
     assert_eq!(whole["ReasonCode"], "none_written");
 }
+
+/// A bulk change is denied as a whole only when Azure refused all of it. One
+/// that got through makes it a partial change, which is another alert.
+#[tokio::test]
+async fn a_bulk_change_refused_in_part_isnt_logged_as_denied() {
+    for (refused, outcome, code) in [
+        (&["one", "two"][..], "denied", "none_changed"),
+        (&["two"], "failed", "partly_changed"),
+        (&[], "success", ""),
+    ] {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = audited(&ingest, &identity).await;
+        for name in ["one", "two"] {
+            w.kv.state.put(name, "v");
+        }
+        for name in refused {
+            w.kv.state.fail_each.lock().unwrap().push((
+                axum::http::Method::PATCH,
+                format!("/secrets/{name}/"),
+                403,
+                "ForbiddenByRbac",
+            ));
+        }
+        let form = [
+            ("item", "one"),
+            ("item", "two"),
+            ("op", "tag_set"),
+            ("tag_name", "rota"),
+            ("tag_value", "x"),
+        ];
+        let res = w.post("/v/kv-test/secrets/-/bulk/apply", &form).await;
+        support::body_text(res).await;
+        // One for each item, then the request's own.
+        let rows = events(&w, &ingest, 0, 3).await;
+        let whole = rows
+            .iter()
+            .find(|r| r["ItemName"].as_str().unwrap_or_default().is_empty())
+            .unwrap_or_else(|| panic!("{rows:#?}"));
+        assert_eq!(whole["Outcome"], outcome, "{refused:?}: {rows:#?}");
+        assert_eq!(whole["ReasonCode"].as_str().unwrap_or_default(), code);
+    }
+}

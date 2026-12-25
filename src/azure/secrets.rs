@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
 use crate::azure::soft_delete::SoftDelete;
-use crate::azure::{AzureClient, AzureError};
+use crate::azure::{AzureClient, AzureError, Resource};
 use crate::secret::Secret;
 
 pub use crate::azure::paging::API_VERSION;
@@ -309,6 +309,30 @@ impl SecretsApi<'_> {
         self.client()
             .list_sorted("/secrets", SecretItem::name)
             .await
+    }
+
+    /// Whether this is a vault of the person's own organisation, going by
+    /// Key Vault: it took their token and answered, or refused them for want
+    /// of a role. A vault that doesn't exist can't be reached, and one of
+    /// another organisation turns the token down. Asks for one name, and
+    /// reads none.
+    pub async fn is_theirs(&self) -> bool {
+        let url = format!("{}&maxresults=1", self.client().url("/secrets"));
+        let asked = self
+            .azure
+            .send(self.session, Resource::KeyVault, Method::GET, &url, None)
+            .await;
+        match asked {
+            Ok(_) => true,
+            Err(AzureError::Status {
+                status: 403,
+                code: Some(code),
+                ..
+            }) => ["ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied"]
+                .iter()
+                .any(|c| code.eq_ignore_ascii_case(c)),
+            Err(_) => false,
+        }
     }
 
     /// Properties of every version of one secret, newest first.
