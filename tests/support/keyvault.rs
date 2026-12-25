@@ -342,7 +342,7 @@ impl KvState {
     /// Move a secret to the deleted list, as `DELETE` would.
     pub(crate) fn soft_delete(&self, name: &str) {
         let sec = self.secrets.lock().unwrap().remove(name).unwrap();
-        let t = self.tick();
+        let t = super::now_unix();
         let days = i64::from(self.retention().1);
         self.deleted.lock().unwrap().insert(
             name.into(),
@@ -1022,7 +1022,7 @@ async fn delete(
     let Some(sec) = s.secrets.lock().unwrap().remove(&name) else {
         return err(404, "SecretNotFound");
     };
-    let t = s.tick();
+    let t = super::now_unix();
     let days = i64::from(s.retention().1);
     s.deleted.lock().unwrap().insert(
         name,
