@@ -22,7 +22,7 @@ One single-tenant app registration acts as both the app people sign in to and th
 | Exposed scope | `access_as_user` (or `ENTRA_API_SCOPE` for another name) |
 | Delegated permissions | Azure Key Vault `user_impersonation`; Azure Service Management `user_impersonation`; Log Analytics API `Data.Read`; Microsoft Graph `openid`, `profile`, `offline_access`. With `KEYRING_SHARING=true` only, also Microsoft Graph `User.ReadBasic.All` and `GroupMember.Read.All` (I-28). Admin consent granted |
 | Application permissions | **None.** Adding one is a security change (threat T3) |
-| Credential | Option A: a client secret (`ENTRA_CLIENT_SECRET`), for local use. Option B: a federated credential trusting Keyring's managed identity, so there is no secret. Setting both stops Keyring starting |
+| Credential | Option A: a client secret (`ENTRA_CLIENT_SECRET`), for local use. Option B: a federated credential trusting Keyring's managed identity, so there is no secret. With both `ENTRA_CLIENT_SECRET` and `KEYRING_MANAGED_IDENTITY_CLIENT_ID` set, the secret signs Keyring in and the identity is only for the audit sink, email and write claims: to stop using the secret, remove it. The log line at start says which is in use |
 | App role, for the webhook only | `AzureEventGridSecureWebhookSubscriber`, assigned to Event Grid's service principal (`docs/alerts.md`) |
 
 ## Keyring's managed identity

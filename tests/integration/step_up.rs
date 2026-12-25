@@ -104,7 +104,7 @@ async fn without_the_context_every_sensitive_action_asks_first() {
     met(&w, &[], Some(now()));
     let reads = w.kv.state.value_reads().len();
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], String);
-    let cases: [Case; 4] = [
+    let cases: [Case; 6] = [
         (
             "/v/kv-test/secrets/db-password/reveal",
             &[],
@@ -124,6 +124,16 @@ async fn without_the_context_every_sensitive_action_asks_first() {
             "/v/kv-test/secrets/-/deleted/gone/purge",
             &[("confirm_name", "gone")],
             "/v/kv-test/secrets/-/deleted/gone/purge".into(),
+        ),
+        (
+            "/v/kv-test/certificates/-/deleted/gone/purge",
+            &[("confirm_name", "gone")],
+            "/v/kv-test/certificates/-/deleted/gone/purge".into(),
+        ),
+        (
+            "/v/kv-test/keys/-/deleted/gone/purge",
+            &[("confirm_name", "gone")],
+            "/v/kv-test/keys/-/deleted/gone/purge".into(),
         ),
     ];
     for (path, fields, back) in cases {

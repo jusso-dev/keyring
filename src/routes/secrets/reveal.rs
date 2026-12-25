@@ -252,8 +252,10 @@ pub(crate) async fn reveal(
         Ok(b) => b,
         Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
     };
-    // Which version was read goes on the audit event. The value never does.
+    // Which version was read goes on the audit event, with the call that read
+    // it. The value never does.
     crate::audit::note_version(bundle.item.version());
+    crate::audit::keep_kv_request();
     // Checked again on what was read, so a tag added since the list was
     // read still stops it. For an older version the current version's tag
     // is read again too. A refused value is dropped here, unused.

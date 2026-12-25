@@ -216,7 +216,7 @@ variable "expiry_warn_days" {
 variable "log_analytics_workspace_id" {
   type        = string
   default     = ""
-  description = "Log Analytics workspace ID for AppServiceConsoleLogs and AppServiceHTTPLogs."
+  description = "Log Analytics workspace ID for AppServiceConsoleLogs, the container's output."
 }
 
 variable "audit_workspace_id" {

@@ -122,6 +122,7 @@ async fn main() -> ExitCode {
         version = env!("CARGO_PKG_VERSION"),
         image = image.as_deref().unwrap_or("-"),
         commit = commit.as_deref().unwrap_or("-"),
+        credential = state.config.credential.label(),
         "keyring listening"
     );
 

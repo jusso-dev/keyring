@@ -9,6 +9,7 @@ use reqwest::Method;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use zeroize::Zeroizing;
 
 use crate::auth::session::Session;
 use crate::azure::token::{Resource, TokenBroker, TokenError};
@@ -207,9 +208,11 @@ impl AzureClient {
     ) -> Result<T, AzureError> {
         let body = serde_json::to_vec(body).map_err(|_| AzureError::Unreadable)?;
         let what = method_path(&method, url);
-        let reply = self
-            .send(session, resource, method, url, Some(body))
-            .await?;
+        // The reply may hold a value: this copy doesn't outlive the parsing.
+        let reply = Zeroizing::new(
+            self.send(session, resource, method, url, Some(body))
+                .await?,
+        );
         serde_json::from_slice(&reply).map_err(|_| unreadable(resource, &what))
     }
 

@@ -645,6 +645,37 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(unique.len(), sent.len(), "a new ID per call");
     assert!(sent.iter().all(|s| s.len() == 36));
 
+    // Keyring looks again after it has read an older version or a private key.
+    // The event still has the ID of the read itself, which is what an
+    // investigator joins to Key Vault's own log.
+    let older = w.kv.state.current("db-password").unwrap().version;
+    w.kv.state.put("db-password", "a newer value");
+    for (path, fields, read) in [
+        (
+            "/v/kv-test/secrets/db-password/reveal",
+            &[("version", older.as_str())][..],
+            format!("/secrets/db-password/{older}"),
+        ),
+        (
+            "/v/kv-test/certificates/web-tls/download-key",
+            &[("confirm_name", "web-tls")],
+            "/secrets/web-tls/".to_owned(),
+        ),
+    ] {
+        let status = post(&w, path, &w.csrf, fields, &[SAME_SITE]).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let ev = capture.one_event(path);
+        let log = w.kv.state.log.lock().unwrap();
+        let at = log
+            .iter()
+            .rposition(|l| l.starts_with("GET ") && l.contains(&read) && !l.ends_with("/versions"))
+            .unwrap_or_else(|| panic!("no read of {read}: {log:?}"));
+        assert!(at + 1 < log.len(), "{path}: it looks again");
+        let sent = w.kv.state.client_request_ids.lock().unwrap();
+        assert_eq!(sent.len(), log.len());
+        assert_eq!(ev["kv_request_id"], sent[at].as_str(), "{path}");
+    }
+
     // --- A denied reveal (Key Vault 403) ----------------------------------
     *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
     let status = post(

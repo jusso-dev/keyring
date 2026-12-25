@@ -582,6 +582,8 @@ struct Draft {
     item_kind: Option<&'static str>,
     item_version: Option<String>,
     kv_request_id: Option<String>,
+    /// See [`keep_kv_request`].
+    kv_request_kept: bool,
     role: Option<String>,
     role_scope: Option<String>,
     role_duration: Option<String>,
@@ -731,7 +733,19 @@ pub(crate) fn reserve_required(sink: &Arc<sink::AuditSink>) -> bool {
 
 /// The `x-ms-client-request-id` of a Key Vault call just sent.
 pub fn note_kv_request(id: &str) {
-    note(|d| d.kv_request_id = Some(id.to_owned()));
+    note(|d| {
+        if !d.kv_request_kept {
+            d.kv_request_id = Some(id.to_owned());
+        }
+    });
+}
+
+/// The Key Vault call just answered is the one the event is about: the read
+/// of the value that is shown or downloaded. What Keyring checks after it
+/// keeps its own ID out of the event, so the event joins to the read in Key
+/// Vault's log.
+pub fn keep_kv_request() {
+    note(|d| d.kv_request_kept = true);
 }
 
 /// A PIM role request: the role GUID, the scope and, for an activation,

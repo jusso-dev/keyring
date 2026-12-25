@@ -9,7 +9,7 @@ Keyring removes that gap without introducing a second vault, a second database o
 | Outcome | What changes when you consolidate onto Keyring + Azure Key Vault |
 |---|---|
 | Single source of truth | Applications (via managed identities, Key Vault references and CSI drivers) and people (via Keyring) work against the exact same Key Vaults, eliminating copy-paste drift between Secret Server and Azure |
-| Zero new database or standing vault roles | Keyring stores nothing and its managed identity holds zero vault roles. Compromising the identity or container at rest yields zero vault access; runtime compromise is strictly limited to active in-memory user OBO sessions until idle or absolute expiry |
+| Zero new database or standing vault roles | Keyring stores nothing, and its managed identity has no role on any vault people use: only Key Vault Secrets User on Keyring's own config vault. Compromising the identity or container at rest yields no access to those vaults, though it does yield Keyring's own secrets, which must then be rotated; runtime compromise is strictly limited to active in-memory user OBO sessions until idle or absolute expiry |
 | Native Entra ID governance | Sign-in, MFA, Conditional Access step-up, PIM just-in-time activation and approval workflows, and leaver offboarding all live in Entra ID with no directory sync lag |
 | Multi-environment collaboration | Teams compare `dev`, `test`, `staging` and `prod` vaults side by side without revealing values, spot missing or drifting secrets, export release-readiness CSVs, and set separate values per environment with built-in duplicate-value protection |
 | Lower total cost of ownership | Eliminates per-user / per-secret commercial vault licences, dedicated SQL Server / IIS / cluster infrastructure, backup jobs and database HA maintenance |
@@ -37,12 +37,12 @@ Keyring takes the opposite architecture: **a stateless, zero-privilege control p
 | Architectural dimension | Keyring + Azure Key Vault | Standalone PAM / Secrets Vault (Secret Server, CyberArk, HashiCorp Vault) | SaaS Secrets Managers (Doppler, Infisical Cloud, 1Password) |
 |---|---|---|---|
 | Where secrets live | Azure Key Vault (HSM-backed Standard or Premium, customer's own Azure region and subscription) | Dedicated vault database (SQL Server, PostgreSQL, Raft/Consul, or vendor SaaS) | Vendor-hosted multi-tenant cloud (or self-hosted DB + Redis + app stack) |
-| Does the console have vault access? | **No.** Managed identity has zero roles on any vault; every call uses the signed-in person's OBO token | **Yes.** The application tier holds master encryption keys / database credentials | **Yes.** Backend service or client-side master key decrypts vaults |
+| Does the console have vault access? | **No.** Managed identity has no role on any vault people use (only its own config vault); every call uses the signed-in person's OBO token | **Yes.** The application tier holds master encryption keys / database credentials | **Yes.** Backend service or client-side master key decrypts vaults |
 | Database to back up, patch and HA-cluster | **None.** Restarting the container loses only in-memory sessions | **Yes.** SQL Server Always On, Vault Raft/Consul cluster, or PostgreSQL HA | Managed by vendor (SaaS) or Postgres + Redis (self-hosted) |
 | Application runtime secret delivery | Native Azure Managed Identities, Key Vault references, AKS CSI driver, GitHub OIDC (zero static bootstrap keys) | SDK, agent, or API token that must itself be distributed and rotated | CLI wrapper, sync agent or service token synced into Azure/K8s |
 | Identity and RBAC authority | Entra ID + Azure RBAC + Entra PIM directly (one source of truth) | Synced AD/Entra groups mapped to internal folder permissions and policies | Synced SCIM/SSO groups mapped to product-specific projects and roles |
 | Data residency and sovereignty | Stays entirely inside the organisation's Azure tenant and chosen region (e.g. Australia East) | Customer-hosted (self-hosted) or vendor cloud region | Vendor cloud region (often US/EU unless enterprise tier) |
-| Build and supply-chain surface | Single static Rust binary (~8 MB distroless image, `forbid(unsafe_code)`, CycloneDX SBOM, cosign provenance, no Node/npm in runtime) | Large .NET / Java / Go / Node stacks with OS, web server, DB and plugin dependencies | Large Node/TypeScript or proprietary SaaS stacks |
+| Build and supply-chain surface | Single static Rust binary (~8 MB distroless image, `forbid(unsafe_code)`, CycloneDX SBOM, GitHub build attestations, no Node/npm in runtime) | Large .NET / Java / Go / Node stacks with OS, web server, DB and plugin dependencies | Large Node/TypeScript or proprietary SaaS stacks |
 
 # Side-by-side capability matrix
 
@@ -168,7 +168,7 @@ For Australian government agencies and regulated enterprises (financial services
 
 | Framework control area | How Keyring + Azure Key Vault addresses it |
 |---|---|
-| **ASD ISM: Cryptographic storage & key management** | Secrets, keys and certificates stay in Azure Key Vault (Australian regions `australiaeast` / `australiasoutheast`, FIPS 140-2 Level 2 / FIPS 140-3 Level 3 HSM option for Premium keys, non-exportable keys enforced in Keyring) |
+| **ASD ISM: Cryptographic storage & key management** | Secrets, keys and certificates stay in Azure Key Vault (Australian regions `australiaeast` / `australiasoutheast`, FIPS 140-2 Level 2 / FIPS 140-3 Level 3 HSM option for Premium keys, keys in Key Vault can't be exported; a certificate's private key can, unless Exportable is unticked when it is made) |
 | **ASD ISM: Least privilege & JIT administration** | No standing service principal with vault access; every call runs as the signed-in person; Entra PIM activates eligible roles just in time with approval and automatic expiry |
 | **ASD ISM: Event logging & central SIEM** | Every action (and every refusal) emits a schema-versioned audit event (`KeyringAudit_CL`) joined via `KvRequestId` to Key Vault's `AuditEvent`, with Microsoft Sentinel ASIM parser, analytics rules and fail-closed `KEYRING_AUDIT_REQUIRED` option |
 | **ASD Essential Eight: MFA & Restrict Admin Privileges** | Entra ID MFA and Conditional Access step-up (`KEYRING_STEP_UP_AUTH_CONTEXT`) before reveals, private key downloads, rollbacks, copies, purges and shares; zero local accounts |

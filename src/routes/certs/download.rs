@@ -301,6 +301,7 @@ pub(crate) async fn pfx(
             ));
         }
     };
+    crate::audit::keep_kv_request();
     // Checked again after the read: the backing secret's own tags, and the
     // certificate's tags read once more, so a limit set in between still
     // stops the download. A refused value is dropped unused.

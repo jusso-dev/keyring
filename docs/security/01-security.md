@@ -10,10 +10,10 @@ Out of scope: Microsoft's underlying platform controls (Entra ID, Azure Key Vaul
 
 | Principle | What it means in Keyring |
 |---|---|
-| Act strictly as the person | Every Key Vault, Resource Graph, ARM, Log Analytics and Microsoft Graph (sharing) call carries an on-behalf-of (OBO) token for the signed-in person. Keyring's managed identity has zero roles on any vault |
+| Act strictly as the person | Every Key Vault, Resource Graph, ARM, Log Analytics and Microsoft Graph (sharing) call carries an on-behalf-of (OBO) token for the signed-in person. Keyring's managed identity has no role on any vault people use: only Key Vault Secrets User on Keyring's own config vault |
 | Store nothing | No database and no disk writes. Sessions, OBO tokens and short-lived metadata caches exist only in server memory; restarting Keyring clears them |
 | Fail closed | Malformed startup settings stop the process; unknown `keyring-reveal` values act as `none`; degraded audit sink blocks reveals when `KEYRING_AUDIT_REQUIRED=true`; missing or invalid form tokens, origins, reasons or webhook JWTs are refused before any downstream call |
-| Never log or echo secrets | Secret values, private keys, tokens, cookies, query strings, headers and Azure error messages are never logged (tested at `TRACE` in text and JSON) and never written back into forms on validation failure |
+| Never log or echo secrets | Secret values, private keys, tokens, cookies, query strings, headers and Azure error messages are never logged by Keyring (tested at `TRACE` in text and JSON) and never written back into forms on validation failure |
 | Complete audit coverage | Every mutating or reveal POST route goes through `audited(...)` and emits exactly one schema-versioned audit event regardless of outcome (`tests/audit_events.rs`) |
 | Minimal, verified supply chain | Single static Rust binary (~8 MB distroless image), `forbid(unsafe_code)`, no Node.js or npm in the product, `cargo deny` and `cargo audit` on every change, CycloneDX SBOMs and signed release provenance |
 | Honest control boundaries | Keyring controls (step-up, reason gate, password policy, owner rule, reveal limits, duplicate-value guard) protect the Keyring path and audit trail; every page and document states plainly that Azure CLI and portal users are governed by Azure RBAC and Conditional Access |
@@ -137,7 +137,7 @@ Keyring gives Security Operations Centres (SOCs) four correlated, zero-secret te
 ![SOC logging, correlation and Sentinel telemetry pipeline.](../diagrams/drawio/export/07-soc-logging-telemetry.png)
 :::
 
-SOC analysts join these streams deterministically via three keys: `KvRequestId == AZKVAuditLogs.CorrelationId`, `ActorObjectId == SigninLogs.UserId`, and `SessionRef` (an HMAC-SHA256 session handle that never exposes cookies). Enable `KEYRING_AUDIT_REQUIRED=true` in production so reveals, copies, shares and private key downloads fail closed if the audit sink degrades for more than 60 seconds, and deploy `infra/sentinel/main.bicep` for the ASIM Audit Event parser (`vimAuditEventKeyring`), eight scheduled analytic rules, six hunting queries and the Keyring Audit workbook. See `docs/sentinel.md` and Section 10 of the Design Document for full KQL playbooks, MITRE ATT&CK mappings and triage runbooks.
+SOC analysts join these streams via three keys, the first once it is confirmed that your vault records Keyring's request ID (`docs/sentinel.md`): `KvRequestId == AZKVAuditLogs.CorrelationId`, `ActorObjectId == SigninLogs.UserId`, and `SessionRef` (an HMAC-SHA256 session handle that never exposes cookies). Enable `KEYRING_AUDIT_REQUIRED=true` in production so reveals, copies, shares and private key downloads fail closed if the audit sink degrades for more than 60 seconds, and deploy `infra/sentinel/main.bicep` for the ASIM Audit Event parser (`vimAuditEventKeyring`), eight scheduled analytic rules, six hunting queries and the Keyring Audit workbook. See `docs/sentinel.md` and Section 10 of the Design Document for full KQL playbooks, MITRE ATT&CK mappings and triage runbooks.
 
 # Verification boundaries
 

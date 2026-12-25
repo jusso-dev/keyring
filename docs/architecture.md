@@ -66,7 +66,7 @@ Logging uses `tracing` on standard output, as `key=value` text or, with `KEYRING
 - one per request, `request method=GET path=/secrets status=200 ms=12`. The path never has the query string. Requests that end in a 5xx are logged at `warn`, the rest at `info`.
 - one of Keyring's own **audit events** for each audited request (below). With the audit sink on, each event is also sent to Log Analytics ([The audit sink](#the-audit-sink)).
 
-Request and response bodies, headers, query strings, secret values, tokens and Azure's error messages are never logged. Vault and item names do appear. `KEYRING_LOG_LEVEL` is checked at start against `error`, `warn`, `info`, `debug` and `trace`; `off` and filter strings are refused. Audit events are written at every level. Where the lines end up on each host is in [deploy.md](deploy.md#logs).
+Request and response bodies, headers, query strings, secret values, tokens and Azure's error messages are never logged. (A proxy or platform in front of Keyring keeps its own log, which can hold query strings. The App Service templates leave App Service's own request log off.) Vault and item names do appear. `KEYRING_LOG_LEVEL` is checked at start against `error`, `warn`, `info`, `debug` and `trace`; `off` and filter strings are refused. Audit events are written at every level. Where the lines end up on each host is in [deploy.md](deploy.md#logs).
 
 ### Keyring's own audit events
 
@@ -246,7 +246,7 @@ Built by `Dockerfile` and checked in CI on every change: non-root numeric user, 
 - Multi-stage Dockerfile. Builder and runtime images pinned by digest.
 - Static musl binary on `gcr.io/distroless/static` (nonroot).
 - `VERSION` and `VCS_REF` build arguments set the `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels. CI passes the crate version and commit, and checks the labels.
-- Runs as non-root, with a read-only root filesystem and no extra capabilities. No shell in the runtime image.
+- Runs as non-root, with no shell in the image. It needs no writable filesystem or capability: the `docker run` examples and the VM's systemd unit take both away. App Service and Container Apps have no setting for either.
 - `/healthz` for probes.
 
 ## Local development
@@ -661,7 +661,7 @@ Keyring is never reachable from the whole internet: the templates deploy it priv
 | Large or slow requests | Request headers must arrive within 10 seconds (slow-header clients are cut off). 64 KB body limit on forms (256 KB on the two forms that carry a secret value, 272 KB for a certificate upload of up to 256 KB, and 1040 KB for a secrets import of up to 1 MB; 1 MB for the Event Grid webhook, checked against `Content-Length` before reading). 90 second limit per request. At most 512 connections at once; past that, new ones wait in the listen backlog. Each connection is asked to close after 5 minutes and cut off 2 minutes later. Outbound calls have 10 second connect and 30 second total timeouts, and don't follow redirects |
 | Supply chain | Few crates, all from crates.io, licence allow-list, `cargo deny` and `cargo audit` on every change and weekly, `Cargo.lock` and toolchain pinned, actions pinned by SHA, images pinned by digest, SBOM per build. No npm |
 | Memory safety | `unsafe` code is forbidden in the crate |
-| Container escape or tampering | Distroless static image, no shell, non-root, read-only root filesystem, no capabilities |
+| Container escape or tampering | Distroless static image, no shell, non-root. Read-only root filesystem and no capabilities on a VM and in the `docker run` examples |
 
 ### Known limits
 
@@ -678,7 +678,7 @@ Keyring is never reachable from the whole internet: the templates deploy it priv
 - **App registration credentials aren't shown.** Client secrets and certificates on Entra app registrations would need a Graph permission, so the expiry dashboard covers Key Vault only. [app-credentials.md](app-credentials.md) points to Entra's own tools.
 - **The connection cap is shared** by every client, and slow request bodies aren't limited beyond the 90 second request limit and the 5 minute connection age. An idle connection is closed after 10 seconds, as one sending its headers slowly is, so a proxy that reuses connections opens a new one after a pause. A front-end proxy or the platform's load balancer normally covers this.
 - **Pinned names outlive a closed tab.** If someone closes the browser without signing out (or their session times out), the pinned and recent names stay in that browser's `localStorage` until the next sign-out or Clear. They are names only, but on a shared computer they show what someone worked on.
-- **Zeroising covers Keyring's own copies.** Copies of tokens held inside `reqwest` and `serde_json` while a response is read aren't zeroised.
+- **Zeroising covers what Keyring holds.** Tokens, secrets and typed values are overwritten when dropped, and so is Key Vault's answer once it is parsed. Copies on the way through aren't: inside `reqwest` and `serde_json`, a request's body, a posted form while it is read, and a page while it is sent.
 - **A panic** gives that one request a 500 page. Sessions survive it, since release builds unwind.
 - **The Event Grid webhook has run against a real tenant once** (18-11-2026: validation and delivery). Which claims Event Grid's token carries (`appid` or `azp`, `roles`, `idtyp`, which issuer version) is still taken from Microsoft's documentation, and the custom-topic and unlisted-subscription rows are still to run. [real-vault-checklist.md](real-vault-checklist.md) has rows for them. Its dedupe is in memory, so a restart can send one repeat, and several copies of Keyring each keep their own.
 - **Email has run against a real tenant** (18-11-2026): ACS managed-domain delivery with the two-action custom role, for share, watched read, delete, bulk, access request and expiry emails. A custom mail domain, and the health and role-use emails, are still to confirm. [real-vault-checklist.md](real-vault-checklist.md) has rows for each.

@@ -172,7 +172,7 @@ App Service (`infra/app-service/main.bicep`):
 | `eventGridAudience` | Sets `KEYRING_EVENTGRID_AUDIENCE` when `expiry` is in `notifyTypes`. Set it to the client ID if the app registration issues v2 access tokens (`requestedAccessTokenVersion` 2), and use the same value for `entraAudience` in `infra/alerts` | Empty (`api://<client ID>`) |
 | `staleAfterDays` | Sets `KEYRING_STALE_AFTER_DAYS`, the days before the "Not changed in over a year" badge. `0` leaves it unset | `0` (365 days) |
 | `expiryWarnDays` | Sets `KEYRING_EXPIRY_WARN_DAYS`, the days before expiry when an item counts as expiring soon. `0` leaves it unset | `0` (30 days) |
-| `logAnalyticsWorkspaceId` | Send the container's output and HTTP logs to this workspace (see Logs) | None (7 days on the app's own storage) |
+| `logAnalyticsWorkspaceId` | Send the container's output to this workspace (see Logs) | None (7 days on the app's own storage) |
 | `auditWorkspaceId` | Turn on the audit sink, writing to `KeyringAudit_CL` in this workspace, in any resource group or subscription, and the audit page's Keyring activity view, which reads it (see Logs, "Audit sink" and "Keyring activity") | None (off) |
 | `auditRetentionInDays` | How long `KeyringAudit_CL` keeps rows | `365` |
 | `auditRequired` | Sets `KEYRING_AUDIT_REQUIRED`: refuse reveals, private key downloads, copies to another vault, shares and revokes while the sink is degraded. Needs `auditWorkspaceId` | `false` |
@@ -333,7 +333,7 @@ With `0` Keyring ignores the header and records the socket peer, which behind a 
 | Host | Where | Table |
 | --- | --- | --- |
 | Container Apps | The Log Analytics workspace the template creates (`<name>-logs`) | `ContainerAppConsoleLogs_CL` (or `ContainerAppConsoleLogs` if the environment uses diagnostic settings) |
-| App Service, with `logAnalyticsWorkspaceId` | That workspace, through a diagnostic setting | `AppServiceConsoleLogs`, and `AppServiceHTTPLogs` for the front end's own request log |
+| App Service, with `logAnalyticsWorkspaceId` | That workspace, through a diagnostic setting | `AppServiceConsoleLogs`. The front end's own request log, `AppServiceHTTPLogs`, is left off: it records query strings, which hold search text, filters and names people looked up to share with, and it has a column for cookies |
 | App Service, without it | The app's own file system, kept 7 days. See them with `az webapp log tail` or download with `az webapp log download` | None |
 
 Without a workspace, App Service's file log is the only record of who revealed what, and it's short. Use a workspace for anything you'd want to look back on.
@@ -364,7 +364,7 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_AUDIT_INGESTION_ENDPOINT
 
 **Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Probe it from inside your network: the templates never let Azure Monitor's availability tests in, as those come from the internet. Or alert on Keyring's logs and turn on the [health emails](#health-notices). `/healthz` stays a liveness check and doesn't change.
 
-**Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals, private key downloads, copies to another vault, and sharing or revoking a share while the sink is degraded, with a page that says auditing is unavailable. Revoke in Azure if you can't wait. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
+**Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals, private key downloads, copies to another vault, and sharing or revoking a share while the sink is degraded, with a page that says auditing is unavailable. Revoke in Azure if you can't wait. A rollback goes ahead, since it shows the old value to nobody. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
 
 ### Keyring activity
 

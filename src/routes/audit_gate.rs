@@ -1,6 +1,7 @@
-//! `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads while
-//! the audit sink is degraded, for organisations where an unrecorded read
-//! isn't acceptable.
+//! `KEYRING_AUDIT_REQUIRED`: refuse reveals, copies, shares and private key
+//! downloads while the audit sink is degraded, for organisations where an
+//! unrecorded read isn't acceptable. A rollback goes ahead: it shows the old
+//! value to nobody.
 
 use axum::http::StatusCode;
 
@@ -26,7 +27,7 @@ pub(crate) fn require_audit(state: &AppState, shell: Shell) -> Result<Shell, Hal
         Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Auditing is unavailable",
-            "Keyring can't send its audit records right now, and this deployment doesn't allow reading a value or private key without one. Nothing was read. Try again in a few minutes, and if it keeps happening, let whoever runs Keyring know.",
+            "Keyring can't send its audit records right now, and this deployment doesn't allow showing, copying or sharing a secret, or downloading a private key, without one. Nothing was read or changed. Try again in a few minutes, and if it keeps happening, let whoever runs Keyring know.",
         ),
     )
     .into())

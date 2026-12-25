@@ -244,12 +244,11 @@ resource "azurerm_monitor_diagnostic_setting" "app_logs" {
   target_resource_id         = azurerm_linux_web_app.this.id
   log_analytics_workspace_id = var.log_analytics_workspace_id
 
+  # Not AppServiceHTTPLogs, the front end's own request log: it records query
+  # strings, which hold search text and names people looked up, and has a column
+  # for cookies. Keyring logs each request without them.
   enabled_log {
     category = "AppServiceConsoleLogs"
-  }
-
-  enabled_log {
-    category = "AppServiceHTTPLogs"
   }
 }
 

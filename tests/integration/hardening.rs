@@ -329,6 +329,20 @@ async fn oversized_bodies_are_refused() {
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let html = support::body_text(res).await;
     assert!(html.contains("That was too much to send"), "{html}");
+
+    // A form that holds no value or file takes far less.
+    let send = async |bytes: usize| {
+        let name = "a".repeat(bytes);
+        w.post(
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", name.as_str())],
+        )
+        .await
+        .status()
+    };
+    let most = keyring::routes::MAX_FORM_BYTES;
+    assert_eq!(send(most).await, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(send(most - 512).await, StatusCode::UNPROCESSABLE_ENTITY);
     // Anything else a form can't be is another page.
     let res = w.get("/v/kv-test/secrets?page=x").await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);

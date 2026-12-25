@@ -152,7 +152,7 @@ param staleAfterDays int = 0
 @maxValue(365)
 param expiryWarnDays int = 0
 
-@description('Resource ID of a Log Analytics workspace to send the container\'s output and HTTP logs to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
+@description('Resource ID of a Log Analytics workspace to send the container\'s output to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
 param logAnalyticsWorkspaceId string = ''
 
 @description('Sign in to Entra with the app\'s managed identity instead of a client secret. Needs a federated credential on the app registration first (see docs/deploy.md). When true, no entra-client-secret is read from the config vault.')
@@ -464,12 +464,11 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   properties: {
     workspaceId: logAnalyticsWorkspaceId
     logs: [
+      // Not AppServiceHTTPLogs, the front end's own request log: it records
+      // query strings, which hold search text and names people looked up, and
+      // has a column for cookies. Keyring logs each request without them.
       {
         category: 'AppServiceConsoleLogs'
-        enabled: true
-      }
-      {
-        category: 'AppServiceHTTPLogs'
         enabled: true
       }
     ]
@@ -485,6 +484,7 @@ resource localLogs 'Microsoft.Web/sites/config@2024-04-01' = if (empty(logAnalyt
         level: 'Information'
       }
     }
+    // For a Linux container this is its output, not a request log.
     httpLogs: {
       fileSystem: {
         enabled: true

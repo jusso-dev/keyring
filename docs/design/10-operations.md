@@ -20,7 +20,7 @@ Keyring writes to standard output only, one line per entry, as `key=value` text 
 | Host | Where | Table |
 |---|---|---|
 | Container Apps | The workspace the template creates | `ContainerAppConsoleLogs_CL` (or `ContainerAppConsoleLogs`) |
-| App Service, with `logAnalyticsWorkspaceId` | That workspace | `AppServiceConsoleLogs`, `AppServiceHTTPLogs` |
+| App Service, with `logAnalyticsWorkspaceId` | That workspace | `AppServiceConsoleLogs` |
 | App Service, without it | The app's own file system, 7 days | None |
 | Audit sink, when on | Any workspace (`auditWorkspaceId`) | `KeyringAudit_CL`, typed columns, its own retention |
 
@@ -46,7 +46,7 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 |---|---|---|
 | `KEYRING_LOG_FORMAT` | `json` | Machine-parseable JSON Lines on stdout for fallback forensics if the DCR is unreachable |
 | `KEYRING_LOG_LEVEL` | `info` | Captures every request summary and every audit event without noisy debug chatter; audit events still write at every level |
-| `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count (for example `1` behind Front Door / Application Gateway) | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
+| `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count: `1` on App Service or Container Apps, `2` with Front Door or Application Gateway in front of either, `1` for a VM behind one | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
 | `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM` | Configured via `infra/modules/audit-sink.bicep` | Streams all 47 audit actions directly into typed `KeyringAudit_CL` columns via Managed Identity |
 | `KEYRING_AUDIT_REQUIRED` | `true` | Fails closed on secret reveals, copies, shares and private key downloads if the audit sink is degraded for more than 60 seconds |
 | `KEYRING_REQUIRE_REASON` | `reveal` (or `all` for strict change control) | Records free-text justification (`Reason`) and validated ticket (`Ticket`) on every sensitive audit row |
@@ -64,7 +64,7 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 
 ### Three deterministic SOC join keys
 
-1. **End-to-end call correlation (`KvRequestId == CorrelationId`)**: Joins Keyring's browser context (`ClientIp`, `UserAgent`, `Reason`, `Ticket`, `SessionRef`) to Azure Key Vault's `AZKVAuditLogs` row for the exact REST call.
+1. **End-to-end call correlation (`KvRequestId == CorrelationId`)**: Joins Keyring's browser context (`ClientIp`, `UserAgent`, `Reason`, `Ticket`, `SessionRef`) to Azure Key Vault's `AZKVAuditLogs` row for the REST call: for a reveal or a private key download, the read of the value; for anything else, the last call. Not yet confirmed on a real vault (see `docs/sentinel.md`).
 2. **Identity and Conditional Access posture (`ActorObjectId == UserId`)**: Joins `KeyringAudit_CL` to Entra `SigninLogs` and `AuditLogs` to verify whether MFA, step-up authentication context, or PIM elevation preceded a sensitive action.
 3. **Cookie-free session reconstruction (`SessionRef`)**: Reconstructs an entire user session across vaults and environments using an HMAC-SHA256 digest derived from `SESSION_SECRET`, without ever logging a session cookie.
 

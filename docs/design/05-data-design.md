@@ -36,7 +36,7 @@ A restart loses all of it. That signs everyone out, may send one repeat of an ex
 - Secret values, including every field of a typed secret, generated values and imported values.
 - Private keys and PFX passwords.
 - Tokens of any kind, cookies, the session ID itself, `IDENTITY_HEADER`, the client secret and `SESSION_SECRET`.
-- Request and response bodies, headers and query strings (so search text and filters are never logged).
+- Request and response bodies, headers and query strings (so search text and filters are never logged). That is Keyring's own log: a proxy or platform in front has its own, which can hold query strings. The App Service templates leave App Service's off.
 - Azure's error messages (only the status and error code are kept).
 - The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events.
 - The reason a person typed, except in their own audit event's `reason` field. An access request email quotes it only when no mail client could turn it into a link.

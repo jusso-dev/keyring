@@ -109,6 +109,17 @@ pub enum ClientCredential {
     ManagedIdentity,
 }
 
+impl ClientCredential {
+    /// Which one, for the log line at start: somebody moving to the managed
+    /// identity can see whether the secret is still what signs Keyring in.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Secret(_) => "client secret",
+            Self::ManagedIdentity => "managed identity",
+        }
+    }
+}
+
 /// Default Azure VM / VMSS Instance Metadata Service (IMDS) token endpoint.
 pub const IMDS_IDENTITY_ENDPOINT: &str = "http://169.254.169.254/metadata/identity/oauth2/token";
 
@@ -1766,6 +1777,7 @@ pub(crate) mod tests {
     #[test]
     fn a_client_secret_alone_is_the_credential() {
         let config = load(&sample_env()).unwrap();
+        assert_eq!(config.credential.label(), "client secret");
         assert!(matches!(config.credential, ClientCredential::Secret(_)));
     }
 
@@ -1777,6 +1789,7 @@ pub(crate) mod tests {
             IDENTITY.to_ascii_uppercase(),
         );
         let config = load(&env).unwrap();
+        assert_eq!(config.credential.label(), "managed identity");
         assert!(matches!(
             config.credential,
             ClientCredential::ManagedIdentity

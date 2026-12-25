@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Holds a sensitive value such as a client secret or token.
 ///
@@ -12,11 +12,11 @@ use zeroize::Zeroize;
 /// The memory is overwritten with zeros when the value is dropped, so a
 /// token or uploaded private key doesn't linger in freed memory.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
+pub struct Secret(Zeroizing<String>);
 
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(Zeroizing::new(value.into()))
     }
 
     /// Returns the raw value. Only call this where the value is sent on to
@@ -26,17 +26,11 @@ impl Secret {
     }
 }
 
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
 /// Read straight from a posted form or a JSON string, so the value is
 /// only ever held as a `Secret`.
 impl<'de> serde::Deserialize<'de> for Secret {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d).map(Self)
+        String::deserialize(d).map(Self::new)
     }
 }
 
@@ -55,6 +49,14 @@ impl fmt::Display for Secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Freed memory can't be looked at from here, so this holds the type that
+    /// overwrites it: a plain `String` inside would not compile.
+    #[test]
+    fn dropping_one_overwrites_it() {
+        fn overwritten_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        overwritten_on_drop(&Secret::new("hunter2").0);
+    }
 
     #[test]
     fn debug_and_display_redact() {

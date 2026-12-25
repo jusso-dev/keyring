@@ -420,6 +420,7 @@ async fn sink_world(
     required: bool,
 ) -> support::World {
     let mut extra = sink_settings(ingest, identity);
+    extra.push(("KEYRING_SHARING", "true".to_owned()));
     if required {
         extra.push(("KEYRING_AUDIT_REQUIRED", "true".to_owned()));
     }
@@ -650,6 +651,38 @@ async fn audit_required_refuses_a_reveal_while_degraded() {
     );
     assert!(w.kv.state.current("db-copy").is_none());
 
+    // So are sharing and taking a share back, before Azure is asked.
+    for (path, fields) in [
+        (
+            "/v/kv-test/secrets/db-password/share",
+            &[("principal", support::USER_OID), ("until", "2099-01-01")][..],
+        ),
+        (
+            "/v/kv-test/secrets/db-password/share/revoke",
+            &[
+                ("principal", support::USER_OID),
+                ("confirm_name", "db-password"),
+            ],
+        ),
+    ] {
+        let res = w.post(path, fields).await;
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let html = support::body_text(res).await;
+        assert!(html.contains("Auditing is unavailable"), "{path}: {html}");
+    }
+    assert!(w.arm.state.share.lock().unwrap().writes.is_empty());
+
+    // A rollback shows the old value to nobody, so it goes ahead.
+    let old = w.kv.state.current("db-password").unwrap().version;
+    w.kv.state.put("db-password", "newer");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/rollback",
+            &[("version", &old)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
     // Recovered: allowed again.
     *ingest.state.always.lock().unwrap() = None;
     until("recovered", || !sink.degraded()).await;
@@ -667,7 +700,7 @@ async fn audit_required_refuses_a_reveal_while_degraded() {
         .into_iter()
         .filter(|r| r["ReasonCode"] == "audit_unavailable")
         .collect();
-    assert_eq!(refused.len(), 3, "every refusal recorded once it recovered");
+    assert_eq!(refused.len(), 5, "every refusal recorded once it recovered");
     assert!(refused.iter().any(|r| r["Action"] == "secret.copy.read"));
     assert_eq!(refused[0]["Outcome"], "refused");
     assert!(ingest.state.violations().is_empty());
