@@ -37,6 +37,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The audit event of a private key download, or of an older version's reveal, had the ID of a check Keyring makes afterwards, not of the read itself, so an investigator joining it to Key Vault's log found the wrong call.
 - The security documents claimed more than is true in several places: the managed identity does have a role, on Keyring's own config vault; a read-only filesystem and dropped capabilities aren't something App Service or Container Apps offer; both credentials can be set, and then the client secret is used; and the check for a value reused in production sees one form at a time. The log line at start now names the credential in use.
 - Azure's answers, which may hold a value, are overwritten in memory once they are parsed.
+- VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
 - Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies. Each is read on its own now, and only a cookie with exactly Keyring's name is Keyring's.

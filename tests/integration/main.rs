@@ -77,3 +77,4 @@ mod used_by;
 mod vault_health;
 mod vault_urls;
 mod vaults;
+mod vm_scripts;

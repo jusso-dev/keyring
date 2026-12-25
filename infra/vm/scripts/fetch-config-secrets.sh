@@ -6,7 +6,8 @@
 set -euo pipefail
 umask 077
 
-OUT_FILE="/run/keyring/secrets.env"
+# systemd names the directory it made for the service.
+OUT_FILE="${RUNTIME_DIRECTORY:-/run/keyring}/secrets.env"
 IMDS_URL="http://169.254.169.254/metadata/identity/oauth2/token"
 
 : "${KEYRING_CONFIG_VAULT_URI:?KEYRING_CONFIG_VAULT_URI must be set in /etc/keyring/keyring.env}"
@@ -24,13 +25,20 @@ token_json="$(curl -fsS --max-time 10 -H "Metadata: true" \
 kv_token="$(printf '%s' "$token_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
 unset token_json
 
+# The value of a secret, quoted as systemd reads it from an EnvironmentFile. The
+# token goes in on standard input: arguments are there for every user to see.
 fetch_secret() {
   local name="$1"
   local body
-  body="$(curl -fsS --max-time 10 \
-    -H "Authorization: Bearer ${kv_token}" \
+  body="$(printf 'Authorization: Bearer %s\n' "$kv_token" | curl -fsS --max-time 10 -H @- \
     "${vault_uri}/secrets/${name}?api-version=7.5")"
-  printf '%s' "$body" | python3 -c 'import json,sys; v=json.load(sys.stdin)["value"]; assert "\n" not in v and "\r" not in v; print(v, end="")'
+  printf '%s' "$body" | python3 -c '
+import json, re, sys
+v = json.load(sys.stdin)["value"]
+if not v or re.search(r"[\x00-\x1f\x7f]", v):
+    sys.exit("the secret is empty, or has a line break or another control character in it")
+print("\"" + re.sub(r"([\"\\$`])", r"\\\1", v) + "\"", end="")
+'
 }
 
 tmp_file="${OUT_FILE}.tmp.$$"
@@ -40,7 +48,7 @@ session_secret="$(fetch_secret "session-secret")"
 printf 'SESSION_SECRET=%s\n' "$session_secret" > "$tmp_file"
 unset session_secret
 
-if [[ "${KEYRING_USE_FEDERATED_CREDENTIAL,,}" != "true" ]]; then
+if [[ ! "${KEYRING_USE_FEDERATED_CREDENTIAL:-false}" =~ ^[Tt][Rr][Uu][Ee]$ ]]; then
   client_secret="$(fetch_secret "entra-client-secret")"
   printf 'ENTRA_CLIENT_SECRET=%s\n' "$client_secret" >> "$tmp_file"
   unset client_secret

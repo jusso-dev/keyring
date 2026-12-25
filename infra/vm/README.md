@@ -67,11 +67,7 @@ The deployment makes the config vault, so Keyring's secrets go in after it, and 
 
 1. Give yourself Key Vault Secrets Officer on the new config vault, and set `session-secret` (and `entra-client-secret`, without the federated credential): [deploy.md, step 4](../../docs/deploy.md#4-set-the-secrets).
 2. With the managed identity, add the federated credential for it to the app registration: README step 2, option B. The deployment prints the identity's `identityPrincipalId`.
-3. Restart the VM, which starts Keyring again with them:
-
-   ```sh
-   az vm restart -g <rg> -n <name>-vm
-   ```
+3. Wait. systemd tries again every five seconds, so Keyring starts by itself once they are there and the VM's identity can read them, which can take a few minutes after the deployment. After changing one of them later, restart the VM: `az vm restart -g <rg> -n <name>-vm`.
 
 4. Point the gateway at the `privateIpAddress` the deployment printed, port 3000, with `/healthz` as its probe.
 
