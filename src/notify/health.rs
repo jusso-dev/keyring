@@ -377,7 +377,9 @@ impl HealthWatch {
             Some(true) => tracing::warn!(
                 "health: email can't be sent through Azure Communication Services; health notices are not reaching the admins. /healthz/notify shows the current state"
             ),
-            Some(false) => tracing::info!("health: email is being sent again"),
+            Some(false) => tracing::info!(
+                "health: email is no longer failing: one was accepted, or none has failed for an hour"
+            ),
             None => {}
         }
     }
@@ -587,7 +589,10 @@ impl HealthWatch {
 impl Observe for HealthWatch {
     fn observe(&self, ev: &AuditEvent) {
         if !matches!(ev.outcome, Outcome::Refused | Outcome::Denied)
-            || matches!(ev.action, Action::NotifySent | Action::NotifyFailed)
+            || matches!(
+                ev.action,
+                Action::NotifySent | Action::NotifyFailed | Action::NotifyWebhook
+            )
         {
             return;
         }

@@ -395,3 +395,26 @@ async fn stopping_waits_for_the_owners_still_being_read() {
     assert_eq!(sent.len(), 1);
     assert_eq!(to(&sent[0].body), ["owner@example.com"]);
 }
+
+/// Owners the allow-list keeps out can't be told, so the admins are. The
+/// notice doesn't just vanish because of a tag on the vault.
+#[tokio::test]
+async fn owners_outside_the_allow_list_fall_back_to_the_admins() {
+    let (w, acs) = world_with(
+        "destructive",
+        &[("KEYRING_NOTIFY_ALLOWED_DOMAINS", "example.com")],
+    )
+    .await;
+    owners(&w, "someone@partner.example");
+    w.kv.state.put("db-password", "VALUELEAK");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", "db-password")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let m = mails(&acs, 1).await;
+    assert_eq!(m.len(), 1);
+    assert_eq!(to(&m[0]), ["ops@example.com"]);
+}

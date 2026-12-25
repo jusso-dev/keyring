@@ -133,6 +133,12 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
             return status(StatusCode::TOO_MANY_REQUESTS);
         }
         audit::set_action(Action::NotifyWebhook);
+        if why == eventgrid::Reject::KeysUnavailable {
+            // Event Grid drops a delivery answered 401 and sends one
+            // answered 503 again.
+            finish(Outcome::Failed, why.as_str(), None);
+            return status(StatusCode::SERVICE_UNAVAILABLE);
+        }
         finish(Outcome::Refused, why.as_str(), None);
         return (
             StatusCode::UNAUTHORIZED,

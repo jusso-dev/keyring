@@ -201,7 +201,7 @@ Keyring remembers each item, version and event type it has sent for 24 hours, in
 | 401 | A token check failed | Not retried for a webhook: dead-letters it if a container is set, otherwise drops it. So a wrong audience or a missing role loses events until it is fixed |
 | 404 | Email off, or `expiry` not in `KEYRING_NOTIFY_TYPES` | Retries, then dead-letters |
 | 429 | Over the 120 a minute for good tokens, or over the 60 a minute for bad ones | Retries later |
-| 503 | Keyring's email queue (1,000) or the repeat map is full, or every recipient is over `KEYRING_NOTIFY_RATE_PER_HOUR` | Retries later. Events already queued are remembered, so the retry sends only the rest |
+| 503 | Keyring's email queue (1,000) or the repeat map is full, every recipient is over `KEYRING_NOTIFY_RATE_PER_HOUR`, or Entra's signing keys couldn't be fetched to check the token (`keys_unavailable`) | Retries later. Events already queued are remembered, so the retry sends only the rest |
 
 Each request that reaches the token check writes one `notify.webhook` audit event with the outcome, a reason code and `notify_event_count`, with no address, except requests over the 60 a minute for bad tokens, which write none. Each email then gets its own `notify.sent` or `notify.failed`.
 

@@ -422,6 +422,8 @@ impl AuditSink {
         let _ = self.stop.send(true);
         let task = lock(&self.task).take();
         let Some(mut task) = task else { return };
+        let dropped = || self.counts.dropped_at_shutdown.load(Ordering::Relaxed);
+        let before = dropped();
         if tokio::time::timeout(self.tuning.shutdown_grace, &mut task)
             .await
             .is_err()
@@ -434,6 +436,11 @@ impl AuditSink {
             tracing::warn!(
                 dropped = left,
                 "audit sink: shutdown grace ran out; events still queued were only written to standard output"
+            );
+        } else if dropped() > before {
+            tracing::warn!(
+                dropped = dropped() - before,
+                "audit sink: stopped before every event was accepted; the rest were only written to standard output"
             );
         }
     }
@@ -465,7 +472,7 @@ impl AuditSink {
             }
         }
         // Shutdown: send what is left, within the grace period, honoring any
-        // active Retry-After / backoff window from the interrupted send.
+        // active Retry-After window from the interrupted send.
         let deadline = Instant::now() + self.tuning.shutdown_grace;
         if let Some(until) = retry_not_before {
             if until >= deadline {
@@ -545,8 +552,9 @@ impl AuditSink {
 
     /// Send one batch until it is accepted or refused for good. Before
     /// shutdown, retries until it works; after, only until `deadline`.
-    /// Returns `Err(Some(until))` if shutdown began while waiting to retry,
-    /// preserving the remaining backoff/Retry-After deadline.
+    /// Returns `Err(Some(until))` if shutdown began while waiting to retry:
+    /// the end of a `Retry-After` the endpoint asked for, or now when the
+    /// wait was Keyring's own backoff, since there may be no later.
     async fn send_batch(
         &self,
         batch: Vec<Vec<u8>>,
@@ -616,13 +624,14 @@ impl AuditSink {
                             tokio::time::sleep(wait).await;
                         }
                         None => {
-                            let wait_until = Instant::now() + wait;
+                            let wait_until = Instant::now() + after;
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => {}
                                 _ = stop.wait_for(|s| *s) => {
                                     // Put it back at the front for the
                                     // shutdown flush, carrying the Retry-After
-                                    // deadline so shutdown never retries early.
+                                    // deadline so shutdown never retries
+                                    // before the endpoint said to.
                                     let mut q = lock(&self.queue);
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));

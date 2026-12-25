@@ -619,20 +619,25 @@ impl Oidc {
     /// The tenant's published signing key with this `kid`, from the same
     /// cached key set sign-in uses. With `refetch`, a key that isn't in
     /// the cache marks it out of date and fetches the keys once more, as
-    /// sign-in does on a key rollover. `None` when there is no such key or
-    /// the keys can't be fetched.
-    pub async fn signing_key(&self, kid: &str, refetch: bool) -> Option<Jwk> {
-        let doc = self.metadata().await.ok()?;
+    /// sign-in does on a key rollover. `Ok(None)` when the tenant publishes
+    /// no such key; an error when Keyring can't tell, because the last
+    /// fetch of the keys failed.
+    pub async fn signing_key(&self, kid: &str, refetch: bool) -> Result<Option<Jwk>, SignInError> {
+        if refetch {
+            tracing::info!("webhook token signed with an unknown key; refetching signing keys");
+            self.forget_metadata().await;
+        }
+        let doc = self.metadata().await?;
         if let Some(k) = doc.jwks.find(kid) {
-            return Some(k.clone());
+            return Ok(Some(k.clone()));
         }
-        if !refetch {
-            return None;
+        // An old copy, kept because fetching a new one failed.
+        if self.metadata.read().await.failed_at.is_some() {
+            return Err(SignInError::Unreachable(
+                "the signing keys couldn't be refreshed".into(),
+            ));
         }
-        tracing::info!("webhook token signed with an unknown key; refetching signing keys");
-        self.forget_metadata().await;
-        let fresh = self.metadata().await.ok()?;
-        fresh.jwks.find(kid).cloned()
+        Ok(None)
     }
 
     /// Entra's sign-out URL, which sends the browser back to us afterwards.

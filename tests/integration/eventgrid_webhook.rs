@@ -1159,3 +1159,33 @@ fn a_bad_subscription_list_stops_start_up() {
         assert!(!err.contains("SUBLISTLEAK"), "{err}");
     }
 }
+
+/// Keyring couldn't fetch the signing keys, so it can't say the token is
+/// bad. A 401 would make Event Grid drop the delivery; a 503 is retried.
+#[tokio::test]
+async fn a_delivery_is_asked_for_again_when_the_keys_cannot_be_fetched() {
+    let r = rig().await;
+    *r.w.idp.state.discovery_down.lock().unwrap() = true;
+    let event = one("SecretNearExpiry", "Secret", "a");
+    let (s, _) = send(&r, Some(&good_token(&r)), &event, &[]).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    settle().await;
+    assert!(r.acs.state.attempts().is_empty());
+    // A token that fails its claims needs no keys to be refused.
+    let mut c = eg::claims_v1(&r.w.idp);
+    c.insert("aud".into(), json!("api://other"));
+    let (s, _) = send(&r, Some(&eg::sign(&r.w.idp, &c)), &event, &[]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // The same when the keys are known, but the refetch for a new one fails.
+    let r = rig().await;
+    let (s, _) = send(&r, Some(&good_token(&r)), &event, &[]).await;
+    assert_eq!(s, StatusCode::OK, "keys cached");
+    *r.w.idp.state.rolled_over.lock().unwrap() = true;
+    *r.w.idp.state.discovery_down.lock().unwrap() = true;
+    let next = one("SecretNearExpiry", "Secret", "b");
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&good_token(&r)), &next, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

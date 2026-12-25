@@ -81,6 +81,9 @@ pub enum Reject {
     Role,
     /// A delegated (person's) token, not an app-only one.
     NotAppOnly,
+    /// The tenant's signing keys couldn't be fetched, so the signature
+    /// wasn't checked. Not the token's fault: worth sending again.
+    KeysUnavailable,
 }
 
 impl Reject {
@@ -97,6 +100,7 @@ impl Reject {
             Self::Caller => "token_caller",
             Self::Role => "token_role",
             Self::NotAppOnly => "token_not_app_only",
+            Self::KeysUnavailable => "keys_unavailable",
         }
     }
 }
@@ -220,14 +224,16 @@ pub async fn verify(
 ) -> Result<(), Reject> {
     let p = parts(token)?;
     check_claims(&p.claims, expect, now)?;
-    let key = match oidc.signing_key(&p.kid, false).await {
-        Some(k) => k,
-        None if may_refetch() => oidc
-            .signing_key(&p.kid, true)
+    let find = async |refetch| {
+        oidc.signing_key(&p.kid, refetch)
             .await
-            .ok_or(Reject::Signature)?,
-        None => return Err(Reject::Signature),
+            .map_err(|_| Reject::KeysUnavailable)
     };
+    let mut key = find(false).await?;
+    if key.is_none() && may_refetch() {
+        key = find(true).await?;
+    }
+    let key = key.ok_or(Reject::Signature)?;
     if key.verify_rs256(p.signing_input.as_bytes(), &p.signature) {
         Ok(())
     } else {

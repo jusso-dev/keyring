@@ -82,10 +82,15 @@ pub struct Tuning {
     pub poll_wait_max: Duration,
     /// Wait between polls when ACS doesn't say.
     pub poll_wait_default: Duration,
-    /// Longest `Retry-After` believed on a send.
+    /// Longest `Retry-After` believed on a send. As long as `give_up_after`
+    /// by default: an email ACS wants later than that is given up without
+    /// asking again inside the wait.
     pub retry_after_max: Duration,
     /// How long sending must have been failing to count as degraded.
     pub degraded_after: Duration,
+    /// How long after the last failure sending stops counting as degraded.
+    /// With nothing to send there is no success to clear it.
+    pub degraded_for: Duration,
     /// How long shutdown waits to send what is queued.
     pub shutdown_grace: Duration,
     /// The per-recipient rate limit's window. One hour outside tests.
@@ -101,8 +106,9 @@ impl Default for Tuning {
             backoff_max: Duration::from_secs(30),
             poll_wait_max: Duration::from_secs(30),
             poll_wait_default: Duration::from_secs(5),
-            retry_after_max: Duration::from_secs(60),
+            retry_after_max: Duration::from_secs(300),
             degraded_after: Duration::from_secs(60),
+            degraded_for: Duration::from_secs(3600),
             shutdown_grace: Duration::from_secs(10),
             rate_window: Duration::from_secs(3600),
         }
@@ -167,6 +173,23 @@ pub struct Health {
     pub failed_attempts: u64,
 }
 
+/// Sending has failed with no success since.
+#[derive(Debug, Clone, Copy)]
+struct Failing {
+    since: Instant,
+    last: Instant,
+}
+
+/// How an email ACS refused for good ended. An earlier try may still have
+/// reached it (see [`Ending::GaveUpMaybeSent`]).
+fn rejected(maybe_sent: bool) -> Ending {
+    if maybe_sent {
+        Ending::GaveUpMaybeSent
+    } else {
+        Ending::Rejected
+    }
+}
+
 /// How one email ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -180,8 +203,8 @@ enum Ending {
     Canceled,
     /// ACS refused the request for good: nothing was sent.
     Rejected,
-    /// Given up before ACS accepted it, after a try that may have reached
-    /// it (a network error, 5xx, 409 or 412): it may have been sent.
+    /// Given up, or refused for good, after a try that may have reached ACS
+    /// (a network error, 5xx, 409 or 412): it may have been sent.
     GaveUpMaybeSent,
     /// Given up before ACS accepted it, and no try reached it.
     GaveUp,
@@ -231,7 +254,7 @@ pub struct Notifier {
     queue: Mutex<VecDeque<Job>>,
     wake: Notify,
     counts: Counts,
-    failing_since: Mutex<Option<Instant>>,
+    failing: Mutex<Option<Failing>>,
     /// The job being sent, so shutdown can count it.
     in_flight: Mutex<Option<JobRef>>,
     /// Accepted jobs whose result is still being checked, by a number of
@@ -290,7 +313,7 @@ impl Notifier {
             queue: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
             counts: Counts::default(),
-            failing_since: Mutex::new(None),
+            failing: Mutex::new(None),
             in_flight: Mutex::new(None),
             polling: Mutex::new(Vec::new()),
             next_poll_id: AtomicU64::new(0),
@@ -335,7 +358,7 @@ impl Notifier {
                 .dropped_queue_full
                 .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
-                kind = n.kind.as_str(),
+                notify_type = n.kind.as_str(),
                 "notify: queue full; email not queued"
             );
             self.audit_event(
@@ -360,7 +383,7 @@ impl Notifier {
             _ => {
                 self.counts.invalid.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(
-                    kind = n.kind.as_str(),
+                    notify_type = n.kind.as_str(),
                     "notify: email body couldn't be rendered or was too large; not queued"
                 );
                 return Enqueued::Invalid;
@@ -389,7 +412,7 @@ impl Notifier {
         }
         if to.is_empty() {
             tracing::info!(
-                kind = n.kind.as_str(),
+                notify_type = n.kind.as_str(),
                 "notify: no recipient left after the allow-list and rate limit"
             );
             // Someone was over their limit: a later try can reach them.
@@ -458,10 +481,13 @@ impl Notifier {
     }
 
     /// True once sending has failed for longer than
-    /// [`Tuning::degraded_after`] with no success since.
+    /// [`Tuning::degraded_after`] with no success since, until there has
+    /// been no failure for [`Tuning::degraded_for`].
     pub fn degraded(&self) -> bool {
-        lock(&self.failing_since)
-            .is_some_and(|t| t.elapsed() >= self.settings.tuning.degraded_after)
+        let t = &self.settings.tuning;
+        lock(&self.failing).is_some_and(|f| {
+            f.since.elapsed() >= t.degraded_after && f.last.elapsed() < t.degraded_for
+        })
     }
 
     pub fn health(&self) -> Health {
@@ -589,7 +615,7 @@ impl Notifier {
         };
         counter.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
-            kind = kind.as_str(),
+            notify_type = kind.as_str(),
             recipients = to.len(),
             result = e.code().unwrap_or("delivered"),
             "notify: email finished"
@@ -623,7 +649,12 @@ impl Notifier {
 
     fn note_failure(&self) {
         self.counts.failed_attempts.fetch_add(1, Ordering::Relaxed);
-        lock(&self.failing_since).get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        let mut failing = lock(&self.failing);
+        let since = failing
+            .filter(|f| f.last.elapsed() < self.settings.tuning.degraded_for)
+            .map_or(now, |f| f.since);
+        *failing = Some(Failing { since, last: now });
     }
 
     /// Send one email until ACS accepts or refuses it. `Ok` with the poll
@@ -647,12 +678,12 @@ impl Notifier {
             }
             let wait = match self.send(job, &request_id, &first_sent).await {
                 Send::Accepted(op) => {
-                    *lock(&self.failing_since) = None;
+                    *lock(&self.failing) = None;
                     break op;
                 }
                 Send::Rejected => {
                     self.note_failure();
-                    return Err(Ending::Rejected);
+                    return Err(rejected(maybe_sent));
                 }
                 Send::TooOld => {
                     self.note_failure();
@@ -660,7 +691,7 @@ impl Notifier {
                 }
                 Send::Refused if refused => {
                     self.note_failure();
-                    return Err(Ending::Rejected);
+                    return Err(rejected(maybe_sent));
                 }
                 Send::Refused => {
                     self.note_failure();

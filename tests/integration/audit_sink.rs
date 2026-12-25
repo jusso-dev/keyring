@@ -879,3 +879,28 @@ async fn required_reveal_is_reserved_and_survives_queue_pressure() {
             .any(|r| r["ItemName"] == "db-password" && r["Outcome"] == "success")
     );
 }
+
+/// Keyring's own backoff doesn't hold up the last send: the endpoint may
+/// be back, and there is no later.
+#[tokio::test]
+async fn shutdown_tries_again_at_once_after_its_own_backoff() {
+    let r = rig(Tuning {
+        backoff_first: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
+        ..quick()
+    })
+    .await;
+    r.ingest.state.script.lock().unwrap().push_back((503, None));
+    for n in 0..3 {
+        r.sink.enqueue(&event(n));
+    }
+    let started = Instant::now();
+    while r.sink.health().failed_attempts == 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    r.sink.shutdown().await;
+    assert_eq!(r.ingest.state.rows().len(), 3);
+    assert_eq!(r.sink.health().dropped_at_shutdown, 0);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

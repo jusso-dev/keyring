@@ -403,7 +403,7 @@ impl ActivityWatch {
         }
         let Some(last) = self.allow_read(&item) else {
             tracing::info!(
-                kind = NotifyType::WatchedReads.as_str(),
+                notify_type = NotifyType::WatchedReads.as_str(),
                 "notify: watched item read too often this hour; not emailed again"
             );
             return;
@@ -530,6 +530,9 @@ impl ActivityWatch {
         let send = {
             let me = self.clone();
             move |mut owners: Vec<Address>| {
+                // Owners the allow-list keeps out can't be told, so as with
+                // an access request that is the same as naming none.
+                owners.retain(|a| me.notifier.allows(a));
                 if owners.is_empty() || admins_too {
                     owners.extend(me.notifier.admins().iter().cloned());
                 }

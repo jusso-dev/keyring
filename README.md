@@ -538,7 +538,7 @@ Each of these is a Keyring control. Key Vault doesn't know about it, and the Azu
 | `KEYRING_AUDIT_INGESTION_ENDPOINT` | Unset (no sink) | The audit sink: the data collection rule's logs ingestion endpoint, `https://<rule>.<region>.ingest.monitor.azure.com`. Set with `KEYRING_AUDIT_DCR_ID`, or neither. Needs `KEYRING_MANAGED_IDENTITY_CLIENT_ID`: the sink writes only as that identity. See [Audit sink](docs/deploy.md#audit-sink) |
 | `KEYRING_AUDIT_DCR_ID` | Unset | The rule's immutable ID, `dcr-` and 32 hexadecimal digits |
 | `KEYRING_AUDIT_STREAM` | `Custom-KeyringAudit_CL` | The rule's stream |
-| `KEYRING_AUDIT_REQUIRED` | `false` | `true` to refuse reveals and private key downloads while the audit sink has been failing for over a minute. Needs the audit sink |
+| `KEYRING_AUDIT_REQUIRED` | `false` | `true` to refuse reveals, private key downloads, copies to another vault, shares and revokes while the audit sink has been failing for over a minute. Needs the audit sink |
 | `KEYRING_AUDIT_WORKSPACE_ID` | Unset | The resource ID of the Log Analytics workspace that holds `KeyringAudit_CL`, `/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.OperationalInsights/workspaces/<name>`. Each vault's audit page then gains a **Keyring activity** view of that table, read as the signed-in person: they need Log Analytics Reader on the workspace. The templates set it from `auditWorkspaceId`. See [Keyring activity](docs/deploy.md#keyring-activity) |
 
 ### Email

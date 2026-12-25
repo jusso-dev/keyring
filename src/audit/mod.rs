@@ -503,7 +503,6 @@ fn record_with(
         actor_upn = ev.actor_upn.as_deref(),
         session_ref = opt(&ev.session_ref),
         client_ip = opt(&ev.client_ip),
-        user_agent = ev.user_agent.as_deref(),
         vault = opt(&ev.vault),
         item_kind = ev.item_kind.map(tracing::field::display),
         item_name = opt(&ev.item_name),
@@ -524,8 +523,9 @@ fn record_with(
         share_path = ev.share_path.map(tracing::field::display),
         keyring_version = tracing::field::display(KEYRING_VERSION),
         instance = tracing::field::display(instance()),
-        // Last, so in the text format nothing typed can come before a
-        // real field.
+        // Last, so in the text format nothing the browser or a person sent
+        // can come before a real field.
+        user_agent = ev.user_agent.as_deref(),
         ticket = ev.ticket.as_deref(),
         reason = ev.reason.as_deref(),
         "audit"

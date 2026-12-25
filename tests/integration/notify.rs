@@ -32,6 +32,7 @@ fn quick() -> Tuning {
         poll_wait_default: Duration::from_millis(20),
         retry_after_max: Duration::from_secs(2),
         degraded_after: Duration::from_millis(200),
+        degraded_for: Duration::from_secs(3600),
         shutdown_grace: Duration::from_secs(2),
         rate_window: Duration::from_secs(3600),
     }
@@ -281,6 +282,45 @@ async fn a_4xx_drops_the_email_and_counts_it() {
     // The next one goes through.
     assert!(r.n.enqueue(notice(&["sam@example.com"])).is_queued());
     until("delivered", || r.n.health().delivered == 1).await;
+}
+
+/// An earlier try may have been sent, so a later refusal can't say it
+/// wasn't.
+#[tokio::test]
+async fn a_refusal_after_a_lost_answer_is_not_called_rejected() {
+    let r = rig().await;
+    {
+        let mut s = r.acs.state.script.lock().unwrap();
+        s.push_back(Answer::Status(500, None));
+        s.push_back(Answer::Status(400, None));
+    }
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("ended", || r.n.health().unknown == 1).await;
+    assert_eq!(r.n.health().failed, 0);
+    let rows = notify_rows(&r, 1).await;
+    assert_eq!(rows[0]["ReasonCode"], "gave_up_maybe_sent");
+}
+
+/// With nothing to send there is no success to clear a failure, so it
+/// stops counting on its own, and the next one starts afresh.
+#[tokio::test]
+async fn a_failure_with_nothing_after_it_stops_counting_as_degraded() {
+    let r = rig_with(|s| {
+        s.tuning.degraded_after = Duration::from_millis(100);
+        s.tuning.degraded_for = Duration::from_millis(400);
+    })
+    .await;
+    let refuse = |r: &Rig| {
+        let answer = Answer::Status(400, None);
+        r.acs.state.script.lock().unwrap().push_back(answer);
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    };
+    refuse(&r);
+    until("degraded", || r.n.degraded()).await;
+    until("over", || !r.n.degraded()).await;
+    refuse(&r);
+    until("failed", || r.n.health().failed == 2).await;
+    assert!(!r.n.degraded(), "a new incident, not the old one");
 }
 
 #[tokio::test]
@@ -1074,7 +1114,11 @@ mod health {
         let r = rig().await;
         let clock = Arc::new(ManualClock::new(t0()));
         let w = watch(&r, &clock, None, |s| s.burst_threshold = 1);
-        for action in [Action::NotifyFailed, Action::NotifySent] {
+        for action in [
+            Action::NotifyFailed,
+            Action::NotifySent,
+            Action::NotifyWebhook,
+        ] {
             for _ in 0..10 {
                 let mut ev = AuditEvent::new(action, Outcome::Refused);
                 ev.client_ip = Some("203.0.113.7".into());
