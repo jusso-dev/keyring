@@ -1080,7 +1080,8 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
 /// The browser's address. With `hops` set, the address that many entries
 /// from the right of `X-Forwarded-For`, which the proxies in front of
 /// Keyring added. Otherwise, or if that entry isn't an address, the socket
-/// peer (the proxy itself, behind one).
+/// peer (the proxy itself, behind one). An entry the browser sent keeps its
+/// place whatever bytes are in it, so it can't hide the ones after it.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, hops: u8) -> Option<IpAddr> {
     if hops == 0 {
         return peer;
@@ -1088,9 +1089,8 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, hops: u8) -> Option<
     let entries: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(str::trim)
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .map(|e| std::str::from_utf8(e).unwrap_or_default().trim())
         .collect();
     let hops = usize::from(hops);
     entries
@@ -1253,6 +1253,51 @@ mod tests {
         assert_eq!(client_ip(&xff("203.0.113.7"), peer, 2), peer);
         assert_eq!(client_ip(&xff("not-an-ip"), peer, 1), peer);
         assert_eq!(client_ip(&HeaderMap::new(), peer, 1), peer);
+    }
+
+    /// Whatever the browser sends, the address is the one the outermost of
+    /// Keyring's own proxies saw. Each proxy adds the address it was called
+    /// from, to the header it got or as one more.
+    #[test]
+    fn nothing_a_browser_sends_changes_its_address() {
+        let peer = Some("10.0.0.9".parse().unwrap());
+        for seed in 0..2_000 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let mut headers: Vec<Vec<u8>> = (0..rng.next(3))
+                .map(|_| match rng.next(3) {
+                    0 => rng.bytes(12),
+                    1 => rng
+                        .text(&["1.2.3.4", ",", " ", "é", ":", "\"", "[::1]"], 6)
+                        .into(),
+                    _ => b"\xff".to_vec(),
+                })
+                .map(|v| v.into_iter().filter(|b| *b >= 32 && *b != 127).collect())
+                .collect();
+            let hops = 1 + rng.next(3);
+            let browser = format!("203.0.113.{}", rng.next(256));
+            for hop in 0..hops {
+                let from = if hop == 0 {
+                    browser.clone()
+                } else {
+                    format!("10.1.0.{hop}")
+                };
+                match headers.last_mut() {
+                    Some(last) if rng.next(4) > 0 => {
+                        last.extend_from_slice(format!(", {from}").as_bytes());
+                    }
+                    _ => headers.push(from.into_bytes()),
+                }
+            }
+            let mut h = HeaderMap::new();
+            for v in &headers {
+                h.append("x-forwarded-for", HeaderValue::from_bytes(v).unwrap());
+            }
+            assert_eq!(
+                client_ip(&h, peer, hops as u8),
+                browser.parse().ok(),
+                "seed {seed}: {h:?}"
+            );
+        }
     }
 
     #[test]

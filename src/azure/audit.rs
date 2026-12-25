@@ -474,7 +474,10 @@ pub fn kql_string(v: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            // Unicode's own line breaks end a line as a control character does.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
             c => out.push(c),
         }
     }
@@ -1022,6 +1025,43 @@ mod tests {
                 }
                 prev_backslashes = if c == '\\' { prev_backslashes + 1 } else { 0 };
             }
+        }
+    }
+
+    /// Read back by KQL's own rules, the literal is the whole of what went
+    /// in and nothing is left over. A line break would end it early.
+    #[test]
+    fn a_kql_string_reads_back_as_what_went_in() {
+        fn read(lit: &str) -> Option<(String, &str)> {
+            let mut out = String::new();
+            let mut chars = lit.strip_prefix('"')?.chars();
+            loop {
+                match chars.next()? {
+                    '"' => return Some((out, chars.as_str())),
+                    '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => return None,
+                    '\\' => out.push(match chars.next()? {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'u' => {
+                            let hex: String = chars.by_ref().take(4).collect();
+                            char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?
+                        }
+                        c @ ('\\' | '"') => c,
+                        _ => return None,
+                    }),
+                    c => out.push(c),
+                }
+            }
+        }
+        let pieces = [
+            "\"", "\\", "\n", "\r", "\t", "'", "`", ";", "|", "//", " ", "\0", "\u{7f}", "\u{85}",
+            "\u{2028}", "\u{2029}", "\u{200b}", "u0022", "x22", "a", "é", "🔑", "union *", "```",
+        ];
+        for seed in 0..5_000 {
+            let given = crate::test_rng::Rng(seed).text(&pieces, 9);
+            let lit = kql_string(&given);
+            assert_eq!(read(&lit), Some((given, "")), "seed {seed}: {lit}");
         }
     }
 

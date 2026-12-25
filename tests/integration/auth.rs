@@ -545,6 +545,25 @@ async fn sign_in_over_https_uses_host_prefixed_secure_cookies() {
     assert_eq!(res.status(), StatusCode::OK);
 }
 
+/// Other apps on the same domain can set cookies for all of it, with
+/// whatever they like in them. Browsers send those bytes as they are.
+#[tokio::test]
+async fn another_apps_cookie_doesnt_sign_anyone_out() {
+    let w = support::world().await;
+    for other in ["name=Zoë; ".as_bytes(), b"theme=\xff\xfe; ", b"\"; "] {
+        let cookie = [other, w.cookie.as_bytes()].concat();
+        let req = Request::get("/v/kv-test/secrets")
+            .header(
+                COOKIE,
+                axum::http::HeaderValue::from_bytes(&cookie).unwrap(),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let res = w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{other:?}");
+    }
+}
+
 #[tokio::test]
 async fn unknown_session_sends_back_with_expired_message() {
     let h = Harness::new().await;

@@ -614,6 +614,53 @@ mod tests {
         }
     }
 
+    /// A delivery with bytes changed, dropped or repeated anywhere. It is
+    /// refused, or every part that goes into an email or an address is still
+    /// what the checks promise.
+    #[test]
+    fn a_damaged_delivery_is_refused_or_still_safe() {
+        let types = ExpiryEventType::ALL;
+        let (mut taken, mut refused) = (0, 0);
+        for seed in 0..20_000 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let t = types[rng.next(types.len())];
+            let good = body(json!([ev(t.as_str(), t.object_type(), "db-password")]));
+            let events = match parse(&rng.damaged(&good)) {
+                Ok(Delivery::Events(e)) => e,
+                Ok(Delivery::Validation(_)) => panic!("seed {seed}: no handshake was sent"),
+                Err(_) => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            taken += 1;
+            for e in events {
+                let (vault, name) = (e.item.vault(), e.item.name());
+                assert!(
+                    crate::azure::vaults::is_valid_vault_name(vault)
+                        && vault == vault.to_ascii_lowercase(),
+                    "seed {seed}: {vault}"
+                );
+                assert!(
+                    crate::routes::vault_ctx::is_valid_object_name(name),
+                    "seed {seed}: {name}"
+                );
+                assert!(
+                    e.version.len() == 32
+                        && e.version
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "seed {seed}: {}",
+                    e.version
+                );
+                assert!((0..=MAX_EXP).contains(&e.expires), "seed {seed}");
+                // Whatever it says, it makes an email.
+                let _ = notice(&e, 1_790_000_000, "https://keyring.example.com");
+            }
+        }
+        assert!(taken > 100 && refused > 1_000, "{taken} {refused}");
+    }
+
     #[test]
     fn anything_malformed_refuses_the_lot() {
         let good = ev(

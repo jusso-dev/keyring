@@ -4,14 +4,15 @@
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue};
 
-/// Find a cookie value by name in the request's `Cookie` headers.
+/// Find a cookie value by name in the request's `Cookie` headers. Read one
+/// cookie at a time: one from another app on the same domain that isn't
+/// ASCII, or isn't text at all, is passed over and hides no other.
 pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
+        .filter_map(|pair| std::str::from_utf8(pair).ok()?.trim().split_once('='))
         .find(|(k, v)| *k == name && !v.is_empty())
         .map(|(_, v)| v)
 }
@@ -86,6 +87,43 @@ mod tests {
         assert_eq!(get(&h, "keyring_session"), Some("abc"));
         assert_eq!(get(&h, "b"), Some("2"));
         assert_eq!(get(&h, "keyring"), None);
+    }
+
+    /// Any app on the same domain can leave cookies of its own in the header,
+    /// written however it likes. Browsers send them as they are.
+    #[test]
+    fn another_apps_cookie_never_hides_keyrings() {
+        for seed in 0..2_000 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let mut pairs: Vec<Vec<u8>> = (0..rng.next(5))
+                .map(|_| match rng.next(4) {
+                    0 => "name=Zoë Müller".into(),
+                    1 => rng.text(&["a", "=", " ", "é", "\"", ","], 6).into(),
+                    2 => b"theme=\xff\xfe".to_vec(),
+                    _ => rng.bytes(8),
+                })
+                .map(|v| {
+                    v.into_iter()
+                        .filter(|b| *b >= 32 && *b != 127 && *b != b';')
+                        .collect()
+                })
+                .collect();
+            let at = rng.next(pairs.len() + 1);
+            pairs.insert(at, b"keyring_session=abc".to_vec());
+            let mut h = HeaderMap::new();
+            // One header, or (over HTTP/2) one for each.
+            if rng.next(2) == 0 {
+                pairs = vec![pairs.join(&b"; "[..])];
+            }
+            for v in &pairs {
+                h.append(COOKIE, HeaderValue::from_bytes(v).unwrap());
+            }
+            assert_eq!(
+                get(&h, "keyring_session"),
+                Some("abc"),
+                "seed {seed}: {h:?}"
+            );
+        }
     }
 
     #[test]
