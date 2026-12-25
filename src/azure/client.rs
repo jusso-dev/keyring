@@ -147,6 +147,12 @@ pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
         .unwrap_or((None, None))
 }
 
+/// Azure's answer, read as JSON. It may hold a value, so this copy of it is
+/// overwritten once it has been read.
+fn parsed<T: DeserializeOwned>(reply: Vec<u8>) -> Option<T> {
+    serde_json::from_slice(&Zeroizing::new(reply)).ok()
+}
+
 #[derive(Clone)]
 pub struct AzureClient {
     http: reqwest::Client,
@@ -193,8 +199,7 @@ impl AzureClient {
         if let Err(e) = &res {
             crate::audit::note_azure_error(e);
         }
-        serde_json::from_slice(&res?)
-            .map_err(|_| unreadable(resource, &method_path(&Method::GET, url)))
+        parsed(res?).ok_or_else(|| unreadable(resource, &method_path(&Method::GET, url)))
     }
 
     /// Send a JSON body (POST, PUT, PATCH) and parse the JSON reply.
@@ -208,12 +213,10 @@ impl AzureClient {
     ) -> Result<T, AzureError> {
         let body = serde_json::to_vec(body).map_err(|_| AzureError::Unreadable)?;
         let what = method_path(&method, url);
-        // The reply may hold a value: this copy doesn't outlive the parsing.
-        let reply = Zeroizing::new(
-            self.send(session, resource, method, url, Some(body))
-                .await?,
-        );
-        serde_json::from_slice(&reply).map_err(|_| unreadable(resource, &what))
+        let reply = self
+            .send(session, resource, method, url, Some(body))
+            .await?;
+        parsed(reply).ok_or_else(|| unreadable(resource, &what))
     }
 
     /// Make a call as the user and return the raw body of a 2xx reply.

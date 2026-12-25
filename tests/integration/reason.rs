@@ -423,6 +423,85 @@ async fn a_missing_reason_is_said_with_everything_else() {
     }
 }
 
+/// A reason isn't put back in a form shown again for something else, and the
+/// form says so, so that it isn't found out by losing the value once more.
+#[tokio::test]
+async fn a_form_shown_again_says_the_reason_is_gone() {
+    let w = seeded(&[ALL, PATTERN]).await;
+    let (_, first) = w.page("/v/kv-test/secrets/-/new").await;
+    assert!(!first.contains("Type it again"), "{first}");
+    let good = [
+        ("reason", "Rotating after a leak"),
+        ("ticket", "INC1234567"),
+        ("expires", "2001-01-01"),
+        ("value", "Brand-New-Value-999"),
+    ];
+    for path in [
+        "/v/kv-test/secrets/-/new",
+        "/v/kv-test/secrets/db-password/value",
+        "/v/kv-test/keys/-/new",
+    ] {
+        let res = w
+            .post(path, &[&[("name", "fresh")], &good[..]].concat())
+            .await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let html = body_text(res).await;
+        assert!(!html.contains("Rotating after a leak"), "{path}");
+        assert_eq!(
+            html.matches("<strong>Type it again").count(),
+            2,
+            "{path}: {html}"
+        );
+    }
+}
+
+/// What can't be saved whatever is typed next is said before the value is
+/// typed once more: a name in use, and a secret changed since.
+#[tokio::test]
+async fn a_missing_reason_doesnt_hide_a_form_that_cant_be_saved() {
+    let w = seeded(&[ALL]).await;
+    let value = ("value", "Brand-New-Value-999");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[("name", "db-password"), value],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("There&#39;s already a secret called db-password"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"#reason\""), "{html}");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/value",
+            &[
+                value,
+                ("version", "0123456789abcdef0123456789abcdef"),
+                ("updated", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("changed since you opened it"), "{html}");
+    // And across environments, that there is nothing to save.
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let res = w
+        .post(
+            "/environments/set",
+            &[("vaults", "kv-test"), ("name", "api")],
+        )
+        .await;
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Enter a value for at least one environment."),
+        "{html}"
+    );
+}
+
 #[tokio::test]
 async fn order_is_csrf_then_step_up_then_reason() {
     let w = seeded(&[REVEAL, ("KEYRING_STEP_UP_AUTH_CONTEXT", "c1")]).await;

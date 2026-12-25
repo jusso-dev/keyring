@@ -1531,7 +1531,7 @@ async fn check_and_write(
         }
     }
 
-    if non_empty_vaults.is_empty() && errors.is_empty() {
+    if non_empty_vaults.is_empty() && !ENV_VAL_IDS.iter().any(|id| errors.error_for(id).is_some()) {
         errors.push(
             ENV_VAL_IDS[0],
             "Enter a value for at least one environment.",

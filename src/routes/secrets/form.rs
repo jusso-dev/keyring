@@ -201,13 +201,13 @@ pub(crate) fn one_tag(name: &str, value: &str) -> Result<(String, String), Strin
     }
     if description::is_reserved(k) {
         return Err(
-            "The description tag has its own changes in the list: Set the description, or Remove the description."
+            "The description tag has its own changes, Set the description and Remove the description."
                 .into(),
         );
     }
     if owner::is_reserved(k) {
         return Err(
-            "The owner and notify tags have their own changes in the list: Set the owner, Remove the owner, Set notify, or Remove notify."
+            "The owner and notify tags have their own changes, such as Set the owner and Remove the notify list."
                 .into(),
         );
     }

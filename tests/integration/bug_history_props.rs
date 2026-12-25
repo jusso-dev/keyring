@@ -552,6 +552,7 @@ fn prop_request_limit_matches_reference_model() {
         let want = match why {
             "taken" => Taken::Yes,
             "asked already" => Taken::Already,
+            "full" => Taken::Full,
             _ => Taken::TooMany,
         };
         assert_eq!(lim.take_at(&key, now), want, "{why}: {key}");

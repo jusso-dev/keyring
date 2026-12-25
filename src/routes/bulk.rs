@@ -224,6 +224,7 @@ impl Posted {
             "description_remove" => Ok(Op::RemoveNote),
             "owner_set" => match crate::owner::clean_owner(&self.owner, rules)? {
                 Some(a) => Ok(Op::SetOwner(a)),
+                None if rules.require => Err("Type the owner's address to set.".into()),
                 None => Err(
                     "Type the owner's address to set. To take it off, choose Remove the owner."
                         .into(),
@@ -704,6 +705,28 @@ struct FixPage {
     heading: String,
     p: Posted,
     errors: FieldErrors,
+}
+
+impl FixPage {
+    /// The change that the message says to choose instead: a button that
+    /// posts the same ticks with it in place of this one.
+    fn instead(&self) -> Option<(&'static str, &'static str)> {
+        // A tag name with changes of its own, or the field one is typed in.
+        let (what, set) = match self.field {
+            "tag_name" => (self.p.tag_name.trim(), self.p.op == "tag_set"),
+            field => (field, false),
+        };
+        match (what, set) {
+            ("description", true) => Some(("description_set", "Set the description")),
+            ("description", false) => Some(("description_remove", "Remove the description")),
+            ("owner", true) => Some(("owner_set", "Set the owner")),
+            ("owner", false) if self.shell.require_owner => None,
+            ("owner", false) => Some(("owner_remove", "Remove the owner")),
+            ("notify", true) => Some(("notify_set", "Set the notify list")),
+            ("notify", false) => Some(("notify_remove", "Remove the notify list")),
+            _ => None,
+        }
+    }
 }
 
 fn fix_page(

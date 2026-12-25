@@ -72,7 +72,7 @@
 
   {% call ui::tag_field(form.tags, "Applied to every environment written. Key Vault allows up to 15 tags on a secret.") %}{% endcall %}
 
-  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", form.reason, form.ticket, errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default()) %}{% endcall %}{% endif %}
+  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", form.reason, form.ticket, errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default(), true, !errors.is_empty()) %}{% endcall %}{% endif %}
 
   <div class="actions">
     <button type="submit">Save across environments</button>

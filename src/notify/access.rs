@@ -180,6 +180,9 @@ impl SentTo {
     }
 }
 
+/// The role that reads a certificate's private key.
+pub const CERTIFICATE_USER: &str = "Key Vault Certificate User";
+
 /// Said in place of a reason or ticket that isn't quoted.
 const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person at the time above.";
 
@@ -195,6 +198,11 @@ pub fn notice(r: &Request<'_>) -> super::Notice {
         .fact(
             "Scope",
             match r.item {
+                // Where its private key is read, which a role on the
+                // certificate alone may not reach.
+                Some((kind, name)) if r.role == CERTIFICATE_USER => format!(
+                    "{kind} {name} (its private key is in the secret of the same name, so the role may be needed there too)"
+                ),
                 Some((kind, name)) => format!("{kind} {name}"),
                 None => "The whole vault".to_owned(),
             },
@@ -277,8 +285,10 @@ pub enum Taken {
     Yes,
     /// The same person asked for the same role on the same vault.
     Already,
-    /// This person has [`MAX_PER_PERSON`] live, or the map is full.
+    /// This person has [`MAX_PER_PERSON`] live.
     TooMany,
+    /// Everybody's together are as many as the map holds.
+    Full,
 }
 
 /// One request per person, vault and role in [`WINDOW`], in memory, and at
@@ -330,7 +340,7 @@ impl RequestLimit {
             seen.remove(key);
             dec_person(per_person, key);
         } else if seen.is_full() {
-            return Taken::TooMany;
+            return Taken::Full;
         }
         let person = person_of(key);
         if per_person.get(person).copied().unwrap_or(0) >= MAX_PER_PERSON {

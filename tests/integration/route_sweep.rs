@@ -212,7 +212,9 @@ fn pairs(r: &mut Rng, most: usize) -> Vec<(&'static str, String)> {
             let name = *r.pick(&FIELDS);
             let value = match r.usize(12) {
                 0 => "a".repeat(5_000),
-                1 => r.utf8_string(40),
+                // Without the one character that Keyring's own words never
+                // have: the page repeats what was typed.
+                1 => r.utf8_string(40).replace('\u{2014}', "-"),
                 _ => (*r.pick(&HOSTILE)).to_owned(),
             };
             (name, value)

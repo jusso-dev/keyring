@@ -21,6 +21,7 @@
     <div class="checkbox"><input id="scope-item" name="scope" type="radio" value="item"{% if !whole_vault %} checked{% endif %}><label for="scope-item">Only the {{ kind }} {{ name }}</label></div>
     <div class="checkbox"><input id="scope-vault" name="scope" type="radio" value="vault"{% if whole_vault %} checked{% endif %}><label for="scope-vault">The whole vault {{ vault }}</label></div>
   </fieldset>
+  <p class="field-help">Keyring sends one request for a role on a vault an hour. If you need the role on more than one {{ kind }}, ask for all of them now: name the others in your reason.{% if role_name == crate::notify::access::CERTIFICATE_USER %} Key Vault keeps a certificate's private key in the secret with the same name, so an owner may have to give the role there too.{% endif %}</p>
   {%- else %}
   <input type="hidden" name="scope" value="vault">
   <p>For the whole vault {{ vault }}.</p>

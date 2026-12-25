@@ -397,6 +397,13 @@ pub(crate) async fn create_again(
     )
     .err()
     .unwrap_or_default();
+    let name = f.name.trim();
+    if errors.error_for("name").is_none()
+        && let Ok(v) = api(state, session, vault).versions(name).await
+        && !v.is_empty()
+    {
+        errors.push("name", taken(name));
+    }
     errors.extend(asked.errors);
     let suggest = tag_rows::for_vault(state, session, vault).await;
     Ok(form_page(
@@ -420,6 +427,10 @@ pub(crate) async fn value_again(
     asked: ReasonAsked,
 ) -> PageResult {
     let (shell, item) = fetch_for_value(state, session, shell, vault, name).await?;
+    // A form that can't be saved isn't worth typing a value into again.
+    if is_reviewed(&f) && !is_current(&f, &item) {
+        return Err(changed_problem(shell, vault, name, "value"));
+    }
     name.clone_into(&mut f.name);
     let mut errors = form::for_new_value(
         &f,
@@ -443,6 +454,23 @@ pub(crate) async fn value_again(
         errors,
         None,
     ))
+}
+
+/// What's wrong with a new secret's name that is in use.
+fn taken(name: &str) -> String {
+    format!(
+        "There's already a secret called {name}. Pick another name, or open it and set a new value."
+    )
+}
+
+/// Does the form say which version it was opened on? Older ones don't.
+fn is_reviewed(f: &SecretForm) -> bool {
+    !f.version.is_empty() || !f.updated.is_empty()
+}
+
+/// Is that still the current one, as it was?
+fn is_current(f: &SecretForm, item: &SecretItem) -> bool {
+    f.version == item.version() && f.updated == updated_stamp(item)
 }
 
 /// Is there a soft-deleted secret with this name?
@@ -499,12 +527,7 @@ pub(crate) async fn create(
     match api.versions(&name).await {
         Ok(v) if v.is_empty() => {}
         Ok(_) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "There's already a secret called {name}. Pick another name, or open it and set a new value."
-                ),
-            );
+            let errors = FieldErrors::one("name", taken(&name));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             return Ok(form_page(
                 shell,
@@ -661,8 +684,8 @@ pub(crate) async fn set_value(
     )
     .await?;
     let (shell, item) = fetch_for_value(&state, &session, shell, &vault, &name).await?;
-    let reviewed = !f.version.is_empty() || !f.updated.is_empty();
-    if reviewed && (f.version != item.version() || f.updated != updated_stamp(&item)) {
+    let reviewed = is_reviewed(&f);
+    if reviewed && !is_current(&f, &item) {
         return Err(changed_problem(shell, &vault, &name, "value"));
     }
     f.name = name.clone();
@@ -787,7 +810,7 @@ pub(crate) async fn update(
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
     // The whole form is written back, so refuse if someone else saved a
     // new version or changed this one since the form was opened.
-    if f.version != item.version() || f.updated != updated_stamp(&item) {
+    if !is_current(&f, &item) {
         return Err(changed_problem(shell, &vault, &name, "edit"));
     }
     f.name = item.name().to_owned();

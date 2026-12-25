@@ -107,7 +107,7 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | PIM wants you to confirm it's you | Keyring sends you to sign in with the challenge and back to the form |
 | The role is already on | The role "was already on", "so nothing was changed" |
 | An eligibility starts later | **Eligible** shows when it starts, with no **Activate** |
-| You asked for the same role on the same vault within the hour | **You've already asked**. "Keyring sends one request for each role and vault an hour." Nothing more is sent |
+| You asked for the same role on the same vault within the hour | **You've already asked**, even if the first was for another item in it. "Keyring sends one request for each role and vault an hour." Nothing more is sent, so tell the owner who has your first request |
 | You have 10 requests from the last hour, across every vault and role | **That's as many as you can ask for now**, and nothing is sent until an hour has passed since one of them |
 | You can't see the vault in your vault list | The request goes to Keyring's admins. If Key Vault doesn't know the vault either, "Azure doesn't list this vault for you", and nothing is sent |
 | The reason is too short or too long | "Give a reason of 5 to 200 characters." |

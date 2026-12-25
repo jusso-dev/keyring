@@ -443,6 +443,20 @@ async fn step_up_is_needed_as_for_a_reveal() {
     // So does the form, before anything is picked on it.
     let res = t.w.get(COPY).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // The target that was picked comes back too, when it could be one.
+    let back = "return_to=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password%2Fcopy";
+    for (query, kept) in [
+        (
+            "to_vault=kv-prod&to_name=db",
+            "%3Fto_vault%3Dkv-prod%26to_name%3Ddb&",
+        ),
+        ("to_vault=kv-prod&to_name=a%20b", "%3Fto_vault%3Dkv-prod&"),
+        ("to_vault=%2F%2Fevil&to_name=db", "&"),
+    ] {
+        let html = body_text(t.w.get(&format!("{COPY}?{query}")).await).await;
+        let want = format!("{back}{kept}").replace('&', "&#38;");
+        assert!(html.contains(&want), "{query}: {html}");
+    }
     // Met: the copy goes ahead.
     let id = t.w.cookie.split('=').nth(1).unwrap();
     t.w.state

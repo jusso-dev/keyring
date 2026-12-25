@@ -174,6 +174,8 @@ struct LimitedPage {
     shell: Shell,
     /// For this role on this vault, not only for as many as one person can.
     already: bool,
+    /// Everybody's together, not this person's.
+    full: bool,
     role_name: &'static str,
     back: String,
 }
@@ -398,6 +400,7 @@ pub(super) async fn send(
             render(&LimitedPage {
                 shell,
                 already: taken == Taken::Already,
+                full: taken == Taken::Full,
                 role_name: n.role_name,
                 back,
             }),

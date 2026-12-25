@@ -484,6 +484,25 @@ async fn too_many_requests_isnt_called_a_repeat() {
     assert!(!html.contains("already asked"), "{html}");
 }
 
+/// When everybody's requests are as many as Keyring counts, nobody is told
+/// that it's theirs.
+#[tokio::test]
+async fn a_full_house_isnt_blamed_on_the_person_asking() {
+    let r = rig(Some("owner@example.com")).await;
+    let mut i = 0;
+    while r.w.state.access_requests.take(&format!("p{i}|kv|r"))
+        == keyring::notify::access::Taken::Yes
+    {
+        i += 1;
+    }
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(res).await;
+    assert!(html.contains("from everybody"), "{html}");
+    assert!(!html.contains("as many as you"), "{html}");
+    assert!(r.acs.state.attempts().is_empty());
+}
+
 /// Opened from one item, the request starts as one for that item.
 #[tokio::test]
 async fn a_request_from_an_item_starts_with_that_item() {

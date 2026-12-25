@@ -218,7 +218,7 @@
   </select>
   {% include "_field_error.html" %}
   {%- if shell.asks_reason_to_reveal() && !shell.asks_reason_to_change() && r.limited %}
-  {% call reason_fields("", "", "", errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default(), false) %}{% endcall %}
+  {% call reason_fields("", "", "", errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default(), false, !errors.is_empty()) %}{% endcall %}
   {%- endif %}
 {%- endmacro -%}
 
@@ -327,15 +327,16 @@
 
 {#- Reason and ticket fields (KEYRING_REQUIRE_REASON). `id` keeps the ids
     unique when a page has more than one form. Never filled in from a
-    previous post, except on the reason page itself. -#}
-{%- macro reason_fields(id, reason = "", ticket = "", reason_error = "", ticket_error = "", required = true) -%}
+    previous post, except on the reason page itself. `again` is for a form
+    shown a second time for something else: it says that they are gone. -#}
+{%- macro reason_fields(id, reason = "", ticket = "", reason_error = "", ticket_error = "", required = true, again = false) -%}
 <label for="reason{{ id }}">Reason</label>
-<p class="field-help" id="reason{{ id }}-help">{% if !required %}Only if you loosen the reveal limit; otherwise leave it empty. {% endif %}Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
+<p class="field-help" id="reason{{ id }}-help">{% if !required %}Only if you loosen the reveal limit; otherwise leave it empty. {% endif %}{% if again && reason.is_empty() && reason_error.is_empty() %}<strong>Type it again</strong>: a reason isn't kept from one try to the next. {% endif %}Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
 <input id="reason{{ id }}" name="reason" type="text"{% if required %} required{% endif %} minlength="5" maxlength="200" value="{{ reason }}" autocomplete="off" aria-describedby="reason{{ id }}-help{% if !reason_error.is_empty() %} reason{{ id }}-error{% endif %}"{% if !reason_error.is_empty() %} aria-invalid="true"{% endif %}>
 {%- if !reason_error.is_empty() %}<p class="field-error" id="reason{{ id }}-error">{{ reason_error }}</p>{% endif %}
 {%- if !shell.ticket_pattern().is_empty() %}
 <label for="ticket{{ id }}">Ticket</label>
-<p class="field-help" id="ticket{{ id }}-help">The change or incident ticket this is for. It must match <span class="mono">{{ shell.ticket_pattern() }}</span>.</p>
+<p class="field-help" id="ticket{{ id }}-help">{% if again && ticket.is_empty() && ticket_error.is_empty() %}<strong>Type it again.</strong> {% endif %}The change or incident ticket this is for. It must match <span class="mono">{{ shell.ticket_pattern() }}</span>.</p>
 <input id="ticket{{ id }}" name="ticket" type="text"{% if required %} required{% endif %} maxlength="64" value="{{ ticket }}"{% call ident() %}{% endcall %} aria-describedby="ticket{{ id }}-help{% if !ticket_error.is_empty() %} ticket{{ id }}-error{% endif %}"{% if !ticket_error.is_empty() %} aria-invalid="true"{% endif %}>
 {%- if !ticket_error.is_empty() %}<p class="field-error" id="ticket{{ id }}-error">{{ ticket_error }}</p>{% endif %}
 {%- endif %}

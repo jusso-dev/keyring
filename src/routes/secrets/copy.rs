@@ -310,20 +310,30 @@ fn check_copyable_source(
     Ok((shell, item))
 }
 
-/// Step-up before the review and the copy. Comes back to the form, whose
-/// address holds nothing from the request.
+/// Step-up before the form, the review and the copy. Comes back to the form,
+/// with the target that was picked if it could be one. Nothing else from the
+/// request is in its address.
 fn copy_step_up(
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
     vault: &str,
     name: &str,
+    (to_vault, to_name): (&str, &str),
 ) -> Result<Shell, Halt> {
+    let mut back = form_path(vault, name);
+    let (to_vault, to_name) = (to_vault.trim(), to_name.trim());
+    if is_valid_vault_name(to_vault) {
+        back = format!("{back}?to_vault={to_vault}");
+        if is_valid_object_name(to_name) {
+            back = format!("{back}&to_name={to_name}");
+        }
+    }
     crate::routes::step_up::require(
         state,
         &session.0,
         shell,
-        &form_path(vault, name),
+        &back,
         &vault_path(vault, &format!("/secrets/{name}")),
     )
 }
@@ -416,7 +426,8 @@ async fn page_inner(
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let (shell, _) = check_copyable_source(shell, &vault, &name, item)?;
     // Before the form is filled in: a new sign-in would lose what was picked.
-    let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
+    let target = (q.to_vault.as_str(), q.to_name.as_str());
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
     let prefill_vault = vaults
@@ -502,7 +513,8 @@ async fn review_inner(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
-    let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
+    let target = (f.to_vault.as_str(), f.to_name.as_str());
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
     let (shell, item) = check_copyable_source(shell, &vault, &name, item)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
@@ -719,7 +731,8 @@ async fn apply_inner(
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
-    let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
+    let target = (f.to_vault.as_str(), f.to_name.as_str());
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
     let back = form_path(&vault, &name);
     let source_path = vault_path(&vault, &format!("/secrets/{name}"));
 

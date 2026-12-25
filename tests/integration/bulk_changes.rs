@@ -618,6 +618,29 @@ async fn a_mistake_in_the_change_keeps_what_was_ticked() {
         );
     }
     assert_eq!(patches(&w), 0);
+    // The change that the message names is there to choose, ticks and all.
+    for (op, field, typed, instead) in [
+        ("description_set", "description", "", "description_remove"),
+        ("owner_set", "owner", "", "owner_remove"),
+        ("notify_set", "notify", "", "notify_remove"),
+        ("tag_set", "tag_name", "description", "description_set"),
+        ("tag_set", "tag_name", "owner", "owner_set"),
+        ("tag_remove", "tag_name", "notify", "notify_remove"),
+    ] {
+        let mut f = items(&["one", "two"]);
+        f.extend([("op", op), (field, typed)]);
+        let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let button = format!("<button type=\"submit\" name=\"op\" value=\"{instead}\"");
+        assert!(html.contains(&button), "{op} {typed}: {html}");
+        // As a browser sends it: the button's own field after the form's.
+        f.push(("op", instead));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let asks = instead.ends_with("_set");
+        assert_eq!(status.is_client_error(), asks, "{instead}: {html}");
+        // Neither has one to remove, which the review says of each.
+        let two = "<th scope=\"row\" class=\"item-name\">two</th>";
+        assert!(html.contains(two) || asks, "{instead}: {html}");
+    }
     // Certificates too, but not their expiry, which their policy sets.
     w.kv.state.add_cert("web-tls", true, "UEZY");
     for (op, field, asked_again) in [("tag_set", "tag_name", true), ("expiry", "expires", false)] {

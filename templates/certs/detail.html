@@ -30,7 +30,7 @@
 {% endif %}
 
 {% if row.limit != crate::reveal_limit::Limit::Open %}
-<p class="notice" data-reveal-limit>This certificate's private key is set not to be downloaded in Keyring, by its <span class="mono">keyring-reveal</span> tag. The public certificate can still be downloaded. Apps should read the certificate with their own identity. This is a Keyring control: the Azure CLI and portal aren't limited by it.</p>
+<p class="notice" data-reveal-limit>This certificate's private key is set not to be downloaded in Keyring, by its <span class="mono">keyring-reveal</span> tag. {% if issued %}The public certificate can still be downloaded. {% endif %}Apps should read the certificate with their own identity. This is a Keyring control: the Azure CLI and portal aren't limited by it.</p>
 {% endif %}
 <div class="commandbar">
   {% if issued %}

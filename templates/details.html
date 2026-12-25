@@ -24,7 +24,7 @@
 
   {% call ui::tag_field(tags, "A name and a value for each tag. Up to 15 with the description, owner and notify, each name used once.", true) %}{% endcall %}
 
-  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
+  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty()) %}{% endcall %}{% endif %}
   <div class="actions">
     <button type="submit">Save changes</button>
     <a href="{{ kind.item_url(vault, name) }}">Cancel</a>

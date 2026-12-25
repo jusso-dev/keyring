@@ -20,7 +20,7 @@
   {% endfor %}
   {% let field_name = field %}
   {% if field == "confirm_count" %}
-  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
+  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty()) %}{% endcall %}{% endif %}
   <label for="confirm_count">Type <strong>{{ names.len() }}</strong>, the number of {{ kind.plural() }} to disable, to confirm</label>
   <input id="confirm_count" name="confirm_count" type="text" inputmode="numeric" required size="6"{% call ui::ident() %}{% endcall %}{% call ui::aria("confirm_count") %}{% endcall %}>
   {% include "_field_error.html" %}
@@ -53,7 +53,8 @@
   {% include "_field_error.html" %}
   {% endif %}
   <div class="actions">
-    {% if field == "confirm_count" %}<button type="submit" class="button-danger">{{ heading }}</button>{% else %}<button type="submit">Review changes</button>{% endif %}
+    {% if field == "confirm_count" %}<button type="submit" class="button-danger">{{ heading }}</button>{% else %}<button type="submit">Review changes</button>
+    {% if let Some((op, label)) = self.instead() %}<button type="submit" name="op" value="{{ op }}" class="button-secondary">{{ label }}</button>{% endif %}{% endif %}
     <a href="{{ shell.vault_prefix() }}{{ kind.base() }}">Cancel</a>
   </div>
 </form>

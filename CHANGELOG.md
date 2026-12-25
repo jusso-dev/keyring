@@ -36,7 +36,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - App Service: with `logAnalyticsWorkspaceId` set, the templates also sent App Service's own request log (`AppServiceHTTPLogs`) to the workspace. It records query strings, so search text, filters and the names people looked up to share with could be read there, and it has a column for cookies. The documents said none of that is logged. The templates no longer turn it on. **Deploy again to stop it, and consider clearing `AppServiceHTTPLogs`.**
 - The audit event of a private key download, or of an older version's reveal, had the ID of a check Keyring makes afterwards, not of the read itself, so an investigator joining it to Key Vault's log found the wrong call.
 - The security documents claimed more than is true in several places: the managed identity does have a role, on Keyring's own config vault; a read-only filesystem and dropped capabilities aren't something App Service or Container Apps offer; both credentials can be set, and then the client secret is used; and the check for a value reused in production sees one form at a time. The log line at start now names the credential in use.
-- Key Vault's answer to a value read is overwritten in memory once it is parsed.
+- Azure's answers, which may hold a value, are overwritten in memory once they are parsed.
 
 ### Fixed
 - Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies. Each is read on its own now, and only a cookie with exactly Keyring's name is Keyring's.
@@ -182,14 +182,14 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Copying onto a disabled secret turned it back on without a word. The review says so, and how to keep it disabled.
 - The import preview says when a row turns a typed secret, such as a Login, into a plain one, and when it goes onto a disabled secret, which stays disabled.
 - **Share** and an old version's **Show value** were offered, and always refused, when only an older version had a reveal limit. The pages say so instead, and the refusal names the older version and the way out.
-- A mistake in a bulk change (a mistyped count, an empty tag name, a bad address or date) lost every tick. The one field is asked for again, with the ticks kept.
-- With step-up on, sharing and copying ask for the new sign-in before the form is filled in, not after.
+- A mistake in a bulk change (a mistyped count, an empty tag name, a bad address or date) lost every tick. The one field is asked for again, with the ticks kept, and so is a change the message names instead, such as Remove the owner.
+- With step-up on, sharing and copying ask for the new sign-in before the form is filled in, not after, and a copy's target is still picked when you come back.
 - A disabled button's role is a link to **My access**, where it can be turned on or asked for.
-- A request for access past the limit of ten said that you had asked for the same thing already. A request opened from one item starts as one for that item, not the whole vault.
+- A request for access past the limit of ten said that you had asked for the same thing already. A request opened from one item starts as one for that item, not the whole vault, and says that one an hour goes out for each role and vault. One for a certificate's private key tells the owners that the key is in the secret of the same name.
 - A refused list sent people with only a share to **My shares**, which can't work without Reader on the vault. My shares also called any failed lookup, such as throttling, a missing role.
 - A certificate that isn't issued yet no longer offers downloads, nor a disabled one its private key. The Defender page says which alerts it lists.
 - The walkthroughs were followed step by step against the pages, and some 40 steps, quotes and limits that had drifted are corrected, such as where **Disable** and **Delete** are, who can ask for access, and how to find a request ID.
-- With `KEYRING_REQUIRE_REASON=all`, creating a secret, setting a new value or setting one across environments without a good reason lost the whole form. The form is shown again with what was typed, bar the value, and says everything that is wrong at once.
+- With `KEYRING_REQUIRE_REASON=all`, creating a secret, setting a new value or setting one across environments without a good reason lost the whole form. The form is shown again with what was typed, bar the value, and says what else is wrong, such as a name in use. If the secret has changed since, it says that instead. A form shown again for another mistake says that the reason has to be typed again.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.
