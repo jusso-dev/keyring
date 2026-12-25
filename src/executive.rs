@@ -1937,6 +1937,15 @@ mod tests {
         let no_plan = Defender::not_read("No role");
         let blind = snapshot(&[good("kv-a")], &[], &["kv-a"], &no_plan);
         assert_eq!(of(&blind), (100, "Strong where read", "muted"));
+        // Nothing passing still shows as a sliver, and nothing read as none.
+        let bar = |s: &OrgSnapshot, l: &str| {
+            let c = s.controls.iter().find(|c| c.label.starts_with(l)).unwrap();
+            (c.bar_width, c.css_class)
+        };
+        assert_eq!(bar(&blind, "Defender"), (0, "bar-muted"));
+        let off = Defender::from_rows(Ok(vec![("sub-1".into(), "Free".into())]), Ok(vec![]));
+        let off = snapshot(&[good("kv-a")], &[], &[], &off);
+        assert_eq!(bar(&off, "Defender"), (6, "bar-danger"));
         assert_eq!(
             blind.score_basis(),
             "From 6 of 9 security controls, 3 not read"

@@ -37,6 +37,8 @@ async fn world_with(types: &str, extra: &[(&'static str, &str)]) -> (support::Wo
         ("KEYRING_NOTIFY_TYPES", types.to_owned()),
         ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
         ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+        // So that an event has the address `w.post` comes from.
+        ("KEYRING_TRUSTED_PROXY_HOPS", "1".to_owned()),
     ];
     for (k, v) in extra {
         env.push((k, (*v).to_owned()));
@@ -298,6 +300,7 @@ async fn a_delete_emails_the_vault_owners_or_the_admins() {
     let m = mails(&acs, 1).await;
     assert_eq!(to(&m[0]), ["lead@example.com"], "the owners, not the actor");
     assert!(text(&m[0]).contains("What: deleted a secret"));
+    assert!(text(&m[0]).contains("From address: 203.0.113.7"));
 
     // No owners tag: the admins.
     let (w, acs) = world_with("destructive", &[]).await;
@@ -465,7 +468,7 @@ async fn a_delete_cut_off_by_the_time_limit_is_in_doubt() {
 
 #[tokio::test]
 async fn a_bulk_change_is_one_email_with_up_to_50_names() {
-    let (w, acs) = world_with("destructive", &[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;
+    let (w, acs) = world_with("destructive", &[]).await;
     owners(&w, "lead@example.com");
     let names: Vec<String> = (0..60).map(|i| format!("s{i:02}")).collect();
     for n in &names {
@@ -528,6 +531,7 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     assert!(!acs.state.all_bodies().contains("JUSTIFYLEAK"));
     assert!(!acs.state.all_bodies().contains("evil.example"));
     assert!(t.contains("A PIM role was turned on"), "{t}");
+    assert!(t.contains("From address: 203.0.113.7"), "{t}");
 
     // PIM's answer is lost: the role may be on, and they hear that.
     w.arm.state.authz.lock().unwrap().pim.reply = Some((500, json!({})));
@@ -548,6 +552,29 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     let t = text(&m[1]);
     assert!(t.contains("A PIM role may have been turned on"), "{t}");
     assert!(t.contains("Result: Not known"), "{t}");
+
+    // Somebody has to approve it first: the role isn't on, so no email.
+    w.arm.state.authz.lock().unwrap().pim.reply =
+        Some((201, json!({"properties": {"status": "PendingApproval"}})));
+    let res = w
+        .post(
+            "/v/kv-test/my-access/activate",
+            &[
+                ("role", SECRETS_USER),
+                ("scope", RG),
+                ("schedule", SCHEDULE),
+                ("back", "/v/kv-test/secrets"),
+                ("minutes", "90"),
+                ("justification", "Once more"),
+            ],
+        )
+        .await;
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Waiting for approval")
+    );
+    assert_eq!(mails(&acs, 2).await.len(), 2);
     let _ = VAULT_ID;
 }
 
