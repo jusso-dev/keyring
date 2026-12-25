@@ -338,6 +338,26 @@ fn network(resource: Resource, method: &Method, url: &str, err: reqwest::Error) 
     AzureError::Network(NetworkFailure { detail, sent })
 }
 
+/// Azure's answer to a change that Keyring needs nothing from: a JSON
+/// object, or nothing at all when `may_be_empty`. Anything else didn't come
+/// from Azure (a proxy's page, say) or was cut off, so it doesn't show the
+/// change was made.
+pub(super) fn acknowledged(
+    resource: Resource,
+    method: &Method,
+    url: &str,
+    body: &[u8],
+    may_be_empty: bool,
+) -> Result<(), AzureError> {
+    use std::collections::BTreeMap;
+    let is_object =
+        || serde_json::from_slice::<BTreeMap<String, serde::de::IgnoredAny>>(body).is_ok();
+    if (body.is_empty() && may_be_empty) || is_object() {
+        return Ok(());
+    }
+    Err(unreadable(resource, &method_path(method, url)))
+}
+
 /// Log an answer Keyring couldn't read, and turn it into an error.
 fn unreadable(resource: Resource, what: &str) -> AzureError {
     tracing::warn!(resource = ?resource, request = %what, "unreadable answer from Azure");

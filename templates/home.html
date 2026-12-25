@@ -21,6 +21,10 @@
 <p class="notice notice-warn">Permanent deletes are turned on for this Keyring.</p>
 {% endif %}
 
+{% if let Some(why) = no_summary %}
+<p class="notice notice-warn">The summary of your vaults isn't shown: {{ why }}. Reload the page to try again.</p>
+{% endif %}
+
 {% if let Some(s) = snapshot %}
 {% if s.capped %}
 <p class="notice notice-warn">Only the first {{ s.total_vaults }} of {{ s.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>

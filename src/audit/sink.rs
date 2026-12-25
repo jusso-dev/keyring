@@ -677,6 +677,15 @@ impl AuditSink {
         let status = res.status().as_u16();
         // The body is never read or logged.
         match status {
+            // Azure answers 204. Anything in between that answers for it
+            // hasn't kept the rows, so they are sent again.
+            200..=299 if crate::http::is_a_web_page(res.headers()) => {
+                tracing::warn!(
+                    status,
+                    "audit sink: a web page answered instead of the ingestion endpoint, perhaps a proxy that blocks it; will retry"
+                );
+                Sent::Retry(Duration::ZERO)
+            }
             200..=299 => Sent::Ok,
             401 | 403 => {
                 tracing::warn!(

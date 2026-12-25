@@ -51,6 +51,20 @@ fn build(https_only: bool, no_proxy: bool) -> Result<reqwest::Client, HttpError>
         .map_err(HttpError::from)
 }
 
+/// A page of HTML, which none of the services Keyring calls ever answers
+/// with: it's from something in between, such as a proxy that blocks the
+/// address. With a 200 it would otherwise pass for "done".
+pub(crate) fn is_a_web_page(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| {
+            t.trim_start()
+                .get(..9)
+                .is_some_and(|t| t.eq_ignore_ascii_case("text/html"))
+        })
+}
+
 /// Error from an outbound call. Holds no request or response bodies.
 #[derive(Debug)]
 pub struct HttpError(String);
@@ -115,6 +129,27 @@ pub(crate) fn parse_retry_after(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_page_is_known_by_its_content_type() {
+        use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+        let of = |t: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(t) = t {
+                h.insert(CONTENT_TYPE, HeaderValue::from_static(t));
+            }
+            is_a_web_page(&h)
+        };
+        assert!(of(Some("text/html")) && of(Some(" Text/HTML; charset=utf-8")));
+        for other in [
+            None,
+            Some("application/json"),
+            Some("text/plain"),
+            Some("t"),
+        ] {
+            assert!(!of(other), "{other:?}");
+        }
+    }
 
     #[tokio::test]
     async fn network_errors_keep_their_cause_but_not_the_url() {

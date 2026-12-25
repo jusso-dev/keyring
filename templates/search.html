@@ -48,7 +48,7 @@
 {% if unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ query.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access.</p></div>
 {% elif total == 0 %}
-<div class="empty-state"><p>Nothing matches. Try a shorter search, or change the filters.</p></div>
+<div class="empty-state"><p>{% if skipped.is_empty() %}Nothing matches.{% else %}Nothing matches in what could be read.{% endif %} Try a shorter search, or change the filters.</p></div>
 {% else %}
 <p class="muted">{{ total }} match{% if total != 1 %}es{% endif %}{% if shown < total %}. Showing the first {{ shown }}: add to the search to narrow it{% endif %}.</p>
 

@@ -98,7 +98,7 @@
 {% if rows.is_empty() %}
 <div class="empty-state">
   {% if counts.total == 0 %}
-  <p><strong>No secrets found in the selected vaults.</strong></p>
+  <p><strong>{% if self.all_read() %}No secrets found in the selected vaults.{% else %}No secrets found in what could be read.{% endif %}</strong></p>
   <p>Use <a href="{{ set_url }}">Set across environments</a> to add a secret with separate values in each environment.</p>
   {% else %}
   <p>No secrets match those filters. Try a shorter search or clear the filters.</p>

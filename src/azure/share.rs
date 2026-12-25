@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::session::Session;
 use crate::azure::audit::is_safe_resource_id;
 use crate::azure::authz::{AUTHORIZATION_API, is_guid, list_all, role_guid};
+use crate::azure::client::acknowledged;
 use crate::azure::pim::{Outcome, PIM_API, parse_time};
 use crate::azure::{AzureClient, AzureError, Resource};
 
@@ -342,10 +343,11 @@ pub async fn revoke_plain(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version={AUTHORIZATION_API}",
         assignment.to_ascii_lowercase()
     );
-    azure
+    let body = azure
         .send(session, Resource::Management, Method::DELETE, &url, None)
-        .await
-        .map(|_| ())
+        .await?;
+    // 200 with the assignment, or 204 when it was already gone.
+    acknowledged(Resource::Management, &Method::DELETE, &url, &body, true)
 }
 
 /// A role assignment as a share needs it.

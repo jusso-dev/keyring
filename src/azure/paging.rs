@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
+use crate::azure::client::acknowledged;
 use crate::azure::{AzureClient, AzureError, Resource};
 
 /// Key Vault data-plane REST API version shared by secrets, certificates and keys.
@@ -65,17 +66,15 @@ impl VaultClient<'_> {
             .await
     }
 
-    pub(crate) async fn call(&self, method: Method, path: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                method,
-                &self.url(path),
-                None,
-            )
-            .await
-            .map(|_| ())
+    /// Make a change whose answer isn't needed, but is checked to be Key
+    /// Vault's: the item, or for a purge nothing (`may_be_empty`).
+    async fn call(&self, method: Method, path: &str, may_be_empty: bool) -> Result<(), AzureError> {
+        let url = self.url(path);
+        let body = self
+            .azure
+            .send(self.session, Resource::KeyVault, method.clone(), &url, None)
+            .await?;
+        acknowledged(Resource::KeyVault, &method, &url, &body, may_be_empty)
     }
 
     pub(crate) async fn list_sorted<T: DeserializeOwned>(
@@ -105,7 +104,7 @@ impl VaultClient<'_> {
     }
 
     pub(crate) async fn delete(&self, collection: &str, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/{collection}/{name}"))
+        self.call(Method::DELETE, &format!("/{collection}/{name}"), false)
             .await
     }
 
@@ -125,6 +124,7 @@ impl VaultClient<'_> {
         self.call(
             Method::POST,
             &format!("/{deleted_collection}/{name}/recover"),
+            false,
         )
         .await
     }
@@ -134,8 +134,12 @@ impl VaultClient<'_> {
         deleted_collection: &str,
         name: &str,
     ) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/{deleted_collection}/{name}"))
-            .await
+        self.call(
+            Method::DELETE,
+            &format!("/{deleted_collection}/{name}"),
+            true,
+        )
+        .await
     }
 }
 

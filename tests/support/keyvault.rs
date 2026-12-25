@@ -51,6 +51,8 @@ pub(crate) struct KvState {
     pub bearers: Mutex<Vec<String>>,
     /// `x-ms-client-request-id` of each request, empty if it had none.
     pub client_request_ids: Mutex<Vec<String>>,
+    /// Broken answers, for the fault sweep.
+    pub fault: Mutex<Option<super::fault::Fault>>,
     /// If set, every request fails with this status and code.
     pub fail: Mutex<Option<(u16, &'static str)>>,
     /// If set, only requests whose path contains this fail.
@@ -469,6 +471,12 @@ pub(crate) fn router(state: Arc<KvState>) -> Router {
         .route("/{vault}/deletedsecrets/{name}/recover", post(recover))
         .merge(super::certs::router(state.clone()))
         .merge(super::keys::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            |State(s): State<Arc<KvState>>, req, next| async move {
+                super::fault::answer(&s.fault, req, next).await
+            },
+        ))
         .layer(axum::middleware::from_fn_with_state(state.clone(), record))
         .with_state(state)
 }

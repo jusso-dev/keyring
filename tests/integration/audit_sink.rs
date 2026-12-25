@@ -208,6 +208,22 @@ async fn a_5xx_is_retried_with_backoff() {
     assert!(!h.degraded, "recovered");
 }
 
+/// A page from something in between, even with a 200, hasn't kept the rows:
+/// they're sent again, and the sink counts as failing until they are.
+#[tokio::test]
+async fn a_web_page_is_not_taken_for_an_answer() {
+    let r = rig(quick()).await;
+    r.ingest.state.script.lock().unwrap().extend([
+        (support::ingestion::WEB_PAGE, None),
+        (support::ingestion::WEB_PAGE, None),
+    ]);
+    r.sink.enqueue(&event(1));
+    until("the row to arrive", || r.ingest.state.rows().len() == 1).await;
+    assert_eq!(*r.ingest.state.attempts.lock().unwrap(), 3);
+    until("it to be counted", || r.sink.health().sent == 1).await;
+    assert_eq!(r.sink.health().failed_attempts, 2);
+}
+
 #[tokio::test]
 async fn a_400_drops_the_batch_and_counts_it() {
     let r = rig(quick()).await;

@@ -137,7 +137,7 @@ async fn post_raw(w: &support::World, path: &str, csrf: &str, origin: Option<&st
         .status()
 }
 
-fn kv_snapshot(w: &support::World) -> String {
+pub(crate) fn kv_snapshot(w: &support::World) -> String {
     let s = &w.kv.state;
     format!(
         "{:?} {:?} {:?} {:?} {:?} {:?}",

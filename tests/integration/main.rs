@@ -33,6 +33,7 @@ mod environments;
 mod eventgrid_webhook;
 mod executive_reports;
 mod expiry;
+mod fault_sweep;
 mod federated;
 mod generator;
 mod hardening;

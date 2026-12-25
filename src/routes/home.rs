@@ -23,6 +23,9 @@ struct HomePage {
     allow_purge: bool,
     sections: [Section; 13],
     snapshot: Option<OrgSnapshot>,
+    /// Why there is no summary, when that's because it couldn't be read. A
+    /// person who can see no vaults gets none and no reason.
+    no_summary: Option<&'static str>,
 }
 
 pub(super) async fn index(
@@ -33,23 +36,23 @@ pub(super) async fn index(
     // Load live organisation-wide metadata stats for the signed-in user.
     // Bounded by `HOME_SNAPSHOT_TIMEOUT` so stalled private vaults never hold
     // up the Home page; errors and timeouts are logged before degrading.
-    let snapshot = match tokio::time::timeout(
+    let (snapshot, no_summary) = match tokio::time::timeout(
         HOME_SNAPSHOT_TIMEOUT,
         load_org_snapshot(&state, &session, ReportScope::All),
     )
     .await
     {
-        Ok(Ok(snap)) => Some(snap).filter(OrgSnapshot::has_vaults),
+        Ok(Ok(snap)) => (Some(snap).filter(OrgSnapshot::has_vaults), None),
         Ok(Err(err)) => {
             tracing::warn!(error = %err, "home organisation snapshot failed; rendering without dashboard");
-            None
+            (None, Some("Keyring couldn't read your vaults from Azure"))
         }
         Err(_) => {
             tracing::warn!(
                 timeout_secs = HOME_SNAPSHOT_TIMEOUT.as_secs(),
                 "home organisation snapshot timed out; rendering without dashboard"
             );
-            None
+            (None, Some("Azure took too long to answer"))
         }
     };
 
@@ -58,5 +61,6 @@ pub(super) async fn index(
         allow_purge: state.config.allow_purge,
         sections: Section::NAV,
         snapshot,
+        no_summary,
     })
 }

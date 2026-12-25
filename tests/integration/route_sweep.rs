@@ -16,7 +16,7 @@ const ROUTES: &str = include_str!("../../src/routes/mod.rs");
 
 /// (path pattern, has a GET, has a POST), with the vault routes under
 /// `/v/{vault}`.
-fn routes() -> Vec<(String, bool, bool)> {
+pub(crate) fn routes() -> Vec<(String, bool, bool)> {
     let vault_routes = ROUTES.find("fn vault_routes()").expect("the vault routes");
     let across = ROUTES.find("pub fn router(").expect("the router");
     let mut found = Vec::new();
@@ -175,7 +175,7 @@ fn encode(s: &str) -> String {
 /// `pattern` with each `{part}` filled in. With `real`, an item that is
 /// there, live or deleted as the route expects; otherwise often one that
 /// isn't, or a hostile name.
-fn fill(r: &mut Rng, pattern: &str, real: bool) -> String {
+pub(crate) fn fill(r: &mut Rng, pattern: &str, real: bool) -> String {
     let deleted = pattern.contains("/deleted/");
     pattern
         .split('/')
@@ -220,7 +220,7 @@ fn pairs(r: &mut Rng, most: usize) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn body_of(pairs: &[(&str, String)]) -> String {
+pub(crate) fn body_of(pairs: &[(&str, String)]) -> String {
     url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
         .finish()
@@ -330,7 +330,7 @@ async fn any_address_and_query_gets_an_answer() {
 
 /// The version and stamp the edit form for `path` would post, so an edit
 /// isn't refused as out of date.
-async fn shown_by(w: &support::World, path: &str) -> Vec<(&'static str, String)> {
+pub(crate) async fn shown_by(w: &support::World, path: &str) -> Vec<(&'static str, String)> {
     let (status, html) = w.page(path).await;
     if status != StatusCode::OK {
         return Vec::new();

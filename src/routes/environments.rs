@@ -255,6 +255,11 @@ struct MatrixPage {
 }
 
 impl MatrixPage {
+    /// Every vault in the comparison was read, so an empty one is empty.
+    fn all_read(&self) -> bool {
+        self.columns.iter().all(|c| c.read_error.is_none())
+    }
+
     fn parity_options(&self) -> [(&'static str, &'static str, bool); 5] {
         let p = self.query.parity.as_str();
         [

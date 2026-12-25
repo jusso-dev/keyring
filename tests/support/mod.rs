@@ -5,6 +5,7 @@
 pub(crate) mod acs;
 pub(crate) mod certs;
 pub(crate) mod eventgrid;
+pub(crate) mod fault;
 pub(crate) mod ingestion;
 pub(crate) mod keys;
 pub(crate) mod keyvault;
@@ -616,6 +617,8 @@ pub(crate) struct ArmState {
     pub subscriptions: Mutex<Vec<serde_json::Value>>,
     pub page_size: Mutex<usize>,
     /// If set, every query fails with this status and Azure error code.
+    /// Broken answers, for the fault sweep.
+    pub fault: Mutex<Option<fault::Fault>>,
     pub fail: Mutex<Option<(u16, &'static str)>>,
     /// Request bodies received, in order.
     pub requests: Mutex<Vec<serde_json::Value>>,
@@ -1153,6 +1156,7 @@ pub(crate) async fn start_arm() -> MockArm {
         subscriptions: Mutex::new(Vec::new()),
         page_size: Mutex::new(1000),
         fail: Mutex::new(None),
+        fault: Mutex::new(None),
         requests: Mutex::new(Vec::new()),
         bearers: Mutex::new(Vec::new()),
         diagnostics: Mutex::new(Some(json!({"value": []}))),
@@ -1179,12 +1183,17 @@ pub(crate) async fn start_arm() -> MockArm {
         defender_alerts: Mutex::new(Vec::new()),
         defender_forbidden: Mutex::new(false),
     });
+    let breaks = state.clone();
     let app = Router::new()
         .route(
             "/providers/Microsoft.ResourceGraph/resources",
             post(resource_graph),
         )
         .fallback(arm_fallback)
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let s = breaks.clone();
+            async move { fault::answer(&s.fault, req, next).await }
+        }))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
