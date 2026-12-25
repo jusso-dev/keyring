@@ -66,12 +66,17 @@ pub fn mfa_code(codes: &[u64]) -> Option<u64> {
 /// Entra error numbers for a Conditional Access policy the sign-in didn't
 /// meet. From Microsoft's AADSTS reference; which of these Entra sends back
 /// to Keyring, rather than showing on its own page, needs a real tenant.
-const POLICY_CODES: [u64; 5] = [
-    53000, // device not compliant
-    53001, // device not domain joined
-    53002, // app not approved for the policy
-    53003, // blocked by Conditional Access
-    53004, // the person must register a sign-in method first
+const POLICY_CODES: [u64; 10] = [
+    50131,  // blocked by policy, or as suspicious
+    53000,  // device not compliant
+    53001,  // device not domain joined
+    53002,  // app not approved for the policy
+    53003,  // blocked by Conditional Access
+    53004,  // the person must register a sign-in method first
+    53010,  // a sign-in method can't be registered from here
+    53011,  // blocked for risk in the person's own tenant
+    530032, // blocked by a security policy of the tenant
+    530035, // blocked by security defaults
 ];
 
 /// Classify an OAuth error code and Entra's error numbers.
@@ -164,6 +169,8 @@ mod tests {
             ("access_denied", 53003),
             ("interaction_required", 53000),
             ("invalid_grant", 53004),
+            ("invalid_grant", 50131),
+            ("access_denied", 530032),
         ] {
             assert_eq!(
                 classify(error, &[n]),

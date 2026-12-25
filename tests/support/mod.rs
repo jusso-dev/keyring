@@ -1539,11 +1539,18 @@ pub(crate) fn project_raw(r: &serde_json::Value, resource_specific: bool) -> ser
             &r["httpStatusCode_d"],
         )
     };
-    let item = uri
+    let mut path = uri
         .split("://")
         .nth(1)
         .and_then(|rest| rest.split('?').next())
-        .and_then(|path| path.split('/').nth(2))
+        .unwrap_or_default()
+        .split('/')
+        .skip(1);
+    let item = path
+        .next()
+        .map(|c| c.trim_start_matches("deleted"))
+        .filter(|c| matches!(*c, "secrets" | "keys" | "certificates"))
+        .and_then(|_| path.next())
         .unwrap_or_default()
         .to_owned();
     let status = status

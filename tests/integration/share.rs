@@ -537,6 +537,46 @@ async fn managed_and_reveal_limited_secrets_and_policy_vaults_are_refused() {
     assert!(writes(&w).is_empty());
 }
 
+/// Azure Resource Manager refuses a change by someone who signed in without
+/// MFA, and says what it wants. The next sign-in asks for just that, and
+/// when that didn't do it nobody is sent round again.
+#[tokio::test]
+async fn azures_own_demand_for_mfa_leads_to_that_sign_in() {
+    use support::fault::{Broken, Fault, MFA_WANTED};
+    for status in [401, 403] {
+        let World { w, .. } = world().await;
+        *w.arm.state.fault.lock().unwrap() = Some(Fault::writes(Broken::WantsMfa(status)));
+        let res = share_with(&w, BLAIR, "", &in_days(7)).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{status}");
+        let html = body_text(res).await;
+        assert!(html.contains("Not shared"), "{html}");
+        assert!(html.contains("Nothing changed in Azure."), "{html}");
+        assert!(html.contains(">Sign in again</a>"), "{html}");
+        assert!(!html.contains("User Access Administrator"), "{html}");
+        assert!(!html.contains(LEAK) && !html.contains("LEAKED"), "{html}");
+        assert!(writes(&w).is_empty());
+        let res = w.get("/auth/start?return_to=%2F").await;
+        let to = support::location(&res);
+        let to = url::Url::parse(&to).unwrap();
+        let asks = |name: &str| {
+            let found = to.query_pairs().find(|(k, _)| k == name);
+            found.map(|(_, v)| v.into_owned())
+        };
+        assert_eq!(asks("claims").as_deref(), Some(MFA_WANTED));
+        assert_eq!(asks("prompt").as_deref(), Some("login"));
+
+        // Signed in so, and Azure still isn't content.
+        let id = w.cookie.split('=').nth(1).unwrap();
+        w.state.sessions.get(id).unwrap().set_mfa_asked();
+        let res = share_with(&w, BLAIR, "", &in_days(7)).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{status}");
+        let html = body_text(res).await;
+        assert!(!html.contains(">Sign in again</a>"), "{html}");
+        assert!(html.contains("RequestDisallowedByPolicy"), "{html}");
+        assert!(html.contains("portal.azure.com"), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn a_403_names_who_can_share_and_hides_azures_message() {
     let World { w, .. } = world().await;
@@ -601,7 +641,11 @@ async fn the_picker_escapes_limits_and_lists_only_five_fields() {
         q.contains(r#"$search="displayName:a\" OR \"mail:x\\""#),
         "{q}"
     );
-    let _ = w.get("/v/kv-test/share/people?q=a%26%24top%3D999").await;
+    let res = w.get("/v/kv-test/share/people?q=a%26%24top%3D999").await;
+    assert!(
+        !body_text(res).await.contains("message"),
+        "an & is searched for"
+    );
     let q = graph.queries().last().unwrap().clone();
     assert!(q.contains("$top=10"), "{q}");
     assert!(!q.contains("$top=999&"), "{q}");

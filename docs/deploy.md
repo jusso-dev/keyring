@@ -565,7 +565,7 @@ Keyring can ask for a stronger or more recent sign-in before it reveals a secret
 Two optional settings, which can be used alone or together. With neither, nothing changes.
 
 - `stepUpAuthContext` (`KEYRING_STEP_UP_AUTH_CONTEXT`): a Conditional Access authentication context ID, `c1` to `c99`. Keyring asks Entra for it with the OpenID Connect `claims` parameter, `{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and reads the answer from the `acrs` claim of the verified ID token. Needs Entra ID P1.
-- `stepUpMaxAge` (`KEYRING_STEP_UP_MAX_AGE`): minutes since the person last entered their credentials (the ID token's `auth_time`). Older than that, and Keyring sends them to sign in with `prompt=login` and `max_age`. Works without Conditional Access.
+- `stepUpMaxAge` (`KEYRING_STEP_UP_MAX_AGE`): minutes since the person last entered their credentials (the ID token's `auth_time`). Older than that, and Keyring sends them to sign in with `prompt=login` and `max_age`. Works without Conditional Access. **Add the optional claim `auth_time` to the ID token first** (README, app registration step 3, or the Terraform module, which adds it): without it no sign-in is ever recent enough, and every sensitive action ends at "Couldn't confirm it's you".
 
 A bad value (`c0`, `c100`, `15m`) stops Keyring at start rather than turning the check off.
 

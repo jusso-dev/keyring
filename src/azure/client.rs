@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use reqwest::Method;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, WWW_AUTHENTICATE,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -308,17 +310,28 @@ impl AzureClient {
                 tokio::time::sleep(wait).await;
                 continue;
             }
+            let challenge = matches!(status.as_u16(), 401 | 403)
+                .then(|| claims_challenge(res.headers()))
+                .flatten();
             let bytes = res
                 .bytes()
                 .await
                 .map_err(|e| network(resource, &method, url, e))?
                 .to_vec();
+            // A workspace with no data in it has nothing to answer with.
+            // <https://learn.microsoft.com/azure/azure-monitor/logs/api/timeouts>
+            if status == reqwest::StatusCode::NO_CONTENT && resource == Resource::LogAnalytics {
+                return Ok(br#"{"tables":[]}"#.to_vec());
+            }
             if status.is_success() {
                 return Ok(bytes);
             }
             let (code, message) = error_code(&bytes);
             // Log the status and code only. Messages can name items.
-            tracing::info!(status = status.as_u16(), code = ?code, resource = ?resource, "Azure call failed");
+            tracing::info!(status = status.as_u16(), code = ?code, resource = ?resource, claims_challenge = challenge.is_some(), "Azure call failed");
+            if let Some(claims) = challenge {
+                return Err(AzureError::Token(stronger_sign_in(session, &claims, code)));
+            }
             return Err(AzureError::Status {
                 status: status.as_u16(),
                 code,
@@ -326,6 +339,45 @@ impl AzureClient {
             });
         }
     }
+}
+
+/// What Azure wants of the sign-in that this one doesn't have, as JSON. A
+/// service asks with `WWW-Authenticate: Bearer error="insufficient_claims",
+/// claims="<base64>"`. Azure Resource Manager does for any change by someone
+/// who signed in without MFA.
+/// <https://learn.microsoft.com/entra/identity-platform/claims-challenge>
+fn claims_challenge(headers: &HeaderMap) -> Option<String> {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    headers
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter(|v| v.contains("insufficient_claims"))
+        .find_map(|v| {
+            let raw = v.split("claims=\"").nth(1)?.split('"').next()?;
+            let raw = raw.trim_end_matches('=');
+            let json = URL_SAFE_NO_PAD
+                .decode(raw)
+                .or_else(|_| STANDARD_NO_PAD.decode(raw))
+                .ok()?;
+            String::from_utf8(json).ok()
+        })
+}
+
+/// Have the next sign-in ask for `claims`. When they are an authentication
+/// context, which is how Azure asks for MFA, and this session's sign-in had
+/// already asked for that, another one would only lead back here.
+fn stronger_sign_in(session: &Session, claims: &str, code: Option<String>) -> TokenError {
+    let mfa = claims.contains("\"acrs\"");
+    if mfa && session.signed_in_for_mfa() {
+        let code = code.unwrap_or_else(|| "insufficient_claims".into());
+        return TokenError::MfaStillNeeded {
+            code: crate::audit::safe_code(&code),
+        };
+    }
+    session.set_recovery(Some(claims), mfa);
+    TokenError::SignInAgain
 }
 
 /// The header Key Vault records as the caller's request ID.
@@ -418,6 +470,33 @@ pub fn quota_resets_after(header: Option<&reqwest::header::HeaderValue>) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claims_challenge_is_read_from_its_header() {
+        let read = |values: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in values {
+                h.append(WWW_AUTHENTICATE, v.parse().unwrap());
+            }
+            claims_challenge(&h)
+        };
+        // Microsoft's own example, padding and all.
+        let example = r#"Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiY3AxIn19fQ==""#;
+        let json = r#"{"access_token":{"acrs":{"essential":true,"value":"cp1"}}}"#;
+        assert_eq!(read(&[example]).as_deref(), Some(json));
+        let plain = "Bearer authorization=\"https://login.microsoftonline.com/t\"";
+        assert_eq!(read(&[plain, example]).as_deref(), Some(json));
+        for none in [
+            &[][..],
+            &[plain],
+            &[r#"Bearer error="invalid_token", claims="e30""#],
+            &[r#"Bearer error="insufficient_claims""#],
+            &[r#"Bearer error="insufficient_claims", claims="%%%""#],
+            &[r#"Bearer error="insufficient_claims", claims="/w""#],
+        ] {
+            assert_eq!(read(none), None, "{none:?}");
+        }
+    }
 
     #[test]
     fn only_unclear_answers_leave_a_write_in_doubt() {

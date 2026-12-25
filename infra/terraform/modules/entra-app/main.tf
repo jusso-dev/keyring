@@ -66,6 +66,14 @@ resource "azuread_application" "this" {
     redirect_uris = local.redirect_uris
   }
 
+  # When the person signed in, for KEYRING_STEP_UP_MAX_AGE. Entra leaves it out
+  # of the ID token unless the app asks for it.
+  optional_claims {
+    id_token {
+      name = "auth_time"
+    }
+  }
+
   # Azure Key Vault: user_impersonation (delegated)
   required_resource_access {
     resource_app_id = local.key_vault_app_id

@@ -56,6 +56,9 @@ struct ProblemPage {
 #[template(path = "auth/step_up_not_met.html")]
 struct StepUpNotMetPage {
     shell: Shell,
+    /// The ID token didn't say when the person signed in, so no sign-in can
+    /// be recent enough until the app registration asks for that claim.
+    no_time: bool,
     /// The confirmation step, never sign-in again.
     back_url: String,
 }
@@ -230,11 +233,15 @@ pub(super) async fn callback(
                     .check(&facts, std::time::SystemTime::now())
                     .is_err() =>
         {
-            tracing::warn!("step-up sign-in did not meet KEYRING_STEP_UP_*");
+            let no_time = state.config.step_up.max_age.is_some() && facts.auth_time.is_none();
+            tracing::warn!(
+                auth_time_missing = no_time,
+                "step-up sign-in did not meet KEYRING_STEP_UP_*"
+            );
             crate::audit::set_action(crate::audit::Action::SessionSignInFailed);
             crate::audit::note_user(&user);
             crate::audit::refuse(crate::audit::Refusal::StepUpNotMet);
-            step_up_not_met(&p.return_to)
+            step_up_not_met(&p.return_to, no_time)
         }
         Ok(((user, tokens, facts), p)) => {
             let session_name = state.cookies.name(SESSION_COOKIE);
@@ -397,9 +404,10 @@ fn describe(err: &SignInError) -> (&'static str, &'static str, Option<String>) {
 
 /// The page for a step-up sign-in that came back without the
 /// authentication context or a fresh enough sign-in.
-fn step_up_not_met(return_to: &str) -> Response {
+fn step_up_not_met(return_to: &str, no_time: bool) -> Response {
     let page = StepUpNotMetPage {
         shell: Shell::anonymous(),
+        no_time,
         back_url: return_to::sanitise(Some(return_to)),
     };
     (StatusCode::FORBIDDEN, render(&page)).into_response()

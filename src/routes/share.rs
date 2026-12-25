@@ -485,9 +485,12 @@ fn azure_refused(
             Problem::new(StatusCode::BAD_GATEWAY, heading, lead)
                 .with_hint(format!("Azure answered {status} {code}."))
         }
+        // What to do next is as anywhere: sign in again, say.
         other => {
-            let p = Problem::from_azure(other, Need::ReadSecrets);
-            Problem::new(p.status, heading, format!("{lead} {}", p.message))
+            let mut p = Problem::from_azure(other, Need::ReadSecrets);
+            p.heading = heading;
+            p.message = format!("{lead} {}", p.message);
+            p
         }
     };
     no_store(PageError::new(shell, problem.returning_to(back)).into_response()).into()

@@ -17,8 +17,14 @@ use super::json_response;
 pub(crate) enum Broken {
     /// An error status with Azure's error body.
     Status(u16),
+    /// An error status that asks for a sign-in with MFA, as Azure Resource
+    /// Manager does. Not in [`Self::ALL`]: it leads to that sign-in.
+    WantsMfa(u16),
     /// An error status with a page of HTML, as a gateway sends.
     HtmlStatus(u16),
+    /// 204 with nothing. Not in [`Self::ALL`]: it is how a service says that
+    /// it has nothing.
+    NoContent,
     /// 200 with a page of HTML.
     Html,
     /// 200 with nothing.
@@ -89,6 +95,10 @@ impl Fault {
     }
 }
 
+/// What [`Broken::WantsMfa`] asks of the sign-in.
+pub(crate) const MFA_WANTED: &str =
+    r#"{"access_token":{"acrs":{"essential":true,"values":["p1"]}}}"#;
+
 const PAGE: &str = "<html><head><title>LEAKED-GATEWAY-PAGE</title></head><body>x</body></html>";
 
 pub(crate) async fn answer(fault: &Mutex<Option<Fault>>, req: Request, next: Next) -> Response {
@@ -115,11 +125,30 @@ pub(crate) async fn answer(fault: &Mutex<Option<Fault>>, req: Request, next: Nex
                 .insert("retry-after", "0".parse().unwrap());
             res
         }
+        Broken::WantsMfa(code) => {
+            use base64::Engine;
+            let claims = base64::engine::general_purpose::STANDARD.encode(MFA_WANTED);
+            let mut res = json_response(
+                StatusCode::from_u16(code).unwrap(),
+                json!({"error": {"code": "RequestDisallowedByPolicy", "message": "LEAKED-AZURE-MESSAGE"}}),
+            );
+            let asks = format!(
+                "Bearer authorization_uri=\"https://login.microsoftonline.com/t\", error=\"insufficient_claims\", claims=\"{claims}\""
+            );
+            res.headers_mut()
+                .insert("www-authenticate", asks.parse().unwrap());
+            res
+        }
         Broken::HtmlStatus(code) => {
             let mut res = ok(PAGE.into(), "text/html");
             *res.status_mut() = StatusCode::from_u16(code).unwrap();
             res.headers_mut()
                 .insert("retry-after", "0".parse().unwrap());
+            res
+        }
+        Broken::NoContent => {
+            let mut res = ok(String::new(), "application/json");
+            *res.status_mut() = StatusCode::NO_CONTENT;
             res
         }
         Broken::Html => ok(PAGE.into(), "text/html"),

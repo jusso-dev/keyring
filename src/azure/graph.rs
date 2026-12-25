@@ -36,9 +36,13 @@ pub const MAX_IDS_PER_LOOKUP: usize = 15;
 /// Most of those lookups for one page, one after another.
 const MAX_LOOKUPS: usize = 8;
 
-/// Graph's `ConsistencyLevel` header, which `$search` on directory objects
-/// needs.
-const EVENTUAL: [(&str, &str); 1] = [("ConsistencyLevel", "eventual")];
+/// What `$search` on directory objects needs: `ConsistencyLevel`, and the
+/// search that takes an `&`, which v1.0 otherwise refuses with a 400.
+/// <https://learn.microsoft.com/graph/known-issues>
+const SEARCH: [(&str, &str); 2] = [
+    ("ConsistencyLevel", "eventual"),
+    ("Prefer", "legacySearch=false"),
+];
 
 /// A person or a security group, as Graph returned them, checked.
 #[derive(Clone, PartialEq, Eq)]
@@ -129,7 +133,7 @@ impl GraphProblem {
             AzureError::Token(TokenError::ConsentNeeded) => Self::NoConsent,
             AzureError::Token(TokenError::SignInAgain) => Self::SignInAgain,
             // Graph answers 403 Authorization_RequestDenied when the token
-            // lacks the permission.
+            // lacks the permission, and to a guest, who may not search.
             AzureError::Status { status: 403, .. } => Self::NoConsent,
             AzureError::Status { status: 429, .. } => Self::Busy,
             _ => Self::Unavailable,
@@ -139,7 +143,7 @@ impl GraphProblem {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoConsent => {
-                "Keyring can't search the directory: the app registration needs the delegated Microsoft Graph permissions User.ReadBasic.All and GroupMember.Read.All, with admin consent. Type the person's email address or object ID instead."
+                "Keyring can't search the directory. Either the app registration needs the delegated Microsoft Graph permissions User.ReadBasic.All and GroupMember.Read.All, with admin consent, or your account is a guest's, which can't search it: type the person's object ID instead."
             }
             Self::SignInAgain => "Your sign-in needs refreshing. Sign out and in again.",
             Self::Busy => "Microsoft Graph is busy. Try again in a minute.",
@@ -312,8 +316,8 @@ pub async fn search(azure: &AzureClient, session: &Session, graph_url: &str, q: 
         groups_search_url(graph_url, q),
     );
     let (users, groups) = tokio::join!(
-        azure.get_json_with::<Page<UserRow>>(session, Resource::Graph, &users_url, &EVENTUAL),
-        azure.get_json_with::<Page<GroupRow>>(session, Resource::Graph, &groups_url, &EVENTUAL),
+        azure.get_json_with::<Page<UserRow>>(session, Resource::Graph, &users_url, &SEARCH),
+        azure.get_json_with::<Page<GroupRow>>(session, Resource::Graph, &groups_url, &SEARCH),
     );
     let mut found = Found::default();
     match users {

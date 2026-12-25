@@ -847,9 +847,7 @@ pub fn is_safe_id(s: &str) -> bool {
         || (s.len() <= 1024
             && s.starts_with('/')
             && !s.contains("..")
-            && s.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'(' | b')')
-            }))
+            && s.chars().all(crate::azure::audit::is_id_char))
 }
 
 /// One line of text from a person or from Azure, made safe to show, send

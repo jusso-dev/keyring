@@ -202,7 +202,7 @@ async fn load(
         })
         .chain(unusable.into_iter().map(|(name, _)| NotRead {
             name,
-            reason: "Its Azure resource ID has characters Keyring doesn't use in a request, such as accented letters in the resource group's name".into(),
+            reason: "Its Azure resource ID has characters Keyring doesn't use in a request".into(),
         }))
         .collect();
 

@@ -437,6 +437,7 @@ Certificate credentials (a `client_assertion` signed with a certificate) aren't 
    - **Who can consent**: *Admins and users* (or *Admins only*)
    - Fill in the display names and descriptions, for example *Use Keyring as you*.
 3. Save. If you use a different Application ID URI or scope name, set `ENTRA_API_SCOPE` to the full scope.
+4. Only for `KEYRING_STEP_UP_MAX_AGE`: go to **Token configuration > Add optional claim**, choose **ID**, tick **auth_time** and select **Add**. Entra leaves the time of the sign-in out of the token unless the app asks for it, and Keyring then can't tell that a sign-in was recent.
 
 ### 4. Add API permissions
 

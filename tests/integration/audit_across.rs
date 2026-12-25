@@ -510,19 +510,48 @@ async fn partial_workspace_keeps_events_and_marks_page_and_export() {
     }
 }
 
+/// Azure takes letters of any alphabet in a resource group's name.
+#[tokio::test]
+async fn a_vault_in_an_accented_resource_group_is_read() {
+    let w = support::world().await;
+    let mut row = support::vault_row("kv-test", "sub-a", true);
+    row["id"] = serde_json::json!(
+        "/subscriptions/sub-a/resourceGroups/rg-donn\u{e9}es/providers/Microsoft.KeyVault/vaults/kv-test"
+    );
+    *w.arm.state.vaults.lock().unwrap() = vec![row];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    for path in [
+        "/audit?report=reads",
+        "/v/kv-test/audit",
+        "/v/kv-test/access",
+    ] {
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for bad in ["couldn't", "doesn't use in a request", "understand"] {
+            let bad = bad.replace('\'', "&#39;");
+            assert!(!html.contains(&bad), "{path}: {html}");
+        }
+    }
+    let asked = w.arm.state.diagnostics_paths.lock().unwrap().clone();
+    assert!(
+        asked.iter().all(|p| p.contains("rg-donn%C3%A9es")),
+        "{asked:?}"
+    );
+}
+
 /// A vault Keyring can't ask about is named, on the page and in the CSV.
 #[tokio::test]
-async fn a_vault_in_an_accented_resource_group_is_said_to_be_missing() {
+async fn a_vault_with_an_id_that_cant_be_asked_about_is_said_to_be_missing() {
     let w = support::world().await;
     let mut row = support::vault_row("kv-donnees", "sub-a", true);
     row["id"] = serde_json::json!(
-        "/subscriptions/sub-a/resourceGroups/rg-donn\u{e9}es/providers/Microsoft.KeyVault/vaults/kv-donnees"
+        "/subscriptions/sub-a/resourceGroups/rg?x/providers/Microsoft.KeyVault/vaults/kv-donnees"
     );
     *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true), row];
     *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
     let (_, html) = w.page("/audit?report=reads").await;
     assert!(
-        html.contains("kv-donnees") && html.contains("accented letters"),
+        html.contains("kv-donnees") && html.contains("use in a request"),
         "{html}"
     );
     let (_, csv) = w.page("/audit.csv?report=reads").await;

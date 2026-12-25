@@ -98,7 +98,9 @@ fn workspaces_from(settings: SettingsList) -> Vec<Workspace> {
     let mut out: Vec<Workspace> = Vec::new();
     for s in settings.value {
         let p = s.properties;
+        // Azure's own examples have a blank one beside another destination.
         if let (true, Some(ws)) = (p.sends_audit(), p.workspace_id)
+            && !ws.trim().is_empty()
             && !out.iter().any(|w| w.resource_id.eq_ignore_ascii_case(&ws))
         {
             out.push(Workspace {
@@ -114,16 +116,21 @@ fn workspaces_from(settings: SettingsList) -> Vec<Workspace> {
 }
 
 /// An ARM resource ID Keyring will put into a URL path: starts with
-/// `/subscriptions/`, and only letters, digits and `/ - _ . ( )`. Rules out
+/// `/subscriptions/`, and only letters, digits and `/ - _ . ( )`. A resource
+/// group's may be of any alphabet. Rules out
 /// anything that could change the host or add a query (`@`, `?`, `#`,
 /// `:`, `\`) or climb the path (`..`).
 pub fn is_safe_resource_id(id: &str) -> bool {
     id.len() <= 1024
         && id.to_ascii_lowercase().starts_with("/subscriptions/")
         && !id.contains("..")
-        && id.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'(' | b')')
-        })
+        && id.chars().all(is_id_char)
+}
+
+/// A character of an ARM resource ID, resource group names included.
+/// <https://learn.microsoft.com/azure/azure-resource-manager/management/resource-name-rules>
+pub(crate) fn is_id_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '(' | ')')
 }
 
 /// Where a vault's audit logs go.
@@ -364,12 +371,25 @@ pub(crate) fn kv_source_kql(
     }
 }
 
+/// The item in a request's path. A request about the vault itself goes
+/// through Azure Resource Manager, and has none.
+macro_rules! item_kql {
+    ($uri:literal) => {
+        concat!(
+            "| extend Item = extract(@'^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(",
+            $uri,
+            ").Path))\n"
+        )
+    };
+}
+
 /// Shared KQL column extraction (`Item`, `ObjectId`, `Who`, `Client`, `Status`) for
 /// `audit` and `audit_across`.
 pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
     if resource_specific {
-        "| extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])\n\
-         | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
+        concat!(
+            item_kql!("column_ifexists('RequestUri', '')"),
+            "| extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
          | extend Who = coalesce(\n\
              tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
              tostring(Claims.upn),\n\
@@ -381,9 +401,11 @@ pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
              tostring(Claims.oid))\n\
          | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
          | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n"
+        )
     } else {
-        "| extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])\n\
-         | extend Who = coalesce(\n\
+        concat!(
+            item_kql!("tostring(column_ifexists('requestUri_s', ''))"),
+            "| extend Who = coalesce(\n\
              tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
              tostring(column_ifexists('identity_claim_upn_s', '')),\n\
              tostring(column_ifexists('identity_claim_appid_g', '')),\n\
@@ -394,6 +416,7 @@ pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
              tostring(column_ifexists('identity_claim_oid_g', '')))\n\
          | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
          | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n"
+        )
     }
 }
 
@@ -1039,6 +1062,29 @@ pub async fn query(
 mod tests {
     use super::*;
 
+    /// Microsoft's own example of a setting that sends logs everywhere but to
+    /// Log Analytics has a workspace with no ID.
+    #[test]
+    fn a_blank_workspace_isnt_one() {
+        let read = |workspace: Value| {
+            let settings: SettingsList = serde_json::from_value(serde_json::json!({"value": [{
+                "properties": {
+                    "storageAccountId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a",
+                    "workspaceId": workspace,
+                    "logs": [{"category": "AuditEvent", "enabled": true}],
+                }
+            }]}))
+            .unwrap();
+            audit_sinks_from(settings)
+        };
+        for blank in [serde_json::json!(""), serde_json::json!(" "), Value::Null] {
+            let sinks = read(blank);
+            assert_eq!((sinks.any, sinks.workspaces), (1, 0));
+        }
+        let sinks = read(serde_json::json!("/subscriptions/s/workspaces/w"));
+        assert_eq!((sinks.any, sinks.workspaces), (1, 1));
+    }
+
     #[test]
     fn picks_audit_workspaces() {
         let s: SettingsList = serde_json::from_value(serde_json::json!({"value": [
@@ -1339,6 +1385,22 @@ mod tests {
             "",
         ] {
             assert!(!is_safe_resource_id(bad), "{bad}");
+        }
+        // Letters and digits of any alphabet, as Azure allows in the name of a
+        // resource group, but none of the look-alikes of a slash or a dot.
+        let of = |rg: &str| format!("/subscriptions/s/resourceGroups/{rg}/providers/x");
+        for good in ["donn\u{e9}es", "\u{65e5}\u{672c}", "\u{0665}"] {
+            assert!(is_safe_resource_id(&of(good)), "{good}");
+        }
+        for bad in [
+            "a\u{ff0f}b",
+            "a\u{2024}b",
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a b",
+            "a%2Fb",
+        ] {
+            assert!(!is_safe_resource_id(&of(bad)), "{bad}");
         }
     }
 

@@ -153,6 +153,18 @@ async fn graph(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let path = uri.path().to_owned();
+    // As v1.0 does: <https://learn.microsoft.com/graph/known-issues>
+    let new_search = headers
+        .get("prefer")
+        .is_some_and(|v| v == "legacySearch=false");
+    let ampersand = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .any(|p| p.starts_with("$search=") && p.contains("%26"));
+    if ampersand && !new_search {
+        return err(400, "BadRequest");
+    }
     let query = decode(uri.query().unwrap_or_default());
     let consistency = headers
         .get("consistencylevel")

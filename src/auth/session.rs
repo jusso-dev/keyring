@@ -276,6 +276,10 @@ pub struct Session {
     /// first exchange that works. While set, an MFA refusal shows a page
     /// instead of looping.
     mfa_asked: AtomicBool,
+    /// The same, for as long as the session lasts: what a service such as
+    /// Azure Resource Manager wants is known only once it is asked, after the
+    /// exchange for its token has worked.
+    signed_in_for_mfa: AtomicBool,
     /// `acrs` and `auth_time` from the verified ID token, for step-up. See
     /// [`crate::auth::step_up`].
     sign_in: Mutex<SignInFacts>,
@@ -341,6 +345,14 @@ impl Session {
     pub fn set_mfa_asked(&self) {
         self.mfa_asked
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.signed_in_for_mfa
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// True if this session's sign-in asked Entra for MFA.
+    pub fn signed_in_for_mfa(&self) -> bool {
+        self.signed_in_for_mfa
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// An exchange worked: the MFA sign-in did its job, so a later MFA
@@ -993,6 +1005,7 @@ impl SessionStore {
             selected_vault: Mutex::new(None),
             recovery: Mutex::new(None),
             mfa_asked: AtomicBool::new(false),
+            signed_in_for_mfa: AtomicBool::new(false),
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),

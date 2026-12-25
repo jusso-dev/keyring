@@ -324,6 +324,14 @@ async fn a_step_up_without_a_fresh_sign_in_is_refused() {
     met(&w, &[], None);
     let res = step_up_round_trip(&w, None, Some(now() - 3600)).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(!support::body_text(res).await.contains("auth_time"));
+    // Entra leaves the time out unless the app registration asks for it.
+    let res = step_up_round_trip(&w, None, None).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let html = support::body_text(res).await;
+    assert!(html.contains("auth_time</span> to the ID token"), "{html}");
+    let res = step_up_round_trip(&w, None, Some(now())).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

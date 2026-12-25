@@ -63,7 +63,7 @@ const DATA_ACTIONS: [&str; 19] = [
 /// don't have yet, whatever their permissions say.
 const OWNER: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
 const CONTRIBUTOR: &str = "b24988ac-6180-42a0-ab88-20f7382dd24c";
-const USER_ACCESS_ADMINISTRATOR: &str = "18d7d88d-d35e-4fb5-a5c3-7773c4a72e5c";
+const USER_ACCESS_ADMINISTRATOR: &str = "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9";
 
 /// An active role assignment.
 #[derive(Debug, Clone, PartialEq, Eq)]

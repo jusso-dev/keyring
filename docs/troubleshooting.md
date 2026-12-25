@@ -15,7 +15,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | `KEYRING_LOG_FORMAT is not valid` | Use `text` or `json` |
 | `KEYRING_STEP_UP_AUTH_CONTEXT is not valid` | Use the authentication context's ID, `c1` to `c99`, from Entra ID, Conditional Access, Authentication contexts |
 | `KEYRING_STEP_UP_MAX_AGE is not valid` | Use a whole number of minutes from 1 to 720 |
-| "Couldn't confirm it's you" after signing in again | Entra let the sign-in through without the authentication context. Check the context is published to apps and that a Conditional Access policy targets it. See [deploy.md](deploy.md#step-up-before-sensitive-actions) |
+| "Couldn't confirm it's you" after signing in again | Entra let the sign-in through without the authentication context. Check the context is published to apps and that a Conditional Access policy targets it. If the page says that Entra ID didn't say when you signed in, add the optional claim `auth_time` to the ID token (README, app registration step 3). See [deploy.md](deploy.md#step-up-before-sensitive-actions) |
 | `KEYRING_TRUSTED_PROXY_HOPS is not valid` | Use a whole number from 0 to 8. 1 on App Service or Container Apps. See [deploy.md](deploy.md#client-address) |
 | Every audit event has the same `client_ip` | That is the platform's front end. Set `trustedProxyHops` (`KEYRING_TRUSTED_PROXY_HOPS`) to 1. See [deploy.md](deploy.md#client-address) |
 | App Service shows a Key Vault reference error on the settings page | The managed identity can't read the config vault. Check it has Key Vault Secrets User on the config vault, and that the vault is reachable (private endpoint and DNS if public access is off) |

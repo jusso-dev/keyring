@@ -600,6 +600,67 @@ fn raw(table: &str, days_ago: i64, who: &str) -> serde_json::Value {
     }
 }
 
+/// A workspace with nothing in it yet answers 204, with no body.
+#[tokio::test]
+async fn an_empty_workspace_is_an_empty_log() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    setup(&w);
+    w.kv.state.put("db-password", "x");
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::NoContent));
+    let (status, html) = w.page("/v/kv-test/audit?range=30d").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("No events match."), "{html}");
+    assert!(!html.contains("understand"), "{html}");
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(
+        html.contains("No audit events from this vault have arrived"),
+        "{html}"
+    );
+}
+
+/// Reading the vault itself goes through Azure Resource Manager, and its
+/// address starts with the subscription. That isn't an item.
+#[tokio::test]
+async fn a_request_for_the_vault_itself_names_no_item() {
+    for dedicated in [true, false] {
+        let w = support::world().await;
+        setup(&w);
+        *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(dedicated));
+        let table = if dedicated {
+            "AZKVAuditLogs"
+        } else {
+            "AzureDiagnostics"
+        };
+        let mut vault = raw(table, 1, "sam@example.com");
+        let uri = "https://management.azure.com/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test?api-version=2015-06-01";
+        for column in ["RequestUri", "requestUri_s"] {
+            if vault.get(column).is_some() {
+                vault[column] = serde_json::json!(uri);
+            }
+        }
+        vault["OperationName"] = serde_json::json!("VaultGet");
+        *w.arm.state.audit_raw.lock().unwrap() = vec![vault, raw(table, 1, "kim@example.com")];
+        let (_, html) = w.page("/v/kv-test/audit?range=30d").await;
+        assert!(html.contains("sam@example.com"), "{html}");
+        assert!(!html.contains("aaaa0a0a"), "{html}");
+        let q = w
+            .arm
+            .state
+            .audit_queries
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert!(
+            q.contains("(?:deleted)?(?:secrets|keys|certificates)/([^/]+)"),
+            "{q}"
+        );
+    }
+}
+
 /// Changing the diagnostic setting's table leaves the events from before in
 /// the other. They are on the page, and one in both is there once.
 #[tokio::test]

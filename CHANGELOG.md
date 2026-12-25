@@ -194,6 +194,13 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The executive report ran off the right edge of the paper when it was printed or saved as a PDF, and off the screen on a phone. It fits, headings stay with what they head, and no row is split over two pages. A vault that was read in part no longer says that it wasn't read.
 - Screen readers can tell the top bar's search from a page's filters, and don't meet an empty row in an item's **More** menu.
 - **Expiry** and **Age** say how many in a group are disabled, which Home and the reports leave out of the same counts.
+- **Step-up by age (`KEYRING_STEP_UP_MAX_AGE`) couldn't be met with the documented setup**: Entra leaves the time of a sign-in out of the ID token unless the app registration asks for it. The README and the Terraform module add the optional claim `auth_time`, and the page says when it is missing. **An existing deployment that uses the setting needs the claim added.**
+- Azure Resource Manager refuses every change by someone who signed in without MFA, and says what it wants of the sign-in. Sharing and turning a role on showed a bare code, or told the person to ask for Owner. Keyring now sends them to sign in with what Azure asked for, once.
+- A new Log Analytics workspace with nothing in it showed "Azure sent an answer Keyring didn't understand" in place of an empty log, and a diagnostic setting with a blank workspace, as Azure can give, counted as one.
+- Access, permission hints, PIM, sharing and the audit page failed for a vault in a resource group with accented or other non-English letters in its name, which Azure allows.
+- Finding people and groups to share with failed for a name with an `&` in it, and a guest was told that the app registration lacked consent.
+- An event about the vault itself, such as somebody opening it in the portal, showed a subscription ID as its item in the audit list, the alert emails and the Sentinel rules.
+- More of Entra's codes for a sign-in that a policy blocks are told apart from a mistake in Keyring's settings.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

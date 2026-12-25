@@ -258,6 +258,24 @@ async fn without_eligibility_the_403_page_is_unchanged() {
     assert!(puts(&w).is_empty());
 }
 
+/// As a share: a role can't be turned on without the MFA Azure asks for.
+#[tokio::test]
+async fn azures_own_demand_for_mfa_leads_to_that_sign_in() {
+    use support::fault::{Broken, Fault, MFA_WANTED};
+    let w = eligible(pim_rules("PT7H", true, false, false)).await;
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::writes(Broken::WantsMfa(403)));
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let html = body_text(res).await;
+    assert!(html.contains(">Sign in again</a>"), "{html}");
+    let id = w.cookie.split('=').nth(1).unwrap();
+    let asked = w.state.sessions.get(id).unwrap().recovery().unwrap();
+    assert_eq!(
+        (asked.claims.as_deref(), asked.mfa),
+        (Some(MFA_WANTED), true)
+    );
+}
+
 #[tokio::test]
 async fn eligible_and_activated() {
     let w = eligible(pim_rules("PT7H", true, false, false)).await;
