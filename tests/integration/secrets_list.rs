@@ -91,7 +91,7 @@ async fn search_and_filters() {
     // Live filtering text includes tags.
     assert!(html.contains("data-live-filter=\"secret-table\""));
     let (_, html) = w.page("/v/kv-test/secrets").await;
-    assert!(html.contains("data-filter-text=\"db-password team=data\""));
+    assert!(html.contains("data-filter-text=\"db-password\nteam=data\""));
 }
 
 #[tokio::test]

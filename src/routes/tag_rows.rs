@@ -601,21 +601,32 @@ pub(crate) fn filter_tags(tags: &BTreeMap<String, String>) -> Vec<(String, Strin
     description::without(tags).into_iter().collect()
 }
 
-/// The text a list's search box and live filter match: the name, each tag
-/// in `tags` as `name=value` and the description, lower case, line breaks
-/// as spaces. It goes in a `data-filter-text` attribute (escaped) on a row
-/// shown to people who can read the tags. Never logged.
-pub(crate) fn filter_text(name: &str, tags: &[(String, String)], description: &str) -> String {
-    let mut out = name.to_lowercase();
+/// The text that Search, a list's search box and its live filter match: the
+/// name, each tag as `name=value`, the description by its own words, and a
+/// secret's content type by both of its names. Lower case, one to a line,
+/// so nothing typed in a box matches from one into the next; line breaks
+/// within one are spaces. It goes in a `data-filter-text` attribute
+/// (escaped) on a row shown to people who can read the tags. Never logged.
+pub(crate) fn filter_text<'a>(
+    name: &'a str,
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+    content_type: &'a str,
+) -> String {
+    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
+    let mut out = vec![one_line(name)];
+    let mut note = "";
     for (k, v) in tags {
-        out.push(' ');
-        out.push_str(&format!("{k}={v}").to_lowercase());
+        if k == description::TAG {
+            note = v;
+        } else {
+            out.push(one_line(&format!("{k}={v}")));
+        }
     }
-    if !description.is_empty() {
-        out.push(' ');
-        out.push_str(&description.to_lowercase());
-    }
-    out.replace(['\r', '\n'], " ")
+    let shown = crate::secret_types::shown(content_type);
+    let other = if shown == content_type { "" } else { shown };
+    out.extend([note, content_type, other].map(one_line));
+    out.retain(|line| !line.is_empty());
+    out.join("\n").to_lowercase()
 }
 
 #[cfg(test)]
@@ -919,10 +930,12 @@ mod tests {
         // Only `notify` is split: another tag's commas are part of its value.
         let other = filter_tags(&tags(&[("team", "a, b")]));
         assert!(!matches_filter("team=a", &other));
-        let text = filter_text("DB", &t, "Line\nTwo");
+        let all = t.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let all = all.chain([("description", "Line\nTwo")]);
+        let text = filter_text("DB", all, "application/vnd.keyring.login+json;v=1");
         assert_eq!(
             text,
-            "db env=prod notify=sam@example.com, backup@example.com owner=ops@example.com line two"
+            "db\nenv=prod\nnotify=sam@example.com, backup@example.com\nowner=ops@example.com\nline two\napplication/vnd.keyring.login+json;v=1\nlogin"
         );
     }
 

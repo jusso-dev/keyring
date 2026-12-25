@@ -20,6 +20,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
 use crate::routes::shell::Shell;
+use crate::routes::tag_rows;
 
 /// Longest search text, in characters. Key Vault names are at most 127,
 /// but nobody types that much to find one.
@@ -70,51 +71,6 @@ impl Status {
     }
 }
 
-/// Zero-allocation case-insensitive substring check for ASCII queries (with
-/// Unicode fallback when the query contains non-ASCII characters).
-fn contains_ci(haystack: &str, needle_lc: &str, ascii: bool) -> bool {
-    if needle_lc.is_empty() {
-        return true;
-    }
-    if ascii {
-        let h = haystack.as_bytes();
-        let n = needle_lc.as_bytes();
-        if n.len() > h.len() {
-            return false;
-        }
-        let first = n[0];
-        let max_i = h.len() - n.len();
-        for i in 0..=max_i {
-            if h[i].to_ascii_lowercase() == first && h[i..i + n.len()].eq_ignore_ascii_case(n) {
-                return true;
-            }
-        }
-        false
-    } else {
-        haystack.to_lowercase().contains(needle_lc)
-    }
-}
-
-/// Match `needle_lc` against `"{k}={v}"` without allocating a combined `String`
-/// for ASCII queries.
-fn tag_pair_contains_ci(k: &str, v: &str, needle_lc: &str, ascii: bool) -> bool {
-    if contains_ci(k, needle_lc, ascii) || contains_ci(v, needle_lc, ascii) {
-        return true;
-    }
-    if !ascii {
-        return format!("{k}={v}").to_lowercase().contains(needle_lc);
-    }
-    // Any of its `=` can be the one between a name and a value.
-    needle_lc.match_indices('=').any(|(at, _)| {
-        let (lk, lv) = (&needle_lc[..at], &needle_lc[at + 1..]);
-        let (kb, vb) = (k.as_bytes(), v.as_bytes());
-        kb.len() >= lk.len()
-            && vb.len() >= lv.len()
-            && kb[kb.len() - lk.len()..].eq_ignore_ascii_case(lk.as_bytes())
-            && vb[..lv.len()].eq_ignore_ascii_case(lv.as_bytes())
-    })
-}
-
 impl SearchQuery {
     /// The search text, trimmed.
     fn text(&self) -> &str {
@@ -125,29 +81,15 @@ impl SearchQuery {
         self.text().chars().count() > MAX_QUERY_CHARS
     }
 
-    /// Case-insensitive substring of the name, a tag as `name=value`
-    /// (`owner` and `notify` included, so an address finds them), the
-    /// description, or the content type: the same match as each vault's
-    /// own list filter.
-    fn matches_text(&self, i: &Item, needle_lc: &str, ascii: bool) -> bool {
-        contains_ci(&i.name, needle_lc, ascii)
-            || i.tags.iter().any(|(k, v)| {
-                // The description's own words, not that there is one.
-                if k == crate::description::TAG {
-                    contains_ci(v, needle_lc, ascii)
-                } else {
-                    tag_pair_contains_ci(k, v, needle_lc, ascii)
-                }
-            })
-            || contains_ci(&i.content_type, needle_lc, ascii)
-            || contains_ci(
-                crate::secret_types::shown(&i.content_type),
-                needle_lc,
-                ascii,
-            )
+    /// The text is somewhere in what each vault's own list filter matches
+    /// ([`tag_rows::filter_text`]). `owner` and `notify` are tags too, so an
+    /// address finds them.
+    fn matches_text(i: &Item, needle_lc: &str) -> bool {
+        let tags = i.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        tag_rows::filter_text(&i.name, tags, &i.content_type).contains(needle_lc)
     }
 
-    fn matches_with(&self, i: &Item, now: i64, needle_lc: &str, ascii: bool) -> bool {
+    fn matches_with(&self, i: &Item, now: i64, needle_lc: &str) -> bool {
         if !self.kind.is_empty() && i.kind.slug() != self.kind {
             return false;
         }
@@ -158,14 +100,13 @@ impl SearchQuery {
             "disabled" => !s.enabled,
             _ => true,
         };
-        status_ok && self.matches_text(i, needle_lc, ascii)
+        status_ok && Self::matches_text(i, needle_lc)
     }
 
     #[cfg(test)]
     fn matches(&self, i: &Item, now: i64) -> bool {
         let needle_lc = self.text().to_lowercase();
-        let ascii = needle_lc.is_ascii();
-        self.matches_with(i, now, &needle_lc, ascii)
+        self.matches_with(i, now, &needle_lc)
     }
 }
 
@@ -271,15 +212,13 @@ pub(super) async fn page(
     };
     let read = every_vault::read(&state, &session, chosen.wanted).await;
     let now = now_ts();
-    out.tag_options =
-        crate::routes::tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
+    out.tag_options = tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
     let needle_lc = out.query.text().to_lowercase();
-    let ascii = needle_lc.is_ascii();
     let mut hits: Vec<&Item> = read
         .read
         .iter()
         .flat_map(|(_, v)| v.iter())
-        .filter(|i| out.query.matches_with(i, now, &needle_lc, ascii))
+        .filter(|i| out.query.matches_with(i, now, &needle_lc))
         .collect();
     hits.sort_by(|a, b| (&a.vault, a.kind, &a.name).cmp(&(&b.vault, b.kind, &b.name)));
     out.total = hits.len();
@@ -327,27 +266,6 @@ mod tests {
     const DAY: i64 = 86_400;
 
     const NOW: i64 = 1_800_000_000;
-
-    /// The quick way finds what looking through `name=value` in lower case
-    /// finds, wherever the `=` signs are.
-    #[test]
-    fn a_tag_is_found_as_its_name_and_value_written_together() {
-        let pieces = ["a", "B", "ab", "=", "é", "É", " "];
-        let mut found = 0;
-        for seed in 0..20_000 {
-            let mut rng = crate::test_rng::Rng(seed);
-            let (k, v) = (rng.text(&pieces, 4), rng.text(&pieces, 4));
-            let needle = rng.text(&pieces, 4).to_lowercase();
-            let plain = format!("{k}={v}").to_lowercase().contains(&needle);
-            found += usize::from(plain);
-            assert_eq!(
-                tag_pair_contains_ci(&k, &v, &needle, needle.is_ascii()),
-                plain,
-                "seed {seed}: {needle:?} in {k:?}={v:?}"
-            );
-        }
-        assert!((2_000..18_000).contains(&found), "{found}");
-    }
 
     fn item(kind: ItemType, name: &str) -> Item {
         Item {

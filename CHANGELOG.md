@@ -13,13 +13,14 @@ Do these as you deploy the new image. Each is explained under the headings below
 
 - **App Service and Container Apps: say who can reach Keyring**, or the templates stop. Make it private, or list your own ranges in `allowedIpRanges`.
 - **App Service and Container Apps: take `expiry` out of `notifyTypes`** if it is there, or the templates stop. `infra/alerts` sends that email instead.
+- **Container Apps: more than one copy (`replicas`) needs `writeLockAccount`**, or the template stops: a storage account where the copies agree who is changing an item. See docs/deploy.md, "Concurrent writes".
 - **Container Apps: list your own domains in `customDomains`**, or the deployment takes them off the app, as it did before.
 - **`KEYRING_STEP_UP_MAX_AGE`: add the optional claim `auth_time`** to the app registration's ID token (README, "Token configuration"). Without it nobody can meet the step-up.
 - **App Service with `logAnalyticsWorkspaceId`: consider clearing the `AppServiceHTTPLogs` table.** It holds what people searched for. The templates no longer fill it.
 - **`infra/alerts` and `infra/sentinel`: deploy both again** if you use them. A new Keyring image doesn't change the rules, and several missed events or could be avoided. Give Sentinel your config vault's name in `keyringConfigVaults`.
 - **Read the warnings in the log at the first start.** Keyring now names settings that it doesn't know, which used to do nothing without a word.
 
-If you deployed the VM or Terraform templates from `main` before a release, `allowedProxySourcePrefix` (`allowed_proxy_source_prefix`) is now required, and is your reverse proxy's own range.
+If you deployed the VM templates from `main` before a release, `allowedProxySourcePrefix` (Bicep) or `allowed_proxy_source_prefix` (Terraform) is now required, and is your reverse proxy's own range.
 
 ### Security
 - `pin-project-lite` 0.2.17 was yanked from crates.io, failing `cargo deny`. Updated to 0.2.19.
@@ -76,10 +77,10 @@ If you deployed the VM or Terraform templates from `main` before a release, `all
 - "Cancel this request" could never work on a certificate request that had failed, because Key Vault only takes a request to cancel for one in progress. It is now "Remove this request", and does. One that was issued meanwhile is said to be, and cancelling one with an issuer says that the issuer may still issue it.
 - **Search** showed Keyring's own secret types as `application/vnd.keyring.login+json;v=1`, where every other page says **Login**. Search and a vault's list both find them by that name now.
 - The JSON report counted a credential tagged `Owner` as owned, where every page goes by the tag `owner` and shows it as having none.
-- For the last day before each limit an item contradicted itself: **Active** beside "in 30 days", or "in 7 days" under **8 to 30 days**. Every page counts whole days now, as it says them.
+- For the last day before each limit an item contradicted itself: **Active** beside "in 30 days", or "in 7 days" under **8 to 30 days**. Every page counts the days left the way it says them now.
 - A key or a certificate with a start date still to come was called **Active**. Until then Key Vault won't sign, encrypt or wrap with it. It is **Not active yet**, as a secret is, and a key's page says from when.
-- A vault's list of secrets didn't find one by its content type, as Search does, and searching for "description" found everything that has one. The two find the same now.
-- A vault's certificate list said "1 more within 90 days" over a link that opened two, and with a search on, the tiles on **Environments** counted secrets that their links left out. Every count is now the number of rows its link opens.
+- A vault's list of secrets and **Environments** didn't find one by its content type, as Search does. Searching for "description" found everything that has one, in Search and on **Environments**. All of them look through the same text now.
+- A vault's certificate list said "1 more within 90 days" over a link that opened two, and with a search on, the tiles on **Environments** counted secrets that their links left out. Each count is now the number of rows its link opens, but for a list of secrets too long for one page, which counts the page.
 - The executive report and Home rounded 399 of 400 credentials up to "100%", in the control and in the security posture score. 100% is only said when it is all of them, and 0% when it is none.
 - The executive report listed "Restrict public network access" (Medium) above "Turn on Defender for Key Vault" (High). Its actions come in the order of their priorities.
 - An owner tag that isn't a plain address was cut off in a list, with no way to see the rest. Its cell opens like the others.

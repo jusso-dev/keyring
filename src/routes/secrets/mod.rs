@@ -66,7 +66,11 @@ pub(super) struct SecretRow {
 impl SecretRow {
     pub(super) fn from_item(item: &SecretItem, now: i64) -> Self {
         let a = &item.attributes;
-        let meta = ItemMeta::from_item(item.name(), item.tags());
+        let meta = ItemMeta::from_item(
+            item.name(),
+            item.tags(),
+            item.content_type.as_deref().unwrap_or_default(),
+        );
         Self {
             name: item.name().to_owned(),
             enabled: a.is_enabled(),
@@ -92,14 +96,7 @@ impl SecretRow {
             limit: crate::reveal_limit::of(item.tags()),
             limit_odd: crate::reveal_limit::Field::of(item.tags()).odd,
             filter_tags: meta.filter_tags,
-            filter_text: match item.content_type.as_deref() {
-                // By either of its names.
-                Some(t) if !t.is_empty() => {
-                    let shown = crate::secret_types::shown(t);
-                    format!("{} {t} {shown}", meta.filter_text).to_lowercase()
-                }
-                _ => meta.filter_text,
-            },
+            filter_text: meta.filter_text,
         }
     }
 

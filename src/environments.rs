@@ -538,7 +538,7 @@ impl Matrix {
             let mut has_attention = false;
             let mut copy_source: Option<String> = None;
             let mut type_slug = String::new();
-            let mut filter_parts = vec![display_name.to_ascii_lowercase()];
+            let mut filter_text = display_name.to_lowercase();
 
             let mut distinct_types: BTreeSet<String> = BTreeSet::new();
             let mut distinct_owners: BTreeSet<String> = BTreeSet::new();
@@ -602,11 +602,13 @@ impl Matrix {
                                 type_slug = s.to_owned();
                             }
                         }
-                        if !description.is_empty() {
-                            filter_parts.push(description.to_ascii_lowercase());
-                        }
-                        for (k, v) in &item.tags {
-                            filter_parts.push(format!("{k}={v}").to_ascii_lowercase());
+                        let tags = item.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+                        let text =
+                            crate::routes::tag_rows::filter_text("", tags, &item.content_type);
+                        // Much the same in each vault, so once will do.
+                        if !filter_text.contains(&text) {
+                            filter_text.push('\n');
+                            filter_text.push_str(&text);
                         }
                         distinct_types.insert(cell.type_shown.to_ascii_lowercase());
                         distinct_owners.insert(owners.owner.to_ascii_lowercase());
@@ -653,7 +655,7 @@ impl Matrix {
                 cells,
                 copy_source,
                 type_slug,
-                filter_text: filter_parts.join(" "),
+                filter_text,
             });
         }
 

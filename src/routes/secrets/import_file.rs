@@ -493,18 +493,9 @@ const COLUMNS: [&str; 8] = [
     "notify",
 ];
 
-/// RFC 4180 CSV with a header row. `name` and `value` are needed;
-/// `content_type`, `expires`, `tags`, `description`, `owner` and `notify`
-/// are optional. Fields may be quoted,
-/// with `""` for a quote, and quoted fields may hold commas and line
-/// breaks. Blank lines are skipped.
-fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
-    let records = csv_records(text)?;
-    let mut records = records.into_iter();
-    let Some((_, header)) = records.next() else {
-        return Ok(Vec::new());
-    };
-    let mut at: HashMap<&str, usize> = HashMap::new();
+/// Where each column of a CSV is, from its first line.
+fn columns(header: &[String]) -> Result<HashMap<&'static str, usize>, String> {
+    let mut at: HashMap<&'static str, usize> = HashMap::new();
     for (i, h) in header.iter().enumerate() {
         let h = h.trim().to_ascii_lowercase();
         // The column is given by its place, never its text: a file with no
@@ -524,6 +515,21 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
             "The first line needs column names, including name and value. For example: name,value,content_type,expires,tags".into(),
         );
     }
+    Ok(at)
+}
+
+/// RFC 4180 CSV with a header row. `name` and `value` are needed;
+/// `content_type`, `expires`, `tags`, `description`, `owner` and `notify`
+/// are optional. Fields may be quoted,
+/// with `""` for a quote, and quoted fields may hold commas and line
+/// breaks. Blank lines are skipped.
+fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
+    let records = csv_records(text)?;
+    let mut records = records.into_iter();
+    let Some((_, header)) = records.next() else {
+        return Ok(Vec::new());
+    };
+    let at = columns(&header)?;
     let mut out = Vec::new();
     for (line, mut fields) in records {
         if fields.len() != header.len() {
@@ -626,6 +632,10 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
                 fields.push(std::mem::take(&mut *field));
                 field_started = false;
                 if fields.len() > COLUMNS.len() {
+                    if out.is_empty() {
+                        // Too many names to be all ones Keyring knows.
+                        columns(&fields)?;
+                    }
                     return Err(format!(
                         "Line {start} has more than {} fields, which is every column there is. Put a value that holds a comma in double quotes.",
                         COLUMNS.len()
@@ -1037,6 +1047,12 @@ mod tests {
                 "{e}"
             );
         }
+        // A password manager's export: its columns are what's wrong with it.
+        let export = "name,value,folder,favorite,type,notes,fields,reprompt,uri,username\n";
+        let e = refused(export, Format::Csv).unwrap();
+        assert!(e.contains("the column name in column 3"), "{e}");
+        let e = refused(&format!("name{}\n", ",name".repeat(9)), Format::Csv).unwrap();
+        assert!(e.contains("name is in the first line twice"), "{e}");
         let wide = format!("name,value\na,b{}\"", ",".repeat(1_000));
         let e = refused(&wide, Format::Csv).unwrap();
         assert!(e.contains("Line 2 has more than 8 fields"), "{e}");

@@ -355,7 +355,7 @@ fn odd_tags(rng: &mut Rng) -> BTreeMap<String, String> {
     if rng.usize(3) == 0 {
         t.insert(
             "description".into(),
-            ["Used by the nightly job", "café & <b>", "a=b"][rng.usize(3)].into(),
+            ["Used by the nightly job", "café & <b>", "a=b", "Two\nlines"][rng.usize(4)].into(),
         );
     }
     t
@@ -444,16 +444,27 @@ async fn search_finds_what_the_lists_find() {
             "login",
             "SSH private key",
             "vnd.keyring",
+            // Over a line break in one, and never from a name into its tags.
+            "two lines",
+            "s1 env",
         ] {
             let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
             let (_, found) = w.page(&format!("/search?q={enc}")).await;
             // Keyring's own types go by their names, as in the lists.
             assert!(!found.contains(">application/vnd.keyring."), "{q}: {found}");
+            let compared = format!("/environments?vaults={}&q={enc}", VAULTS.join(","));
+            let (_, compared) = w.page(&compared).await;
             for v in VAULTS {
                 let mut listed = BTreeSet::new();
                 for kind in ["secrets", "certificates", "keys"] {
                     let (_, html) = w.page(&format!("/v/{v}/{kind}?q={enc}")).await;
                     listed.extend(names(&html, v));
+                }
+                // Environments has the secrets of its own: a row for each
+                // name that any of the vaults' lists has.
+                for name in listed.iter().filter(|n| n.starts_with("secrets/App-")) {
+                    let there = compared.contains(&format!("href=\"/v/{v}/{name}\""));
+                    assert!(there, "{q}: {v} {name} isn't on Environments");
                 }
                 let found = names(&found, v);
                 hits += found.len();

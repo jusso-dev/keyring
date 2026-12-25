@@ -108,7 +108,7 @@ impl EnvQuery {
         if self.mine_on() && !row.owned_by(upn) {
             return false;
         }
-        let q = self.q.trim().to_ascii_lowercase();
+        let q = self.q.trim().to_lowercase();
         if !q.is_empty() && !row.filter_text.contains(&q) {
             return false;
         }

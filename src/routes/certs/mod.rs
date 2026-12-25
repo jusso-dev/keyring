@@ -105,7 +105,7 @@ impl CertRow {
 
     pub(super) fn from_item(item: &CertItem, now: i64) -> Self {
         let a = &item.attributes;
-        let meta = ItemMeta::from_item(item.name(), item.tags());
+        let meta = ItemMeta::from_item(item.name(), item.tags(), "");
         Self {
             name: item.name().to_owned(),
             version: item.version().to_owned(),

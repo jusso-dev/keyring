@@ -132,7 +132,7 @@ impl KeyRow {
 
     pub(super) fn from_item(k: &KeyItem, now: i64) -> Self {
         let a = &k.attributes;
-        let meta = ItemMeta::from_item(k.name(), k.tags());
+        let meta = ItemMeta::from_item(k.name(), k.tags(), "");
         Self {
             name: k.name().to_owned(),
             version: k.version().to_owned(),

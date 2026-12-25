@@ -753,7 +753,8 @@ fn pct(part: usize, total: usize) -> u32 {
     if part >= total {
         return 100;
     }
-    (((part as f64 / total as f64) * 100.0).round() as u32).clamp(1, 99)
+    let rounded = (200 * part + total) / (2 * total);
+    rounded.clamp(1, 99) as u32
 }
 
 fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
@@ -1913,6 +1914,9 @@ mod tests {
             (1, 400, 1),
             (1, 3, 33),
             (2, 3, 67),
+            // Halves go up: 57.5 exactly.
+            (23, 40, 58),
+            (460, 800, 58),
             (399, 400, 99),
             (400, 400, 100),
         ];
