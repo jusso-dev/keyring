@@ -109,15 +109,20 @@ pub(crate) fn parse(
     if raws.is_empty() {
         return Err("This file has no secrets in it.".into());
     }
-    if raws.len() > MAX_ROWS {
-        return Err(format!(
-            "This file has {} secrets. Keyring imports up to {MAX_ROWS} at a time. Split it into smaller files.",
-            raws.len()
-        ));
-    }
     let rows: Vec<Row> = raws.into_iter().map(|r| check(r, now, rules)).collect();
     clashes(&rows)?;
     Ok(rows)
+}
+
+/// Stops a file at [`MAX_ROWS`], before the next row is made: a small file can
+/// have hundreds of thousands, each many times the size of its line.
+fn room_for_one(rows: usize) -> Result<(), String> {
+    if rows < MAX_ROWS {
+        return Ok(());
+    }
+    Err(format!(
+        "This file has more than {MAX_ROWS} secrets. Keyring imports up to {MAX_ROWS} at a time. Split it into smaller files."
+    ))
 }
 
 /// Turn a name into one Key Vault accepts: every character other than a
@@ -370,6 +375,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                 (Zeroizing::new(rest[..end].trim_end().to_owned()), false)
             }
         };
+        room_for_one(out.len())?;
         out.push(Raw {
             line: line_no,
             name: name.to_owned(),
@@ -555,7 +561,8 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
 type Fields = Zeroizing<Vec<String>>;
 
 /// Split CSV text into records, each with the line it starts on. A record
-/// that is one empty field (a blank line) is skipped.
+/// that is one empty field (a blank line) is skipped. Stops at more records
+/// than a header and [`MAX_ROWS`], and at more fields than there are columns.
 fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
     let mut out = Vec::new();
     let mut fields: Fields = Zeroizing::new(Vec::new());
@@ -568,12 +575,15 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
     let end_record = |fields: &mut Fields,
                       field: &mut Zeroizing<String>,
                       out: &mut Vec<(usize, Fields)>,
-                      start: usize| {
+                      start: usize|
+     -> Result<(), String> {
         fields.push(std::mem::take(&mut **field));
         let record = std::mem::replace(fields, Zeroizing::new(Vec::new()));
         if !(record.len() == 1 && record[0].is_empty()) {
+            room_for_one(out.len().saturating_sub(1))?;
             out.push((start, record));
         }
+        Ok(())
     };
     while let Some(c) = chars.next() {
         if quoted {
@@ -615,11 +625,17 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
             ',' => {
                 fields.push(std::mem::take(&mut *field));
                 field_started = false;
+                if fields.len() > COLUMNS.len() {
+                    return Err(format!(
+                        "Line {start} has more than {} fields, which is every column there is. Put a value that holds a comma in double quotes.",
+                        COLUMNS.len()
+                    ));
+                }
             }
             // A line end, or a file cut off in the middle of one.
             '\r' if matches!(chars.peek(), None | Some('\n')) => {}
             '\n' => {
-                end_record(&mut fields, &mut field, &mut out, start);
+                end_record(&mut fields, &mut field, &mut out, start)?;
                 field_started = false;
                 line += 1;
                 start = line;
@@ -636,7 +652,7 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
         ));
     }
     if !field.is_empty() || !fields.is_empty() {
-        end_record(&mut fields, &mut field, &mut out, start);
+        end_record(&mut fields, &mut field, &mut out, start)?;
     }
     Ok(out)
 }
@@ -1004,11 +1020,26 @@ mod tests {
 
     #[test]
     fn limits_and_encoding() {
-        let many: String = (0..=MAX_ROWS).map(|i| format!("S{i}=v\n")).collect();
-        let e = parse(many.as_bytes(), Format::Env, NOW, crate::owner::Rules::OFF)
-            .err()
-            .unwrap();
-        assert!(e.contains("up to 500"), "{e}");
+        let refused = |text: &str, format| {
+            parse(text.as_bytes(), format, NOW, crate::owner::Rules::OFF).err()
+        };
+        let rows =
+            |n: usize, eq: char| -> String { (0..n).map(|i| format!("S{i}{eq}v\n")).collect() };
+        for (format, head, eq) in [(Format::Env, "", '='), (Format::Csv, "name,value\n", ',')] {
+            let full = format!("{head}{}", rows(MAX_ROWS, eq));
+            assert_eq!(refused(&full, format), None);
+            // The row past the last is where reading stops: what comes after
+            // it would be refused for something else.
+            let more = format!("{full}one{eq}more\n\"never closed");
+            let e = refused(&more, format).unwrap();
+            assert!(
+                e.contains("more than 500") && e.contains("up to 500"),
+                "{e}"
+            );
+        }
+        let wide = format!("name,value\na,b{}\"", ",".repeat(1_000));
+        let e = refused(&wide, Format::Csv).unwrap();
+        assert!(e.contains("Line 2 has more than 8 fields"), "{e}");
         let e = parse(b"A=\xff\n", Format::Env, NOW, crate::owner::Rules::OFF)
             .err()
             .unwrap();

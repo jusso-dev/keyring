@@ -5,7 +5,7 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::routes::error::{PageError, Problem};
 use crate::routes::lifecycle::Kind;
@@ -30,10 +30,13 @@ pub(crate) async fn read_bounded_secret_part(
     let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     let mut too_big = false;
     while let Some(chunk) = field.chunk().await? {
-        if too_big || buf.len() + chunk.len() > max_bytes {
+        if too_big {
+            continue;
+        }
+        if buf.len() + chunk.len() > max_bytes {
             too_big = true;
-            buf.zeroize();
-            buf.clear();
+            // Wiped, and let go of, once.
+            buf = Zeroizing::new(Vec::new());
             continue;
         }
         if buf.capacity() < buf.len() + chunk.len() {
