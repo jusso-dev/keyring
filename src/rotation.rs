@@ -56,6 +56,9 @@ pub(crate) struct Rotation {
     /// The last attempt's date (UTC) as shown elsewhere, or "unknown".
     pub last: String,
     pub status: Status,
+    /// A rotator has said something about when or how. Without that, the
+    /// `rotation` tag may be anything, such as "quarterly".
+    pub reported: bool,
 }
 
 impl Rotation {
@@ -78,6 +81,7 @@ impl Rotation {
                 .map(dates::format_date)
                 .unwrap_or_else(|| "unknown".into()),
             status: Status::parse(status),
+            reported: last.is_some() || status.is_some(),
         })
     }
 
@@ -179,9 +183,13 @@ mod tests {
             Rotation {
                 by: "unknown".into(),
                 last: "unknown".into(),
-                status: Status::Unknown
+                status: Status::Unknown,
+                reported: true,
             }
         );
+        // Only a rotator says when or how it went. "Quarterly" isn't one.
+        let only = Rotation::from_tags(&tags(&[("rotation", "quarterly")])).unwrap();
+        assert!(!only.reported);
         let f = |s| {
             Rotation::from_tags(&tags(&[("rotation-status", s)]))
                 .unwrap()

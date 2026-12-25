@@ -126,7 +126,7 @@
       <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
         <span class="kpi-label">Expired or within {{ snap.expiry_warn_days }} days</span>
         <div class="kpi-value">{{ snap.expired + snap.expiring_warn }}</div>
-        <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.stale }} stale · {{ snap.no_expiry }} no expiry</div>
+        <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.expiring_warn }} within {{ snap.expiry_warn_days }} days</div>
       </div>
     </div>
 
@@ -137,7 +137,7 @@
       <li>
         <div class="hbar-meta">
           <span>{{ c.label }}</span>
-          <span class="mono">{{ c.passed }}/{{ c.total }} ({{ c.pct }}%)</span>
+          <span class="mono">{% if c.total == 0 %}Not read{% else %}{{ c.passed }}/{{ c.total }} ({{ c.pct }}%){% endif %}</span>
         </div>
         <svg class="hbar-svg" viewBox="0 0 220 8" width="220" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
           <rect class="bar-track" x="0" y="0" width="220" height="8" rx="4"/>

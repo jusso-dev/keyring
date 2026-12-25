@@ -767,6 +767,11 @@ pub struct SiblingEnv {
 }
 
 impl SiblingEnv {
+    /// The secret is there, so there is a page of it to open.
+    pub fn is_present(&self) -> bool {
+        matches!(self.state, CellState::Present(_))
+    }
+
     pub fn owner_display(&self) -> OwnerDisplay {
         match &self.state {
             CellState::Present(p) => p.owners.owner_shown(),

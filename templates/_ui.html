@@ -164,10 +164,10 @@
     checks it again. The count line is filled in by the script, and says
     the limit without it. Not a live region, so typing isn't read out; it
     is read with the field. -#}
-{%- macro description_field(value, noun) -%}
+{%- macro description_field(value, noun, editing = false) -%}
 {%- let field_name = "description" %}
   <label for="description">Description <span class="muted">(optional)</span></label>
-  <p class="field-help" id="description-help">What this {{ noun }} is for. It's saved as the {{ noun }}'s <span class="mono">description</span> tag, so anyone who can see its tags can read it. Don't put secrets, passwords or personal details here. Leave it empty to remove it.</p>
+  <p class="field-help" id="description-help">What this {{ noun }} is for. It's saved as the {{ noun }}'s <span class="mono">description</span> tag, so anyone who can see its tags can read it. Don't put secrets, passwords or personal details here.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   <textarea id="description" name="description" rows="3" maxlength="256"{% call ident() %}{% endcall %}{% call aria("description", "description-help description-count") %}{% endcall %}>{{ value }}</textarea>
   <p class="field-help" id="description-count" data-count-for="description">Up to 256 characters.</p>
   {% include "_field_error.html" %}
@@ -246,12 +246,12 @@
     datalists suggest names and values from the vault's own lists, with no
     script; static/tags.js swaps a row's value list when its name changes,
     and adds and removes rows. Tags a row can't show are listed and kept. -#}
-{%- macro tag_field(t, help) -%}
+{%- macro tag_field(t, help, editing = false) -%}
 {%- let field_name = "tags" %}
   <fieldset class="tag-rows" id="tags" data-tag-rows data-tag-max="{{ crate::routes::tag_rows::MAX_ROWS }}"{% if t.locked.is_empty() %}{% call aria("tags", "tags-help") %}{% endcall %}{% else %}{% call aria("tags", "tags-help tags-locked") %}{% endcall %}{% endif %}>
     <legend>Tags <span class="muted">(optional)</span></legend>
     <input type="hidden" name="tag-rows" value="1">
-    <p class="field-help" id="tags-help">{{ help }} Clear a row's name and value to remove that tag.</p>
+    <p class="field-help" id="tags-help">{{ help }}{% if editing %} Clear a row's name and value to remove that tag.{% endif %}</p>
     {% include "_field_error.html" %}
     {%- if !t.locked.is_empty() %}
     <p class="field-help" id="tags-locked">This form can't show these tags, because they have a line break in them. They're kept as they are. Change them in the Azure portal or the Azure CLI.</p>

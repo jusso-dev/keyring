@@ -231,7 +231,7 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
         "Key rotation: Couldn't list its keys",
         "Expiring soon: Couldn't list what's in it: you don't have a Key Vault role on it",
         "Not cycled: Couldn't list what's in it: you don't have a Key Vault role on it",
-        "Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on: resource Graph returned no Defender plan",
+        "Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on: Resource Graph returned no Defender plan",
     ] {
         assert!(html.contains(words), "{words}");
     }
@@ -364,7 +364,9 @@ async fn vault_list_badges_vaults_without_audit_logs() {
     assert!(html.contains("<th scope=\"col\">Audit logs</th>"));
     let cell = |vault: &str| {
         let at = html
-            .find(&format!("class=\"item-name nowrap\">{vault}"))
+            .find(&format!(
+                "class=\"item-name nowrap\"><a href=\"/v/{vault}/secrets\">{vault}"
+            ))
             .unwrap_or_else(|| panic!("{vault}"));
         let row = &html[at..at + html[at..].find("</tr>").unwrap()];
         // The ninth cell, whatever class the cells before it carry.
@@ -375,7 +377,16 @@ async fn vault_list_badges_vaults_without_audit_logs() {
     assert!(cell("kv-silent").starts_with("<span class=\"badge badge-warn\">Off</span>"));
     assert!(cell("kv-locked").contains("Unknown: You don't have Reader on it"));
     assert!(cell("kv-storage").starts_with("On, not in Log Analytics"));
-    assert!(html.contains("href=\"/vault-health\""));
+    let notice = "With audit logs off, nothing records";
+    assert!(html.contains(notice));
+    // With nothing to say it about, it isn't said.
+    let on = |v: &str| (v.to_owned(), Some(support::audit_settings(true)));
+    *w.arm.state.diagnostics_by_vault.lock().unwrap() =
+        ["kv-logged", "kv-silent", "kv-locked", "kv-storage"]
+            .map(on)
+            .into();
+    let (_, html) = page(&w, "/vaults").await;
+    assert!(!html.contains(notice), "{html}");
 }
 
 #[tokio::test]

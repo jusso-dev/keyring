@@ -54,6 +54,15 @@ struct VaultList {
     tag_options: Vec<String>,
 }
 
+impl VaultList {
+    /// Some vault here sends its audit logs nowhere Keyring can read.
+    fn any_audit_off(&self) -> bool {
+        self.vaults
+            .iter()
+            .any(|(_, a)| matches!(a, AuditBadge::Off | AuditBadge::Elsewhere))
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub(super) struct ListQuery {
     #[serde(flatten)]
@@ -97,7 +106,11 @@ pub(super) async fn list(
         {
             subscriptions.push(SubscriptionOption {
                 id: v.subscription_id.clone(),
-                name: v.subscription_name.clone(),
+                name: if v.subscription_name.is_empty() {
+                    v.subscription_id.clone()
+                } else {
+                    v.subscription_name.clone()
+                },
                 selected: v
                     .subscription_id
                     .eq_ignore_ascii_case(&query.filter.subscription),

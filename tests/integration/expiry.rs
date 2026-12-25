@@ -311,7 +311,7 @@ async fn a_long_group_is_cut_short_then_paged_on_its_own() {
             .put_with(&format!("s{i:03}"), "x", |v| v.exp = Some(n + 20 * DAY + i));
     }
     w.kv.state.put("forever", "x");
-    let rows = |html: &str| html.matches("button button-small").count();
+    let rows = |html: &str| html.matches("<a class=\"clip clip-lg\"").count();
     let (_, html) = w.page("/expiry?type=secret").await;
     assert_eq!(rows(&html), 101, "a hundred, and the one in its own group");
     assert!(html.contains("The first 100 of 230."), "{html}");

@@ -454,7 +454,18 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
 /// "You don't have..." becomes "you don't have...", for a reason that
 /// follows a colon. Names ("Azure", "Key Vault") keep their capital.
 pub(crate) fn lower_first(s: &str) -> String {
-    if s.starts_with("Azure") || s.starts_with("Key ") {
+    if [
+        "Azure",
+        "Key ",
+        "Keyring",
+        "Resource Graph",
+        "Log Analytics",
+        "Defender",
+        "Microsoft",
+    ]
+    .iter()
+    .any(|name| s.starts_with(name))
+    {
         return s.to_owned();
     }
     let mut c = s.chars();

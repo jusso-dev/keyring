@@ -205,7 +205,7 @@ async fn secrets_list_shows_when_the_value_changed_and_filters_on_it() {
     let _guard = w.kv.state.no_value_reads();
     let (status, html) = w.page("/v/kv-test/secrets").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("<th scope=\"col\">Value changed</th>"));
+    assert!(html.contains("<th scope=\"col\" class=\"col-p1\">Value changed</th>"));
     assert!(!html.contains("<th scope=\"col\">Updated</th>"));
     assert!(html.contains("800 days ago"));
     assert!(
@@ -306,5 +306,5 @@ async fn one_band_keeps_the_other_counts_and_long_bands_are_paged() {
     assert!(html.contains("Show every group"));
     let (_, html) = w.page("/expiry/age?band=90&page=2").await;
     assert!(html.contains("Page 2 of 2, items 101 to 120"), "{html}");
-    assert_eq!(html.matches("button button-small").count(), 20);
+    assert_eq!(html.matches("<a class=\"clip clip-lg\"").count(), 20);
 }

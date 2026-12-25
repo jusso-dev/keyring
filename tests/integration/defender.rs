@@ -165,9 +165,14 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     );
     let (_, home) = w.page("/").await;
     assert!(
-        home.contains("&ge;0") || home.contains("≥0"),
-        "Home's tile says at least"
+        home.contains("<div class=\"kpi-value\">Not read</div>"),
+        "Home's tile says so"
     );
+    // One vault read, and none open there: at least that.
+    *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
+    let (_, home) = w.page("/").await;
+    assert!(home.contains("&ge;0"), "{home}");
+    *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     let res = w.get("/reports/executive/export?format=csv").await;
     let csv = support::body_text(res).await;
     let row = csv

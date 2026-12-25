@@ -448,6 +448,9 @@ details.about > summary::before {
   font-weight: 700;
 }
 details.about > summary:hover { text-decoration: underline; }
+/* Something to do, not something to read. */
+details.about-pick > summary::before { content: "+"; border-radius: var(--radius-sm); }
+details.about-pick[open] > summary::before { content: "\2212"; }
 details.about[open] > summary { margin-bottom: var(--space-2xs); }
 details.about > :not(summary) { color: var(--color-ink-2); }
 details.about > :last-child { margin-bottom: 0; }
@@ -1246,7 +1249,7 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   /* A row's name, with room for a badge beside the start of it. */
   th.cell-fluid { min-width: 10rem; }
   td.cell-who { min-width: 9rem; }
-  td.cell-why { min-width: 8.75rem; }
+  td.cell-why, td.cell-item { min-width: 8.75rem; }
   td.cell-fluid:has(> .cell-more[open]) { max-width: none; }
   .cell-fluid > .clip, .cell-fluid > a.clip,
   .cell-fluid > .name-badge, .cell-fluid > .cell-more { max-width: 100%; }
@@ -1291,7 +1294,8 @@ td.nowrap .muted { font-size: var(--text-caption); line-height: var(--lh-caption
 .table-wrap { container-type: inline-size; }
 @container (max-width: 76rem) { .col-p4 { display: none; } }
 @container (max-width: 68.75rem) { .col-p3 { display: none; } }
-@container (max-width: 56rem) { .col-p2 { display: none; } }
+@container (max-width: 66rem) { .col-p2 { display: none; } }
+@container (max-width: 50rem) { .col-p1 { display: none; } }
 dd.note { white-space: pre-line; }
 
 .tag {
@@ -1851,6 +1855,8 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .button, button { white-space: normal; }
   .account { flex: 0 1 auto; margin-left: 0; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
+  /* The table scrolls anyway, and a taller row pushes the rest off. */
+  table.one-line tbody td.cell-wrap { min-width: 14rem; }
   .site-search { flex: 0 1 auto; margin-left: 0; width: 100%; }
   .site-search input[type="search"] { flex: 1 1 auto; width: 100%; }
   .site-search { flex-wrap: nowrap; }

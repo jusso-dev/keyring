@@ -34,7 +34,7 @@
 </ul></nav>
 {% endif %}
 
-<details class="about">
+<details class="about about-pick">
   <summary>Choose vaults to compare (up to {{ max_vaults }})</summary>
   <form method="get" action="/environments" class="stacked">
     <fieldset>
@@ -134,7 +134,7 @@
       <td class="env-cell">
         {% match cell %}
         {% when crate::environments::CellState::Present with (p) %}
-          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}</a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
+          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}<span class="visually-hidden">: open {{ row.name }} in {{ col.vault }}</span></a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
           {% if !p.changed.is_empty() %}<div class="muted small">Changed {{ p.changed }}</div>{% endif %}
           {% if !p.expires.is_empty() %}<div class="muted small">Expires {{ p.expires }}</div>{% endif %}
         {% when crate::environments::CellState::Missing %}

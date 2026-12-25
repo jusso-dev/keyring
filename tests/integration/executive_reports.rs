@@ -68,7 +68,7 @@ async fn home_shows_org_wide_kpis_charts_and_never_leaks_secret_values() {
     assert!(html.contains("Expiry &amp; renewal horizon"));
     assert!(html.contains("Estate by environment"));
     assert!(html.contains("Vault risk &amp; compliance watchlist"));
-    assert!(html.contains("Export executive report"));
+    assert!(html.contains("href=\"/reports/executive\">Executive reports</a>"));
     assert!(
         !html.contains(" style=\""),
         "CSP forbids inline style attrs"
@@ -205,7 +205,7 @@ async fn vaults_not_read_are_disclosed_and_never_green() {
     assert!(html.contains("could not be read in full"), "{html}");
     assert!(!html.contains("in the register below"), "it was left out");
     // The horizon chart's numbers are there as text too.
-    assert!(html.contains("<li>91-180d: 0</li>"), "{html}");
+    assert!(html.contains("<li>91 to 180 days: 0</li>"), "{html}");
     let res = w
         .get("/reports/executive/export?submitted=1&vaults=1&format=html")
         .await;

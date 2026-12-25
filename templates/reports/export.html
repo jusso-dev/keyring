@@ -312,7 +312,7 @@
         <ul class="bar-list">
           {% for c in snap.controls %}
           <li>
-            <div class="bar-meta"><span>{{ c.label }}</span><span class="mono">{{ c.passed }}/{{ c.total }} ({{ c.pct }}%)</span></div>
+            <div class="bar-meta"><span>{{ c.label }}</span><span class="mono">{% if c.total == 0 %}Not read{% else %}{{ c.passed }}/{{ c.total }} ({{ c.pct }}%){% endif %}</span></div>
             <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
               <rect x="0" y="0" width="220" height="8" rx="4" fill="#e4eaf3"/>
               <rect x="0" y="0" width="{{ c.bar_width }}" height="8" rx="4" fill="{{ c.hex }}"/>

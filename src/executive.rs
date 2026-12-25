@@ -552,7 +552,9 @@ fn pct(part: usize, total: usize) -> u32 {
 
 fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
     let p = pct(passed, total);
-    let bar_width = ((p as f64 / 100.0) * 220.0).round() as u32;
+    // Nothing passing still shows: an empty bar would look the calmest.
+    let least = if total == 0 { 0 } else { 6 };
+    let bar_width = (((p as f64 / 100.0) * 220.0).round() as u32).max(least);
     let (css_class, hex) = if total == 0 {
         ("bar-muted", "#94a3b8")
     } else if p >= 85 {
@@ -1015,7 +1017,7 @@ impl OrgSnapshot {
                 "/expiry?group=expired",
             ),
             (
-                "Next 30d",
+                "Next 30 days",
                 "0-30d",
                 expiring_30,
                 "bar-danger",
@@ -1024,7 +1026,7 @@ impl OrgSnapshot {
                 "/expiry",
             ),
             (
-                "31-90d",
+                "31 to 90 days",
                 "31-90d",
                 expiring_90,
                 "bar-warn",
@@ -1032,7 +1034,7 @@ impl OrgSnapshot {
                 "/expiry?group=90",
             ),
             (
-                "91-180d",
+                "91 to 180 days",
                 "91-180d",
                 expiring_180,
                 "bar-ok",
@@ -1040,7 +1042,7 @@ impl OrgSnapshot {
                 "/expiry?group=later",
             ),
             (
-                "180d+",
+                "Over 180 days",
                 "180d+",
                 expiring_later,
                 "bar-ok",
@@ -1217,7 +1219,7 @@ impl OrgSnapshot {
         if no_purge > 0 {
             actions.push(ActionItem {
                 priority: "High",
-                badge_class: "badge-warn",
+                badge_class: "badge-error",
                 title: format!("Enable Purge Protection on {}", count(no_purge, "Key Vault")),
                 detail: "Without purge protection, any privileged account or compromised principal can permanently destroy soft-deleted credentials before retention expires.".to_owned(),
                 href: "/vault-health",
@@ -1236,7 +1238,7 @@ impl OrgSnapshot {
         if vaults_off > 0 {
             actions.push(ActionItem {
                 priority: "High",
-                badge_class: "badge-warn",
+                badge_class: "badge-error",
                 title: format!("Turn on Defender for Key Vault for {}", count(vaults_off, "vault")),
                 detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
                 href: "/defender",

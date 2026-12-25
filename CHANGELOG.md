@@ -33,6 +33,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Turning a PIM role on or off that ended in a server error or a dropped connection was reported as a plain failure, although PIM may have done it. The page now says so and links to My access.
 - When PIM holds a share, or its revoke, for approval, the audit log called it done, and a revoke said the share was gone while the person still had access. Both now say it waits for approval, with `reason_code` `PendingApproval`. An answer from PIM that Keyring doesn't know was called a refusal; the page now says it can't tell.
 - Search didn't find a tag by its name and value together when the name has an `=` in it.
+- Lists are easier to use: names are the links on **Vaults**, **Expiry** and **Age**, the last columns no longer fall off the edge at common widths, and an item's whole name opens in **Keyring activity**. **Vaults** says what audit logs being off means only when they are off somewhere.
+- The executive report explained its count of expired and soon to expire credentials with other numbers. Checks nobody could read say **Not read** in place of "0/0 (0%)" and "≥0". A secret tagged `rotation=quarterly` was said to be "Rotated by quarterly".
 - Home and the executive report counted a credential that is both stale and has no expiry date twice under **Stale or no expiry**.
 - In a window around 1024 pixels wide, **Sign out** was one letter to a line and names in lists were cut to about six letters. Names have room now, and a cell's text no longer runs into the next one, such as a reason code in **Keyring activity**.
 - Home and the executive report write "1 vault" and "2 vaults" in place of "vault(s)".

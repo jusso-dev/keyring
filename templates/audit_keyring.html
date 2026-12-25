@@ -56,7 +56,7 @@
       <td class="cell-time">{{ ui::when(r.when) }}</td>
       <td class="cell-text cell-fluid cell-who">{{ ui::keyring_who(r) }}</td>
       <th scope="row" class="cell-text">{{ r.label }}<data class="visually-hidden" value="{{ r.action }}"> ({{ r.action }})</data></th>
-      <td class="cell-text item-name cell-fluid"><span class="clip clip-md">{{ ui::or_none(r.item) }}</span></td>
+      <td class="cell-text item-name cell-fluid cell-item">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "md", 16, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% if r.waiting %}<span class="badge badge-warn">Needs approval</span>{% elif r.outcome == "success" %}<span class="badge badge-ok">Done</span>{% elif r.outcome == "denied" %}<span class="badge badge-error">Denied by Azure</span>{% elif r.outcome == "refused" %}<span class="badge badge-error">Refused by Keyring</span>{% elif r.unknown %}<span class="badge badge-warn">Unknown</span>{% elif r.outcome == "failed" %}<span class="badge badge-muted">Failed</span>{% else %}<span class="muted">Unknown</span>{% endif %}</td>
       <td class="cell-text cell-fluid cell-why">{% if r.why.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.why, "lg", 14, "reason") %}{% endcall %}{% endif %}</td>
       <td class="mono small nowrap">{% if r.ticket.is_empty() %}<span class="muted">None</span>{% else %}{{ r.ticket }}{% endif %}</td>
