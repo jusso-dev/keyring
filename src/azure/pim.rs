@@ -658,6 +658,14 @@ pub fn too_soon_to_end(err: &AzureError) -> bool {
     has_code(err, &["ActiveDurationTooShort"])
 }
 
+/// They have the role there already. PIM gives it as a 400, and a plain role
+/// assignment as a 409. PIM also says it for some minutes after the role was
+/// taken away.
+/// <https://learn.microsoft.com/rest/api/authorization/includes/privileged-role-common-errors>
+pub fn already_there(err: &AzureError) -> bool {
+    has_code(err, &["RoleAssignmentExists"])
+}
+
 /// The person has asked for this role already, and PIM hasn't finished with
 /// that request.
 pub fn already_asked(err: &AzureError) -> bool {

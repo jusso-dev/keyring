@@ -12,7 +12,7 @@ use std::sync::Arc;
 const DAY: i64 = 86_400;
 
 /// The text of `html` with its tags taken out and spaces run together.
-fn words(html: &str) -> String {
+pub(crate) fn words(html: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
     for c in html.chars() {

@@ -318,6 +318,18 @@ pub(crate) struct ShareArm {
     pub bodies: Vec<(String, Value)>,
 }
 
+impl ShareArm {
+    /// Azure holds one assignment of a role to someone at a scope, and
+    /// refuses another, whichever way it is asked for.
+    fn has(&self, scope: &str, p: &Value) -> bool {
+        let text = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+        let (role, who) = (role_guid(&text("roleDefinitionId")), text("principalId"));
+        self.assignments
+            .iter()
+            .any(|a| a.scope.eq_ignore_ascii_case(scope) && a.role == role && a.principal_id == who)
+    }
+}
+
 const ASSIGN: &str = "/providers/Microsoft.Authorization/roleAssignments";
 const REQUESTS: &str = "/providers/Microsoft.Authorization/roleAssignmentScheduleRequests";
 
@@ -362,11 +374,17 @@ pub(crate) fn answer(
         }
         let status = s.pim_status.unwrap_or("Provisioned").to_owned();
         let p = &v["properties"];
+        if p["requestType"] == "AdminAssign" && s.has(&scope, p) {
+            return Some(err(400, "RoleAssignmentExists"));
+        }
+        // A second apart, as nobody shares and revokes faster than that.
+        let created = super::now_unix() - 1_000 + s.requests.len() as i64;
+        let created = super::rfc3339_utc(created);
         s.requests.push(Requested {
             scope: scope.clone(),
             body: v.clone(),
             status: status.clone(),
-            created: super::rfc3339_utc(super::now_unix()),
+            created,
         });
         if p["requestType"] == "AdminAssign" && status == "Provisioned" {
             let name = uuid_like(s.writes.len());
@@ -398,6 +416,9 @@ pub(crate) fn answer(
             return Some(err(status, code));
         }
         let p = &v["properties"];
+        if s.has(scope, p) {
+            return Some(err(409, "RoleAssignmentExists"));
+        }
         s.assignments.push(Assigned {
             name: name.to_owned(),
             scope: scope.to_owned(),

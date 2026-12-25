@@ -103,7 +103,7 @@ Azure then decides:
 | Azure says | What you see |
 | --- | --- |
 | You can't create role assignments here | "Not shared", naming the roles that can: Owner, User Access Administrator, or Key Vault Data Access Administrator |
-| They already have the role on this secret | "Already shared" |
+| They already have the role on this secret | "Already shared". To change the end date, revoke the share and make it again. Azure can take a few minutes to finish a revoke |
 | A PIM setting refuses it | "Not shared", naming the setting, such as "PIM wants you to have signed in with multifactor authentication". Nothing else is tried |
 | PIM refuses the request | "PIM refused the request", and nothing was shared |
 

@@ -1411,3 +1411,127 @@ async fn my_shares_tells_a_failed_lookup_from_a_vault_not_listed() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{html}");
     assert!(!html.contains("list this vault for you"), "{html}");
 }
+
+/// Shares and revokes at random, through PIM and without it, over three
+/// secrets and three people. After each, every secret's page lists exactly
+/// who it is shared with and until when, and My shares lists them all.
+#[tokio::test]
+async fn shares_come_and_go_and_both_pages_say_so() {
+    use crate::bug_history_props::Rng;
+    use std::collections::{BTreeMap, BTreeSet};
+    const SECRETS: [&str; 3] = ["db-password", "api-key", "third"];
+    const PEOPLE: [(&str, &str); 3] = [
+        (BLAIR, "Blair Example"),
+        (GUEST, "Gale Guest"),
+        (TEAM, "Payments team"),
+    ];
+    let World { w, .. } = world().await;
+    for s in &SECRETS[1..] {
+        w.kv.state.put(s, "x");
+    }
+    let mut r = Rng::from_env(0x5eed_0030);
+    // Who has what, until when, and whether Azure ends it.
+    let mut model: BTreeMap<(&str, &str), (String, bool)> = BTreeMap::new();
+    let mut did = [0; 3];
+    for step in 0..60 {
+        let secret = *r.pick(&SECRETS);
+        let (id, name) = *r.pick(&PEOPLE);
+        let form = format!("/v/kv-test/secrets/{secret}/share");
+        let has = model.contains_key(&(secret, name));
+        let said = format!("step {step}: {secret} and {name}, {has}");
+        if r.usize(3) > 0 || !has {
+            let days = 1 + r.usize(29) as i64;
+            let pim = r.usize(2) == 0;
+            if !pim {
+                let code = Some((400, "AadPremiumLicenseRequired"));
+                w.arm.state.share.lock().unwrap().pim_fail = code;
+            }
+            let fields = [("principal", id), ("who", ""), ("until", &in_days(days))];
+            let res = w.post(&form, &fields).await;
+            let status = res.status();
+            let html = body_text(res).await;
+            assert_eq!(
+                status == StatusCode::SEE_OTHER,
+                !has,
+                "{said}: {status} {html}"
+            );
+            if has {
+                assert!(html.contains("already have"), "{said}: {html}");
+                did[2] += 1;
+            } else {
+                model.insert((secret, name), (dmy(days), pim));
+                did[0] += 1;
+            }
+            w.arm.state.share.lock().unwrap().pim_fail = None;
+        } else {
+            let (_, html) = w.page(&format!("/v/kv-test/secrets/{secret}")).await;
+            let row = html.split("<tr>").find(|t| t.contains(name)).expect(&said);
+            let to = row
+                .split("href=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let (status, html) = w.page(&to.replace("&#38;", "&")).await;
+            assert_eq!(status, StatusCode::OK, "{said}: {html}");
+            assert!(html.contains(name), "{said}: {html}");
+            let action = format!("{form}/revoke");
+            let mut fields = support::browser::untouched_form(&html, &action);
+            fields.retain(|(k, _)| k != "csrf" && k != "confirm_name");
+            fields.push(("confirm_name".into(), secret.into()));
+            let fields: Vec<_> = fields.iter().map(|(k, v)| (&**k, &**v)).collect();
+            let res = w.post(&action, &fields).await;
+            let status = res.status();
+            assert_eq!(
+                status,
+                StatusCode::SEE_OTHER,
+                "{said}: {}",
+                body_text(res).await
+            );
+            model.remove(&(secret, name));
+            did[1] += 1;
+        }
+
+        let rows = |html: &str| -> BTreeSet<String> {
+            html.split("<tr>")
+                .skip(1)
+                .filter(|t| t.contains("<td>"))
+                .map(|t| {
+                    crate::pages_agree::words(&format!("<tr>{}", t.split("</tr>").next().unwrap()))
+                })
+                .collect()
+        };
+        for s in SECRETS {
+            let (_, html) = w.page(&format!("/v/kv-test/secrets/{s}")).await;
+            let part = html.split("id=\"shared-heading\"").nth(1).unwrap();
+            let shown = rows(part.split("</section>").next().unwrap());
+            let want: Vec<_> = model.iter().filter(|((x, _), _)| *x == s).collect();
+            assert_eq!(shown.len(), want.len(), "{said}: {s}: {shown:?} {want:?}");
+            for ((_, name), (until, pim)) in want {
+                let azure = if *pim {
+                    "(Azure removes it)"
+                } else {
+                    "(Azure won't remove it)"
+                };
+                let says = format!("until {until} {azure}");
+                let there = |r: &&String| r.contains(name) && r.contains(&says);
+                assert!(
+                    shown.iter().any(|r| there(&r)),
+                    "{said}: {s}: {name} {says}: {shown:?}"
+                );
+            }
+        }
+        let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+        let shown = rows(html.split("Shared by me").nth(1).unwrap());
+        assert_eq!(shown.len(), model.len(), "{said}: {shown:?} {model:?}");
+        for ((secret, name), (until, _)) in &model {
+            let there = |r: &String| r.contains(secret) && r.contains(name) && r.contains(until);
+            assert!(
+                shown.iter().any(there),
+                "{said}: {secret} {name} {until}: {shown:?}"
+            );
+        }
+    }
+    assert!(did.iter().all(|n| *n > 5), "{did:?}");
+}

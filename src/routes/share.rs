@@ -444,11 +444,16 @@ fn azure_refused(
             "Already asked for",
             format!("{lead} PIM already has a request to give them this, which hasn't finished. Someone may have to approve it."),
         ),
-        AzureError::Status { status: 409, .. } if asked == Asked::Share => Problem::new(
-            StatusCode::CONFLICT,
-            "Already shared",
-            format!("{lead} They already have Key Vault Secrets User on this secret."),
-        ),
+        e if asked == Asked::Share
+            && (crate::azure::pim::already_there(e)
+                || matches!(e, AzureError::Status { status: 409, .. })) =>
+        {
+            Problem::new(
+                StatusCode::CONFLICT,
+                "Already shared",
+                format!("{lead} They already have Key Vault Secrets User on this secret. To change the end date, revoke it and share it again. If it was revoked a moment ago, Azure can take a few minutes to finish: wait, then share it again."),
+            )
+        }
         e if asked == Asked::Revoke && crate::azure::pim::too_soon_to_end(e) => Problem::new(
             StatusCode::CONFLICT,
             "Not revoked yet",

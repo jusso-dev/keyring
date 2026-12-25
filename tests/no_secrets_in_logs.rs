@@ -1729,16 +1729,23 @@ async fn values_never_reach_the_logs() {
             status
         }
     };
+    // Azure takes one share of a secret with somebody, so what is there is
+    // put aside before the next.
+    let aside = || std::mem::take(&mut ws.arm.state.share.lock().unwrap().assignments);
     assert_eq!(share(vec![]).await, StatusCode::SEE_OTHER);
+    assert_eq!(share(vec![]).await, StatusCode::CONFLICT);
+    aside();
     ws.arm.state.share.lock().unwrap().pim_fail = Some((400, "AadPremiumLicenseRequired"));
     assert_eq!(share(vec![]).await, StatusCode::SEE_OTHER);
     ws.arm.state.share.lock().unwrap().pim_fail = Some((403, "AuthorizationFailed"));
     assert_eq!(share(vec![]).await, StatusCode::FORBIDDEN);
+    let plain = aside();
     assert_eq!(
         share(vec![("who", "WHOLEAK@example.com".into())]).await,
         StatusCode::SEE_OTHER,
         "the picked ID wins over the typed text"
     );
+    ws.arm.state.share.lock().unwrap().assignments = plain;
     let name = ws
         .arm
         .state
