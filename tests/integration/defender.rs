@@ -147,9 +147,18 @@ async fn an_empty_alert_list_without_a_plan_row_is_unknown_not_zero() {
     assert!(html.contains("Keyring couldn't read Defender's plan for 1 subscription"));
     let (_, html) = w.page("/vault-health").await;
     let html = html.replace("&#39;", "'");
-    assert!(html.contains(
-        "kv-dev</span>, Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on"
-    ));
+    // Under kv-dev's own heading.
+    let found = html
+        .split("href=\"/vault-health?vault=kv-dev\"")
+        .nth(1)
+        .unwrap();
+    let found = found.split("<h3>").next().unwrap();
+    assert!(
+        found.contains(
+            "<strong>Defender for Key Vault</strong>: Couldn't tell whether Defender for Key Vault is on"
+        ),
+        "{found}"
+    );
 }
 
 #[tokio::test]

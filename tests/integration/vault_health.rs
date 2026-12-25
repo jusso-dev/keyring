@@ -21,7 +21,8 @@ fn healthy(name: &str) -> serde_json::Value {
     v
 }
 
-/// The cells of one vault's row, as (check, status) in order.
+/// The status of every check in one vault's row, in order. The two that
+/// need a call per item have no column until one vault is picked.
 fn row_statuses(html: &str, vault: &str) -> Vec<String> {
     let start = html
         .find(&format!(
@@ -30,25 +31,46 @@ fn row_statuses(html: &str, vault: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no row for {vault}"));
     let row = &html[start..];
     let row = &row[..row.find("</tr>").unwrap()];
-    row.split("<td>")
+    let mut cells: Vec<String> = row
+        .split("<td>")
         .skip(1)
         .map(|cell| {
-            if cell.contains("Pick this vault") {
-                "Deferred".to_owned()
-            } else {
-                let after = cell.split("\">").nth(1).unwrap_or_default();
-                after.split('<').next().unwrap_or_default().to_owned()
-            }
+            let after = cell.split("\">").nth(1).unwrap_or_default();
+            after.split('<').next().unwrap_or_default().to_owned()
         })
-        .collect()
+        .collect();
+    let columns: Vec<&str> = html.split("<th scope=\"col\">").skip(1).collect();
+    for (at, check) in [(7, "Certificate renewal"), (8, "Key rotation")] {
+        if !columns.iter().any(|c| c.starts_with(check)) {
+            cells.insert(at, "Deferred".to_owned());
+        }
+    }
+    cells
+}
+
+/// What to look at in one vault: everything under its own heading.
+fn issues_of<'a>(html: &'a str, vault: &str) -> &'a str {
+    let list = html
+        .split("What to look at</h2>")
+        .nth(1)
+        .unwrap_or_default();
+    list.split("<h3>")
+        .find(|h| {
+            h.starts_with(&format!("<span class=\"item-name\">{vault}</span>"))
+                || h.contains(&format!("vault={vault}\">{vault}<"))
+        })
+        .unwrap_or_else(|| panic!("nothing about {vault}"))
 }
 
 const CHECKS: usize = 13;
 
-/// The page with apostrophes unescaped, so assertions read as the text.
+/// The page with apostrophes unescaped and nothing bold, so assertions read
+/// as the text.
 async fn page(w: &support::World, path: &str) -> (StatusCode, String) {
     let (status, html) = w.page(path).await;
-    (status, html.replace("&#39;", "'"))
+    let html = html.replace("&#39;", "'");
+    let html = html.replace("<strong>", "").replace("</strong>", "");
+    (status, html)
 }
 
 fn seed_content(w: &support::World, healthy_content: bool) {
@@ -189,10 +211,11 @@ async fn every_check_warns_on_a_badly_set_vault() {
             "defender-for-key-vault-introduction",
         ),
     ] {
-        let at = html
-            .find(&format!("kv-test</span>, {check}:"))
+        let found = issues_of(&html, "kv-test");
+        let at = found
+            .find(&format!("</span> {check}:"))
             .unwrap_or_else(|| panic!("{check} missing"));
-        let line = &html[at..at + html[at..].find("</li>").unwrap()];
+        let line = &found[at..at + found[at..].find("</li>").unwrap()];
         assert!(line.contains(words), "{check}: {line}");
         assert!(
             line.contains("https://learn.microsoft.com/azure/") && line.contains(guide),
@@ -414,8 +437,10 @@ async fn vault_owners_are_shown_and_a_missing_tag_warns() {
     assert_eq!(row_statuses(&html, "kv-bare")[9], "Warn");
     assert_eq!(row_statuses(&html, "kv-empty")[9], "Warn");
     assert_eq!(row_statuses(&html, "kv-odd")[9], "Pass");
-    assert!(html.contains("kv-bare</span>, Owners: It has no keyring-owners tag"));
-    assert!(html.contains("kv-empty</span>, Owners: Its keyring-owners tag is empty"));
+    assert!(issues_of(&html, "kv-bare").contains("</span> Owners: It has no keyring-owners tag"));
+    assert!(
+        issues_of(&html, "kv-empty").contains("</span> Owners: Its keyring-owners tag is empty")
+    );
     // A parsed address is a mailto link; anything else is escaped text.
     assert!(html.contains("<a href=\"mailto:ops@example.com\">ops@example.com</a>"));
     assert!(html.contains("<span class=\"mono\">Platform team</span>"));
@@ -454,9 +479,8 @@ async fn defender_alerts_warn_on_the_vault_they_name() {
     assert_eq!(row_statuses(&html, "kv-a")[12], "Warn");
     assert_eq!(row_statuses(&html, "kv-b")[12], "Pass");
     assert!(
-        html.contains(
-            "kv-a</span>, Defender for Key Vault: Defender has 1 open alert on it (1 high)"
-        )
+        issues_of(&html, "kv-a")
+            .contains("</span> Defender for Key Vault: Defender has 1 open alert on it (1 high)")
     );
 }
 
@@ -470,7 +494,7 @@ async fn expiry_warning_window_follows_the_setting() {
     // The healthy secret expires in 60 days: inside a 90-day window.
     assert_eq!(row_statuses(&html, "kv-test")[10], "Warn");
     assert!(html.contains("Expiring soon: 1 item expires within 90 days"));
-    assert!(html.contains("within 90 days. <strong>Not cycled</strong>"));
+    assert!(html.contains("within 90 days. Not cycled"));
 }
 
 /// The page works from the lists Expiry has just read, or reads them itself.

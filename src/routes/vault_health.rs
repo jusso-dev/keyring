@@ -34,7 +34,7 @@ use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::{AzureClient, AzureError};
 use crate::config::Thresholds;
 use crate::defender::VaultDefender;
-use crate::health::{self, Count, Finding, Kind, Lifecycle, Reads, Row, Status, lower_first};
+use crate::health::{self, Count, Kind, Lifecycle, Reads, Row, Status, lower_first};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
@@ -410,18 +410,11 @@ async fn load(
     })
 }
 
-/// A finding to look into, for the list under the table.
-pub(super) struct Issue {
-    pub vault: String,
-    pub finding: Finding,
-}
-
 #[derive(Template)]
 #[template(path = "vault_health.html")]
 struct HealthPage {
     shell: Shell,
     rows: Vec<Row>,
-    issues: Vec<Issue>,
     kinds: [Kind; 13],
     warnings: usize,
     unknowns: usize,
@@ -461,27 +454,16 @@ pub(super) async fn page(
             .into());
         }
     };
-    let issues: Vec<Issue> = loaded
-        .rows
-        .iter()
-        .flat_map(|r| {
-            r.findings
-                .iter()
-                .filter(|f| f.status != Status::Pass && !f.deferred)
-                .map(|f| Issue {
-                    vault: r.vault.clone(),
-                    finding: f.clone(),
-                })
-        })
-        .collect();
-    let count = |s: Status| issues.iter().filter(|i| i.finding.status == s).count();
+    let count = |s: Status| {
+        let all = loaded.rows.iter().flat_map(|r| r.issues());
+        all.filter(|f| f.status == s).count()
+    };
     Ok(render(&HealthPage {
         warnings: count(Status::Warn),
         unknowns: count(Status::Unknown),
         csv_url: csv_url(&filter),
         shell,
         rows: loaded.rows,
-        issues,
         kinds: Kind::ALL,
         vault_names: loaded.vault_names,
         capped: loaded.capped,

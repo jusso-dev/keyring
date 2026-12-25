@@ -448,6 +448,9 @@ details.about > summary::before {
   font-weight: 700;
 }
 details.about > summary:hover { text-decoration: underline; }
+/* Findings under a vault: the badge is the bullet. */
+.health-list { list-style: none; margin: 0 0 var(--space-xs); padding: 0; }
+.health-list li { max-width: 88ch; padding: var(--space-3xs) 0; }
 /* Something to do, not something to read. */
 details.about-pick > summary::before { content: "+"; border-radius: var(--radius-sm); }
 details.about-pick[open] > summary::before { content: "\2212"; }
@@ -1258,6 +1261,7 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
 table.check-grid thead th { white-space: normal; min-width: 0; vertical-align: bottom; }
 table.check-grid th, table.check-grid td { padding-left: var(--space-2xs); padding-right: var(--space-2xs); }
 table.check-grid td.cell-fluid { min-width: 5rem; }
+table.check-grid tbody th { min-width: 7.5rem; }
 table.one-line tbody td.cell-wrap { white-space: normal; min-width: 8rem; }
 .name-badge { display: inline-flex; align-items: center; gap: var(--space-3xs); max-width: 100%; min-width: 0; vertical-align: middle; }
 .name-badge > .clip { flex: 0 1 auto; min-width: 3rem; }

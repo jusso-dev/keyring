@@ -10,6 +10,7 @@ use crate::config::Thresholds;
 use crate::csv::CsvWriter;
 use crate::defender::{PlanState, VaultDefender};
 use crate::expiry::Item;
+use crate::text::them;
 
 const DAY: i64 = 86_400;
 
@@ -59,6 +60,11 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// Needs a call per item, so it is checked for one vault at a time.
+    pub(crate) fn one_vault_only(self) -> bool {
+        matches!(self, Kind::CertRenewal | Kind::KeyRotation)
+    }
+
     pub(crate) const ALL: [Kind; 13] = [
         Kind::AuditLogs,
         Kind::Rbac,
@@ -333,7 +339,10 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         };
         Finding::warn(
             Kind::ExpiringSoon,
-            format!("{what}{partly}: renew or replace them before the apps that use them fail"),
+            format!(
+                "{what}{partly}: renew or replace {it} before the apps that use {it} fail",
+                it = them(l.expired + l.expiring)
+            ),
         )
     } else if let Some(p) = &l.partly {
         Finding::unknown(Kind::ExpiringSoon, format!("{p}. The rest pass"))
@@ -344,10 +353,11 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         Finding::warn(
             Kind::NotCycled,
             format!(
-                "{} {} had a new value in {}{partly}: rotate them, or move the apps that use them to managed identities",
+                "{} {} had a new value in {}{partly}: rotate {it}, or move the apps that use {it} to managed identities",
                 items(l.stale),
                 if l.stale == 1 { "hasn't" } else { "haven't" },
-                crate::age::stale_phrase(l.thresholds.stale_after_days)
+                crate::age::stale_phrase(l.thresholds.stale_after_days),
+                it = them(l.stale)
             ),
         )
     } else if let Some(p) = &l.partly {
@@ -371,7 +381,7 @@ fn defender(d: &VaultDefender) -> Finding {
                 "Defender has {n} open alert{} on it ({}): look into {} on the Defender alerts page",
                 if n == 1 { "" } else { "s" },
                 c.breakdown(),
-                if n == 1 { "it" } else { "them" }
+                them(n)
             ),
         );
     }
@@ -539,7 +549,7 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
                     format!("{n} enabled secrets have no expiry date")
                 }
             },
-            fix: "nothing prompts anyone to change them, so set an expiry on each",
+            fix: "without one nothing prompts a change, so set an expiry",
         },
         "",
     ));
@@ -555,7 +565,7 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
                     format!("{n} certificates don't renew automatically")
                 }
             },
-            fix: "they lapse unless someone replaces them, so set them to renew or plan their replacement",
+            fix: "a certificate lapses unless it is renewed or replaced, so turn renewal on or plan its replacement",
         },
         "Needs a call per certificate, so it's checked when you pick this vault on its own",
     ));
@@ -571,7 +581,7 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
                     format!("{n} keys have no rotation policy")
                 }
             },
-            fix: "they only change when someone rotates them by hand, so set a rotation policy on each",
+            fix: "without one a key changes only when someone rotates it, so set a policy",
         },
         "Needs a call per key, so it's checked when you pick this vault on its own",
     ));
@@ -678,6 +688,14 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// What to look at in this vault: what warns, and what couldn't be read.
+    pub(crate) fn issues(&self) -> Vec<&Finding> {
+        self.findings
+            .iter()
+            .filter(|f| f.status != Status::Pass && !f.deferred)
+            .collect()
+    }
+
     pub(crate) fn new(v: &Vault, r: &Reads) -> Self {
         Self {
             vault: v.name.clone(),

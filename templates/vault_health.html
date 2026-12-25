@@ -44,17 +44,17 @@
   <thead>
     <tr>
       <th scope="col">Vault</th>
-      <th scope="col">Named owners</th>
-      {% for k in kinds %}<th scope="col">{{ k.label() }}</th>{% endfor %}
+      <th scope="col" class="col-p3">Named owners</th>
+      {% for k in kinds %}{% if per_item_checks || !k.one_vault_only() %}<th scope="col">{{ k.label() }}</th>{% endif %}{% endfor %}
     </tr>
   </thead>
   <tbody>
     {% for r in rows %}
     <tr>
       <th scope="row" class="item-name">{{ r.vault }}</th>
-      <td class="owner-cell cell-fluid">{% call ui::owner_cell(r.owners) %}{% endcall %}</td>
+      <td class="owner-cell cell-fluid col-p3">{% call ui::owner_cell(r.owners) %}{% endcall %}</td>
       {% for f in r.findings %}
-      <td>{% if f.deferred %}<span class="muted">Pick this vault</span>{% else %}<span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span>{% endif %}</td>
+      {% if per_item_checks || !f.kind.one_vault_only() %}<td><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span></td>{% endif %}
       {% endfor %}
     </tr>
     {% endfor %}
@@ -62,14 +62,17 @@
 </table>
 {% endcall %}
 
-{% if !issues.is_empty() %}
+{% if warnings + unknowns > 0 %}
 <section aria-labelledby="issues">
   <h2 id="issues">What to look at</h2>
-  <ul>
-    {% for i in issues %}
-    <li><span class="badge {{ i.finding.status.css() }}">{{ i.finding.status.label() }}</span> <span class="item-name">{{ i.vault }}</span>, {{ i.finding.kind.label() }}: {{ i.finding.detail }}. <a href="{{ i.finding.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ i.finding.kind.label() }}</span></a></li>
+  {% for r in rows %}{% let found = r.issues() %}{% if !found.is_empty() %}
+  <h3>{% if per_item_checks %}<span class="item-name">{{ r.vault }}</span>{% else %}<a class="item-name" href="/vault-health?vault={{ r.vault }}">{{ r.vault }}<span class="visually-hidden">: check it on its own</span></a>{% endif %} <span class="muted">({{ found.len() }})</span></h3>
+  <ul class="health-list">
+    {% for f in found %}
+    <li><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span> <strong>{{ f.kind.label() }}</strong>: {{ f.detail }}. <a href="{{ f.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ f.kind.label() }}</span></a></li>
     {% endfor %}
   </ul>
+  {% endif %}{% endfor %}
 </section>
 {% endif %}
 <p class="muted">Owners come from each vault's <span class="mono">keyring-owners</span> tag: addresses separated by commas. Keyring doesn't change vault tags. Set it in the vault's Tags blade in the Azure portal, or with <span class="mono">az tag update --resource-id &lt;vault ID&gt; --operation merge --tags keyring-owners=alex@example.com,ops@example.com</span>.</p>

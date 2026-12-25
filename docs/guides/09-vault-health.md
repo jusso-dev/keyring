@@ -38,9 +38,9 @@ Nothing. Only settings, names and dates are read, never values.
    | **Not cycled** | Every enabled secret, certificate and key has had a new value within the last year (whoever runs Keyring can change this too) |
    | **Defender for Key Vault** | Defender for Key Vault is on for the vault's subscription, and has no open alerts on the vault |
 
-2. Pick one vault in **Vault** and select **Check** to run the certificate renewal and key rotation checks too, which need a call per item. Until then those cells say "Pick this vault".
+2. Pick one vault in **Vault** and select **Check** to run the certificate renewal and key rotation checks too, which need a call per item. Until then they have no column.
 
-3. Read **What to look at**. Each warning names the vault, the check, what is wrong and a link to Microsoft's guide on fixing it.
+3. Read **What to look at**. Under each vault, a warning names the check, what is wrong and what to do, with a link to Microsoft's guide. Select a vault's name to check it on its own.
 
 4. Select **Download CSV** for a spreadsheet of the checks.
 

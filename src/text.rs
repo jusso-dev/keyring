@@ -9,6 +9,11 @@ pub(crate) fn s(n: impl Borrow<usize>) -> &'static str {
     if *n.borrow() == 1 { "" } else { "s" }
 }
 
+/// "it" for one, "them" for any other number.
+pub(crate) fn them(n: usize) -> &'static str {
+    if n == 1 { "it" } else { "them" }
+}
+
 /// `n` and the noun, as in "1 vault" and "2 vaults".
 pub(crate) fn count(n: impl Borrow<usize>, one: &str) -> String {
     let n = *n.borrow();
@@ -25,5 +30,6 @@ mod tests {
             [0, 1, 2, 21].map(|n| count(n, "vault")),
             ["0 vaults", "1 vault", "2 vaults", "21 vaults"]
         );
+        assert_eq!([0, 1, 2].map(them), ["them", "it", "them"]);
     }
 }
