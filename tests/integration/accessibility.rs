@@ -939,3 +939,49 @@ async fn state_is_never_only_a_colour() {
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
     assert!(html.contains("#access-and-sharing\">Access</a>"), "{html}");
 }
+
+/// A date is one in UTC, which can be a day off from the reader's own, so
+/// every field for one says so and none has to be typed by hand.
+#[tokio::test]
+async fn date_fields_are_pickers_and_say_utc() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let mut found = 0;
+    for path in [
+        "/v/kv-test/secrets",
+        "/v/kv-test/keys",
+        "/v/kv-test/secrets/-/new",
+        "/v/kv-test/secrets/db-password/edit",
+        "/v/kv-test/secrets/db-password/value",
+        "/v/kv-test/secrets/db-password/share",
+        "/v/kv-test/keys/-/new",
+        "/environments/set?vaults=kv-test&name=db-password",
+    ] {
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for input in tags(&html, "<input") {
+            let name = attr(input, "name").unwrap_or_default();
+            if !["expires", "not_before", "until"].contains(&name) {
+                continue;
+            }
+            found += 1;
+            assert_eq!(attr(input, "type"), Some("date"), "{path}: {input}");
+            let label = html
+                .split(&format!("<label for=\"{}\"", attr(input, "id").unwrap()))
+                .nth(1)
+                .and_then(|l| l.split("</label>").next())
+                .unwrap();
+            let help = attr(input, "aria-describedby").unwrap_or_default();
+            let said: String = help
+                .split_whitespace()
+                .filter_map(|id| html.split(&format!("id=\"{id}\"")).nth(1))
+                .filter_map(|p| p.split("</p>").next())
+                .collect();
+            assert!(
+                label.contains("UTC") || said.contains("UTC"),
+                "{path}: {name}: {said}"
+            );
+        }
+    }
+    assert_eq!(found, 12);
+}

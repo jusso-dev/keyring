@@ -27,7 +27,7 @@
   <div class="fpill"><label for="bulk-notify">Notify</label><input id="bulk-notify" name="notify" type="text" class="fpill-wide" inputmode="email" maxlength="256" aria-describedby="bulk-notify-help"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="bulk-notify-help">up to {{ crate::owner::MAX_NOTIFY }}, commas between</span></div>
   {% if bulk_expiry %}
   <div class="fpill"><label for="bulk-expires">Expiry date</label><input id="bulk-expires" name="expires" type="date" aria-describedby="bulk-expires-help"></div>
-  <p class="toolbar-note" id="bulk-expires-help">Expiry date sets or changes the date. Key Vault can't remove one.</p>
+  <p class="toolbar-note" id="bulk-expires-help">Expiry date sets or changes the date, in UTC: each one works until the end of that day. Key Vault can't remove one.</p>
   {% endif %}
   {% call ui::tag_lists(tag_suggest) %}{% endcall %}
   <div class="filters-submit">

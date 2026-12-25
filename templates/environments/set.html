@@ -55,14 +55,14 @@
 
   {% let field_name = "not_before" %}
   <label for="not_before">Active from <span class="muted">(optional)</span></label>
-  <p class="field-help" id="not_before-help">YYYY-MM-DD (UTC). Left blank, a new secret is active straight away and an existing one keeps its date.</p>
-  <input id="not_before" name="not_before" type="text" value="{{ form.not_before }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("not_before", "not_before-help") %}{% endcall %}>
+  <p class="field-help" id="not_before-help">A date in UTC. Left blank, a new secret is active straight away and an existing one keeps its date.</p>
+  <input id="not_before" name="not_before" type="date" value="{{ form.not_before }}"{% call ui::aria("not_before", "not_before-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 
   {% let field_name = "expires" %}
   <label for="expires">Expires <span class="muted">(optional)</span></label>
-  <p class="field-help" id="expires-help">YYYY-MM-DD (UTC). Applied to every environment written.</p>
-  <input id="expires" name="expires" type="text" value="{{ form.expires }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("expires", "expires-help") %}{% endcall %}>
+  <p class="field-help" id="expires-help">A date in UTC, for every environment written. The secret works until the end of that day.</p>
+  <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 
   <div class="checkbox">
