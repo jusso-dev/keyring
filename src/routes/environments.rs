@@ -71,13 +71,14 @@ pub(super) struct EnvQuery {
 }
 
 impl EnvQuery {
-    /// The filters as a query string, for `vaults`, with `parity` picked.
+    /// The comparison `asked` for with these filters, and `parity` picked.
     /// Never the page: a changed filter starts at the first.
-    fn link(&self, path: &str, vaults: &str, parity: &str) -> String {
+    fn link(&self, path: &str, asked: &Asked, parity: &str) -> String {
         let enc = crate::auth::return_to::encode;
+        let link = asked.link(path);
+        let more = if link.contains('?') { '&' } else { '?' };
         format!(
-            "{path}?vaults={}&q={}&tag={}&parity={}{}",
-            enc(vaults),
+            "{link}{more}q={}&tag={}&parity={}{}",
             enc(&self.q),
             enc(&self.tag),
             enc(parity),
@@ -129,6 +130,8 @@ struct Selection {
     all_vaults: Vec<EnvVault>,
     selected: Vec<EnvVault>,
     active_group: Option<String>,
+    /// How to ask for the same comparison again.
+    asked: Asked,
     /// True when the requested selection had more than `MAX_COMPARE_VAULTS`.
     capped: bool,
     /// Vaults asked for but not in `selected`, and why, so a comparison
@@ -163,13 +166,19 @@ fn select_vaults(
     };
 
     let mut left_out = Vec::new();
+    let mut asked = Asked::default();
     let (mut selected, active_group) = if !requested.is_empty() {
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
+        asked.param = "vaults";
         for name in requested {
             if !is_valid_vault_name(&name) || !seen.insert(name.to_ascii_lowercase()) {
                 continue;
             }
+            if !asked.value.is_empty() {
+                asked.value.push(',');
+            }
+            asked.value.push_str(&name);
             match all_vaults
                 .iter()
                 .find(|v| v.vault.name.eq_ignore_ascii_case(&name))
@@ -184,11 +193,19 @@ fn select_vaults(
             .iter()
             .find(|g| g.name.eq_ignore_ascii_case(group_param.trim()))
         {
+            asked = Asked {
+                param: "group",
+                value: g.name.clone(),
+            };
             (g.vaults.clone(), Some(g.name.clone()))
         } else {
             (Vec::new(), None)
         }
     } else if let Some(first) = groups.first() {
+        asked = Asked {
+            param: "group",
+            value: first.name.clone(),
+        };
         (first.vaults.clone(), Some(first.name.clone()))
     } else {
         (all_vaults.clone(), None)
@@ -205,8 +222,33 @@ fn select_vaults(
         all_vaults,
         selected,
         active_group,
+        asked,
         capped,
         left_out,
+    }
+}
+
+/// The vaults a comparison was asked for, as a link or form asks for them
+/// again: by name, by group, or neither for the first group. It is what was
+/// asked, not what is shown, so a page's links and its CSV still say which
+/// vaults were left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Asked {
+    param: &'static str,
+    value: String,
+}
+
+impl Asked {
+    /// `path?vaults=a,b`, and `path` alone when nothing was asked.
+    fn link(&self, path: &str) -> String {
+        if self.param.is_empty() {
+            return path.to_owned();
+        }
+        format!(
+            "{path}?{}={}",
+            self.param,
+            crate::auth::return_to::encode(&self.value)
+        )
     }
 }
 
@@ -243,6 +285,7 @@ struct MatrixPage {
     counts: MatrixCounts,
     query: EnvQuery,
     vaults_csv: String,
+    asked: Asked,
     capped: bool,
     /// Vaults asked for that the person can't see.
     not_visible: Vec<String>,
@@ -272,7 +315,7 @@ impl MatrixPage {
     }
 
     fn filter_url(&self, parity: &str) -> String {
-        self.query.link("/environments", &self.vaults_csv, parity)
+        self.query.link("/environments", &self.asked, parity)
     }
 
     fn create_href(&self, vault: &str, name: &str, type_slug: &str) -> String {
@@ -437,19 +480,15 @@ pub(super) async fn page(
         })
         .collect();
 
-    let csv_url = query.link("/environments.csv", &vaults_csv, &query.parity);
-    let here = query.link("/environments", &vaults_csv, &query.parity);
+    let csv_url = query.link("/environments.csv", &sel.asked, &query.parity);
+    let here = query.link("/environments", &sel.asked, &query.parity);
     let (rows, pager) = paginate(rows, query.page, "secrets", |p| format!("{here}&page={p}"));
     let set_url = if vaults_csv.is_empty() {
         "/environments/set".to_owned()
     } else {
         format!("/environments/set?vaults={}", enc(&vaults_csv))
     };
-    let clear_url = if vaults_csv.is_empty() {
-        "/environments".to_owned()
-    } else {
-        format!("/environments?vaults={}", enc(&vaults_csv))
-    };
+    let clear_url = sel.asked.link("/environments");
 
     Ok(render(&MatrixPage {
         shell,
@@ -461,6 +500,7 @@ pub(super) async fn page(
         counts: matrix.counts,
         query,
         vaults_csv,
+        asked: sel.asked,
         capped: sel.capped,
         not_visible: sel
             .left_out
@@ -801,8 +841,10 @@ async fn without_owner(
 
 /// A PEM key or certificate on one line: the form's masked box is a single
 /// line, and the browser takes line breaks out of what is pasted into it.
+/// One whose breaks are written as `\n`, as in a service account's JSON or an
+/// environment variable, is on one line on purpose.
 fn lost_line_breaks(value: &str) -> bool {
-    value.contains("-----BEGIN ") && !value.trim_end().contains('\n')
+    value.contains("-----BEGIN ") && !value.trim_end().contains('\n') && !value.contains("\\n")
 }
 
 /// What each vault has under `name` now, for the note above its value, and

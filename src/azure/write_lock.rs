@@ -145,11 +145,19 @@ impl WriteLocks {
         }
     }
 
+    /// Claim an item for one change. On an error nothing was sent, and the
+    /// event for the change says the item was busy.
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         vault: &str,
         name: &str,
     ) -> Result<WriteGuard, AzureError> {
+        self.claim(vault, name)
+            .await
+            .inspect_err(|_| crate::audit::note_item_busy())
+    }
+
+    async fn claim(self: &Arc<Self>, vault: &str, name: &str) -> Result<WriteGuard, AzureError> {
         let key = item_key(vault, name);
         let now = (self.now)();
         let expires_at = now.saturating_add(CLAIM_TTL_SECS);
@@ -300,7 +308,12 @@ impl WriteLocks {
     ) -> Result<(), AzureError> {
         let key = item_key(vault_url, name);
         if let Some(claim) = self.pending_claim(&key).await {
-            if cancel.await? {
+            let cancelled = cancel.await.inspect_err(|e| {
+                if e.may_have_applied() {
+                    crate::audit::note_outcome_unknown();
+                }
+            })?;
+            if cancelled {
                 self.release_pending(&key, claim).await;
             }
         } else {

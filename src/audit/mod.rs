@@ -844,6 +844,15 @@ pub fn note_outcome_unknown() {
     note(|d| d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned())));
 }
 
+/// The reason code of a change that wasn't sent, because another change to
+/// the item was in progress, or the shared claims couldn't be reached.
+pub const ITEM_BUSY: &str = "item_busy";
+
+/// See [`ITEM_BUSY`].
+pub fn note_item_busy() {
+    note(|d| d.azure = Some((Outcome::Failed, ITEM_BUSY.to_owned())));
+}
+
 /// Who and where the request in progress came from, kept so a request
 /// that changes many items can write an event for each one. Taken inside
 /// the request, then usable from tasks spawned by it (which don't see the

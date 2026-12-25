@@ -28,7 +28,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 2. Read the badges:
 
    - **Eligible**: "a PIM assignment the person has to turn on first".
-   - **Can grant itself access**: "the role doesn't reach the contents itself, but can add a role or policy that does", such as Owner, or Key Vault Contributor on a vault that uses access policies.
+   - **Can grant itself access**: "the role can add a role or policy that reaches the contents, whether or not it reaches them already", such as Owner, or Key Vault Contributor on a vault that uses access policies.
 
 3. Select **Download CSV** for a spreadsheet of the list.
 

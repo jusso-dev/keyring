@@ -101,3 +101,88 @@ async fn the_event_for_a_change_says_what_happened_to_it() {
     }
     assert!(covered >= 15, "only {covered} changes were checked");
 }
+
+/// A world with the audit sink on, writing to `ingest`.
+async fn audited(ingest: &MockIngestion, identity: &support::MockIdentity) -> support::World {
+    let w = support::world_configured(sink_settings(ingest, identity), |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    w.kv.state.put("db-password", "one");
+    w
+}
+
+const PENDING: &str = "/v/kv-test/certificates/pub-tls/pending/cancel";
+const NEW_CERTIFICATE: [(&str, &str); 6] = [
+    ("name", "pub-tls"),
+    ("common_name", "app.example.com"),
+    ("validity_months", "12"),
+    ("format", "pfx"),
+    ("renewal", "auto"),
+    ("issuer", "DigiCert-OV"),
+];
+
+/// Cancelling a certificate request has its own way of claiming the item,
+/// since the request holds a claim already.
+#[tokio::test]
+async fn an_unclear_cancel_is_logged_as_unclear() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    *w.kv.state.cert_extra.issuers.lock().unwrap() = vec!["DigiCert-OV".into()];
+    let res = w
+        .post("/v/kv-test/certificates/-/new", &NEW_CERTIFICATE)
+        .await;
+    assert!(res.status().is_redirection(), "{}", res.status());
+    let skip = events(&w, &ingest, 0, 1).await.len();
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::CutShort));
+    let html = support::body_text(w.post(PENDING, &[]).await).await;
+    assert!(html.contains("can&#39;t tell if that worked"), "{html}");
+    let rows = events(&w, &ingest, skip, 1).await;
+    assert_eq!(rows[0]["Action"], "certificate.pending.cancel");
+    assert_eq!(rows[0]["ReasonCode"], OUTCOME_UNKNOWN);
+}
+
+/// Someone else's change holds the item, so this one is never sent. That
+/// isn't "it may have been made", on the page or in the log.
+#[tokio::test]
+async fn a_change_that_was_never_sent_says_so() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    *w.kv.state.cert_extra.issuers.lock().unwrap() = vec!["DigiCert-OV".into()];
+    // Two changes with no clear answer, which hold their items.
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::CutShort));
+    w.post("/v/kv-test/certificates/-/new", &NEW_CERTIFICATE)
+        .await;
+    w.post(
+        "/v/kv-test/secrets/db-password/enabled",
+        &[("state", "off")],
+    )
+    .await;
+    *w.kv.state.fault.lock().unwrap() = None;
+    let skip = events(&w, &ingest, 0, 2).await.len();
+    let sent = w.kv.state.log.lock().unwrap().len();
+    for (n, path, fields) in [
+        (1, PENDING, &[][..]),
+        (
+            2,
+            "/v/kv-test/secrets/db-password/enabled",
+            &[("state", "on")],
+        ),
+    ] {
+        let res = w.post(path, fields).await;
+        assert_eq!(res.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let html = support::body_text(res).await;
+        assert!(
+            html.contains("cannot be changed right now"),
+            "{path}: {html}"
+        );
+        let rows = events(&w, &ingest, skip, n).await;
+        let row = rows.last().unwrap();
+        assert_eq!(row["ReasonCode"], keyring::audit::ITEM_BUSY, "{path}");
+        assert_eq!(row["Outcome"], "failed", "{path}");
+    }
+    let log = w.kv.state.log.lock().unwrap()[sent..].to_vec();
+    assert!(log.iter().all(|l| l.starts_with("GET ")), "{log:?}");
+}

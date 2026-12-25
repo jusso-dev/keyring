@@ -626,7 +626,8 @@ fn check_now(item: &str) -> NextStep {
 }
 
 fn timed_out(shell: Shell, item: &str) -> Halt {
-    crate::audit::end(crate::audit::Outcome::Failed, "timeout");
+    // The request was sent, so the share may have been made or taken back.
+    crate::audit::end(crate::audit::Outcome::Failed, crate::audit::OUTCOME_UNKNOWN);
     no_store(
         PageError::new(
             shell,

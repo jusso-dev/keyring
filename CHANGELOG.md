@@ -33,8 +33,9 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Deleting, recovering or purging an item, and revoking a share, took any 200 for a yes. If something between Keyring and Azure answered with a page of its own, such as a proxy that blocks the address, Keyring said it was done and recorded a success. It now checks the answer is Azure's, and otherwise says it can't tell. Audit events answered that way counted as delivered and were lost; they are now sent again.
 - **Search**, **Expiry**, **Age** and **Environments** said nothing was there when nothing could be read, and Home left out its summary without saying why.
 - Posting the **Rotate** page for a key twice, or after someone else had rotated it, made another version. It now stops and says so, as the other pages do.
-- A change that may have been made, because Azure gave no clear answer, was in the audit log as an ordinary failure. Its `reason_code` is now `outcome_unknown`.
+- A change that may have been made, because Azure gave no clear answer, was in the audit log as an ordinary failure. Its `reason_code` is now `outcome_unknown`. One that was never sent, because another change held the item, is `item_busy` instead of `server_error`.
 - A sign-in that couldn't finish because Entra didn't answer was a 400, as if the browser had sent something wrong. It is a 502 now, as at the start of sign-in.
+- Cancelling a certificate request that another change was holding said it may have worked, though nothing was sent.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.
@@ -49,7 +50,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The downloaded executive report's expiry chart had no text version, and its tables no captions or row headers.
 - Searching the audit log for a person by their object ID, which is what the Access pages show, never found anything. Audit and Audit across vaults now match it (the whole ID, or part of it from 8 characters).
 - Audit events, callers and Defender alerts within the same second could be listed out of order, because Azure leaves trailing zeros off a time's fraction.
-- A saved comparison link for **Environments** quietly dropped a vault you can no longer see, and the CSV didn't say when a comparison stopped at 8 vaults. Both now name what was left out.
+- A saved comparison link for **Environments** quietly dropped a vault you can no longer see, and the CSV didn't say when a comparison stopped at 8 vaults. Both now name what was left out, and the page's links keep doing so.
 - Downloading a certificate's private key from an address that wrote its name in another case failed with "Page not found".
 - Saving a key's rotation policy or a certificate's renewal setting overwrote a change someone else saved after the form was opened. It now stops and asks you to open the form again, as the other edit forms do.
 - **Set across environments** corrupted a pasted PEM key, because its masked box holds one line. That is now refused, and the form says so. The form also promised to write names a certificate or a typed secret holds, and showed a certificate's name as Missing, and with `KEYRING_REQUIRE_OWNER` a blank owner was refused even where every secret had one to keep.

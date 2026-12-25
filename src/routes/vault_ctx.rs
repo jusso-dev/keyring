@@ -56,6 +56,9 @@ pub(crate) fn write_problem(
     if err.may_have_applied() {
         return PageError::new(shell, Problem::in_doubt(check)).into();
     }
+    if err.is_claim_unavailable() {
+        return busy(shell);
+    }
     azure_problem(shell, err, need, path)
 }
 
@@ -131,17 +134,21 @@ pub(crate) async fn write_guard(
         .writes
         .acquire(&state.config.vault_url(vault), name)
         .await
-        .map_err(|_| {
-            PageError::new(
-                shell.clone(),
-                Problem::new(
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    "This item cannot be changed right now",
-                    crate::azure::write_lock::UNAVAILABLE_MESSAGE,
-                ),
-            )
-            .into()
-        })
+        .map_err(|_| busy(shell.clone()))
+}
+
+/// The page when someone else's change holds the item, or its claim can't be
+/// made. Nothing was sent.
+fn busy(shell: Shell) -> Halt {
+    PageError::new(
+        shell,
+        Problem::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "This item cannot be changed right now",
+            crate::azure::write_lock::UNAVAILABLE_MESSAGE,
+        ),
+    )
+    .into()
 }
 
 /// Claim a certificate for writing, first reconciling any pending creation claim

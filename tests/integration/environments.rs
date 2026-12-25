@@ -1043,6 +1043,13 @@ async fn a_pem_key_that_lost_its_line_breaks_is_refused() {
     let (status, _) = set(whole).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(w.dev.current("signing").unwrap().value, whole);
+    // On one line on purpose, with its breaks written out, as in a service
+    // account's JSON.
+    let json =
+        r#"{"private_key": "-----BEGIN PRIVATE KEY-----\nMIIEabc\n-----END PRIVATE KEY-----\n"}"#;
+    let (status, _) = set(json).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.dev.current("signing").unwrap().value, json);
 }
 
 /// A saved comparison says which of its vaults it left out, on the page and
@@ -1070,6 +1077,23 @@ async fn vaults_left_out_of_a_comparison_are_named() {
         "{csv}"
     );
     assert_eq!(csv.matches("NOT READ").count(), 1, "{csv}");
+
+    // The page's own links ask for the same vaults, so the file it offers
+    // and the page a filter leads to still name what is left out.
+    let link = |html: &str, start: &str| {
+        let at = html.find(&format!("href=\"{start}")).expect(start) + "href=\"".len();
+        html[at..at + html[at..].find('"').unwrap()].replace("&#38;", "&")
+    };
+    let (_, csv) = w.get(&link(&html, "/environments.csv?")).await;
+    assert!(csv.contains("KV-GONE,NOT READ"), "{csv}");
+    let (_, filtered) = w
+        .get(&link(&html, "/environments?vaults=").replace("parity=", "parity=missing"))
+        .await;
+    assert!(filtered.contains("Not compared, because it isn't one"));
+    let (_, cleared) = w.get(&link(&filtered, "/environments?vaults=")).await;
+    assert!(cleared.contains("Not compared, because it isn't one"));
+    // The filter form sends them too.
+    assert!(html.contains("name=\"vaults\" value=\"kv-payments-dev,KV-GONE\""));
 }
 
 /// A group by name, in any case, and the cap: the vaults past it are named
@@ -1094,6 +1118,10 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
     *w._arm.state.vaults.lock().unwrap() = rows;
     let (_, html) = w.get("/environments?group=big").await;
     assert!(html.contains("Showing the first 8 vaults"), "{html}");
+    assert!(
+        html.contains("href=\"/environments.csv?group=big&#38;"),
+        "{html}"
+    );
     let (_, csv) = w.get("/environments.csv?group=big").await;
     assert!(
         csv.contains("kv-app4,NOT READ,Past the 8 vaults one comparison holds"),

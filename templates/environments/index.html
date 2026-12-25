@@ -82,7 +82,7 @@
 </div>
 
 <form class="filters" method="get" action="/environments" role="search" data-live-filter="env-table">
-  <input type="hidden" name="vaults" value="{{ vaults_csv }}">
+  {% if !asked.param.is_empty() %}<input type="hidden" name="{{ asked.param }}" value="{{ asked.value }}">{% endif %}
   <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ query.q }}"{% call ui::ident() %}{% endcall %}></div>
   {% call ui::tag_filter(query.tag, tag_options) %}{% endcall %}
   <div class="fpill"><label for="parity">Parity</label><select id="parity" name="parity">

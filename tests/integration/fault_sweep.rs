@@ -26,7 +26,13 @@ async fn read(res: axum::http::Response<axum::body::Body>) -> Answer {
     // Some downloads aren't text.
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes).replace("&#39;", "'");
-    assert!(!text.contains("LEAKED-"), "Azure's or a gateway's own text");
+    assert!(!text.contains("LEAKED-GATEWAY-PAGE"), "a gateway's page");
+    // Key Vault's explanation of a refusal is shown where the form says whose
+    // words they are, and nowhere else.
+    assert!(
+        !text.contains("LEAKED-AZURE-MESSAGE") || text.contains("Key Vault said:"),
+        "Azure's own text: {status} {text}"
+    );
     Answer { status, to, text }
 }
 

@@ -54,15 +54,24 @@ pub enum AzureError {
 }
 
 impl AzureError {
+    /// Keyring couldn't claim the item for a change (see
+    /// [`super::write_lock`]), so nothing was sent.
+    pub(crate) fn is_claim_unavailable(&self) -> bool {
+        matches!(self, Self::Status { code: Some(c), .. } if c == super::write_lock::UNAVAILABLE_CODE)
+    }
+
     /// For the error from a write: might Azure have made the change anyway?
     /// True after a server error, a connection lost once the request could
     /// have been sent, or an answer Keyring couldn't read. A refusal (4xx),
-    /// no connection at all, or no token to send, means it didn't.
+    /// no connection at all, no token to send, or no claim on the item
+    /// (Keyring's own 503, before anything is sent), means it didn't.
     pub(crate) fn may_have_applied(&self) -> bool {
         match self {
             Self::Network(n) => n.sent,
             Self::Unreadable => true,
-            Self::Status { status, .. } => matches!(status, 500..=599),
+            Self::Status { status, .. } => {
+                matches!(status, 500..=599) && !self.is_claim_unavailable()
+            }
             Self::Token(_) => false,
         }
     }
