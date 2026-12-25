@@ -161,6 +161,11 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The Sentinel rules for many reveals and for a new address, the "secret values read" hunting query and the workbook left out values read to copy a secret to another vault (`secret.copy.read`).
 - `docs/sentinel.md` and the probing rule say that a page Key Vault refuses to fill writes no Keyring event, so the rule doesn't see somebody only opening vaults.
 - `infra/terraform/README.md` said no secrets are in Terraform state. State holds keys of the Log Analytics workspace the Container Apps stack makes.
+- The posture score left out controls that couldn't be read without saying so, which could only make it look better. Home and the executive report now say how many of the nine controls it comes from, and a high score with anything unread is "Strong where read", not a green "Strong". The report's CSV says `Not read` for such a control in place of `0/0 (0%)`.
+- A vault with soft delete off added nothing to its risk, its gaps or the report's actions.
+- A report of production vaults left out vaults with no environment label without a word, and other reports counted them as non-production. Both now say how many there are.
+- Environment labels in other words are recognised: `Production AU`, `prod-01` and `prod_dr` are production, `non-prod` and `prod test` aren't.
+- A secret's page read every secret in up to seven other vaults to show one row for each, after everything else on the page and with no time limit of its own. It now asks each vault for that one name, beside the page's other reads, for at most 5 seconds. "Set across environments" does the same for its notes.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

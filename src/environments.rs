@@ -56,6 +56,9 @@ const NAME_SUFFIXES: [(&str, &str); 15] = [
     ("-prd", "prod"),
 ];
 
+/// [`EnvLabel::rank`] of production.
+const PRODUCTION: u8 = 40;
+
 /// A vault's environment label, from its ARM tags or inferred from its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvLabel {
@@ -87,12 +90,10 @@ impl EnvLabel {
         }
     }
 
-    /// True when the label names a production environment.
+    /// True when the label names a production environment: `prod`, and
+    /// `Production AU` or `prod-01` too, but not `non-prod` or `prod test`.
     pub fn is_production(&self) -> bool {
-        matches!(
-            self.name.to_ascii_lowercase().as_str(),
-            "prod" | "prd" | "production" | "live"
-        )
+        self.rank() == PRODUCTION
     }
 
     /// True when no environment tag or standard suffix was found.
@@ -103,16 +104,37 @@ impl EnvLabel {
     /// Ordering rank so columns read left-to-right from lowest to highest
     /// environment: dev -> test/sit/qa -> uat/staging/preprod -> prod -> dr.
     pub fn rank(&self) -> u8 {
-        match self.name.to_ascii_lowercase().as_str() {
-            "local" | "sandbox" | "sbx" => 5,
-            "dev" | "development" => 10,
-            "test" | "tst" | "testing" | "qa" | "sit" => 20,
-            "uat" | "stage" | "staging" | "preprod" | "ppd" | "nonprod" => 30,
-            "prod" | "prd" | "production" | "live" => 40,
-            "dr" | "recovery" => 50,
-            "" => 70,
-            _ => 60,
+        const OTHER: u8 = 60;
+        if self.name.is_empty() {
+            return 70;
         }
+        let name = self.name.to_ascii_lowercase();
+        let mut before = "";
+        let mut lowest = OTHER;
+        // Of several words the lowest environment counts, so a copy of
+        // production for tests is a test vault.
+        for word in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            let rank = match word {
+                "" => continue,
+                "local" | "sandbox" | "sbx" => 5,
+                "dev" | "development" => 10,
+                "test" | "tst" | "testing" | "qa" | "sit" => 20,
+                "uat" | "stage" | "staging" | "preprod" | "preproduction" | "ppd" | "nonprod"
+                | "nonproduction" => 30,
+                "prod" | "prd" | "production" | "live"
+                    if matches!(before, "non" | "not" | "no" | "pre") =>
+                {
+                    30
+                }
+                "prod" | "prd" | "production" | "live" => PRODUCTION,
+                "dr" | "recovery" => 50,
+                _ => OTHER,
+            };
+            lowest = lowest.min(rank);
+            before = word;
+        }
+        lowest
     }
 
     /// Short display text, or `"Unlabelled"` when none was found.
@@ -896,6 +918,49 @@ mod tests {
 
         let unknown = vault("kv-shared", &[]);
         assert!(EnvLabel::of(&unknown).is_empty());
+    }
+
+    /// A label people write in their own words still says which environment
+    /// it is, and nothing short of production is taken for it.
+    #[test]
+    fn labels_in_other_words_are_recognised() {
+        let rank = |name: &str| {
+            EnvLabel {
+                name: name.into(),
+                inferred: false,
+            }
+            .rank()
+        };
+        for prod in [
+            "prod",
+            "PRD",
+            "Production",
+            "live",
+            "prod-01",
+            "Production AU",
+            "au/prod",
+            "prod_dr",
+            "PROD1",
+        ] {
+            assert_eq!(rank(prod), PRODUCTION, "{prod}");
+        }
+        for (name, want) in [
+            ("non-prod", 30),
+            ("Not Production", 30),
+            ("pre prod", 30),
+            ("nonproduction", 30),
+            ("prod test", 20),
+            ("dev copy of production", 10),
+            ("dev2", 10),
+            ("dr", 50),
+            ("productivity", 60),
+            ("delivery", 60),
+            ("shared", 60),
+            ("--", 60),
+            ("", 70),
+        ] {
+            assert_eq!(rank(name), want, "{name:?}");
+        }
     }
 
     #[test]

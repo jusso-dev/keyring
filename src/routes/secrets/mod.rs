@@ -416,12 +416,13 @@ pub(super) async fn detail(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let secrets = api(&state, &session, &vault);
-    let (item, used_by, access, hints, shared_with) = tokio::join!(
+    let (item, used_by, access, hints, shared_with, siblings) = tokio::join!(
         secrets.properties(&name),
         crate::routes::used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::access::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::hints::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::share::for_item(&state, &session, &vault, &name),
+        crate::routes::environments::siblings_for_secret(&state, &session, &vault, &name),
     );
     let item = match item {
         Ok(item) => item,
@@ -433,19 +434,10 @@ pub(super) async fn detail(
     let now = now_ts();
     let a = &item.attributes;
     let row = SecretRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now);
-    let siblings = if row.managed {
-        None
-    } else {
-        crate::routes::environments::siblings_for_secret(
-            &state,
-            &session,
-            &vault,
-            &name,
-            &row.content_type,
-            row.enabled && !row.limit.refuses_reveal(),
-        )
-        .await
-    };
+    let can_copy = row.enabled && !row.limit.refuses_reveal();
+    let siblings = siblings
+        .filter(|_| !row.managed)
+        .map(|s| s.of_item(&row.content_type, can_copy));
     Ok(render(&DetailPage {
         version: item.version().to_owned(),
         created: a.created.map(dates::format_datetime).unwrap_or_default(),

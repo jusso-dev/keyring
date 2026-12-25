@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::auth::session::Session;
 use crate::azure::certs::{CertItem, CertsApi};
-use crate::azure::fanout::{self, Fanned, reason};
+use crate::azure::fanout::{self, Fanned, Limits, reason};
 use crate::azure::keys::{KeyItem, KeysApi};
 use crate::azure::secrets::{SecretItem, SecretsApi};
 use crate::azure::vaults::{self, is_valid_vault_name};
@@ -149,24 +149,66 @@ pub(super) async fn read_secrets(
                 };
                 match secrets.list().await {
                     Ok(list) => {
-                        let items = list
-                            .iter()
-                            .map(|x| Item {
-                                vault: vault.clone(),
-                                kind: ItemType::Secret,
-                                name: x.name().to_owned(),
-                                enabled: x.attributes.is_enabled(),
-                                expires: x.attributes.expires,
-                                not_before: x.attributes.not_before,
-                                created: x.attributes.created,
-                                content_type: x.content_type.clone().unwrap_or_default(),
-                                managed: x.managed.unwrap_or(false),
-                                tags: tag_vec(x.tags()),
-                            })
-                            .collect();
+                        let items = list.iter().map(|x| secret_item(&vault, x)).collect();
                         (Arc::new(items), None)
                     }
                     Err(e) => (Arc::new(Vec::new()), Some(reason(&e))),
+                }
+            }
+        },
+        limits,
+    )
+    .await
+}
+
+fn secret_item(vault: &str, x: &SecretItem) -> Item {
+    Item {
+        vault: vault.to_owned(),
+        kind: ItemType::Secret,
+        name: x.name().to_owned(),
+        enabled: x.attributes.is_enabled(),
+        expires: x.attributes.expires,
+        not_before: x.attributes.not_before,
+        created: x.attributes.created,
+        content_type: x.content_type.clone().unwrap_or_default(),
+        managed: x.managed.unwrap_or(false),
+        tags: tag_vec(x.tags()),
+    }
+}
+
+/// The secret `name` in each vault that has one, from the session's copy of
+/// the vault's lists when that is fresh. Asks for that name alone, so it costs
+/// a call or two a vault however many secrets are in it.
+pub(super) async fn read_secret(
+    state: &AppState,
+    session: &CurrentSession,
+    wanted: Vec<String>,
+    name: &str,
+    limits: Limits,
+) -> Fanned<Vec<Item>> {
+    fanout::read_each_within(
+        wanted,
+        |vault| {
+            let azure = state.azure.clone();
+            let sess = session.0.clone();
+            let url = state.config.vault_url(&vault);
+            let name = name.to_owned();
+            async move {
+                if let Some(items) = sess.cached_list(&vault) {
+                    let its = |i: &&Item| {
+                        i.kind == ItemType::Secret && i.name.eq_ignore_ascii_case(&name)
+                    };
+                    return (items.iter().filter(its).cloned().collect(), None);
+                }
+                let secrets = SecretsApi {
+                    azure: &azure,
+                    session: &sess,
+                    vault_url: url,
+                };
+                match secrets.properties(&name).await {
+                    Ok(x) => (vec![secret_item(&vault, &x)], None),
+                    Err(AzureError::Status { status: 404, .. }) => (Vec::new(), None),
+                    Err(e) => (Vec::new(), Some(reason(&e))),
                 }
             }
         },

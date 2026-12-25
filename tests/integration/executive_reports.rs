@@ -182,6 +182,32 @@ async fn continuous_white_label_executive_reports_export_html_csv_and_json() {
     );
 }
 
+/// A report of production vaults says when it leaves out ones nobody
+/// labelled, as one of them may be production.
+#[tokio::test]
+async fn a_production_report_names_the_vaults_with_no_label() {
+    let w = support::world().await;
+    let mut shared = support::vault_row("kv-shared", "sub-a", true);
+    shared["tags"] = serde_json::json!({});
+    let mut prod = support::vault_row("kv-payments", "sub-a", true);
+    prod["tags"] = serde_json::json!({"env": "Production AU"});
+    *w.arm.state.vaults.lock().unwrap() = vec![shared, prod];
+    let note = "1 vault has no environment label, so it isn";
+    let (_, html) = w.page("/reports/executive?submitted=1&scope=prod").await;
+    assert!(
+        html.contains("1 prod · 0 non-prod · 1 subscription"),
+        "{html}"
+    );
+    assert!(html.contains(note), "{html}");
+    let res = w
+        .get("/reports/executive/export?scope=prod&format=csv")
+        .await;
+    assert!(support::body_text(res).await.contains(note));
+    let (_, html) = w.page("/reports/executive?submitted=1").await;
+    assert!(html.contains("1 prod · 0 non-prod · 1 not labelled"));
+    assert!(html.contains("so it is weighed as non-production here"));
+}
+
 /// A vault that couldn't be read is said to be, on the page and in the
 /// download, and nothing found there isn't shown as all clear.
 #[tokio::test]

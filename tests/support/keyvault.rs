@@ -759,11 +759,13 @@ async fn versions(
         .secrets
         .lock()
         .unwrap()
-        .get(&name)
-        .map(|sec| {
+        .iter()
+        // Key Vault takes a name in any case, and answers with its own.
+        .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+        .map(|(name, sec)| {
             sec.versions
                 .iter()
-                .map(|v| item(&b, &name, v, sec.managed, true, r))
+                .map(|v| item(&b, name, v, sec.managed, true, r))
                 .collect()
         })
         .unwrap_or_default();

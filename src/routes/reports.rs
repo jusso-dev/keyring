@@ -16,6 +16,7 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::secrets::now_ts;
 use crate::azure::vaults::{self, is_valid_vault_name};
+use crate::environments::EnvLabel;
 use crate::executive::{
     OrgSnapshot, ReportOptions, ReportScope, ReportTheme, default_period, format_generated_utc,
     safe_filename_slug, to_csv, to_json,
@@ -38,6 +39,13 @@ pub(crate) async fn load_org_snapshot(
     let now = now_ts();
     let all_vaults =
         vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+    // Asked for production only, a vault nobody labelled would go missing
+    // without a word.
+    let left_out = all_vaults
+        .iter()
+        .filter(|v| is_valid_vault_name(&v.name) && !scope.matches_vault(v))
+        .filter(|v| scope == ReportScope::Production && EnvLabel::of(v).is_empty())
+        .count();
     let mut matching: Vec<_> = all_vaults
         .into_iter()
         .filter(|v| is_valid_vault_name(&v.name) && scope.matches_vault(v))
@@ -69,7 +77,7 @@ pub(crate) async fn load_org_snapshot(
         .cloned()
         .collect();
 
-    Ok(OrgSnapshot::build(
+    let snapshot = OrgSnapshot::build(
         &matching,
         &items,
         &read.skipped,
@@ -77,7 +85,11 @@ pub(crate) async fn load_org_snapshot(
         state.config.thresholds(),
         &defender,
         now,
-    ))
+    );
+    Ok(OrgSnapshot {
+        unlabelled_left_out: left_out,
+        ..snapshot
+    })
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]

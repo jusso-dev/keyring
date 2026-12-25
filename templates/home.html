@@ -43,19 +43,20 @@
       <div class="kpi-gauge-row">
         <svg class="kpi-ring" width="40" height="40" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
           <circle class="ring-track" cx="50" cy="50" r="44" fill="none" stroke-width="12"/>
-          <circle class="ring-fill {% if s.posture_score >= 80 %}chart-ok{% elif s.posture_score >= 55 %}chart-warn{% else %}chart-danger{% endif %}" cx="50" cy="50" r="44" fill="none" stroke-width="12" stroke-dasharray="{{ s.posture_dash }}" stroke-linecap="round" transform="rotate(-90 50 50)"/>
+          <circle class="ring-fill chart-{{ s.posture_tone() }}" cx="50" cy="50" r="44" fill="none" stroke-width="12" stroke-dasharray="{{ s.posture_dash }}" stroke-linecap="round" transform="rotate(-90 50 50)"/>
         </svg>
         <div class="kpi-value">{{ s.posture_score }}%</div>
       </div>
       <div class="kpi-badge-row">
         <span class="badge {{ s.posture_badge }}">{{ s.posture_label }}</span>
       </div>
+      <div class="kpi-sub">{{ s.score_basis() }}</div>
     </a>
 
     <a class="kpi-card kpi-accent" href="/vaults">
       <div class="kpi-top"><span class="kpi-label">Vaults monitored</span></div>
       <div class="kpi-value">{{ s.total_vaults }}</div>
-      <div class="kpi-sub">{{ s.prod_vaults }} prod · {{ s.non_prod_vaults }} non-prod · {{ crate::text::count(s.subscriptions, "subscription") }}</div>
+      <div class="kpi-sub">{{ s.vault_mix() }} · {{ crate::text::count(s.subscriptions, "subscription") }}</div>
     </a>
 
     <a class="kpi-card kpi-accent" href="/search">

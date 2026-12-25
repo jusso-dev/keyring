@@ -8,6 +8,7 @@
 //! [`super::every_vault`]; values are never read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use askama::Template;
 use axum::body::Bytes;
@@ -20,6 +21,7 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
+use crate::azure::fanout::{Limits, Skipped};
 use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::write_lock::NoClaim;
@@ -44,6 +46,7 @@ use crate::routes::secrets::form::{
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
+use crate::routes::used_by::TIME_LIMIT;
 use crate::secret::Secret;
 
 /// Query parameters for `/environments` and `/environments.csv`.
@@ -351,51 +354,60 @@ impl MatrixPage {
     }
 }
 
-async fn load_matrix_filtered(
+async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+    let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
+    let fanned = every_vault::read_secrets(state, session, wanted).await;
+    let read = fanned.read.into_iter().map(|(v, i)| (v, (*i).clone()));
+    matrix_of(state, selected, read.collect(), fanned.skipped)
+}
+
+/// The one row for the secret `name`.
+async fn load_row(
     state: &AppState,
     session: &CurrentSession,
     selected: &[EnvVault],
-    only_secret: Option<&str>,
+    name: &str,
+    limits: Limits,
 ) -> Matrix {
-    let wanted: Vec<String> = selected.iter().map(|v| v.vault.name.clone()).collect();
-    let fanned = every_vault::read_secrets(state, session, wanted).await;
-    let skipped_map: BTreeMap<String, String> = fanned
-        .skipped
+    let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
+    let fanned = every_vault::read_secret(state, session, wanted, name, limits).await;
+    matrix_of(
+        state,
+        selected,
+        fanned.read.into_iter().collect(),
+        fanned.skipped,
+    )
+}
+
+/// For what a page shows beside its own content: no more than `left` of
+/// [`TIME_LIMIT`], however long a whole comparison may take.
+fn beside_a_page(whole: Limits, left: Duration) -> Limits {
+    Limits {
+        concurrency: whole.concurrency,
+        vault_timeout: whole.vault_timeout.min(left),
+        deadline: whole.deadline.min(left),
+    }
+}
+
+fn matrix_of(
+    state: &AppState,
+    selected: &[EnvVault],
+    items: BTreeMap<String, Vec<crate::expiry::Item>>,
+    skipped: Vec<Skipped>,
+) -> Matrix {
+    let skipped: BTreeMap<String, String> = skipped
         .into_iter()
         .map(|s| (s.vault.to_ascii_lowercase(), s.reason))
         .collect();
-    let items_map: BTreeMap<String, Vec<crate::expiry::Item>> = fanned
-        .read
-        .into_iter()
-        .map(|(v, items)| {
-            let kept = match only_secret {
-                Some(target) => items
-                    .iter()
-                    .filter(|i| i.name.eq_ignore_ascii_case(target))
-                    .cloned()
-                    .collect(),
-                None => (*items).clone(),
-            };
-            (v, kept)
-        })
-        .collect();
-
     let columns: Vec<MatrixColumn> = selected
         .iter()
         .map(|ev| MatrixColumn {
             vault: ev.vault.name.clone(),
             env: ev.env.clone(),
-            read_error: skipped_map
-                .get(&ev.vault.name.to_ascii_lowercase())
-                .cloned(),
+            read_error: skipped.get(&ev.vault.name.to_ascii_lowercase()).cloned(),
         })
         .collect();
-
-    Matrix::build(columns, &items_map, now_ts(), state.config.stale_after_days)
-}
-
-async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
-    load_matrix_filtered(state, session, selected, None).await
+    Matrix::build(columns, &items, now_ts(), state.config.stale_after_days)
 }
 
 pub(super) async fn page(
@@ -566,6 +578,18 @@ pub(crate) struct SiblingsView {
 }
 
 impl SiblingsView {
+    /// With what the links need to know of the secret itself.
+    pub(crate) fn of_item(mut self, content_type: &str, can_copy_from_here: bool) -> Self {
+        let content_type = (!content_type.is_empty()).then_some(content_type);
+        if let crate::secret_types::ContentKind::Typed(t) =
+            crate::secret_types::classify(content_type)
+        {
+            self.type_slug = t.slug().to_owned();
+        }
+        self.can_copy_from_here = can_copy_from_here;
+        self
+    }
+
     pub(crate) fn create_href(&self, target_vault: &str, name: &str) -> String {
         let enc = crate::auth::return_to::encode;
         if self.type_slug.is_empty() {
@@ -589,19 +613,18 @@ impl SiblingsView {
     }
 }
 
-/// Look up sibling environments for `vault` and `name`. Never fails the detail
-/// page: if vaults can't be listed, returns `None`.
+/// Look up sibling environments for `vault` and `name`, within [`TIME_LIMIT`].
+/// Never fails the detail page: if vaults can't be listed, returns `None`. Run
+/// it beside the page's own reads, then see [`SiblingsView::of_item`].
 pub(crate) async fn siblings_for_secret(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
     name: &str,
-    content_type: &str,
-    can_copy_from_here: bool,
 ) -> Option<SiblingsView> {
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url)
-        .await
-        .ok()?;
+    let start = tokio::time::Instant::now();
+    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url);
+    let all = tokio::time::timeout(TIME_LIMIT, all).await.ok()?.ok()?;
     let group = environments::group_for_vault(&all, vault)?;
     let mut env_vaults = group.vaults;
     if env_vaults.len() < 2 {
@@ -629,7 +652,8 @@ pub(crate) async fn siblings_for_secret(
         env_vaults = kept;
     }
 
-    let matrix = load_matrix_filtered(state, session, &env_vaults, Some(name)).await;
+    let limits = beside_a_page(state.fanout, TIME_LIMIT.saturating_sub(start.elapsed()));
+    let matrix = load_row(state, session, &env_vaults, name, limits).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -656,19 +680,13 @@ pub(crate) async fn siblings_for_secret(
 
     let enc = crate::auth::return_to::encode;
     let csv = vaults_param(&env_vaults);
-    let type_slug =
-        match crate::secret_types::classify((!content_type.is_empty()).then_some(content_type)) {
-            crate::secret_types::ContentKind::Typed(t) => t.slug().to_owned(),
-            _ => String::new(),
-        };
-
     Some(SiblingsView {
         group_name: group.name,
         rows,
         compare_url: format!("/environments?vaults={}&q={}", enc(&csv), enc(name)),
         set_url: format!("/environments/set?vaults={}&name={}", enc(&csv), enc(name)),
-        type_slug,
-        can_copy_from_here,
+        type_slug: String::new(),
+        can_copy_from_here: false,
     })
 }
 
@@ -818,7 +836,7 @@ async fn without_owner(
     name: &str,
 ) -> Vec<String> {
     let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
-    let matrix = load_matrix_filtered(state, session, &writing, Some(name)).await;
+    let matrix = load_row(state, session, &writing, name, state.fanout).await;
     let row = matrix
         .rows
         .iter()
@@ -861,7 +879,14 @@ async fn existing_notes(
     if name.is_empty() {
         return (notes, Suggestions::default());
     }
-    let matrix = load_matrix_filtered(state, session, selected, Some(name)).await;
+    let matrix = load_row(
+        state,
+        session,
+        selected,
+        name,
+        beside_a_page(state.fanout, TIME_LIMIT),
+    )
+    .await;
     let row = matrix
         .rows
         .iter()

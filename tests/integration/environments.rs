@@ -311,6 +311,45 @@ async fn secret_detail_shows_sibling_environments_and_prefill_links_work() {
     assert!(copy_html.contains("value=\"kv-payments-prod\" selected"));
 }
 
+/// A secret's page and the Set form ask the other vaults for one name each,
+/// however much is in them, and a vault that doesn't answer holds neither up.
+#[tokio::test]
+async fn other_environments_are_asked_for_the_one_name() {
+    let mut w = multi_world(&[]).await;
+    for kv in [&w.dev, &w.test, &w.prod] {
+        kv.put("api-key", "x");
+        kv.put("other", "x");
+    }
+    w.test.put_with("api-key", "x", |v| v.enabled = false);
+    let page = "/v/kv-payments-dev/secrets/api-key";
+    let form = "/environments/set?vaults=kv-payments-dev,kv-payments-test&name=api-key";
+    for (path, vaults) in [(page, &[&w.test, &w.prod][..]), (form, &[&w.dev, &w.test])] {
+        for kv in [&w.dev, &w.test, &w.prod] {
+            kv.log.lock().unwrap().clear();
+        }
+        let (status, html) = w.get(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Disabled") || html.contains("will add a new version"));
+        for kv in vaults {
+            let log = kv.log.lock().unwrap();
+            assert_eq!(log.len(), 1, "{path}: {log:?}");
+            assert!(log[0].ends_with("/secrets/api-key/versions"), "{log:?}");
+        }
+    }
+
+    w.state.fanout = keyring::azure::fanout::Limits {
+        concurrency: 8,
+        vault_timeout: std::time::Duration::from_millis(300),
+        deadline: std::time::Duration::from_millis(400),
+    };
+    w.app = keyring::app(w.state.clone());
+    *w.prod.delay.lock().unwrap() = std::time::Duration::from_secs(60);
+    let (status, html) = w.get(page).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(html.matches(">Not read<").count(), 1, "{html}");
+    assert!(html.contains("Disabled"), "the others still show");
+}
+
 #[tokio::test]
 async fn set_across_environments_writes_distinct_values_and_guards_duplicates() {
     let w = multi_world(&[]).await;

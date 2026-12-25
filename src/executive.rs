@@ -352,9 +352,22 @@ pub struct ControlBar {
     /// With a `total` of 0: it couldn't be read, not that there are none.
     #[serde(skip)]
     unread: bool,
+    /// Read, but not for every vault.
+    #[serde(skip)]
+    partly: bool,
 }
 
 impl ControlBar {
+    /// Of vaults, some of which Azure may not have given the setting for.
+    fn of_vaults(mut self, total_vaults: usize) -> Self {
+        self.partly = self.total > 0 && self.total < total_vaults;
+        self
+    }
+
+    pub(crate) fn not_read(&self) -> bool {
+        self.total == 0 && self.unread
+    }
+
     pub(crate) fn shown(&self) -> String {
         match (self.total, self.unread) {
             (0, true) => "Not read".to_owned(),
@@ -367,6 +380,7 @@ impl ControlBar {
     /// check is an answer.
     fn of_items(mut self, skipped_vaults: usize) -> Self {
         self.unread = skipped_vaults > 0;
+        self.partly = skipped_vaults > 0 && self.total > 0;
         self
     }
 }
@@ -574,7 +588,12 @@ pub struct OrgSnapshot {
     pub visible_vaults: usize,
     pub subscriptions: usize,
     pub prod_vaults: usize,
+    /// Every vault that isn't labelled production.
     pub non_prod_vaults: usize,
+    /// Of those, the ones with no environment label at all.
+    pub unlabelled_vaults: usize,
+    /// Vaults a report of production vaults leaves out for want of a label.
+    pub unlabelled_left_out: usize,
     pub env_groups: Vec<EnvGroupSummary>,
 
     pub total_items: usize,
@@ -663,6 +682,7 @@ fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
         css_class,
         hex,
         unread: true,
+        partly: false,
     }
 }
 
@@ -724,8 +744,11 @@ impl OrgSnapshot {
 
         let mut prod_vaults = 0usize;
         let mut non_prod_vaults = 0usize;
+        let mut unlabelled_vaults = 0usize;
         for v in vaults {
-            if EnvLabel::of(v).is_production() {
+            let env = EnvLabel::of(v);
+            unlabelled_vaults += usize::from(env.is_empty());
+            if env.is_production() {
                 prod_vaults += 1;
             } else {
                 non_prod_vaults += 1;
@@ -942,8 +965,13 @@ impl OrgSnapshot {
                 }
                 None => issues.push("Network setting unknown".into()),
             }
-            if soft_del.is_none() {
-                issues.push("Soft delete unknown".into());
+            match soft_del {
+                Some(true) => {}
+                Some(false) => {
+                    risk = risk.saturating_add(if is_prod { 6 } else { 3 });
+                    issues.push("Soft delete off".into());
+                }
+                None => issues.push("Soft delete unknown".into()),
             }
             if !v.rbac {
                 risk = risk.saturating_add(3);
@@ -1041,16 +1069,19 @@ impl OrgSnapshot {
             control_bar("Azure RBAC enabled", pass_rbac, total_vaults),
             // Vaults Azure didn't give a known setting for aren't counted
             // either way, here and for the network and Defender.
-            control_bar("Soft delete enabled", pass_soft_delete, soft_delete_known),
+            control_bar("Soft delete enabled", pass_soft_delete, soft_delete_known)
+                .of_vaults(total_vaults),
             control_bar("Purge protection enabled", pass_purge, total_vaults),
             control_bar(
                 "Network lockdown (deny / private)",
                 pass_network,
                 network_known,
-            ),
+            )
+            .of_vaults(total_vaults),
             control_bar("Approved private endpoint", pass_pe, total_vaults),
             control_bar("Named vault owners", pass_owners, total_vaults),
-            control_bar("Defender for Key Vault on", pass_defender, defender_known),
+            control_bar("Defender for Key Vault on", pass_defender, defender_known)
+                .of_vaults(total_vaults),
             control_bar(
                 "Credentials with valid expiry",
                 enabled_with_valid_expiry,
@@ -1079,6 +1110,9 @@ impl OrgSnapshot {
         };
         let (posture_label, posture_badge) = if total_vaults == 0 {
             ("No vaults", "badge-muted")
+        } else if posture_score >= 80 && controls.iter().any(|c| c.not_read() || c.partly) {
+            // As for a vault's risk: what wasn't read is never a green tick.
+            ("Strong where read", "badge-muted")
         } else if posture_score >= 80 {
             ("Strong", "badge-ok")
         } else if posture_score >= 55 {
@@ -1342,6 +1376,16 @@ impl OrgSnapshot {
                 href: "/expiry",
             });
         }
+        let no_soft_delete = soft_delete_known.saturating_sub(pass_soft_delete);
+        if no_soft_delete > 0 {
+            actions.push(ActionItem {
+                priority: "High",
+                badge_class: "badge-error",
+                title: format!("Turn on soft delete for {}", count(no_soft_delete, "Key Vault")),
+                detail: "Without soft delete, a deleted secret, certificate or key is gone at once and can't be recovered. Purge protection needs it too.".to_owned(),
+                href: "/vault-health",
+            });
+        }
         let no_purge = total_vaults.saturating_sub(pass_purge);
         if no_purge > 0 {
             actions.push(ActionItem {
@@ -1411,6 +1455,8 @@ impl OrgSnapshot {
             subscriptions,
             prod_vaults,
             non_prod_vaults,
+            unlabelled_vaults,
+            unlabelled_left_out: 0,
             env_groups,
             total_items,
             secrets_count,
@@ -1442,6 +1488,78 @@ impl OrgSnapshot {
             expiry_warn_days,
             expiring_warn,
             defender: defender_summary,
+        }
+    }
+
+    /// "2 prod · 3 non-prod · 1 not labelled".
+    pub(crate) fn vault_mix(&self) -> String {
+        let labelled = self.non_prod_vaults - self.unlabelled_vaults;
+        let mut s = format!("{} prod \u{b7} {labelled} non-prod", self.prod_vaults);
+        if self.unlabelled_vaults > 0 {
+            s.push_str(&format!(" \u{b7} {} not labelled", self.unlabelled_vaults));
+        }
+        s
+    }
+
+    /// What a missing environment label does to this report. `None` when no
+    /// vault lacks one.
+    pub(crate) fn label_note(&self) -> Option<String> {
+        const TAG: &str = "Give each vault an env tag, such as env=prod, to place it.";
+        let has = |n: usize| {
+            let (has, it) = if n == 1 {
+                ("has", "it")
+            } else {
+                ("have", "they")
+            };
+            (
+                format!("{} {has} no environment label", count(n, "vault")),
+                it,
+            )
+        };
+        if self.unlabelled_left_out > 0 {
+            let (lead, it) = has(self.unlabelled_left_out);
+            let isnt = if it == "it" {
+                "it isn't"
+            } else {
+                "they aren't"
+            };
+            return Some(format!(
+                "{lead}, so {isnt} in this report of production vaults. {TAG}"
+            ));
+        }
+        (self.unlabelled_vaults > 0).then(|| {
+            let (lead, it) = has(self.unlabelled_vaults);
+            let is = if it == "it" { "it is" } else { "they are" };
+            format!("{lead}, so {is} weighed as non-production here. {TAG}")
+        })
+    }
+
+    /// What the posture score was worked out from: a control that couldn't be
+    /// read isn't in it, which can only make it look better.
+    pub(crate) fn score_basis(&self) -> String {
+        let all = self.controls.len();
+        let not_read = self.controls.iter().filter(|c| c.not_read()).count();
+        let partly = self.controls.iter().filter(|c| c.partly).count();
+        if not_read + partly == 0 {
+            return format!("Across {all} security controls");
+        }
+        let mut s = format!("From {} of {all} security controls", all - not_read);
+        if not_read > 0 {
+            s.push_str(&format!(", {not_read} not read"));
+        }
+        if partly > 0 {
+            s.push_str(&format!(", {partly} read for some vaults only"));
+        }
+        s
+    }
+
+    /// The class for the score's ring and tile.
+    pub(crate) fn posture_tone(&self) -> &'static str {
+        match self.posture_badge {
+            "badge-ok" => "ok",
+            "badge-warn" => "warn",
+            "badge-error" => "danger",
+            _ => "muted",
         }
     }
 
@@ -1520,13 +1638,16 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let subs_s = count(snap.subscriptions, "subscription");
     let posture_s = format!("{} ({score_str})", snap.posture_label);
     let summary_detail = format!(
-        "{} ({} read, {} skipped); {}, {}, {}",
+        "{} ({} read, {} skipped); {}, {}, {}. Posture score: {}{}",
         count(snap.total_vaults, "vault"),
         snap.read_vaults,
         snap.skipped_vaults,
         count(snap.secrets_count, "secret"),
         count(snap.certs_count, "cert"),
-        count(snap.keys_count, "key")
+        count(snap.keys_count, "key"),
+        snap.score_basis().to_lowercase(),
+        snap.label_note()
+            .map_or(String::new(), |n| format!(". {n}"))
     );
     w.row(&[
         "Summary",
@@ -1609,7 +1730,7 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     ]);
 
     for c in &snap.controls {
-        let passed = format!("{}/{} ({}%)", c.passed, c.total, c.pct);
+        let passed = c.shown();
         w.row(&[
             "Control", &c.label, "", "", "PassRate", &passed, "", "", "", "", "", "", "", "", "",
             "", "",
@@ -1772,6 +1893,113 @@ mod tests {
             .find(|l| l.starts_with("Vault,kv-odd,"))
             .unwrap();
         assert_eq!(line.matches("Unknown").count(), 3, "{line}");
+    }
+
+    /// Defender on, with nothing open and nothing left unread.
+    fn all_read() -> Defender {
+        Defender::from_rows(Ok(vec![("sub-1".into(), "Standard".into())]), Ok(vec![]))
+    }
+
+    fn snapshot(vaults: &[Vault], items: &[Item], skipped: &[&str], d: &Defender) -> OrgSnapshot {
+        let skipped: Vec<Skipped> = skipped
+            .iter()
+            .map(|v| Skipped {
+                vault: (*v).into(),
+                reason: "No role".into(),
+            })
+            .collect();
+        let t = Thresholds::default();
+        OrgSnapshot::build(vaults, items, &skipped, vaults.len(), t, d, 1_760_000_000)
+    }
+
+    /// A control nobody could read isn't in the score, so the score says how
+    /// many are, and a high one isn't a green tick.
+    #[test]
+    fn the_score_says_what_it_leaves_out() {
+        let good = |n: &str| make_vault(n, "prod", true, true, true);
+        let items = [make_item(
+            "kv-a",
+            "s",
+            ItemType::Secret,
+            Some(1_760_000_000 + 200 * DAY),
+            1_760_000_000,
+        )];
+        let of = |s: &OrgSnapshot| (s.posture_score, s.posture_label, s.posture_tone());
+
+        let whole = snapshot(&[good("kv-a"), good("kv-b")], &items, &[], &all_read());
+        assert_eq!(of(&whole), (100, "Strong", "ok"));
+        assert_eq!(whole.score_basis(), "Across 9 security controls");
+
+        // None to check isn't the same as not read.
+        let empty = snapshot(&[good("kv-a")], &[], &[], &all_read());
+        assert_eq!(empty.score_basis(), "Across 9 security controls");
+
+        let no_plan = Defender::not_read("No role");
+        let blind = snapshot(&[good("kv-a")], &[], &["kv-a"], &no_plan);
+        assert_eq!(of(&blind), (100, "Strong where read", "muted"));
+        assert_eq!(
+            blind.score_basis(),
+            "From 6 of 9 security controls, 3 not read"
+        );
+        let opts =
+            ReportOptions::sanitized("", "", "", "", "", "", false, true, true, true, true, "Q4");
+        let csv = to_csv(&blind, &opts, "now");
+        assert!(csv.contains("Control,Defender for Key Vault on,,,PassRate,Not read,"));
+        assert!(csv.contains("Posture score: from 6 of 9 security controls, 3 not read"));
+        assert!(!csv.contains("0/0"));
+
+        let mut odd = good("kv-b");
+        odd.health.soft_delete = None;
+        let some = snapshot(&[good("kv-a"), odd], &items, &[], &all_read());
+        assert_eq!(of(&some), (100, "Strong where read", "muted"));
+        assert_eq!(
+            some.score_basis(),
+            "From 9 of 9 security controls, 1 read for some vaults only"
+        );
+
+        // A poor score stays one, however much was read.
+        let bad = make_vault("kv-a", "prod", false, false, false);
+        let poor = snapshot(&[bad], &[], &["kv-a"], &no_plan);
+        assert_eq!(poor.posture_tone(), "danger", "{}", poor.posture_score);
+    }
+
+    #[test]
+    fn a_vault_without_soft_delete_is_a_risk_and_an_action() {
+        let mut v = make_vault("kv-a", "prod", true, true, true);
+        v.health.soft_delete = Some(false);
+        let snap = snapshot(&[v], &[], &[], &all_read());
+        let row = &snap.vault_rows[0];
+        assert_eq!((row.risk_score, row.risk_label), (6, "Medium"));
+        assert_eq!(row.issues_summary, "Soft delete off");
+        assert_eq!(snap.actions.len(), 1);
+        assert_eq!(snap.actions[0].title, "Turn on soft delete for 1 Key Vault");
+    }
+
+    /// A vault nobody labelled isn't quietly taken for a test one.
+    #[test]
+    fn vaults_with_no_environment_label_are_named_as_such() {
+        let vaults = [
+            make_vault("kv-a", "prod", true, true, true),
+            make_vault("kv-b", "dev", true, true, true),
+            make_vault("kv-shared", "", true, true, true),
+        ];
+        let mut snap = snapshot(&vaults, &[], &[], &all_read());
+        assert_eq!(
+            snap.vault_mix(),
+            "1 prod \u{b7} 1 non-prod \u{b7} 1 not labelled"
+        );
+        assert!(
+            snap.label_note().unwrap().starts_with(
+                "1 vault has no environment label, so it is weighed as non-production"
+            )
+        );
+        snap.unlabelled_left_out = 2;
+        assert!(snap.label_note().unwrap().starts_with(
+            "2 vaults have no environment label, so they aren't in this report of production"
+        ));
+        let none = snapshot(&vaults[..2], &[], &[], &all_read());
+        assert_eq!(none.label_note(), None);
+        assert_eq!(none.vault_mix(), "1 prod \u{b7} 1 non-prod");
     }
 
     #[test]
