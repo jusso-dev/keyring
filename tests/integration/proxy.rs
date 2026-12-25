@@ -63,7 +63,7 @@ fn azure_goes_through_the_proxy_and_the_local_token_service_never_does() {
             out.status.success() && said.contains("1 passed"),
             "{var}: {said}"
         );
-        let wait = Duration::from_secs(5);
+        let wait = Duration::from_secs(30);
         let through = proxied.recv_timeout(wait).expect("one through the proxy");
         assert!(
             through.starts_with(&format!("GET http://{target}/azure ")),

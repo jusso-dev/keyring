@@ -27,7 +27,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Behind a trusted proxy, one byte outside ASCII in an `X-Forwarded-For` header a browser sent made Keyring ignore the whole header, so its events carried the proxy's address in place of theirs. Each entry is read on its own now.
 
 ### Fixed
-- Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies.
+- Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies. Each is read on its own now, and only a cookie with exactly Keyring's name is Keyring's.
 - Event Grid deliveries were lost when Keyring couldn't fetch Entra's signing keys, such as just after a restart: it answered 401, which Event Grid doesn't retry. It now answers 503.
 - On shutdown, audit events waiting out Keyring's own retry backoff were dropped without a last try or a log line.
 - Turning a PIM role on or off that ended in a server error or a dropped connection was reported as a plain failure, although PIM may have done it. The page now says so and links to My access.

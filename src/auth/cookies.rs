@@ -7,12 +7,19 @@ use axum::http::{HeaderMap, HeaderValue};
 /// Find a cookie value by name in the request's `Cookie` headers. Read one
 /// cookie at a time: one from another app on the same domain that isn't
 /// ASCII, or isn't text at all, is passed over and hides no other.
+///
+/// Only spaces and tabs are taken off around a cookie. A browser lets no
+/// other site set a name that starts with `__Host-`, but it doesn't guard one
+/// with a Unicode space in front, which `str::trim` would turn into ours.
 pub fn get<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
         .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
-        .filter_map(|pair| std::str::from_utf8(pair).ok()?.trim().split_once('='))
+        .filter_map(|pair| {
+            let pair = std::str::from_utf8(pair).ok()?;
+            pair.trim_matches([' ', '\t']).split_once('=')
+        })
         .find(|(k, v)| *k == name && !v.is_empty())
         .map(|(_, v)| v)
 }
@@ -87,6 +94,49 @@ mod tests {
         assert_eq!(get(&h, "keyring_session"), Some("abc"));
         assert_eq!(get(&h, "b"), Some("2"));
         assert_eq!(get(&h, "keyring"), None);
+    }
+
+    /// A browser lets only Keyring itself set a `__Host-` cookie, going by the
+    /// start of its name. So a name that only looks like it after something
+    /// is taken off the front is another app's, and is never read as ours.
+    #[test]
+    fn a_name_with_something_in_front_of_it_isnt_keyrings() {
+        let name = "__Host-keyring_session";
+        for first in [
+            "\u{a0}", "\u{85}", "\u{1680}", "\u{2000}", "\u{2028}", "\u{202f}", "\u{205f}",
+            "\u{3000}", "\u{200b}", "\u{feff}", "x", "\"", "$", ",",
+        ] {
+            for sent in [
+                format!("{first}{name}=planted"),
+                format!("{name}{first}=planted"),
+                format!("a=1; {first} {name}=planted"),
+            ] {
+                let mut h = HeaderMap::new();
+                h.insert(COOKIE, HeaderValue::from_bytes(sent.as_bytes()).unwrap());
+                assert_eq!(get(&h, name), None, "{sent:?}");
+                h.append(
+                    COOKIE,
+                    HeaderValue::from_static("__Host-keyring_session=ours"),
+                );
+                assert_eq!(get(&h, name), Some("ours"), "{sent:?}");
+            }
+        }
+        // A cookie with no name.
+        let mut h = HeaderMap::new();
+        h.insert(
+            COOKIE,
+            HeaderValue::from_static("=__Host-keyring_session=planted"),
+        );
+        assert_eq!(get(&h, name), None);
+        // The one space a browser puts after each `;`, and a stray tab.
+        for sent in [
+            "a=1; __Host-keyring_session=ours",
+            "\t__Host-keyring_session=ours \t",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(COOKIE, HeaderValue::from_static(sent));
+            assert_eq!(get(&h, name), Some("ours"), "{sent:?}");
+        }
     }
 
     /// Any app on the same domain can leave cookies of its own in the header,

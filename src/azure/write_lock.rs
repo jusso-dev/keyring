@@ -373,39 +373,41 @@ impl NewClaim {
         url: &str,
         token: &Secret,
     ) -> Result<reqwest::header::HeaderValue, AzureError> {
-        let head = request(&shared.http, reqwest::Method::HEAD, url, token)
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
-        if !head.status().is_success() {
-            return Err(unavailable());
+        // Twice, because the answer to taking it over can be lost as well.
+        for _ in 0..2 {
+            let head = request(&shared.http, reqwest::Method::HEAD, url, token)
+                .send()
+                .await
+                .map_err(|_| unavailable())?;
+            if !head.status().is_success() {
+                return Err(unavailable());
+            }
+            let meta = |k: &str| head.headers().get(k).and_then(|v| v.to_str().ok());
+            let etag = head.headers().get(ETAG).cloned().ok_or_else(unavailable)?;
+            if meta(OWNER_HEADER) == Some(&self.owner) {
+                return Ok(etag);
+            }
+            let expires_at: u64 = meta(EXPIRES_HEADER)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(unavailable)?;
+            if expires_at > self.now {
+                return Err(unavailable());
+            }
+            let takeover = self
+                .put(shared, url, token)
+                .header(IF_MATCH, etag)
+                .send()
+                .await;
+            match takeover {
+                Ok(r) if r.status() == reqwest::StatusCode::CREATED => {
+                    tracing::warn!("Reclaimed expired shared write claim");
+                    return r.headers().get(ETAG).cloned().ok_or_else(unavailable);
+                }
+                Ok(r) if !r.status().is_server_error() => return Err(unavailable()),
+                _ => {}
+            }
         }
-        let meta = |k: &str| head.headers().get(k).and_then(|v| v.to_str().ok());
-        let etag = head.headers().get(ETAG).cloned().ok_or_else(unavailable)?;
-        if meta(OWNER_HEADER) == Some(&self.owner) {
-            return Ok(etag);
-        }
-        let expires_at: u64 = meta(EXPIRES_HEADER)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(unavailable)?;
-        if expires_at > self.now {
-            return Err(unavailable());
-        }
-        let takeover = self
-            .put(shared, url, token)
-            .header(IF_MATCH, etag)
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
-        if takeover.status() != reqwest::StatusCode::CREATED {
-            return Err(unavailable());
-        }
-        tracing::warn!("Reclaimed expired shared write claim");
-        takeover
-            .headers()
-            .get(ETAG)
-            .cloned()
-            .ok_or_else(unavailable)
+        Err(unavailable())
     }
 }
 
@@ -894,6 +896,42 @@ mod tests {
                 claimed_soon(&two, "one", &format!("{method} {fault:?}")).await;
                 server.abort();
             }
+        }
+    }
+
+    /// The same for a claim made over an expired one: whatever becomes of the
+    /// answer, the item is claimed by this attempt or is free to try again.
+    #[tokio::test]
+    async fn a_lost_answer_to_a_takeover_doesnt_leave_an_item_held() {
+        for fault in [Fault::Refused, Fault::DoneThen500, Fault::DoneThenCut] {
+            let claims = Claims::default();
+            claims.lock().unwrap().insert(
+                item_key(VAULT, "one"),
+                Blob {
+                    etag: r#""old""#.into(),
+                    owner: Some("somebody else".into()),
+                    expires_at: Some("1600000000".into()),
+                    ..Blob::default()
+                },
+            );
+            // The first PUT finds the old claim. The second takes it over.
+            let mut puts = 0;
+            let (base, server) = start_faulty_blob_server(claims, move |m| {
+                puts += u32::from(m == axum::http::Method::PUT);
+                let takeover = m == axum::http::Method::PUT && puts == 2;
+                if takeover { fault } else { Fault::No }
+            })
+            .await;
+            let clock = Arc::new(AtomicU64::new(1_700_000_000));
+            let (one, two) = (
+                test_replica(&base, clock.clone()),
+                test_replica(&base, clock),
+            );
+            let guard = one.acquire(VAULT, "one").await.expect("taken over");
+            assert!(two.acquire(VAULT, "one").await.is_err(), "{fault:?}");
+            guard.write(async { Ok(()) }).await.unwrap();
+            claimed_soon(&two, "one", &format!("{fault:?}")).await;
+            server.abort();
         }
     }
 

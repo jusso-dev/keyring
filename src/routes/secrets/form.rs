@@ -407,10 +407,13 @@ pub(crate) fn with_fields(
     let tags = owner::with_owners(tags, current, owners, rules, errors);
     // A note posted back as it was is kept to the byte, whatever is in it, so
     // one set in the portal never blocks, or is changed by, another edit.
-    // Emptying the field removes it, even one that was only spaces.
+    // Emptying the field removes it, even one that was only spaces. One that
+    // is empty already makes way for a tag that needs its place.
+    let room = tags.len() < MAX_TAGS;
     let untouched = current
         .get(description::TAG)
-        .filter(|s| s.is_empty() == note.is_empty() && description::same(s, note));
+        .filter(|s| s.is_empty() == note.is_empty() && description::same(s, note))
+        .filter(|s| !s.is_empty() || room);
     let note = match untouched {
         Some(stored) => Ok(Some(stored.clone())),
         None => description::clean(note),
@@ -1104,5 +1107,28 @@ mod tests {
         };
         assert!(!run(MAX_TAGS - 1));
         assert!(run(MAX_TAGS));
+    }
+    /// An empty description tag, set outside Keyring, is kept as it is, but
+    /// not at the cost of a tag someone adds: "leave Description empty" is no
+    /// help when it already is.
+    #[test]
+    fn an_empty_note_makes_way_for_a_tag() {
+        let mut current: BTreeMap<String, String> = (1..MAX_TAGS)
+            .map(|i| (format!("t{i}"), "v".to_owned()))
+            .collect();
+        let rows = current.clone();
+        current.insert(description::TAG.into(), String::new());
+        assert_eq!(current.len(), MAX_TAGS);
+        let save = |rows: &BTreeMap<String, String>| {
+            let mut errors = FieldErrors::new();
+            let (owners, rules) = (owner::Posted::default(), owner::Rules::default());
+            let tags = with_fields(rows, &current, "", owners, rules, &mut errors);
+            assert!(errors.is_empty(), "{errors:?}");
+            tags
+        };
+        assert_eq!(save(&rows), current, "nothing was changed");
+        let mut added = rows;
+        added.insert("one-more".into(), "v".into());
+        assert_eq!(save(&added), added);
     }
 }
