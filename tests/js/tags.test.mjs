@@ -104,6 +104,15 @@ test("no more rows than the server reads", () => {
   assert.equal(rows(main).length, 3);
 });
 
+test("Add a tag is hidden from the start on a form that is full", () => {
+  const full = form({ rows: [["a", "1"], ["b", "2"]], max: 2 });
+  assert.equal(button(full.main, "tag-add").hidden, true);
+  const room = form({ rows: [["a", "1"], ["b", "2"]], max: 3 });
+  assert.equal(button(room.main, "tag-add").hidden, false);
+  const none = form({ rows: [], max: 2 });
+  assert.equal(button(none.main, "tag-add").hidden, false);
+});
+
 test("removing a row at the limit lets Add a tag fill the gap", () => {
   const { main } = form({ rows: [["a", "1"], ["b", "2"], ["c", "3"]], max: 3 });
   const add = button(main, "tag-add");

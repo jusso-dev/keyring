@@ -135,6 +135,30 @@ test("rows that aren't the five expected fields in their shapes are dropped", as
   assert.ok(buttons[0].textContent.startsWith("Blair (Group)"));
 });
 
+test("someone without a name goes by the next thing there is", async () => {
+  const people = [
+    [{ mail: "b@example.com", upn: "b@corp.example" }, "b@example.com"],
+    [{ upn: "b@corp.example" }, "b@corp.example"],
+    [{}, BLAIR],
+  ];
+  for (const [who, shown] of people) {
+    // An entry that isn't a person at all is left out, not an error.
+    const { main, clock, doc } = form(answer({ results: [null, "x", 7, { id: 5 }, { id: BLAIR, type: "Guest", ...who }] }));
+    type(main, clock, "bl");
+    await settle();
+    const { list, input, hidden, status } = parts(main);
+    const buttons = list.querySelectorAll("button");
+    assert.equal(buttons.length, 1);
+    const detail = who.mail || who.upn || "";
+    assert.equal(buttons[0].textContent, `${BLAIR} (Guest) ${detail}`);
+    assert.equal(status.textContent, "1 found. Pick one.");
+    buttons[0].click();
+    assert.equal(input.value, shown);
+    assert.equal(hidden.value, BLAIR);
+    assert.equal(doc.activeElement, input);
+  }
+});
+
 test("the server's message is shown, and a failed search says what to do", async () => {
   let { main, clock } = form(answer({ results: [], problem: "consent", message: "Needs User.ReadBasic.All" }));
   type(main, clock, "bl");

@@ -82,6 +82,15 @@ test("the live filter hides rows at once and speaks the count after a pause", ()
   assert.deepEqual(count.texts, ["2 of 3 secrets on this page match."], "spoken once");
 });
 
+test("the live filter matches as the server does: any case, no spaces around", () => {
+  const p = listPage(["db-password\nenv=prod", "api-key\nenv=dev"]);
+  const rows = p.main.querySelectorAll("tr");
+  type(p, "  ENV=Prod ");
+  assert.deepEqual(rows.map((r) => r.hidden), [false, true]);
+  type(p, "   ");
+  assert.deepEqual(rows.map((r) => r.hidden), [false, false], "nothing typed hides nothing");
+});
+
 test("the live filter points at the server search when there are more pages", () => {
   const p = listPage(["db-password", "api-key"], { paged: true });
   type(p, "api");

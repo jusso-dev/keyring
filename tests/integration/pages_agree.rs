@@ -651,6 +651,7 @@ async fn every_link_opens() {
 
     let mut ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut parts = Vec::new();
+    let mut forms = BTreeMap::new();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::from(["/".to_owned()]);
     let mut queue = VecDeque::from([("/".to_owned(), String::new())]);
@@ -718,6 +719,13 @@ async fn every_link_opens() {
                 queue.push_back((to.to_owned(), from));
             }
         }
+        for form in html.split("<form ").skip(1) {
+            let tag = between(form, "", ">");
+            if tag.contains("method=\"post\"") {
+                let to = between(&tag[tag.find("action=\"").unwrap() + 8..], "", "\"");
+                forms.insert(to.to_owned(), tag.contains("multipart/form-data"));
+            }
+        }
         let own = html
             .split(" id=\"")
             .skip(1)
@@ -732,4 +740,32 @@ async fn every_link_opens() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(ids.len() > 500, "only {} pages", ids.len());
+
+    // Every form on them goes to a route that is there, and that refuses it
+    // without the page's own token.
+    let before = w.kv.state.log.lock().unwrap().len();
+    let mut routes = BTreeSet::new();
+    for (to, multipart) in forms {
+        let res = if multipart {
+            w.post_multipart_with_csrf("forged", &to, &[]).await
+        } else {
+            let req = axum::http::Request::post(&to)
+                .header("origin", "http://localhost:3000")
+                .header("cookie", &w.cookie)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from("csrf=forged"))
+                .unwrap();
+            tower::ServiceExt::oneshot(w.app.clone(), req)
+                .await
+                .unwrap()
+        };
+        assert_eq!(res.status(), 403, "{to}");
+        let html = support::body_text(res).await;
+        assert!(html.contains("out of date"), "{to}: {html}");
+        routes.insert(to.replace(|c: char| c.is_ascii_digit(), ""));
+    }
+    let after = w.kv.state.log.lock().unwrap();
+    let wrote = |l: &&String| !l.starts_with("GET");
+    assert_eq!(after[before..].iter().find(wrote), None);
+    assert!(routes.len() > 60, "{routes:?}");
 }
