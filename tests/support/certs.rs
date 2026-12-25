@@ -422,6 +422,8 @@ async fn cancel_pending(
     }
     let mut certs = s.certs.lock().unwrap();
     match certs.get_mut(&name).and_then(|c| c.pending.as_mut()) {
+        // "If the request isn't 'inProgress', an http status of 400".
+        Some(p) if p["status"] != "inProgress" => err(400, "BadParameter"),
         Some(p) => {
             p["cancellation_requested"] = body["cancellation_requested"].clone();
             json_response(StatusCode::OK, p.clone())

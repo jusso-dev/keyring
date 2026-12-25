@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::auth::assertion::ManagedIdentityTokens;
-use crate::azure::{AzureError, certs::Operation};
+use crate::azure::AzureError;
+use crate::azure::certs::{Cancelled, Operation};
 use crate::secret::Secret;
 use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 
@@ -318,8 +319,8 @@ impl WriteLocks {
         self: &Arc<Self>,
         vault_url: &str,
         name: &str,
-        cancel: impl Future<Output = Result<bool, AzureError>>,
-    ) -> Result<(), AzureError> {
+        cancel: impl Future<Output = Result<Cancelled, AzureError>>,
+    ) -> Result<Cancelled, AzureError> {
         let key = item_key(vault_url, name);
         if let Some(claim) = self.pending_claim(&key).await {
             let cancelled = cancel.await.inspect_err(|e| {
@@ -327,15 +328,15 @@ impl WriteLocks {
                     crate::audit::note_outcome_unknown();
                 }
             })?;
-            if cancelled {
+            if cancelled.settled() {
                 self.release_pending(&key, claim).await;
             }
+            Ok(cancelled)
         } else {
             // External operations have no pending marker. An ordinary guard also
             // prevents cancellation racing a create that is still recording its marker.
-            self.acquire(vault_url, name).await?.write(cancel).await?;
+            self.acquire(vault_url, name).await?.write(cancel).await
         }
-        Ok(())
     }
 
     async fn release_pending(&self, key: &str, claim: PendingClaim) {

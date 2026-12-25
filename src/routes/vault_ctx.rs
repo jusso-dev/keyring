@@ -51,6 +51,9 @@ pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &s
     if problem.status == StatusCode::NOT_FOUND
         && let Some((list, label)) = list_of(path)
     {
+        if list.ends_with("/deleted") {
+            problem.message = "It isn't among the deleted ones now. It may have been recovered, or permanently deleted.".into();
+        }
         problem = problem.leading_to(&list, label);
         if list != path {
             problem = problem.with_also(NextStep::Retry(path.to_owned()));

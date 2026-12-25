@@ -125,7 +125,7 @@ Downloading the public certificate writes no event. A private key download shows
 | Problem | What to do |
 | --- | --- |
 | Only **Self (self-signed)** is offered | You need Key Vault Certificates Officer to list issuers, or the vault has none |
-| A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Cancel this request** and try again |
+| A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Remove this request** and try again |
 | Upload refused: password probably wrong | Start again and type the password. Key Vault's own message shows after "Key Vault said:" |
 | A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`) |
 

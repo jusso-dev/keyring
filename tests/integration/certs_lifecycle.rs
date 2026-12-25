@@ -2,8 +2,9 @@
 
 use crate::support;
 
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode};
 use support::{body_text, location};
+use tower::ServiceExt;
 
 fn create_fields<'a>(name: &'a str, issuer: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
@@ -399,6 +400,83 @@ async fn pending_request_can_be_cancelled() {
         body_text(res).await.contains("Pick another name."),
         "cancel released the name for the existence check"
     );
+}
+
+/// Key Vault only takes a request to cancel for one still in progress. One
+/// that failed can be cleared away, and one that was issued meanwhile, or
+/// has gone, isn't said to be cancelled.
+#[tokio::test]
+async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
+    for (became, status, says, cleared) in [
+        (
+            Some("inProgress"),
+            303,
+            "Cancelled the request for pub-tls",
+            true,
+        ),
+        (Some("failed"), 303, "Removed the request for pub-tls", true),
+        (
+            Some("cancelled"),
+            303,
+            "Removed the request for pub-tls",
+            true,
+        ),
+        (Some("completed"), 409, "Nothing to cancel", false),
+        (None, 409, "Nothing to cancel", true),
+    ] {
+        let w = support::world().await;
+        let extra = &w.kv.state.cert_extra;
+        extra.issuers.lock().unwrap().push("DigiCert-OV".into());
+        w.post(
+            "/v/kv-test/certificates/-/new",
+            &create_fields("pub-tls", "DigiCert-OV"),
+        )
+        .await;
+        {
+            let mut certs = w.kv.state.certs.lock().unwrap();
+            let cert = certs.get_mut("pub-tls").unwrap();
+            match became {
+                Some(b) => cert.pending.as_mut().unwrap()["status"] = b.into(),
+                None => cert.pending = None,
+            }
+        }
+        if let Some(b) = became.filter(|b| *b != "completed") {
+            let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
+            let ended = b != "inProgress";
+            assert_eq!(html.contains(">Remove this request<"), ended, "{b}");
+            assert_eq!(html.contains(">Cancel this request<"), !ended, "{b}");
+        }
+        let res = w
+            .post("/v/kv-test/certificates/pub-tls/pending/cancel", &[])
+            .await;
+        assert_eq!(res.status().as_u16(), status, "{became:?}");
+        let said = match support::flash_cookie(&res) {
+            Some(f) => {
+                let cookie = format!("{}; {f}", w.cookie);
+                let req = Request::builder()
+                    .uri(location(&res))
+                    .header("cookie", cookie)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                body_text(w.app.clone().oneshot(req).await.unwrap()).await
+            }
+            None => body_text(res).await,
+        };
+        assert!(said.contains(says), "{became:?}: {said}");
+        // Key Vault can't take back what it asked the issuer for.
+        assert_eq!(
+            said.contains("The issuer may still issue it"),
+            became == Some("inProgress"),
+            "{became:?}"
+        );
+        assert_eq!(
+            w.kv.state.certs.lock().unwrap()["pub-tls"]
+                .pending
+                .is_none(),
+            cleared,
+            "{became:?}"
+        );
+    }
 }
 
 #[tokio::test]

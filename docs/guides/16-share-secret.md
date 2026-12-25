@@ -87,7 +87,7 @@ Keyring refuses these before anything changes in Azure:
 
 | Check | What you see |
 | --- | --- |
-| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | "This secret has a reveal limit". Keyring won't give anyone else access to read it |
+| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | No **Share** button when the current version has the tag, and **Shared with** says why. A share tried anyway says "This secret has a reveal limit": Keyring won't give anyone else access to read it |
 | The vault uses access policies | No **Share** button. A share tried anyway says "This vault can't share one secret": access policies can only give access to every secret in the vault |
 | The secret belongs to a certificate | "This secret belongs to a certificate", with a link to open the certificate |
 | You picked yourself | "That's you. You can't share a secret with yourself. Nothing was shared." |
@@ -113,7 +113,7 @@ Azure then decides:
 
 | Problem | What to do |
 | --- | --- |
-| No **Share** button | Sharing is off in your Keyring, or the vault uses access policies |
+| No **Share** button | Sharing is off in your Keyring, the vault uses access policies, or the secret has a reveal limit |
 | "Not shared" with the roles named | Ask whoever looks after the vault for one of them, or ask them to share it |
 | The person still can't read it | Azure can take a few minutes. If PIM said it needs approval, it isn't on until someone approves it |
 | The picker finds nobody | Type their exact email address or object ID. If the picker says Keyring can't search the directory, ask whoever runs Keyring about the Graph permissions |

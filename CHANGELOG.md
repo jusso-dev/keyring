@@ -37,6 +37,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A vault can be opened by its name on **Vaults**. Azure doesn't list a vault to people whose only role is on what's in it, such as Key Vault Secrets User, and they were told they had none.
 - **Audit**, **My access** and **My shares** said a vault didn't exist when Azure only doesn't list it for you, and **Search**, **Expiry** and **Age** said nothing matched when there was no vault to look in. They say which it is, and what to ask for.
 - "Can't reach this vault" says that there may be no vault with that name.
+- "Cancel this request" could never work on a certificate request that had failed, because Key Vault only takes a request to cancel for one in progress. It is now "Remove this request", and does. One that was issued meanwhile is said to be, and cancelling one with an issuer says that the issuer may still issue it.
 - **Share** was offered on a secret with a reveal limit, and **Copy to another vault** on a disabled one, where each is always refused.
 - An item that isn't there offered only **Try again**. It leads to the list it isn't in as well.
 - A vault read in part said "you don't have a Key Vault role on it" to people who have one, gave the first reason for every kind, and Home said it had read 0 vaults above the counts it had read.

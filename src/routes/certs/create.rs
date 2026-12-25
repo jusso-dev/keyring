@@ -14,12 +14,12 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::certs::{
-    CreateCert, IssuerProps, KeyProps, LifetimeAction, LifetimeActionType, LifetimeTrigger, Policy,
-    SecretProps, SubjectAltNames, X509Props,
+    Cancelled, CreateCert, IssuerProps, KeyProps, LifetimeAction, LifetimeActionType,
+    LifetimeTrigger, Policy, SecretProps, SubjectAltNames, X509Props,
 };
 use crate::azure::secrets::Attributes;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageResult, rejection_message};
+use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash;
 use crate::routes::forms::{CsrfForm, FieldErrors};
 use crate::routes::lifecycle::redirect_with;
@@ -604,11 +604,23 @@ pub(crate) async fn cancel_pending(
         .cancel_certificate(&certs.vault_url, &name, certs.cancel_pending(&name))
         .await
     {
-        Ok(()) => Ok(redirect_with(
-            &state,
-            &path,
-            format!("Cancelled the request for {name}."),
-        )),
+        Ok(became) => {
+            let said = match became {
+                Cancelled::Stopped { by_issuer: true } => format!(
+                    "Cancelled the request for {name}. The issuer may still issue it, but it won't come to this vault. If you pay for each one, check with the issuer."
+                ),
+                Cancelled::Stopped { by_issuer: false } => {
+                    format!("Cancelled the request for {name}.")
+                }
+                Cancelled::Cleared => {
+                    format!("Removed the request for {name}. It had already stopped.")
+                }
+                Cancelled::Issued | Cancelled::Gone => {
+                    return Err(PageError::new(shell, nothing_to_cancel(&name, &path)).into());
+                }
+            };
+            Ok(redirect_with(&state, &path, said))
+        }
         Err(e) => Err(write_problem(
             shell,
             &e,
@@ -617,6 +629,17 @@ pub(crate) async fn cancel_pending(
             &path,
         )),
     }
+}
+
+fn nothing_to_cancel(name: &str, page: &str) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "Nothing to cancel",
+        format!(
+            "No request is waiting for {name} any more. It may have been issued, or cancelled already."
+        ),
+    )
+    .leading_to(page, "See the certificate")
 }
 
 #[cfg(test)]

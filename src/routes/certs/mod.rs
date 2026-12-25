@@ -367,6 +367,8 @@ pub(super) struct PendingView {
     pub status: String,
     pub details: String,
     pub failed: bool,
+    /// Failed or cancelled: there is nothing left to stop, only to clear away.
+    pub ended: bool,
     /// Self-signed and still being made: usually done in seconds.
     pub creating: bool,
 }
@@ -374,15 +376,11 @@ pub(super) struct PendingView {
 impl PendingView {
     pub(super) fn from_op(op: &Operation) -> Option<Self> {
         let status = op.status.clone().unwrap_or_default();
-        if status.eq_ignore_ascii_case("completed") {
+        if op.completed() {
             return None;
         }
         let failed = op.error.is_some() || status.eq_ignore_ascii_case("failed");
-        let self_signed = op
-            .issuer
-            .as_ref()
-            .and_then(|i| i.name.as_deref())
-            .is_some_and(|n| n.eq_ignore_ascii_case("Self"));
+        let self_signed = op.is_self_signed();
         let in_progress = status.eq_ignore_ascii_case("inProgress");
         Some(Self {
             creating: self_signed && in_progress && !failed,
@@ -401,6 +399,7 @@ impl PendingView {
                 .or_else(|| op.status_details.clone())
                 .unwrap_or_default(),
             failed,
+            ended: op.terminal(),
         })
     }
 }

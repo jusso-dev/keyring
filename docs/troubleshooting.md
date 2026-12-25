@@ -78,7 +78,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | "Key Vault said:" under a form | Key Vault refused what was sent (a 400) and this is its own reason, cut to 500 characters. It usually names the field and the rule. What you typed is kept, so fix that field and send it again |
 | "The private key can't be downloaded" | The certificate's policy keeps the key in Key Vault. You can still download the public .cer |
 | A new self-signed certificate shows "Being created" | Key Vault is still making it, which usually takes a few seconds. Refresh the page |
-| A new CA certificate stays "Waiting for the issuer" | The CA hasn't signed it yet. Check the issuer set up on the vault, and the CA's own portal. To give up on it, select **Cancel this request** on the certificate's page |
+| A new CA certificate stays "Waiting for the issuer" | The CA hasn't signed it yet. Check the issuer set up on the vault, and the CA's own portal. To give up on it, select **Cancel this request** on the certificate's page. The CA may still issue it, so check there if you pay for each one |
 | Only "Self" is offered as the issuer | You can't list the vault's issuers (that needs Key Vault Certificates Officer), or the vault has none set up. The page says which. Issuers are set up in the Azure portal |
 | "This key belongs to a certificate" | Key Vault made this key for the certificate of the same name and manages it, so Keyring won't delete, rotate, disable or set a rotation policy on it. Make the change on the certificate's page instead |
 | "This vault can't make HSM-protected keys" | The vault is Standard tier. Untick HSM, or use a Premium vault |

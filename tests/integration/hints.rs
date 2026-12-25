@@ -583,6 +583,19 @@ async fn an_item_that_isnt_there_leads_to_its_list() {
             "{gone}: {html}"
         );
         assert!(!html.contains("Try again"), "{gone}: {html}");
+        // Recovered twice, as a double click does.
+        let name = &format!("old-{}", kind.trim_end_matches('s').replace("ificate", ""));
+        let recover = format!("{gone}/{name}/recover");
+        let res = w.post(&recover, &[]).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{recover}");
+        let res = w.post(&recover, &[]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{recover}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("It may have been recovered"),
+            "{recover}: {html}"
+        );
+        assert!(html.contains(&link(&gone, &format!("See deleted {kind}"))));
     }
 }
 

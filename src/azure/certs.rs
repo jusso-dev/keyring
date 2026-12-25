@@ -230,12 +230,49 @@ pub struct Operation {
 }
 
 impl Operation {
+    fn is_any(&self, of: &[&str]) -> bool {
+        self.status
+            .as_deref()
+            .is_some_and(|status| of.iter().any(|s| status.eq_ignore_ascii_case(s)))
+    }
+
+    pub(crate) fn completed(&self) -> bool {
+        self.is_any(&["completed"])
+    }
+
+    /// Ended, one way or another.
     pub(crate) fn terminal(&self) -> bool {
-        self.status.as_deref().is_some_and(|status| {
-            ["completed", "failed", "canceled", "cancelled"]
-                .iter()
-                .any(|s| status.eq_ignore_ascii_case(s))
-        })
+        self.is_any(&["completed", "failed", "canceled", "cancelled"])
+    }
+
+    pub(crate) fn is_self_signed(&self) -> bool {
+        self.issuer
+            .as_ref()
+            .and_then(|i| i.name.as_deref())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Self"))
+    }
+}
+
+/// What became of a request that was to be cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancelled {
+    /// Stopped and removed. An issuer may still go through with it: Key
+    /// Vault can only ask, and won't be given the certificate.
+    Stopped { by_issuer: bool },
+    /// It had failed or been cancelled already, and is removed.
+    Cleared,
+    /// The certificate was issued: there was nothing to cancel.
+    Issued,
+    /// There is no such request, or not any more.
+    Gone,
+}
+
+impl Cancelled {
+    /// Whether Key Vault's answer settles what became of the request, so the
+    /// claim on the certificate can go. One that has gone may have been
+    /// replaced.
+    pub(crate) fn settled(self) -> bool {
+        self != Self::Gone
     }
 }
 
@@ -339,16 +376,36 @@ impl CertsApi<'_> {
     /// Ask Key Vault to stop a pending request, then remove the request.
     /// Key Vault's reference: "Update Certificate Operation" (PATCH with
     /// `cancellation_requested`) and "Delete Certificate Operation".
-    pub async fn cancel_pending(&self, name: &str) -> Result<bool, AzureError> {
+    ///
+    /// It answers 400 to the first for a request that isn't in progress any
+    /// more. One that failed or was cancelled is then removed all the same;
+    /// one that was completed is left alone, as the certificate is there.
+    pub async fn cancel_pending(&self, name: &str) -> Result<Cancelled, AzureError> {
         let path = format!("/certificates/{name}/pending");
-        let op: Operation = self
+        let asked: Result<Operation, _> = self
             .client()
             .send(
                 Method::PATCH,
                 &path,
                 &serde_json::json!({ "cancellation_requested": true }),
             )
-            .await?;
+            .await;
+        let (op, done) = match asked {
+            Ok(op) => {
+                let done = Cancelled::Stopped {
+                    by_issuer: !op.is_self_signed(),
+                };
+                (op, done)
+            }
+            Err(AzureError::Status { status: 404, .. }) => return Ok(Cancelled::Gone),
+            Err(e @ AzureError::Status { status: 400, .. }) => match self.pending(name).await? {
+                None => return Ok(Cancelled::Gone),
+                Some(op) if op.completed() => return Ok(Cancelled::Issued),
+                Some(op) if op.terminal() => (op, Cancelled::Cleared),
+                Some(_) => return Err(e),
+            },
+            Err(e) => return Err(e),
+        };
         let mut url =
             reqwest::Url::parse(&self.client().url(&path)).map_err(|_| AzureError::Unreadable)?;
         if let Some(id) = op.request_id {
@@ -365,9 +422,8 @@ impl CertsApi<'_> {
             )
             .await
         {
-            Ok(_) => Ok(true),
-            // Already gone is fine for the UI, but cannot confirm this write's outcome.
-            Err(AzureError::Status { status: 404, .. }) => Ok(false),
+            Ok(_) => Ok(done),
+            Err(AzureError::Status { status: 404, .. }) => Ok(Cancelled::Gone),
             Err(err) => Err(err),
         }
     }

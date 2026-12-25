@@ -668,7 +668,7 @@ More, including other AADSTS codes, in [docs/troubleshooting.md](docs/troublesho
 
 Keyring offers a short list of issuers when you create a certificate: **Self** (self-signed) and any issuer already set up on the vault, read from the vault's issuer list. Keyring refuses Key Vault's `Unknown` issuer (a request you have signed somewhere else, then merge back in), because it has no way to download the signing request or merge the signed certificate. Do those, and set up issuers, in the Azure portal or with the Azure CLI.
 
-While a request waits for its issuer, the certificate's page shows it as pending and offers **Cancel this request**, which asks Key Vault to cancel it and then deletes it, so the name can be used again.
+While a request waits for its issuer, the certificate's page shows it as pending and offers **Cancel this request**, which asks Key Vault to cancel it and then deletes it, so the name can be used again. The issuer may still issue it. A request that failed is cleared away with **Remove this request**.
 
 ## What Keyring doesn't support
 
