@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::secrets::{SecretItem, SetSecret, is_valid_version, now_ts};
+use crate::azure::secrets::{SecretItem, SetSecret, is_managed, is_valid_version, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
@@ -201,7 +201,7 @@ pub(crate) async fn confirm(
         ),
     );
     let (shell, items) = fetched?;
-    if items.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&items) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, &vault, &name,
         ));
@@ -267,7 +267,7 @@ pub(crate) async fn rollback(
     let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
     let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
     let (shell, items) = fetch_versions(&state, &session, shell, &vault, &name).await?;
-    if items.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&items) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, &vault, &name,
         ));

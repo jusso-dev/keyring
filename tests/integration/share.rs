@@ -904,6 +904,27 @@ async fn a_pim_share_with_me_shows_its_end_date() {
     assert!(!mine.contains("No end date"), "{mine}");
 }
 
+/// A share lasts to the end of its last day, so on that day it's listed.
+#[tokio::test]
+async fn a_pim_share_is_listed_until_its_last_day_is_over() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    w.arm.state.share.lock().unwrap().assignments.clear();
+    for (day, listed) in [(0, true), (-1, false)] {
+        let date = keyring::dates::format_dmy(
+            keyring::dates::parse_iso_date(&in_days(day)).expect("a date"),
+        );
+        w.arm.state.share.lock().unwrap().requests[0].body["properties"]["justification"] =
+            format!("Shared by Keyring by {USER_OID} until {date}").into();
+        let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+        let mine = &html[html.find("Shared by me").unwrap()..];
+        assert_eq!(mine.contains("Blair Example"), listed, "{day}: {mine}");
+    }
+}
+
 /// Someone took the share back in the Azure portal, not through Keyring.
 #[tokio::test]
 async fn a_pim_share_removed_in_the_portal_is_no_longer_listed() {

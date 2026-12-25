@@ -769,6 +769,97 @@ mod tests {
         assert!(for_update(&f, &item(past, &[]), NOW, R).is_ok());
     }
 
+    /// Import and Set across environments write over secrets their form or
+    /// file never showed: what was left blank stays as it is.
+    #[test]
+    fn writing_over_a_secret_keeps_what_was_not_given() {
+        let blank = || Properties {
+            content_type: None,
+            attributes: Attributes::default(),
+            tags: BTreeMap::new(),
+        };
+        let has = |a: Attributes, tags: &[(&str, &str)]| {
+            let mut v = item(a, tags);
+            v.content_type = Some("text/plain".into());
+            vec![v]
+        };
+        // Nothing there yet: exactly what was given.
+        assert_eq!(blank().over(&[], NOW).attributes.enabled, None);
+
+        let old = has(
+            Attributes {
+                enabled: Some(true),
+                not_before: Some(NOW - 10),
+                expires: Some(NOW + 10),
+                ..Attributes::default()
+            },
+            &[("env", "prod"), ("owner", "ann@example.com")],
+        );
+        let p = blank().over(&old, NOW);
+        assert_eq!(p.attributes.enabled, Some(true), "still on");
+        assert_eq!(p.attributes.not_before, Some(NOW - 10));
+        assert_eq!(p.attributes.expires, Some(NOW + 10));
+        assert_eq!(p.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(&p.tags, old[0].tags());
+
+        // What was given wins, tag by tag, but never turns a secret on.
+        let mut given = blank();
+        given.attributes.enabled = Some(true);
+        given.attributes.expires = Some(NOW + 99);
+        given.content_type = Some("application/json".into());
+        given.tags.insert("env".into(), "dev".into());
+        let off = has(
+            Attributes {
+                enabled: Some(false),
+                expires: Some(NOW),
+                ..Attributes::default()
+            },
+            &[("env", "prod"), ("team", "pay")],
+        );
+        let p = given.over(&off, NOW);
+        assert_eq!(
+            p.attributes.enabled,
+            Some(false),
+            "a disabled one stays off"
+        );
+        assert_eq!(p.attributes.expires, Some(NOW + 99));
+        assert_eq!(p.content_type.as_deref(), Some("application/json"));
+        assert_eq!(p.tags["env"], "dev");
+        assert_eq!(p.tags["team"], "pay");
+        assert_eq!(
+            blank().over(&off, NOW).attributes.expires,
+            None,
+            "an expiry that has passed isn't kept"
+        );
+        // A new value is plain, whatever type the old one was.
+        let mut typed = has(Attributes::default(), &[]);
+        typed[0].content_type = Some(SecretType::Login.content_type());
+        assert_eq!(blank().over(&typed, NOW).content_type, None);
+
+        // A limit given replaces the old one in any spelling, beside the
+        // other tags given, and is never a way to loosen it.
+        let limited = has(Attributes::default(), &[("Keyring-Reveal", "copy-only")]);
+        let mut given = blank();
+        given.tags.insert("env".into(), "dev".into());
+        given.tags.insert("keyring-reveal".into(), "none".into());
+        let p = given.over(&limited, NOW);
+        assert_eq!(
+            p.tags,
+            [("env", "dev"), ("keyring-reveal", "none")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into()
+        );
+        let mut looser = blank();
+        looser
+            .tags
+            .insert("keyring-reveal".into(), "copy-only".into());
+        let strict = has(Attributes::default(), &[("keyring-reveal", "none")]);
+        assert_eq!(
+            crate::reveal_limit::of(&looser.over(&strict, NOW).tags),
+            crate::reveal_limit::Limit::NoReveal
+        );
+    }
+
     #[test]
     fn update_never_has_a_value() {
         let mut f = form();

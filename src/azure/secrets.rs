@@ -120,6 +120,13 @@ impl SecretItem {
     }
 }
 
+/// Does the secret with these versions belong to a certificate? Key Vault
+/// marks it, and one mark is enough: such a secret holds a private key, so
+/// it is never shown, copied, shared or written here.
+pub fn is_managed(versions: &[SecretItem]) -> bool {
+    versions.iter().any(|v| v.managed == Some(true))
+}
+
 /// A secret with its value. Only built when the value was asked for.
 pub struct SecretBundle {
     pub item: SecretItem,
@@ -537,6 +544,21 @@ mod tests {
         assert_eq!(bare.version(), "");
         assert!(bare.attributes.is_enabled());
         assert!(bare.tags().is_empty());
+    }
+
+    #[test]
+    fn one_managed_version_makes_the_secret_managed() {
+        let v = |managed: Option<bool>| SecretItem {
+            id: "https://kv.vault.azure.net/secrets/x/1".into(),
+            attributes: Attributes::default(),
+            tags: None,
+            content_type: None,
+            managed,
+        };
+        assert!(!is_managed(&[]));
+        assert!(!is_managed(&[v(None), v(Some(false))]));
+        assert!(is_managed(&[v(Some(true)), v(None)]));
+        assert!(is_managed(&[v(None), v(Some(true))]), "an older version");
     }
 
     #[test]

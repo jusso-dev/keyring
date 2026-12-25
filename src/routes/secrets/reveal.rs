@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::secrets::{is_valid_version, now_ts};
+use crate::azure::secrets::{is_managed, is_valid_version, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -229,7 +229,7 @@ pub(crate) async fn reveal(
     let secrets = api(&state, &session, &vault);
     let asked = (!version.is_empty()).then_some(version);
     let limit = match crate::routes::reveal_limit::of_secret(&secrets, &name, asked).await {
-        Ok((_, items)) if items.first().is_some_and(|i| i.managed.unwrap_or(false)) => {
+        Ok((_, items)) if is_managed(&items) => {
             return Err(managed_problem(shell, &vault, &name));
         }
         Ok((limit, items)) => {

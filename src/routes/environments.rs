@@ -20,7 +20,7 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, now_ts};
+use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::dates;
 use crate::description;
@@ -1063,7 +1063,7 @@ async fn write_one(
         Err(e) => return Err(WriteError::Check(e)),
     };
     if let Some(cur) = versions.first() {
-        if versions.iter().any(|v| v.managed == Some(true)) {
+        if is_managed(&versions) {
             return block(
                 EnvWriteStatus::BlockedManaged,
                 Refusal::ManagedItem,

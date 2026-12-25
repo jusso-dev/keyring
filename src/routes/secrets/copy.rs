@@ -32,7 +32,7 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretItem, SetSecret, now_ts};
+use crate::azure::secrets::{Attributes, SecretItem, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, is_valid_vault_name};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
@@ -233,7 +233,7 @@ async fn load_source_before_step_up(
             shell, vault, "secret", &path,
         ));
     }
-    let any_managed = versions.iter().any(|v| v.managed == Some(true));
+    let any_managed = is_managed(&versions);
     let Some(mut item) = versions.first().cloned() else {
         return Err(azure_problem(
             shell,
@@ -450,7 +450,7 @@ fn form_again(
 async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) -> AtTarget {
     let target = api(state, session, &t.vault);
     match target.versions(&t.name).await {
-        Ok(v) if v.iter().any(|i| i.managed == Some(true)) => AtTarget::Managed,
+        Ok(v) if is_managed(&v) => AtTarget::Managed,
         Ok(v) if !v.is_empty() => AtTarget::Exists(v),
         Ok(_) | Err(AzureError::Status { status: 404, .. }) => {
             match target.get_deleted(&t.name).await {

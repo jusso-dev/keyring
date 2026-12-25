@@ -78,6 +78,22 @@ fn stored(w: &support::World, name: &str) -> serde_json::Map<String, serde_json:
     serde_json::from_str(&v).unwrap()
 }
 
+/// Changing the type on the create form keeps the name typed so far.
+#[tokio::test]
+async fn the_type_links_keep_the_name() {
+    let w = support::world().await;
+    let base = "/v/kv-test/secrets/-/new";
+    let (_, html) = w.page(&format!("{base}?type=login")).await;
+    assert!(html.contains(&format!("<a href=\"{base}\">Password</a>")));
+    assert!(html.contains(&format!("<a href=\"{base}?type=database\">")));
+    let (_, html) = w.page(&format!("{base}?type=login&name=db-main")).await;
+    assert!(
+        html.contains(&format!("<a href=\"{base}?name=db-main\">Password</a>")),
+        "{html}"
+    );
+    assert!(html.contains(&format!("{base}?type=database&#38;name=db-main")));
+}
+
 #[tokio::test]
 async fn each_type_round_trips_create_reveal_set_and_roll_back() {
     let w = support::world().await;

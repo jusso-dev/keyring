@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{SecretItem, SecretsApi, UpdateSecret, now_ts};
+use crate::azure::secrets::{SecretItem, SecretsApi, UpdateSecret, is_managed, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
@@ -510,7 +510,7 @@ async fn fetch_for_value(
     let Some(mut item) = versions.first().cloned() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
-    if versions.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&versions) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, vault, name,
         ));

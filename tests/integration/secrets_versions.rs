@@ -169,6 +169,41 @@ async fn detail_links_to_history() {
     );
 }
 
+/// The restored version's reveal limit comes with it, even when the current
+/// version has no tags at all, and Key Vault's 15 tags are the only reason
+/// it can't.
+#[tokio::test]
+async fn rollback_brings_the_old_versions_limit_up_to_the_tag_limit() {
+    for (others, ok) in [(0, true), (14, true), (15, false)] {
+        let w = support::world().await;
+        let v1 = w.kv.state.put_with("db-password", "good", |v| {
+            v.tags.insert("keyring-reveal".into(), "copy-only".into());
+        });
+        w.kv.state.put_with("db-password", "oops", |v| {
+            for i in 0..others {
+                v.tags.insert(format!("t{i}"), "x".into());
+            }
+        });
+        let res = w
+            .post(
+                "/v/kv-test/secrets/db-password/rollback",
+                &[("version", &v1)],
+            )
+            .await;
+        let current = w.kv.state.current("db-password").unwrap();
+        if ok {
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{others} tags");
+            assert_eq!(current.value, "good");
+            assert_eq!(current.tags["keyring-reveal"], "copy-only", "{others} tags");
+            assert_eq!(current.tags.len(), others + 1);
+        } else {
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(body_text(res).await.contains("Too many tags"));
+            assert_eq!(current.value, "oops", "nothing written");
+        }
+    }
+}
+
 #[tokio::test]
 async fn rollback_keeps_a_disabled_secret_disabled_and_says_so() {
     let w = support::world().await;

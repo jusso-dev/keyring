@@ -24,7 +24,7 @@ use crate::auth::CurrentSession;
 use crate::auth::crypto::random_token;
 use crate::auth::session::{PendingImport, PendingSecret, SkippedSecret};
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, now_ts};
+use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -698,9 +698,7 @@ pub(crate) async fn confirm(
                     Err(AzureError::Status { status: 404, .. }) => Vec::new(),
                     Err(e) => return Err(e.into()),
                 };
-                if current.iter().any(|v| v.managed == Some(true))
-                    || head_stamp(&current) != row.expected
-                {
+                if is_managed(&current) || head_stamp(&current) != row.expected {
                     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
                     if current.is_empty() && api.get_deleted(&row.name).await.is_ok() {
                         return Err(AzureError::Status {

@@ -573,6 +573,55 @@ async fn copying_only_the_value_keeps_the_targets_details() {
     assert_eq!(v.tags["owner"], "sam@example.com");
 }
 
+/// The review names the limit the copy will have: the stricter of the two,
+/// whichever side it's on.
+#[tokio::test]
+async fn the_review_names_the_stricter_reveal_limit() {
+    let named = |html: &str| {
+        html.split_once("The copy keeps the reveal limit <strong>")
+            .map(|(_, r)| r[..r.find('<').unwrap()].to_owned())
+    };
+    for (source, target, want, written) in [
+        (None, None, None, None),
+        (
+            Some("copy-only"),
+            None,
+            Some("copy only"),
+            Some("copy-only"),
+        ),
+        (
+            None,
+            Some("copy-only"),
+            Some("copy only"),
+            Some("copy-only"),
+        ),
+        (
+            Some("copy-only"),
+            Some("none"),
+            Some("no reveal"),
+            Some("none"),
+        ),
+    ] {
+        let t = two(&[]).await;
+        if let Some(l) = source {
+            t.source.put_with("db-password", VALUE, |v| {
+                v.tags.insert("keyring-reveal".into(), l.into());
+            });
+        }
+        t.target.put_with("db-password", "old", |v| {
+            if let Some(l) = target {
+                v.tags.insert("keyring-reveal".into(), l.into());
+            }
+        });
+        let html = body_text(t.w.get(REVIEW).await).await;
+        assert_eq!(named(&html).as_deref(), want, "{source:?} onto {target:?}");
+        let (status, _) = confirm_reviewed(&t, &html).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let v = t.target.current("db-password").unwrap();
+        assert_eq!(v.tags.get("keyring-reveal").map(String::as_str), written);
+    }
+}
+
 /// When the review can't look at the target there is nothing to agree to,
 /// and a post without a stamp never lands on an existing secret.
 #[tokio::test]

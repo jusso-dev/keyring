@@ -39,7 +39,7 @@ use crate::azure::AzureError;
 use crate::azure::authz::{self, is_guid};
 use crate::azure::graph::{self, GraphProblem, Principal};
 use crate::azure::pim::Outcome;
-use crate::azure::secrets::now_ts;
+use crate::azure::secrets::{is_managed, now_ts};
 use crate::azure::share::{self, Path as SharePath};
 use crate::notify::share::{self as share_notify, Side};
 use crate::notify::{Address, ItemKind, ItemRef, Notification, NotifyType};
@@ -186,7 +186,7 @@ async fn shareable(
             ));
         }
     };
-    if versions.iter().any(|v| v.managed.unwrap_or(false)) {
+    if is_managed(&versions) {
         return Err(managed_problem(shell, vault, name));
     }
     if versions.iter().any(|v| has_reveal_limit(v.tags())) {
