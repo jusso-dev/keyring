@@ -115,12 +115,12 @@
             {
               "kind": "AnalyticsRule",
               "contentId": "3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b07",
-              "version": "1.0.0"
+              "version": "1.1.0"
             },
             {
               "kind": "AnalyticsRule",
               "contentId": "3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b08",
-              "version": "1.0.0"
+              "version": "1.1.0"
             },
             {
               "kind": "HuntingQuery",
@@ -1318,7 +1318,7 @@
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
       "apiVersion": "2023-04-01-preview",
-      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b07-analyticsrule-1.0.0')]",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b07-analyticsrule-1.1.0')]",
       "location": "[parameters('workspace-location')]",
       "dependsOn": [
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
@@ -1332,7 +1332,7 @@
         "packageKind": "Solution",
         "packageName": "[variables('_solutionName')]",
         "packageVersion": "[variables('_solutionVersion')]",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "source": {
           "kind": "Solution",
           "name": "[variables('_solutionName')]",
@@ -1380,7 +1380,7 @@
                 ],
                 "triggerOperator": "GreaterThan",
                 "triggerThreshold": 0,
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "entityMappings": [
                   {
                     "entityType": "AzureResource",
@@ -1429,7 +1429,7 @@
                 "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/alertRuleTemplates', '3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b07')]",
                 "contentId": "3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b07",
                 "kind": "AnalyticsRule",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "source": {
                   "kind": "Solution",
                   "name": "[variables('_solutionName')]",
@@ -1465,7 +1465,7 @@
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
       "apiVersion": "2023-04-01-preview",
-      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b08-analyticsrule-1.0.0')]",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b08-analyticsrule-1.1.0')]",
       "location": "[parameters('workspace-location')]",
       "dependsOn": [
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
@@ -1479,7 +1479,7 @@
         "packageKind": "Solution",
         "packageName": "[variables('_solutionName')]",
         "packageVersion": "[variables('_solutionVersion')]",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "source": {
           "kind": "Solution",
           "name": "[variables('_solutionName')]",
@@ -1529,7 +1529,7 @@
                 ],
                 "triggerOperator": "GreaterThan",
                 "triggerThreshold": 0,
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "entityMappings": [
                   {
                     "entityType": "Account",
@@ -1587,7 +1587,7 @@
                 "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/alertRuleTemplates', '3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b08')]",
                 "contentId": "3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b08",
                 "kind": "AnalyticsRule",
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "source": {
                   "kind": "Solution",
                   "name": "[variables('_solutionName')]",

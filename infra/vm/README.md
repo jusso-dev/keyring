@@ -65,7 +65,7 @@ Keyring's settings reach the VM as cloud-init `customData`, which Azure reads on
 - **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
 - **Terraform:** `terraform apply` replaces the VM itself.
 
-Everyone is signed out, and Keyring is down until the new VM answers `/healthz`.
+Everyone is signed out, and Keyring is down until the new VM answers `/healthz`. Then check the gateway in front of it: the new network interface may have another private address.
 
 > **Outbound networking note:** The VM template creates a private-only NIC with no public IP. Because Azure subnets no longer provide default outbound internet access, ensure the target subnet has explicit outbound connectivity to Entra ID, ARM and Key Vault (via Azure NAT Gateway, Azure Firewall, or Private Endpoints + DNS).
 

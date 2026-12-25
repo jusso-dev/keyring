@@ -132,8 +132,8 @@ resource "azurerm_container_app_environment" "this" {
   # With a subnet, a workload profiles environment, as in the Bicep template:
   # a /27 delegated to Microsoft.App/environments. Without a profile Azure
   # makes a Consumption-only environment, which wants an undelegated /23. A
-  # profile can't be added to an environment made without one, so one with no
-  # subnet is left as it is rather than replaced.
+  # profile can't be added to an environment made without one, so with no
+  # subnet none is declared, and such an environment isn't replaced for this.
   dynamic "workload_profile" {
     for_each = var.infrastructure_subnet_id != "" ? [1] : []
     content {
@@ -193,7 +193,9 @@ resource "azurerm_container_app" "this" {
   container_app_environment_id = azurerm_container_app_environment.this[0].id
   resource_group_name          = data.azurerm_resource_group.this.name
   revision_mode                = "Single"
-  tags                         = var.tags
+  # Named when the environment has the profile, or each plan shows a change.
+  workload_profile_name = var.infrastructure_subnet_id != "" ? "Consumption" : null
+  tags                  = var.tags
 
   identity {
     type         = "UserAssigned"

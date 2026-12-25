@@ -40,8 +40,8 @@ terraform apply
 
 ## Things that replace a resource
 
-- **Container Apps with a subnet:** the environment has a `Consumption` workload profile, as the Bicep template's does, so its subnet is a /27 or larger delegated to `Microsoft.App/environments`. Azure can't add a profile to an environment made without one: an environment made by an earlier version of this stack, in an undelegated /23, is replaced, along with its address. Check `terraform plan`, and delegate the subnet first. Without a subnet nothing changes.
-- **The audit data collection rule** is made in the workspace's own resource group and region, read from `audit_workspace_id`. One an earlier version made elsewhere is replaced; Keyring's settings follow it. `audit_workspace_resource_group_id` and `audit_workspace_location` still override both.
+- **Container Apps with a subnet:** the environment has a `Consumption` workload profile, as the Bicep template's does, so its subnet is a /27 or larger delegated to `Microsoft.App/environments`. Azure can't add a profile to an environment made without one: an environment made by an earlier version of this stack, in an undelegated /23, is replaced, along with its address. Its subnet can't be delegated while it is in use, so make a new, empty one, delegate that, and set `infrastructure_subnet_id` to it. Check `terraform plan` first. Without a subnet the stack declares no profile, as before.
+- **The audit data collection rule** is made in the workspace's own resource group and region, read from `audit_workspace_id`. One an earlier version made elsewhere is replaced, and Keyring's settings follow it; on the VM stack those are part of the VM, so it is replaced too and everyone is signed out. To leave a rule where it is, set `audit_workspace_resource_group_id` and `audit_workspace_location` to where it is now.
 - **The VM's settings** are its `custom_data`, so changing one replaces the VM.
 
 ## Optional: automate the Entra ID app registration
