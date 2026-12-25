@@ -32,6 +32,7 @@ pub mod settings;
 pub mod telemetry;
 #[cfg(test)]
 mod test_rng;
+pub(crate) mod text;
 pub mod x509;
 
 use std::sync::{Arc, Mutex, MutexGuard};

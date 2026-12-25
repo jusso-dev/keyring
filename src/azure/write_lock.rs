@@ -852,6 +852,19 @@ mod tests {
 
     const VAULT: &str = "https://example.vault.azure.net";
 
+    /// Claim `item` once whatever is still letting go of it has: a release
+    /// being tried again may land in the middle of a claim, which then says
+    /// "busy".
+    async fn claimed_soon(locks: &Arc<WriteLocks>, item: &str, what: &str) {
+        for _ in 0..100 {
+            if locks.acquire(VAULT, item).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{item} is still held: {what}");
+    }
+
     /// One bad moment in storage doesn't leave an item held for the claim's
     /// whole lifetime: a write that worked is over, whatever became of the
     /// answer to its claim or its release.
@@ -878,12 +891,7 @@ mod tests {
                     assert!(two.acquire(VAULT, "one").await.is_err());
                     first.write(async { Ok(()) }).await.unwrap();
                 }
-                let mut tries = 0;
-                while two.acquire(VAULT, "one").await.is_err() {
-                    tries += 1;
-                    assert!(tries < 100, "{method} {fault:?}: still held");
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                claimed_soon(&two, "one", &format!("{method} {fault:?}")).await;
                 server.abort();
             }
         }
@@ -978,7 +986,7 @@ mod tests {
             clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
             for item in ["item0", "item1"] {
                 let locks = test_replica(&base, clock.clone());
-                locks.acquire(VAULT, item).await.expect(item);
+                claimed_soon(&locks, item, &format!("seed {seed}")).await;
             }
             server.abort();
         }

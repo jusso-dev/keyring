@@ -103,7 +103,7 @@
     </div>
 
     {% if snap.capped %}<p class="notice notice-warn">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>{% endif %}
-    {% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>{% endif %}
+    {% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>{% endif %}
     <div class="kpi-grid kpi-grid-compact">
       <div class="kpi-card kpi-accent">
         <span class="kpi-label">Posture score</span>
@@ -116,7 +116,7 @@
       <div class="kpi-card">
         <span class="kpi-label">Vaults monitored</span>
         <div class="kpi-value">{{ snap.total_vaults }}</div>
-        <div class="kpi-sub">{{ snap.prod_vaults }} prod · {{ snap.non_prod_vaults }} non-prod · {{ snap.subscriptions }} sub(s)</div>
+        <div class="kpi-sub">{{ snap.prod_vaults }} prod · {{ snap.non_prod_vaults }} non-prod · {{ crate::text::count(snap.subscriptions, "subscription") }}</div>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Managed credentials</span>

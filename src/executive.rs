@@ -16,6 +16,7 @@ use crate::defender::{self, Defender, PlanState, SeverityCounts};
 use crate::environments::{self, EnvLabel};
 use crate::expiry::{Item, ItemType};
 use crate::owner;
+use crate::text::count;
 
 const DAY: i64 = 86_400;
 
@@ -838,7 +839,7 @@ impl OrgSnapshot {
                     .saturating_add((v_alerts.medium as u32).saturating_mul(3))
                     .saturating_add((v_alerts.low + v_alerts.informational) as u32);
                 risk = risk.saturating_add(alert_risk);
-                issues.push(format!("{} Defender alert(s)", v_alerts.total()));
+                issues.push(count(v_alerts.total(), "Defender alert"));
             }
             if defender_unread.is_some() {
                 issues.push("Defender alerts not read".into());
@@ -1178,8 +1179,11 @@ impl OrgSnapshot {
                 priority: "Critical",
                 badge_class: "badge-error",
                 title: format!(
-                    "Investigate {} open high or medium Defender for Key Vault alert(s)",
-                    open.high + open.medium
+                    "Investigate {}",
+                    count(
+                        open.high + open.medium,
+                        "open high or medium Defender for Key Vault alert"
+                    )
                 ),
                 detail: "Defender saw unusual use of these vaults, such as secrets listed and read in bulk or access from a suspicious address. Confirm who it was and rotate anything exposed.".to_owned(),
                 href: "/defender",
@@ -1189,7 +1193,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "Critical",
                 badge_class: "badge-error",
-                title: format!("Rotate or disable {expired} expired credential(s)"),
+                title: format!("Rotate or disable {}", count(expired, "expired credential")),
                 detail: "Expired secrets, certificates or keys indicate either active outage risk or orphaned credentials that should be cleaned up.".to_owned(),
                 href: "/expiry?group=expired",
             });
@@ -1198,7 +1202,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "High",
                 badge_class: "badge-error",
-                title: format!("Schedule renewal for {expiring_warn} credential(s) expiring within {expiry_warn_days} days"),
+                title: format!("Schedule renewal for {} expiring within {expiry_warn_days} days", count(expiring_warn, "credential")),
                 detail: "Confirm owners and notify lists on each expiring item and rotate before expiry to prevent service disruption.".to_owned(),
                 // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
                 // group holds "within N days": link to all of it, soonest first.
@@ -1210,7 +1214,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "High",
                 badge_class: "badge-warn",
-                title: format!("Enable Purge Protection on {no_purge} Key Vault(s)"),
+                title: format!("Enable Purge Protection on {}", count(no_purge, "Key Vault")),
                 detail: "Without purge protection, any privileged account or compromised principal can permanently destroy soft-deleted credentials before retention expires.".to_owned(),
                 href: "/vault-health",
             });
@@ -1220,7 +1224,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "Medium",
                 badge_class: "badge-warn",
-                title: format!("Restrict public network access on {open_net} Key Vault(s)"),
+                title: format!("Restrict public network access on {}", count(open_net, "Key Vault")),
                 detail: "Set default firewall action to Deny or disable public access and route workloads and Keyring over Azure Private Endpoints.".to_owned(),
                 href: "/vault-health",
             });
@@ -1229,7 +1233,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "High",
                 badge_class: "badge-warn",
-                title: format!("Turn on Defender for Key Vault for {vaults_off} vault(s)"),
+                title: format!("Turn on Defender for Key Vault for {}", count(vaults_off, "vault")),
                 detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
                 href: "/defender",
             });
@@ -1239,7 +1243,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "Medium",
                 badge_class: "badge-warn",
-                title: format!("Assign keyring-owners ARM tag to {unowned_vaults} vault(s)"),
+                title: format!("Assign keyring-owners ARM tag to {}", count(unowned_vaults, "vault")),
                 detail: "Named vault owners receive access requests, destructive-change alerts and access review accountability.".to_owned(),
                 href: "/vault-health",
             });
@@ -1248,7 +1252,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "Medium",
                 badge_class: "badge-warn",
-                title: format!("Review {stale} stale credential(s) unchanged for over {stale_after_days} days"),
+                title: format!("Review {} unchanged for over {stale_after_days} days", count(stale, "stale credential")),
                 detail: "Long-lived static credentials widen blast radius; rotate or migrate workloads to Managed Identities where possible.".to_owned(),
                 href: "/expiry/age",
             });
@@ -1257,7 +1261,7 @@ impl OrgSnapshot {
             actions.push(ActionItem {
                 priority: "Standard",
                 badge_class: "badge-muted",
-                title: format!("Set expiry dates on {no_expiry} enabled credential(s) without an expiry"),
+                title: format!("Set expiry dates on {} without an expiry", count(no_expiry, "enabled credential")),
                 detail: "Credentials with no expiry date never appear in Event Grid expiry alerts or renewal queues.".to_owned(),
                 href: "/expiry?group=none",
             });
@@ -1374,16 +1378,16 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     ]);
 
     let score_str = format!("{}%", snap.posture_score);
-    let total_v = snap.total_vaults.to_string();
     let total_i = snap.total_items.to_string();
     let exp_s = snap.expired.to_string();
     let exp30_s = snap.expiring_30.to_string();
     let stale_s = snap.stale.to_string();
     let noexp_s = snap.no_expiry.to_string();
-    let subs_s = format!("{} subscription(s)", snap.subscriptions);
+    let subs_s = count(snap.subscriptions, "subscription");
     let posture_s = format!("{} ({score_str})", snap.posture_label);
     let summary_detail = format!(
-        "{total_v} vault(s) ({} read, {} skipped); {} secrets, {} certs, {} keys",
+        "{} ({} read, {} skipped); {} secrets, {} certs, {} keys",
+        count(snap.total_vaults, "vault"),
         snap.read_vaults,
         snap.skipped_vaults,
         snap.secrets_count,
@@ -1414,27 +1418,27 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let defender_detail = match &d.alerts_error {
         Some(why) => format!("NOT READ: {why}"),
         None if d.vaults_alerts_unread > 0 => format!(
-            "PARTLY READ: alerts not read for {} vault(s), whose Defender plan couldn't be read. At least {} open alert(s): {}; plan on for {} vault(s), off for {}, unknown for {}",
-            d.vaults_alerts_unread,
-            d.open.total(),
+            "PARTLY READ: alerts not read for {}, whose Defender plan couldn't be read. At least {}: {}; plan on for {}, off for {}, unknown for {}",
+            count(d.vaults_alerts_unread, "vault"),
+            count(d.open.total(), "open alert"),
             if d.open.total() == 0 {
                 "none on the vaults read".to_owned()
             } else {
                 d.open.breakdown()
             },
-            d.vaults_on,
+            count(d.vaults_on, "vault"),
             d.vaults_off,
             d.vaults_unknown
         ),
         None => format!(
-            "{} open alert(s): {}; plan on for {} vault(s), off for {}, unknown for {}",
-            d.open.total(),
+            "{}: {}; plan on for {}, off for {}, unknown for {}",
+            count(d.open.total(), "open alert"),
             if d.open.total() == 0 {
                 "none".to_owned()
             } else {
                 d.open.breakdown()
             },
-            d.vaults_on,
+            count(d.vaults_on, "vault"),
             d.vaults_off,
             d.vaults_unknown
         ),
@@ -1775,7 +1779,7 @@ mod tests {
         assert!(
             snap.vault_rows[0]
                 .issues_summary
-                .contains("1 Defender alert(s)")
+                .contains("1 Defender alert")
         );
         assert!(snap.actions[0].title.starts_with("Investigate 1 open"));
         assert!(
@@ -1811,7 +1815,7 @@ mod tests {
         let row = csv.lines().find(|l| l.starts_with("Defender,")).unwrap();
         assert!(row.contains(",OpenAlerts,>=0,"), "{row}");
         assert!(
-            row.contains("PARTLY READ: alerts not read for 2 vault(s)"),
+            row.contains("PARTLY READ: alerts not read for 2 vaults,"),
             "{row}"
         );
     }

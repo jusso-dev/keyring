@@ -12,7 +12,9 @@ fn seed(w: &support::World) {
     *w.arm.state.vaults.lock().unwrap() = vec![
         support::vault_row("kv-prod", "sub-a", true),
         support::vault_row("kv-dev", "sub-b", true),
+        support::vault_row("kv-lab", "sub-c", true),
     ];
+    // Azure doesn't name the third.
     *w.arm.state.subscriptions.lock().unwrap() = vec![
         json!({"id": "/subscriptions/sub-a", "subscriptionId": "sub-a", "name": "Prod"}),
         json!({"id": "/subscriptions/sub-b", "subscriptionId": "sub-b", "name": "Dev"}),
@@ -20,6 +22,7 @@ fn seed(w: &support::World) {
     *w.arm.state.defender_plans.lock().unwrap() = vec![
         support::defender_plan("sub-a", "Standard"),
         support::defender_plan("sub-b", "Free"),
+        support::defender_plan("sub-c", "Standard"),
     ];
     let mut evil = support::defender_alert("kv-prod", "sub-a", "Medium", "Active");
     evil["displayName"] = json!("<img src=x onerror=alert(1)> from 203.0.113.9");
@@ -40,8 +43,13 @@ async fn page_shows_coverage_and_open_alerts_as_plain_text() {
     let (status, html) = w.page("/defender").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("href=\"/defender\" aria-current=\"page\">Defender alerts</a>"));
-    // Coverage: on for Prod, off for Dev.
+    // Coverage: on for Prod and the one with no name, off for Dev.
     assert!(html.contains("Defender for Key Vault is off on 1 subscription."));
+    for name in ["Prod", "Dev", "sub-c"] {
+        let shown = html.matches(&format!(">{name}<")).count();
+        assert!(shown > 0, "{name}: {html}");
+    }
+    assert!(!html.contains(">sub-a<"), "its name, not its ID");
     // Two open (the dismissed one is hidden by default), the high first.
     assert!(html.contains("2 open alerts: 1 high, 1 medium."));
     assert!(html.contains("<a href=\"/v/kv-prod/secrets\">kv-prod</a>"));
@@ -118,7 +126,7 @@ async fn home_shows_defender_alerts_and_unprotected_vaults() {
     let (status, html) = w.page("/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("<span class=\"kpi-label\">Defender alerts</span>"));
-    assert!(html.contains("1 high · 1 vault(s) unprotected"));
+    assert!(html.contains("1 high · 1 vault unprotected"));
     assert!(html.contains("Open Defender for Key Vault alerts"));
     assert!(html.contains("Expired &amp; &lt;= 30 days"));
 }
@@ -128,7 +136,10 @@ async fn an_empty_alert_list_without_a_plan_row_is_unknown_not_zero() {
     let w = support::world().await;
     seed(&w);
     // sub-b's plan row is gone, as when the person lacks Security Reader there.
-    *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
+    *w.arm.state.defender_plans.lock().unwrap() = vec![
+        support::defender_plan("sub-a", "Standard"),
+        support::defender_plan("sub-c", "Standard"),
+    ];
     let (_, html) = w.page("/").await;
     assert!(html.contains("1 unknown"), "Home says coverage is unknown");
     let (_, html) = w.page("/defender").await;

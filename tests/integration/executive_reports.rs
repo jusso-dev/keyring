@@ -194,7 +194,7 @@ async fn vaults_not_read_are_disclosed_and_never_green() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        page.contains("1 of 1 vault(s) couldn't be read in full"),
+        page.contains("1 of 1 vault couldn't be read in full"),
         "{page}"
     );
     assert!(!page.contains("kpi-ok"), "{page}");

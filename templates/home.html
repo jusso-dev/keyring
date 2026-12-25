@@ -30,7 +30,7 @@
 <p class="notice notice-warn">Only the first {{ s.total_vaults }} of {{ s.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>
 {% endif %}
 {% if s.skipped_vaults > 0 %}
-<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ s.total_vaults }} visible vault(s) couldn't be read in full (missing Key Vault Reader, firewall or timeout). Charts reflect the {{ s.read_vaults }} vault(s) read.</p>
+<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ crate::text::count(s.total_vaults, "visible vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout). Charts reflect the {{ crate::text::count(s.read_vaults, "vault") }} read.</p>
 {% endif %}
 
 <section aria-labelledby="kpi-heading" class="dash-section">
@@ -55,7 +55,7 @@
     <a class="kpi-card kpi-accent" href="/vaults">
       <div class="kpi-top"><span class="kpi-label">Vaults monitored</span></div>
       <div class="kpi-value">{{ s.total_vaults }}</div>
-      <div class="kpi-sub">{{ s.prod_vaults }} prod · {{ s.non_prod_vaults }} non-prod · {{ s.subscriptions }} sub(s)</div>
+      <div class="kpi-sub">{{ s.prod_vaults }} prod · {{ s.non_prod_vaults }} non-prod · {{ crate::text::count(s.subscriptions, "subscription") }}</div>
     </a>
 
     <a class="kpi-card kpi-accent" href="/search">
@@ -83,7 +83,7 @@
       <div class="kpi-sub">Couldn't read alerts</div>
       {% else %}
       <div class="kpi-value">{% if s.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ s.defender.open.total() }}</div>
-      <div class="kpi-sub">{{ s.defender.open.high }} high · {{ s.defender.vaults_off }} vault(s) unprotected{% if s.defender.vaults_unknown > 0 %} · {{ s.defender.vaults_unknown }} unknown{% endif %}</div>
+      <div class="kpi-sub">{{ s.defender.open.high }} high · {{ crate::text::count(s.defender.vaults_off, "vault") }} unprotected{% if s.defender.vaults_unknown > 0 %} · {{ s.defender.vaults_unknown }} unknown{% endif %}</div>
       {% endif %}
     </a>
   </div>
@@ -171,7 +171,7 @@
         {% for e in s.env_distribution %}
         <li>
           <div class="hbar-meta">
-            <span><span class="badge {% if e.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ e.label }}</span> <span class="muted small">{{ e.vaults }} vault(s)</span></span>
+            <span><span class="badge {% if e.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ e.label }}</span> <span class="muted small">{{ crate::text::count(e.vaults, "vault") }}</span></span>
             <span class="mono">{{ e.total_items }} ({{ e.secrets }}S · {{ e.certs }}C · {{ e.keys }}K)</span>
           </div>
           <svg class="hbar-svg" viewBox="0 0 220 8" width="220" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">

@@ -233,11 +233,11 @@
     <div class="notice"><strong>Not the whole estate:</strong> Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
     {% endif %}
     {% if snap.skipped_vaults > 0 %}
-    <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout, so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the register below.{% endif %}</div>
+    <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout, so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the register below.{% endif %}</div>
     {% endif %}
 
     <h2>Executive summary</h2>
-    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault(s) in <strong>{{ snap.subscriptions }}</strong> subscription(s), this estate holds <strong>{{ snap.total_items }}</strong> managed credential(s) ({{ snap.secrets_count }} secrets, {{ snap.certs_count }} certificates and {{ snap.keys_count }} cryptographic keys). Overall security posture is rated <strong>{{ snap.posture_label }} ({{ snap.posture_score }}%)</strong> across {{ snap.controls.len() }} core governance controls.{% if snap.defender.alerts_error.is_none() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert(s) on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ snap.defender.vaults_off }} vault(s){% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
+    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, this estate holds <strong>{{ snap.total_items }}</strong> managed credential{{ crate::text::s(snap.total_items) }} ({{ snap.secrets_count }} secrets, {{ snap.certs_count }} certificates and {{ snap.keys_count }} cryptographic keys). Overall security posture is rated <strong>{{ snap.posture_label }} ({{ snap.posture_score }}%)</strong> across {{ snap.controls.len() }} core governance controls.{% if snap.defender.alerts_error.is_none() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
 
     <div class="kpis">
       <div class="kpi {% if snap.posture_score >= 80 %}ok{% elif snap.posture_score >= 55 %}warn{% else %}danger{% endif %}">
@@ -345,7 +345,7 @@
           {% for e in snap.env_distribution %}
           <li>
             <div class="bar-meta">
-              <span><strong>{{ e.label }}</strong> ({{ e.vaults }} vault(s))</span>
+              <span><strong>{{ e.label }}</strong> ({{ crate::text::count(e.vaults, "vault") }})</span>
               <span class="mono">{{ e.total_items }} ({{ e.secrets }}S · {{ e.certs }}C · {{ e.keys }}K)</span>
             </div>
             <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
