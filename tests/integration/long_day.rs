@@ -11,7 +11,9 @@ use crate::support::{self, World, browser::untouched_form, keyvault::KvState};
 use std::sync::Arc;
 
 const VAULTS: [&str; 2] = ["kv-test", "kv-two"];
-const NAMES: [&str; 4] = ["alpha", "Beta", "gamma-1", "d"];
+/// In lower case, as the model has them. Key Vault takes a name in any case
+/// and keeps the one it was made with, so people type them in all sorts.
+const NAMES: [&str; 4] = ["alpha", "beta", "gamma-1", "d"];
 const TYPES: [&str; 2] = ["text/plain", "application/json"];
 const TAGS: [&str; 4] = ["env", "team", "Owner", "a=b"];
 
@@ -25,11 +27,38 @@ struct Version {
     enabled: bool,
 }
 
-/// Each secret's versions, oldest first: the live ones and the deleted.
+/// Each secret's versions, oldest first: the live ones and the deleted, by
+/// name in lower case, and the name each was made with.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Model {
     live: BTreeMap<String, Vec<Version>>,
     deleted: BTreeMap<String, Vec<Version>>,
+    own: BTreeMap<String, String>,
+}
+
+impl Model {
+    /// The versions of the live secret `name`. If there is none yet, it is
+    /// made with the name as it was `typed`.
+    fn versions(&mut self, name: &str, typed: &str) -> &mut Vec<Version> {
+        if !self.live.contains_key(name) {
+            self.own.insert(name.into(), typed.into());
+        }
+        self.live.entry(name.into()).or_default()
+    }
+
+    /// The name as its pages have it.
+    fn own<'a>(&'a self, name: &'a str) -> &'a str {
+        self.own.get(name).map_or(name, String::as_str)
+    }
+}
+
+/// `name` as somebody may type it.
+fn any_case(r: &mut Rng, name: &str) -> String {
+    match r.usize(3) {
+        0 => name.to_uppercase(),
+        1 => name[..1].to_uppercase() + &name[1..],
+        _ => name.to_owned(),
+    }
 }
 
 /// The tag that holds a reveal limit.
@@ -89,13 +118,16 @@ fn stored(kv: &KvState) -> Model {
     };
     let live = kv.secrets.lock().unwrap();
     let gone = kv.deleted.lock().unwrap();
-    Model {
-        live: live.iter().map(|(n, s)| (n.clone(), plain(s))).collect(),
-        deleted: gone
-            .iter()
-            .map(|(n, d)| (n.clone(), plain(&d.secret)))
-            .collect(),
+    let mut m = Model::default();
+    let live = live.iter().map(|(n, s)| (n, s, true));
+    for (n, s, live) in live.chain(gone.iter().map(|(n, d)| (n, &d.secret, false))) {
+        let low = n.to_lowercase();
+        let twice = m.own.insert(low.clone(), n.clone());
+        assert_eq!(twice, None, "one secret by two names: {n}");
+        let there = if live { &mut m.live } else { &mut m.deleted };
+        there.insert(low, plain(s));
     }
+    m
 }
 
 type Form = Vec<(String, String)>;
@@ -220,10 +252,12 @@ async fn copy(
     name: &str,
 ) -> Option<String> {
     let (to, new_name) = (r.usize(2), *r.pick(&NAMES));
+    let typed = any_case(r, new_name);
+    let own = m[from].own(name).to_owned();
     let [ct, tags, dates, on] = [0; 4].map(|_| r.usize(4) > 0);
     let source = m[from].live[name].last().unwrap().clone();
     let mut review = format!(
-        "/v/{}/secrets/{name}/copy/review?to_vault={}&to_name={new_name}",
+        "/v/{}/secrets/{own}/copy/review?to_vault={}&to_name={typed}",
         VAULTS[from], VAULTS[to]
     );
     for (box_, ticked) in [
@@ -237,12 +271,12 @@ async fn copy(
         }
     }
     let (_, html) = w.page(&review).await;
-    let action = format!("/v/{}/secrets/{name}/copy", VAULTS[from]);
+    let action = format!("/v/{}/secrets/{own}/copy", VAULTS[from]);
     let can = source.enabled
         && strict(&source.tags) < 2
         && !m[to].deleted.contains_key(new_name)
         && (from, name) != (to, new_name);
-    let said = format!("copy {from}/{name} to {to}/{new_name}, {ct} {tags} {dates} {on}");
+    let said = format!("copy {from}/{own} to {to}/{typed}, {ct} {tags} {dates} {on}");
     assert_eq!(
         html.contains(&format!("action=\"{action}\"")),
         can,
@@ -253,7 +287,7 @@ async fn copy(
     }
     let (status, html) = send(w, &action, &untouched_form(&html, &action)).await;
     assert_eq!(status, 303, "{said}: {html}");
-    let there = m[to].live.entry(new_name.into()).or_default();
+    let there = m[to].versions(new_name, &typed);
     let mut v = there.last().cloned().unwrap_or_default();
     v.value = source.value;
     v.enabled = on;
@@ -281,9 +315,13 @@ async fn set_across(
     name: &str,
     made: &mut usize,
 ) -> Option<String> {
+    let typed_name = any_case(r, name);
     let to = "/environments/set";
     let (_, html) = w
-        .page(&format!("{to}?vaults={}&name={name}", VAULTS.join(",")))
+        .page(&format!(
+            "{to}?vaults={}&name={typed_name}",
+            VAULTS.join(",")
+        ))
         .await;
     let mut form = untouched_form(&html, to);
     let mut typed = Version {
@@ -291,7 +329,7 @@ async fn set_across(
         ..Version::default()
     };
     change(r, &mut form, &mut typed);
-    let mut said = format!("set across {name}:");
+    let mut said = format!("set across {typed_name}:");
     for n in 1..=2 {
         let vault = form
             .iter()
@@ -321,7 +359,7 @@ async fn set_across(
             value,
             ..typed.clone()
         };
-        let there = m[v].live.entry(name.into()).or_default();
+        let there = m[v].versions(name, &typed_name);
         let new = new.over(there.last());
         there.push(new);
     }
@@ -349,6 +387,7 @@ async fn import(
         if r.usize(2) == 0 {
             continue;
         }
+        let typed = any_case(r, name);
         *made += 1;
         let mut v = Version {
             value: format!("=value, {made}\nmore"),
@@ -373,15 +412,15 @@ async fn import(
             v.tags.insert("description".into(), note.clone());
         }
         csv += &format!(
-            "{name},\"{}\",{},{},{tags},{note}\n",
+            "{typed},\"{}\",{},{},{tags},{note}\n",
             v.value, v.content_type, v.expires
         );
-        said += &format!(" {name}");
+        said += &format!(" {typed}");
         if m.deleted.contains_key(*name) {
             continue;
         }
         any = true;
-        let there = m.live.entry((*name).into()).or_default();
+        let there = m.versions(name, &typed);
         let v = v.over(there.last());
         there.push(v);
     }
@@ -414,7 +453,7 @@ async fn on_expiry(w: &World, both: &[Model; 2], said: &str) {
     let (_, html) = w.page("/expiry").await;
     for (vault, m) in VAULTS.iter().zip(both) {
         for name in NAMES {
-            let link = format!("href=\"/v/{vault}/secrets/{name}\"");
+            let link = format!("href=\"/v/{vault}/secrets/{}\"", m.own(name));
             let row = html.split("<tr").find(|r| r.contains(&link));
             let now = m.live.get(name).and_then(|v| v.last());
             assert_eq!(row.is_some(), now.is_some(), "{said}: {vault} {name}");
@@ -444,7 +483,6 @@ async fn a_long_day_leaves_what_the_model_says() {
             let name = *r.pick(&NAMES);
             let at_vault = r.usize(2);
             let base = format!("/v/{}/secrets", VAULTS[at_vault]);
-            let at = format!("{base}/{name}");
             // The three that write to more than one name or vault.
             let done = match r.usize(8) {
                 0 if both[at_vault].live.contains_key(name) => {
@@ -475,6 +513,9 @@ async fn a_long_day_leaves_what_the_model_says() {
             }
             let m = &mut both[at_vault];
             let kv = &states[at_vault];
+            let own = m.own(name).to_owned();
+            let at = format!("{base}/{own}");
+            let typed = any_case(&mut r, name);
             let live = m.live.contains_key(name);
             let gone = m.deleted.contains_key(name);
             let mut value = || {
@@ -491,7 +532,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                         enabled: true,
                         ..Default::default()
                     };
-                    put(&mut form, "name", name);
+                    put(&mut form, "name", &typed);
                     put(&mut form, "value", &v.value);
                     change(&mut r, &mut form, &mut v);
                     let works = !live && !gone;
@@ -504,7 +545,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                         }
                     }
                     if works {
-                        m.live.insert(name.into(), vec![v]);
+                        m.versions(name, &typed).push(v);
                     }
                     ("create", to, form, works)
                 }
@@ -543,7 +584,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                     (
                         "delete",
                         format!("{at}/delete"),
-                        vec![("confirm_name".into(), name.into())],
+                        vec![("confirm_name".into(), own.clone())],
                         true,
                     )
                 }
@@ -552,25 +593,21 @@ async fn a_long_day_leaves_what_the_model_says() {
                     m.live.insert(name.into(), v);
                     (
                         "recover",
-                        format!("{base}/-/deleted/{name}/recover"),
+                        format!("{base}/-/deleted/{own}/recover"),
                         vec![],
                         true,
                     )
                 }
                 8 if gone => {
                     m.deleted.remove(name);
-                    let form = vec![("confirm_name".into(), name.into())];
-                    (
-                        "purge",
-                        format!("{base}/-/deleted/{name}/purge"),
-                        form,
-                        true,
-                    )
+                    m.own.remove(name);
+                    let form = vec![("confirm_name".into(), own.clone())];
+                    ("purge", format!("{base}/-/deleted/{own}/purge"), form, true)
                 }
                 8 if live && m.live[name].len() > 1 => {
                     let versions = m.live.get_mut(name).unwrap();
                     let back = r.usize(versions.len() - 1);
-                    let id = kv.secrets.lock().unwrap()[name].versions[back]
+                    let id = kv.secrets.lock().unwrap()[&own].versions[back]
                         .version
                         .clone();
                     let to = format!("{at}/rollback");
@@ -590,16 +627,13 @@ async fn a_long_day_leaves_what_the_model_says() {
                 9 if !m.live.is_empty() => {
                     let to = format!("{base}/-/bulk");
                     let (k, v) = (*r.pick(&TAGS), format!("bulk{}", r.usize(3)));
-                    let mut form: Form = m
-                        .live
-                        .keys()
-                        .filter(|_| r.usize(3) > 0)
-                        .map(|n| ("item".into(), n.clone()))
-                        .collect();
-                    if form.is_empty() {
+                    let picked: Vec<String> =
+                        m.live.keys().filter(|_| r.usize(3) > 0).cloned().collect();
+                    if picked.is_empty() {
                         continue;
                     }
-                    let picked: Vec<String> = form.iter().map(|(_, n)| n.clone()).collect();
+                    let ticked = picked.iter().map(|n| ("item".into(), m.own(n).into()));
+                    let mut form: Form = ticked.collect();
                     for (f, x) in [("op", "tag_set"), ("tag_name", k), ("tag_value", &v)] {
                         put(&mut form, f, x);
                     }
@@ -641,7 +675,7 @@ async fn a_long_day_leaves_what_the_model_says() {
             // And Keyring shows it: the list, and the value when asked.
             let (_, list) = w.page(&base).await;
             for n in NAMES {
-                let there = list.contains(&format!("href=\"{base}/{n}\""));
+                let there = list.contains(&format!("href=\"{base}/{}\"", m.own(n)));
                 assert_eq!(there, m.live.contains_key(n), "{said}: {n} in the list");
             }
             if let Some(v) = m.live.get(name).and_then(|v| v.last()) {

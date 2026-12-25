@@ -33,7 +33,7 @@ query: |
   KeyringAudit_CL
   | where TimeGenerated > ago(window + delay)
   | where Outcome == "denied" and isnotempty(Vault)
-  | summarize Denied = count(), VaultCount = dcount(Vault), Vaults = make_set(Vault, 20),
+  | summarize Denied = count(), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
       Actions = make_set(Action, 10), ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
       TimeGenerated = max(TimeGenerated), LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
       by ActorObjectId

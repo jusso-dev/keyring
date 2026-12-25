@@ -244,6 +244,9 @@ async fn update_version(
         return err(404, "KeyNotFound");
     };
     let managed = k.managed;
+    if managed {
+        return super::keyvault::managed_problem("Key", "update");
+    }
     let Some(v) = k.versions.iter_mut().find(|v| v.version == version) else {
         return err(404, "KeyNotFound");
     };
@@ -287,6 +290,9 @@ async fn create(
             json!({"error": {"code": "Forbidden", "message": "Hardware key operation not allowed on standard vault", "innererror": {"code": "HardwareKeysNotSupported"}}}),
         );
     }
+    if s.keys.lock().unwrap().get(&name).is_some_and(|k| k.managed) {
+        return super::keyvault::managed_problem("Key", "create");
+    }
     s.key_creates.lock().unwrap().push(body.clone());
     let ops = body["key_ops"]
         .as_array()
@@ -326,6 +332,7 @@ async fn rotate(
     headers: HeaderMap,
 ) -> Response {
     let current = match s.keys.lock().unwrap().get(&name) {
+        Some(k) if k.managed => return super::keyvault::managed_problem("Key", "rotate"),
         Some(k) => k.versions.last().unwrap().clone(),
         None => return err(404, "KeyNotFound"),
     };
@@ -404,6 +411,9 @@ async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.keys.lock().unwrap().get(&name).is_some_and(|k| k.managed) {
+        return super::keyvault::managed_problem("Key", "delete");
+    }
     let Some(k) = s.keys.lock().unwrap().remove(&name) else {
         return err(404, "KeyNotFound");
     };

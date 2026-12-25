@@ -459,6 +459,49 @@ pub(crate) async fn start() -> MockKeyVault {
 /// The mock's routes over `state`, for a test that serves several vaults
 /// from one address (see `tests/screenshots.rs`).
 pub(crate) fn router(state: Arc<KvState>) -> Router {
+    let names = state.clone();
+    let vault = routes(state);
+    Router::new().fallback(move |mut req: axum::extract::Request| {
+        if let Some(path) = names.own_name(req.uri()) {
+            *req.uri_mut() = path;
+        }
+        tower::ServiceExt::oneshot(vault.clone(), req)
+    })
+}
+
+impl KvState {
+    /// Key Vault takes the name of an item in any case, and knows the item by
+    /// the case it was made with: "always compare them as case-insensitive
+    /// strings".
+    /// <https://learn.microsoft.com/azure/key-vault/general/about-keys-secrets-certificates#object-identifiers>
+    ///
+    /// The address with an item's own name in it, when that is written
+    /// another way there.
+    fn own_name(&self, uri: &Uri) -> Option<Uri> {
+        let mut parts: Vec<&str> = uri.path().split('/').collect();
+        let (kind, asked) = (*parts.get(2)?, *parts.get(3)?);
+        fn same<T>(map: &Mutex<BTreeMap<String, T>>, asked: &str) -> Option<String> {
+            let map = map.lock().unwrap();
+            map.keys().find(|n| n.eq_ignore_ascii_case(asked)).cloned()
+        }
+        let own = match kind.trim_start_matches("deleted") {
+            "secrets" => same(&self.secrets, asked)
+                .or_else(|| same(&self.deleted, asked))
+                .or_else(|| same(&self.recovering, asked)),
+            "certificates" => same(&self.certs, asked).or_else(|| same(&self.deleted_certs, asked)),
+            "keys" => same(&self.keys, asked).or_else(|| same(&self.deleted_keys, asked)),
+            _ => None,
+        }?;
+        if own == asked {
+            return None;
+        }
+        parts[3] = &own;
+        let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+        Some(format!("{}{query}", parts.join("/")).parse().unwrap())
+    }
+}
+
+fn routes(state: Arc<KvState>) -> Router {
     Router::new()
         .route("/{vault}/secrets", get(list))
         .route(
@@ -616,16 +659,31 @@ pub(crate) fn conflict(what: &str, inner: &str, state: &str) -> Response {
 /// Key Vault's limits on tags, as a real vault answers them (22-11-2026):
 /// a value over 256 UTF-16 code units gets 400 `BadParameter`, "Property
 /// has invalid value". Shared by the secrets, keys and certificates mocks.
+///
+/// And at most 15 tags: "Key Vault supports up to 15 tags".
+/// <https://learn.microsoft.com/azure/key-vault/secrets/about-secrets#secret-tags>
 pub(crate) fn tag_problem(body: &Value) -> Option<Response> {
     let tags = body["tags"].as_object()?;
-    tags.values()
-        .any(|v| v.as_str().unwrap_or_default().encode_utf16().count() > 256)
-        .then(|| {
+    let long = |v: &Value| v.as_str().unwrap_or_default().encode_utf16().count() > 256;
+    (tags.len() > 15 || tags.values().any(long)).then(|| {
             json_response(
                 StatusCode::BAD_REQUEST,
                 json!({"error": {"code": "BadParameter", "message": "Property  has invalid value\r\n"}}),
             )
         })
+}
+
+/// What Key Vault says to a change made straight to the secret or key behind
+/// a certificate (`what` is `Secret` or `Key`).
+pub(crate) fn managed_problem(what: &str, operation: &str) -> Response {
+    json_response(
+        StatusCode::FORBIDDEN,
+        json!({"error": {
+            "code": "Forbidden",
+            "message": format!("Operation \"{operation}\" is not allowed as this object's lifetime is managed by Key Vault."),
+            "innererror": {"code": format!("{what}ManagedByKeyVault")}
+        }}),
+    )
 }
 
 /// Key Vault's limit on a secret value: 25,600 characters, counted in
@@ -869,10 +927,18 @@ async fn set(
     let Some(value) = body["value"].as_str() else {
         return err(400, "BadParameter");
     };
+    let a = &body["attributes"];
     if let Some(refused) = value_problem(value).or_else(|| tag_problem(&body)) {
         return refused;
     }
-    let a = &body["attributes"];
+    if s.secrets
+        .lock()
+        .unwrap()
+        .get(&name)
+        .is_some_and(|x| x.managed)
+    {
+        return managed_problem("Secret", "set");
+    }
     s.put_with(&name, value, |v| {
         v.enabled = a["enabled"].as_bool().unwrap_or(true);
         v.exp = a["exp"].as_i64();
@@ -909,6 +975,9 @@ async fn update(
         return err(404, "SecretNotFound");
     };
     let managed = sec.managed;
+    if managed {
+        return managed_problem("Secret", "update");
+    }
     let Some(v) = sec.versions.iter_mut().find(|v| v.version == version) else {
         return err(404, "SecretNotFound");
     };
@@ -942,6 +1011,14 @@ async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.secrets
+        .lock()
+        .unwrap()
+        .get(&name)
+        .is_some_and(|x| x.managed)
+    {
+        return managed_problem("Secret", "delete");
+    }
     let Some(sec) = s.secrets.lock().unwrap().remove(&name) else {
         return err(404, "SecretNotFound");
     };
