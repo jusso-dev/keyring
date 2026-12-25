@@ -52,10 +52,9 @@ pub(super) struct Row {
     pub unknown: bool,
     /// Taken by PIM, which waits for someone to approve it.
     pub waiting: bool,
-    pub reason_code: String,
     pub client_ip: String,
-    /// Free text a person typed. Askama escapes it.
-    pub reason: String,
+    /// The reason code, then the free text a person typed. Askama escapes it.
+    pub why: String,
     pub ticket: String,
 }
 
@@ -78,9 +77,12 @@ impl Row {
             unknown: [crate::audit::OUTCOME_UNKNOWN, crate::audit::CANCELLED]
                 .contains(&e.reason_code.as_str()),
             waiting: pim::Outcome::of(&e.reason_code) == Some(pim::Outcome::Waiting),
-            reason_code: e.reason_code.clone(),
             client_ip: e.client_ip.clone(),
-            reason: e.reason.clone(),
+            why: [e.reason_code.as_str(), e.reason.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(": "),
             ticket: e.ticket.clone(),
         }
     }

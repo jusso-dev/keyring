@@ -65,15 +65,15 @@
     </a>
 
     <a class="kpi-card {% if s.expired > 0 || s.expiring_warn > 0 %}kpi-danger{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry">
-      <div class="kpi-top"><span class="kpi-label">Expired &amp; &lt;= {{ s.expiry_warn_days }} days</span></div>
+      <div class="kpi-top"><span class="kpi-label">Expired or within {{ s.expiry_warn_days }} days</span></div>
       <div class="kpi-value">{{ s.expired + s.expiring_warn }}</div>
-      <div class="kpi-sub">{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }}d</div>
+      <div class="kpi-sub">{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days</div>
     </a>
 
-    <a class="kpi-card {% if s.stale > 0 || s.no_expiry > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
-      <div class="kpi-top"><span class="kpi-label">Stale &amp; no expiry</span></div>
-      <div class="kpi-value">{{ s.stale + s.no_expiry }}</div>
-      <div class="kpi-sub">{{ s.stale }} &gt;{{ s.stale_after_days }}d old · {{ s.no_expiry }} no expiry</div>
+    <a class="kpi-card {% if s.neglected > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
+      <div class="kpi-top"><span class="kpi-label">Stale or no expiry</span></div>
+      <div class="kpi-value">{{ s.neglected }}</div>
+      <div class="kpi-sub">{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry</div>
     </a>
 
     <a class="kpi-card {% if s.defender.open.high > 0 %}kpi-danger{% elif s.defender.open.total() > 0 || s.defender.vaults_off > 0 %}kpi-warn{% elif s.defender.alerts_error.is_some() || s.defender.vaults_unknown > 0 %}kpi-accent{% else %}kpi-ok{% endif %}" href="/defender">

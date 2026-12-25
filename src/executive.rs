@@ -501,6 +501,8 @@ pub struct OrgSnapshot {
     pub no_expiry: usize,
     pub disabled: usize,
     pub stale: usize,
+    /// Stale, with no expiry, or both: each credential once.
+    pub neglected: usize,
     pub unowned_items: usize,
 
     pub posture_score: u32,
@@ -626,6 +628,7 @@ impl OrgSnapshot {
         let mut no_expiry = 0usize;
         let mut disabled = 0usize;
         let mut stale = 0usize;
+        let mut neglected = 0usize;
         let mut unowned_items = 0usize;
         let mut enabled_items = 0usize;
         let mut enabled_with_valid_expiry = 0usize;
@@ -665,6 +668,7 @@ impl OrgSnapshot {
             enabled_items += 1;
 
             let is_stale = item.created.is_some_and(|c| now - c > stale_secs);
+            neglected += usize::from(is_stale || item.expires.is_none());
             if is_stale {
                 stale += 1;
                 vc.stale += 1;
@@ -966,9 +970,9 @@ impl OrgSnapshot {
 
         // Credential health SVG donut (radius 48 -> circumference 301.59)
         let donut_raw: [(&str, usize, &'static str, &'static str); 5] = [
-            ("Healthy (> 90d)", active_healthy, "chart-ok", "#117a49"),
+            ("Over 90 days left", active_healthy, "chart-ok", "#117a49"),
             (
-                "Expiring <= 90d",
+                "Within 90 days",
                 expiring_30 + expiring_90,
                 "chart-warn",
                 "#d97706",
@@ -1292,6 +1296,7 @@ impl OrgSnapshot {
             no_expiry,
             disabled,
             stale,
+            neglected,
             unowned_items,
             posture_score,
             posture_label,
@@ -1672,6 +1677,14 @@ mod tests {
                 None,
                 now - 5 * DAY,
             ),
+            // Old and with no expiry: one credential to look at, not two.
+            make_item(
+                "kv-payments-dev",
+                "forgotten",
+                ItemType::Secret,
+                None,
+                now - 900 * DAY,
+            ),
         ];
         let snap = OrgSnapshot::build(
             &vaults,
@@ -1686,14 +1699,15 @@ mod tests {
         assert_eq!(snap.total_vaults, 2);
         assert_eq!(snap.prod_vaults, 1);
         assert_eq!(snap.non_prod_vaults, 1);
-        assert_eq!(snap.total_items, 4);
-        assert_eq!(snap.secrets_count, 2);
+        assert_eq!(snap.total_items, 5);
+        assert_eq!(snap.secrets_count, 3);
         assert_eq!(snap.certs_count, 1);
         assert_eq!(snap.keys_count, 1);
         assert_eq!(snap.expired, 1);
         assert_eq!(snap.expiring_30, 1);
-        assert_eq!(snap.stale, 1);
-        assert_eq!(snap.no_expiry, 1);
+        assert_eq!(snap.stale, 2);
+        assert_eq!(snap.no_expiry, 2);
+        assert_eq!(snap.neglected, 3);
         assert_eq!(snap.env_groups.len(), 1);
         assert_eq!(snap.env_groups[0].name, "payments");
         assert!(snap.posture_score > 0 && snap.posture_score < 100);

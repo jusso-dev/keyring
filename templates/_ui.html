@@ -65,7 +65,7 @@
     summary that opens to the whole text. Reachable by keyboard, pointer
     and touch, with no script. -#}
 {%- macro clip_more(text, size, limit, what) -%}
-{%- if text.chars().count() <= limit %}{{ text }}{% else %}<details class="cell-more"><summary><span class="clip clip-{{ size }}">{{ text }}</span><span class="visually-hidden"> Show the whole {{ what }}</span></summary><p>{{ text }}</p></details>{% endif -%}
+{%- if text.chars().count() <= limit %}<span class="clip clip-{{ size }}">{{ text }}</span>{% else %}<details class="cell-more"><summary><span class="clip clip-{{ size }}">{{ text }}</span><span class="visually-hidden"> Show the whole {{ what }}</span></summary><p>{{ text }}</p></details>{% endif -%}
 {%- endmacro -%}
 
 {#- A time from a log (a dates::LogTime): compact to show, the ISO time
@@ -143,9 +143,10 @@
 
 {#- When the value last changed, with how long ago and, past the
     KEYRING_STALE_AFTER_DAYS threshold, a warn badge. A muted "None" when
-    Key Vault gave no date. -#}
-{%- macro changed(date, note = "", stale = "") -%}
-{%- if date.is_empty() %}<span class="muted">None</span>{% else %}{{ date }}{% if !note.is_empty() %} <span class="muted">({{ note }})</span>{% endif %}{% if !stale.is_empty() %} <span class="badge badge-warn">{{ stale }}</span>{% endif %}{% endif -%}
+    Key Vault gave no date. A narrow table keeps the date and drops the
+    note, so that names stay readable. -#}
+{%- macro changed(date, note = "", stale = "", badge = "badge badge-warn") -%}
+{%- if date.is_empty() %}<span class="muted">None</span>{% else %}{{ date }}{% if !note.is_empty() %} <span class="muted col-p3">({{ note }})</span>{% endif %}{% if !stale.is_empty() %} <span class="{{ badge }}">{{ stale }}</span>{% endif %}{% endif -%}
 {%- endmacro -%}
 
 {#- The name field on every create form. The same rule holds for secrets,

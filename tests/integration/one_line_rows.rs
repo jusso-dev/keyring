@@ -264,7 +264,16 @@ async fn keyring_activity_keeps_the_whole_reason_and_ticket_readable() {
     *w.arm.state.keyring_rows.lock().unwrap() = vec![reason_event("Rotation check", "CHG-1")];
     let (_, html) = w.page("/v/kv-test/audit/keyring").await;
     let why = col(&html, "keyring-caption", "Why");
-    assert!(why.contains(">Rotation check</td>"), "{why}");
+    assert!(why.contains(">Rotation check</span></td>"), "{why}");
+    assert!(!why.contains("<details"), "{why}");
+
+    // With a reason code as well, both are in the one cell, in full.
+    let mut both = reason_event("Rotation check", "CHG-1");
+    both.push(("ReasonCode", json!("share_date")));
+    *w.arm.state.keyring_rows.lock().unwrap() = vec![both];
+    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    let why = col(&html, "keyring-caption", "Why");
+    assert!(why.contains("<p>share_date: Rotation check</p>"), "{why}");
 }
 
 /// A time that isn't a whole UTC time is shown as it came, escaped, with

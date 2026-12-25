@@ -128,7 +128,7 @@ async fn home_shows_defender_alerts_and_unprotected_vaults() {
     assert!(html.contains("<span class=\"kpi-label\">Defender alerts</span>"));
     assert!(html.contains("1 high · 1 vault unprotected"));
     assert!(html.contains("Open Defender for Key Vault alerts"));
-    assert!(html.contains("Expired &amp; &lt;= 30 days"));
+    assert!(html.contains("Expired or within 30 days"));
 }
 
 #[tokio::test]

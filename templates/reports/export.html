@@ -256,7 +256,7 @@
         <div class="kpi-sub">{{ snap.secrets_count }}S · {{ snap.certs_count }}C · {{ snap.keys_count }}K</div>
       </div>
       <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
-        <div class="kpi-lbl">Expired / &lt;={{ snap.expiry_warn_days }}d</div>
+        <div class="kpi-lbl">Expired or within {{ snap.expiry_warn_days }} days</div>
         <div class="kpi-num">{{ snap.expired + snap.expiring_warn }}</div>
         <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.expiring_warn }} soon</div>
       </div>
@@ -273,10 +273,10 @@
         <div class="kpi-sub">{{ snap.defender.open.high }} high · {{ snap.defender.vaults_off }} unprotected{% if snap.defender.vaults_unknown > 0 %} · {{ snap.defender.vaults_unknown }} unknown plan{% endif %}</div>
       </div>
       {% endif %}
-      <div class="kpi {% if snap.stale + snap.no_expiry > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
-        <div class="kpi-lbl">Stale / No Expiry</div>
-        <div class="kpi-num">{{ snap.stale + snap.no_expiry }}</div>
-        <div class="kpi-sub">{{ snap.stale }} &gt;{{ snap.stale_after_days }}d · {{ snap.no_expiry }} open</div>
+      <div class="kpi {% if snap.neglected > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
+        <div class="kpi-lbl">Stale or no expiry</div>
+        <div class="kpi-num">{{ snap.neglected }}</div>
+        <div class="kpi-sub">{{ snap.stale }} over {{ snap.stale_after_days }} days old · {{ snap.no_expiry }} no expiry</div>
       </div>
     </div>
 
@@ -381,7 +381,7 @@
           <th scope="col">Workload group</th>
           <th scope="col">Vaults (promotion order)</th>
           <th scope="col">Total credentials</th>
-          <th scope="col">Expired / &lt;=30d</th>
+          <th scope="col">Expired or within 30 days</th>
         </tr>
       </thead>
       <tbody>

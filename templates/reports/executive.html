@@ -124,7 +124,7 @@
         <div class="kpi-sub">{{ snap.secrets_count }} secrets · {{ snap.certs_count }} certs · {{ snap.keys_count }} keys</div>
       </div>
       <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
-        <span class="kpi-label">Expired / &lt;= {{ snap.expiry_warn_days }}d</span>
+        <span class="kpi-label">Expired or within {{ snap.expiry_warn_days }} days</span>
         <div class="kpi-value">{{ snap.expired + snap.expiring_warn }}</div>
         <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.stale }} stale · {{ snap.no_expiry }} no expiry</div>
       </div>

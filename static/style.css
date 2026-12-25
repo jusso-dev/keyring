@@ -235,6 +235,9 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   align-items: center;
   gap: var(--space-3xs);
   margin: 0 0 0 auto;
+  /* When the bar is short of room, this gives way first. */
+  flex: 0 100 auto;
+  min-width: 11rem;
 }
 .site-search-icon {
   position: absolute;
@@ -245,7 +248,9 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   pointer-events: none;
 }
 .site-search input[type="search"] {
+  flex: 0 1 19rem;
   width: 19rem;
+  min-width: 0;
   padding-left: 2.125rem;
   border-color: var(--color-chrome-border);
   background: var(--color-chrome-2);
@@ -271,6 +276,7 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   align-items: center;
   gap: var(--space-xs);
   white-space: nowrap;
+  flex: none;
 }
 .account form { margin: 0; }
 .account-name {
@@ -750,7 +756,7 @@ button:active { background: var(--color-accent-strong); box-shadow: none; }
   white-space: normal;
 }
 .button-link:hover { background: none; box-shadow: none; color: var(--color-accent-strong); }
-.site-header .button-link { color: var(--color-chrome-link); text-decoration: none; }
+.site-header .button-link { color: var(--color-chrome-link); text-decoration: none; white-space: nowrap; }
 .site-header .button-link:hover { color: var(--color-chrome-ink); text-decoration: underline; }
 
 .muted { color: var(--color-ink-2); }
@@ -1236,8 +1242,11 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   .cell-fluid .clip-sm { max-width: min(100%, 10rem); }
   .cell-fluid .clip-md { max-width: min(100%, 14rem); }
   .cell-fluid .clip-lg { max-width: min(100%, 20rem); }
-  td.cell-fluid, th.cell-fluid { min-width: 5.5rem; }
+  td.cell-fluid { min-width: 5.5rem; }
+  /* A row's name, with room for a badge beside the start of it. */
+  th.cell-fluid { min-width: 10rem; }
   td.cell-who { min-width: 9rem; }
+  td.cell-why { min-width: 8.75rem; }
   td.cell-fluid:has(> .cell-more[open]) { max-width: none; }
   .cell-fluid > .clip, .cell-fluid > a.clip,
   .cell-fluid > .name-badge, .cell-fluid > .cell-more { max-width: 100%; }
@@ -1689,11 +1698,16 @@ section[aria-labelledby^="group-"] h2 { font-variant-numeric: tabular-nums; }
 .dash-section { margin: 0 0 var(--space-md); }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2xs); margin-bottom: var(--space-2xs); }
 .section-head h2 { margin: 0; }
+/* Six cards on Home: one, two, three or all six to a row, so that none is
+   left on a row of its own. */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-xs);
 }
+@media (min-width: 34rem) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 60rem) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 100rem) { .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 .kpi-grid-compact { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: var(--space-sm); }
 .kpi-card {
   display: flex;
@@ -1835,10 +1849,10 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .site-header { position: static; flex-wrap: wrap; padding: var(--space-2xs) var(--space-sm); }
   /* A label holding a long name wraps rather than run out of its button. */
   .button, button { white-space: normal; }
-  .account { margin-left: 0; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; }
+  .account { flex: 0 1 auto; margin-left: 0; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
-  .site-search { margin-left: 0; width: 100%; }
-  .site-search input[type="search"] { width: 100%; }
+  .site-search { flex: 0 1 auto; margin-left: 0; width: 100%; }
+  .site-search input[type="search"] { flex: 1 1 auto; width: 100%; }
   .site-search { flex-wrap: nowrap; }
   .content { padding: var(--space-sm) var(--space-sm) var(--space-xl); }
   .filters { padding: var(--space-2xs); }

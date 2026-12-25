@@ -84,7 +84,7 @@ async fn groups_every_type_by_when_the_value_last_changed() {
     assert!(under.contains(">Certificate<"));
     // The badge, at the default threshold, on items past a year only.
     assert_eq!(
-        html.matches("<span class=\"badge badge-warn\">Not changed in over a year</span>")
+        html.matches("badge-warn col-p2\">Not changed in over a year</span>")
             .count(),
         2
     );
@@ -266,7 +266,8 @@ async fn the_badge_follows_keyring_stale_after_days() {
     // The bands stay fixed; only the badge moves.
     let (_, html) = w.page("/expiry/age").await;
     assert!(html.contains("Under 90 days <span class=\"muted\">(4)</span>"));
-    assert_eq!(html.matches(badge).count(), 3);
+    let words = badge.split_once('>').unwrap().1;
+    assert_eq!(html.matches(words).count(), 3);
 }
 
 #[tokio::test]
