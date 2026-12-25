@@ -173,7 +173,7 @@ impl UsedBy {
     /// What the log can't show, whatever it found.
     pub(crate) fn limits(&self) -> String {
         format!(
-            "This counts only allowed {} that the vault's diagnostic setting sends to Log Analytics. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
+            "This counts only allowed {} that the vault's diagnostic setting sends to Log Analytics. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. The log is read from the table the setting names now, and from the other one for the time before that starts. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
             activity(self.noun)
         )
     }

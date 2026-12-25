@@ -126,6 +126,10 @@ fn workspace_reason(err: &AzureError) -> String {
         AzureError::Status { status: 404, .. } => {
             "Not found. It may have been deleted, or be in another tenant".into()
         }
+        e if crate::azure::used_by::is_missing_table(e) => {
+            "No Key Vault event has reached it yet. New ones can take a few minutes to arrive"
+                .into()
+        }
         other => fanout::reason(other),
     }
 }

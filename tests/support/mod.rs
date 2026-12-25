@@ -675,6 +675,9 @@ pub(crate) struct ArmState {
     /// Workspaces that answer only after this long, keyed like
     /// `workspace_events`.
     pub workspace_delay: Mutex<Vec<(String, Duration)>>,
+    /// Queries of this table fail with this status, 400 being that it
+    /// doesn't exist.
+    pub audit_fail_table: Mutex<Option<(&'static str, u16)>>,
     pub audit_bearers: Mutex<Vec<String>>,
     /// Rows of `KeyringAudit_CL` the Log Analytics mock answers with, as
     /// column name and value pairs.
@@ -1204,6 +1207,7 @@ pub(crate) async fn start_arm() -> MockArm {
         diagnostics_for: Mutex::new(Vec::new()),
         workspace_events: Mutex::new(Vec::new()),
         workspace_delay: Mutex::new(Vec::new()),
+        audit_fail_table: Mutex::new(None),
         audit_bearers: Mutex::new(Vec::new()),
         keyring_rows: Mutex::new(Vec::new()),
         keyring_partial: Mutex::new(false),
@@ -1371,7 +1375,13 @@ async fn arm_fallback(
             .unwrap()
             .iter()
             .find(|(ws, _)| path.ends_with(&format!("{ws}/query")))
-            .map(|(_, status)| *status);
+            .map(|(_, status)| *status)
+            .or(s
+                .audit_fail_table
+                .lock()
+                .unwrap()
+                .filter(|(table, _)| query.contains(&format!("{table}\n")))
+                .map(|(_, status)| status));
         if one_fails == Some(400) {
             return json_response(
                 StatusCode::BAD_REQUEST,
@@ -1728,6 +1738,7 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
     let who = let_literal(query, "who").unwrap_or_default();
     let mine: Vec<&RawEvent> = events
         .iter()
+        .filter(|e| e.read_by(query))
         .filter(|e| vaults.contains(&e.vault_id.to_ascii_lowercase()))
         .collect();
     let allowed = |e: &&RawEvent| (200..300).contains(&e.status);

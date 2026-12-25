@@ -659,13 +659,69 @@ async fn a_table_that_isnt_there_yet_is_an_empty_log() {
     let w = support::world().await;
     setup(&w);
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs".into(), 400)];
-    for path in ["/v/kv-test/audit", "/audit?report=reads"] {
-        let (status, html) = w.page(path).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert!(
-            html.contains("New events can take a few minutes to arrive."),
-            "{path}"
-        );
-        assert!(!html.contains("notice-warn"), "{path}: {html}");
-    }
+    let (status, html) = w.page("/v/kv-test/audit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("New events can take a few minutes to arrive."));
+    assert!(!html.contains("notice-warn"), "{html}");
+    // Among many vaults it says which one has nothing to show yet.
+    let why = "No Key Vault event has reached it yet. New ones can take a few minutes to arrive";
+    let (status, html) = w.page("/audit?report=reads").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&format!(
+        "(for <span class=\"item-name\">kv-test</span>): {why}."
+    )));
+    let csv = body_text(w.get("/audit.csv?report=reads").await).await;
+    assert!(
+        csv.contains(&format!("kv-test,NOT READ,Workspace logs: {why}")),
+        "{csv}"
+    );
+}
+
+/// The setting names a table with nothing in it, and the other couldn't be
+/// read: that is not an empty log.
+#[tokio::test]
+async fn an_empty_table_doesnt_speak_for_one_not_read() {
+    let w = support::world().await;
+    setup(&w);
+    w.kv.state.put("db-password", "v");
+    *w.arm.state.audit_raw.lock().unwrap() = vec![raw("AzureDiagnostics", 5, "sam@example.com")];
+    *w.arm.state.audit_fail_table.lock().unwrap() = Some(("AzureDiagnostics", 500));
+    let (status, html) = w.page("/v/kv-test/audit?range=30d").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(!html.contains("No events match"));
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(
+        html.contains("so Keyring can&#39;t tell who used this")
+            || html.contains("so Keyring can't tell who used this"),
+        "{html}"
+    );
+    let (_, html) = w.page("/v/kv-test/access/review").await;
+    assert!(!html.contains(">None found<"), "{html}");
+}
+
+/// A vault whose new table isn't there yet has its events in the other one.
+#[tokio::test]
+async fn a_report_reads_the_other_table_when_the_new_one_isnt_there() {
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.workspace_events.lock().unwrap() = vec![(
+        "/workspaces/logs".into(),
+        vec![
+            support::RawEvent::new(
+                "kv-test",
+                &support::RawEvent::days_ago(2),
+                "sam@example.com",
+                "SecretGet",
+                "db-password",
+                200,
+            )
+            .in_table("AzureDiagnostics"),
+        ],
+    )];
+    *w.arm.state.audit_fail_table.lock().unwrap() = Some(("AZKVAuditLogs", 400));
+    let (_, html) = w.page("/audit?report=reads").await;
+    assert!(
+        html.contains("sam@example.com") && html.contains("Covers 1 vault"),
+        "{html}"
+    );
 }

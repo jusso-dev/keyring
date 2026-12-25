@@ -102,6 +102,32 @@ async fn vault_page_lists_inherited_and_vault_assignments_and_drops_the_rest() {
     assert!(html.contains("4 assignments, 1 of them to groups"));
 }
 
+/// Somebody who can turn a role on for one item is on that item's page.
+#[tokio::test]
+async fn an_items_page_has_who_is_eligible_on_it() {
+    let w = world(true).await;
+    w.kv.state.put("db-password", "VALUE-1");
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let own = [
+        ("secrets/db-password", SECRETS_USER, ALICE),
+        ("keys/app-key", CRYPTO_USER, BOB),
+        ("certificates/web-tls", CERT_OFFICER, CAROL),
+    ];
+    w.arm.state.authz.lock().unwrap().eligible = own
+        .iter()
+        .map(|(at, role, who)| a(&format!("{VAULT}/{at}"), role, who, "User"))
+        .collect();
+    for (at, _, who) in own {
+        let (_, html) = page(&w, &format!("/v/kv-test/{at}")).await;
+        let r = row(&html, who);
+        assert!(r.contains("Eligible") && r.contains("This item"), "{r}");
+        for (_, _, other) in own.iter().filter(|o| o.2 != who) {
+            assert!(!html.contains(other), "{at}");
+        }
+    }
+}
+
 /// A role for one kind of item is on the pages of that kind, and on those of
 /// certificates when it reaches what one is made of. The vault's page says
 /// which kinds it is for.

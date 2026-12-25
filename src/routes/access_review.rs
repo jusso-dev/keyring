@@ -95,7 +95,7 @@ impl Usage {
     }
 
     pub(crate) fn limits(&self) -> &'static str {
-        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. Listing an item or reading its properties isn't counted. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events."
+        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. The log is read from the table the setting names now, and from the other one for the time before that starts. Listing an item or reading its properties isn't counted. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events."
     }
 
     /// The callers of one item, from every workspace that answered.

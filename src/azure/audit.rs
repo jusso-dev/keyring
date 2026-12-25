@@ -486,8 +486,11 @@ pub(crate) fn kv_vault_events_kql(
 /// everything before in the other. So when the table it names now doesn't go
 /// back far enough, the other is asked too, for the time before that.
 /// `ask(resource_specific, before)` runs the query; `oldest` reads an answer's
-/// first event, and `with` puts the earlier one behind it. The other table
-/// isn't waited for past `until`: without it the answer says where it starts.
+/// first event, and `with` puts the earlier one behind it.
+///
+/// The other table isn't waited for past `until`. Without it the answer still
+/// says where it starts, unless it has nothing: then the failure is the
+/// answer, as an empty log would be taken for one nobody is in.
 pub(crate) async fn both_tables<A, F>(
     resource_specific: bool,
     days: u32,
@@ -516,6 +519,11 @@ where
     match (first, earlier) {
         (Ok(a), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(with(a, b)),
         (Err(_), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(b),
+        (Ok(a), _) if !oldest(&a).is_empty() => Ok(a),
+        (_, Ok(Err(e))) if !super::used_by::is_missing_table(&e) => Err(e),
+        (_, Err(_)) => Err(AzureError::Network(
+            "Log Analytics didn't answer in time".into(),
+        )),
         (first, _) => first,
     }
 }
@@ -985,7 +993,7 @@ impl VaultLog {
 
 /// Longest, from the start of the query, to wait for what a vault logged to its
 /// other table.
-const EARLIER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+const EARLIER_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub async fn query(
     azure: &AzureClient,
@@ -1126,6 +1134,16 @@ mod tests {
             assert!(got.unwrap().starts_with(OLD));
             assert!(asked_for[1].1.unwrap() >= now);
         }
+        // Nothing here, and no telling what is there: not an empty log.
+        for other in [Some(Err(refused())), None] {
+            for first in [Ok(""), Err(missing())] {
+                let (got, _) = asked(first, other.clone()).await;
+                let e = got.unwrap_err();
+                assert!(!crate::azure::used_by::is_missing_table(&e), "{e:?}");
+            }
+        }
+        let (got, _) = asked(Ok(""), Some(Err(missing()))).await;
+        assert_eq!(got.unwrap(), "", "there is no other table");
         let (got, _) = asked(Err(missing()), Some(Err(missing()))).await;
         assert!(crate::azure::used_by::is_missing_table(&got.unwrap_err()));
 

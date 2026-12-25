@@ -434,11 +434,12 @@ async fn assignments(
     access: &mut Access,
 ) {
     let url = &state.config.management_url;
+    // The list at the vault leaves out what was given on single items.
     let on_items = async {
         if below {
-            authz::eligible_assignments_below(&state.azure, session, url, scope).await
+            Some(authz::eligible_assignments_below(&state.azure, session, url, scope).await)
         } else {
-            Ok(Vec::new())
+            None
         }
     };
     let read = async |scope: Option<&str>| match scope {
@@ -502,16 +503,16 @@ async fn assignments(
     };
     let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
     let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
-    // The list at the vault leaves out what was given on single items.
     match on_items {
-        Ok(list) => {
+        None => {}
+        Some(Ok(list)) => {
             let on_item = |a: &RoleAssignment| Origin::of(&a.scope, vault_id) == Origin::Item;
             eligible.retain(|a| !on_item(a));
             eligible.extend(list.into_iter().filter(on_item));
         }
         // Said already when the other list failed too.
-        Err(_) if access.notes.iter().any(|n| n.starts_with(NOT_ELIGIBLE)) => {}
-        Err(e) => {
+        Some(Err(_)) if access.notes.iter().any(|n| n.starts_with(NOT_ELIGIBLE)) => {}
+        Some(Err(e)) => {
             tracing::info!(error = %e, "couldn't read eligible role assignments on items");
             access.notes.push(format!(
                 "Eligible (PIM) roles given on a single item aren't listed: {}. The item's own page has them.",

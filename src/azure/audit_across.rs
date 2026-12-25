@@ -324,18 +324,21 @@ pub async fn query(
     if group.vault_ids.is_empty() || !group.vault_ids.iter().all(|v| is_safe_resource_id(v)) {
         return Err(AzureError::Unreadable);
     }
-    let result = super::audit::run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &group.workspace.resource_id,
-        q.kql(&group.vault_ids, group.workspace.resource_specific),
-        q.range.iso(),
-    )
-    .await;
-    let result = match result {
-        // The table isn't there until the first event reaches it.
-        Err(e) if super::used_by::is_missing_table(&e) => QueryResult::default(),
+    let ask = |resource_specific| {
+        super::audit::run_kql(
+            azure,
+            session,
+            loganalytics_url,
+            &group.workspace.resource_id,
+            q.kql(&group.vault_ids, resource_specific),
+            q.range.iso(),
+        )
+    };
+    let named = group.workspace.resource_specific;
+    let result = match ask(named).await {
+        // The table isn't there until the first event reaches it. Before
+        // that, the vaults may have logged to the other one.
+        Err(e) if super::used_by::is_missing_table(&e) => ask(!named).await?,
         result => result?,
     };
     Ok(super::audit::QueryRows {

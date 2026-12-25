@@ -16,6 +16,7 @@
 <p class="page-desc">Who read or changed what in this vault, from its diagnostic logs. Up to 500 of the most recent events, times in UTC.</p>
 {% call ui::about() %}
 <p>Item takes an item's name. Person takes part of a sign-in name, email or object ID, such as name@example.com. The CSV has the exact Azure operation and time of each event.</p>
+<p>Azure keeps this log in one of two tables, whichever the vault's diagnostic setting names. For 7 and 30 days, Keyring looks in the other one too, for events from before the setting last changed.</p>
 {% endcall %}
 </div>
 <div class="commandbar">
