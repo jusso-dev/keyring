@@ -832,6 +832,18 @@ pub fn note_azure_error(err: &AzureError) {
     note(|d| d.azure = Some((outcome, safe_code(&code))));
 }
 
+/// The reason code of a change that may have been made: it was sent, and
+/// Azure gave no clear answer.
+pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// The change just sent may have been made (see
+/// [`AzureError::may_have_applied`]). Takes the place of what
+/// [`note_azure_error`] noted for it, so the event doesn't read like one for
+/// a change that certainly wasn't.
+pub fn note_outcome_unknown() {
+    note(|d| d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned())));
+}
+
 /// Who and where the request in progress came from, kept so a request
 /// that changes many items can write an event for each one. Taken inside
 /// the request, then usable from tasks spawned by it (which don't see the

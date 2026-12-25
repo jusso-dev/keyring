@@ -60,8 +60,12 @@ const MUTATING: &[&str] = &[
 
 pub(crate) async fn seeded() -> support::World {
     // Sharing on, so its POST routes are checked here too.
-    let w =
-        support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await;
+    seed(support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await)
+        .await
+}
+
+/// A secret, a certificate and a key in use, and one of each deleted.
+pub(crate) async fn seed(w: support::World) -> support::World {
     let s = &w.kv.state;
     let v1 = s.put("db-password", "one");
     s.put("db-password", "two");

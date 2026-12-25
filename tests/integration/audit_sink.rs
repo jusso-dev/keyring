@@ -426,7 +426,10 @@ async fn sink_world(
     sink_world_with(extra).await
 }
 
-fn sink_settings(ingest: &MockIngestion, identity: &MockIdentity) -> Vec<(&'static str, String)> {
+pub(crate) fn sink_settings(
+    ingest: &MockIngestion,
+    identity: &MockIdentity,
+) -> Vec<(&'static str, String)> {
     vec![
         (
             "KEYRING_MANAGED_IDENTITY_CLIENT_ID",

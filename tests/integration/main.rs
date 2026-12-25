@@ -20,6 +20,7 @@ mod audit;
 mod audit_across;
 mod audit_keyring;
 mod audit_sink;
+mod audit_truth;
 mod auth;
 mod bug_history_props;
 mod bulk_changes;

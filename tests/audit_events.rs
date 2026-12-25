@@ -809,6 +809,7 @@ async fn audited_routes_write_exactly_one_event() {
             (401, "InvalidAuthenticationToken", "denied"),
             (400, "ActiveDurationTooShort", "failed"),
             (409, "RoleAssignmentRequestExists", "failed"),
+            // PIM may have done it, so the event doesn't read like a no.
             (500, "InternalServerError", "failed"),
         ] {
             w.arm.state.authz.lock().unwrap().pim.reply = Some((
@@ -826,6 +827,11 @@ async fn audited_routes_write_exactly_one_event() {
             let ev = capture.one_event("refused deactivate");
             assert_eq!(ev["action"], "role.deactivate", "{http}");
             assert_eq!(ev["outcome"], outcome, "{http} {code}");
+            let code = if http == 500 {
+                keyring::audit::OUTCOME_UNKNOWN
+            } else {
+                code
+            };
             assert_eq!(ev["reason_code"], code, "{http}");
             assert_eq!(ev["role_scope"], rg);
         }
@@ -852,7 +858,7 @@ async fn audited_routes_write_exactly_one_event() {
         let ev = capture.one_event("failed activate");
         assert_eq!(ev["action"], "role.activate");
         assert_eq!(ev["outcome"], "failed");
-        assert_eq!(ev["reason_code"], "InternalServerError");
+        assert_eq!(ev["reason_code"], keyring::audit::OUTCOME_UNKNOWN);
         w.arm.state.authz.lock().unwrap().pim = Default::default();
     }
 

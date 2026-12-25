@@ -839,10 +839,7 @@ pub(super) async fn activate(
         portal: PIM_PORTAL,
     };
     match sent {
-        Err(_) => {
-            crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(in_doubt(&session.0, shell, &vault, true))
-        }
+        Err(_) => Err(in_doubt(&session.0, shell, &vault, true)),
         Ok(Ok(status)) => {
             session.0.forget_permissions();
             Ok(match Outcome::of(&status) {
@@ -876,7 +873,7 @@ pub(super) async fn activate(
                 &err,
                 AzureError::Status { code, .. } if code.as_deref() == Some("RoleAssignmentExists")
             );
-            if !already_on {
+            if !already_on && !err.may_have_applied() {
                 end_with_azure(&err);
             }
             if let Some(claims) = pim::claims_challenge(&err) {
@@ -959,6 +956,7 @@ fn end_with_azure(err: &AzureError) {
 /// PIM, and what Keyring remembers of their access is dropped.
 fn in_doubt(session: &Session, shell: Shell, vault: &str, on: bool) -> Halt {
     session.forget_permissions();
+    crate::audit::end(AuditOutcome::Failed, crate::audit::OUTCOME_UNKNOWN);
     PageError::new(
         shell,
         Problem::new(
@@ -1499,18 +1497,12 @@ pub(super) async fn deactivate(
             );
             Ok(res)
         }
+        Ok(Err(e)) if e.may_have_applied() => Err(in_doubt(&session.0, shell, &vault, false)),
         Ok(Err(e)) => {
             end_with_azure(&e);
-            Err(if e.may_have_applied() {
-                in_doubt(&session.0, shell, &vault, false)
-            } else {
-                vault_ctx::azure_problem(shell, &e, Need::ListVaults, &mine)
-            })
+            Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &mine))
         }
-        Err(_) => {
-            crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(in_doubt(&session.0, shell, &vault, false))
-        }
+        Err(_) => Err(in_doubt(&session.0, shell, &vault, false)),
     }
 }
 

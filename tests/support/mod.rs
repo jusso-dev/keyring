@@ -2191,6 +2191,11 @@ impl World {
     }
 }
 
+pub(crate) async fn body_bytes(res: axum::http::Response<axum::body::Body>) -> Vec<u8> {
+    use http_body_util::BodyExt;
+    res.into_body().collect().await.unwrap().to_bytes().to_vec()
+}
+
 pub(crate) async fn body_text(res: axum::http::Response<axum::body::Body>) -> String {
     use http_body_util::BodyExt;
     String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()

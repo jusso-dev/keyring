@@ -395,6 +395,7 @@ fn azure_refused(
     item: &str,
 ) -> Halt {
     if err.may_have_applied() {
+        crate::audit::note_outcome_unknown();
         return no_store(
             PageError::new(
                 shell,

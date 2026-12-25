@@ -395,8 +395,8 @@ impl WriteGuard {
         self.phase = Phase::InFlight;
         let result = op.await;
         match &result {
-            // In doubt: the claim stays held.
-            Err(e) if e.may_have_applied() => {}
+            // In doubt: the claim stays held, and the event says so.
+            Err(e) if e.may_have_applied() => crate::audit::note_outcome_unknown(),
             Ok(value) if !terminal(value) => {
                 let pending_expires = (self.locks.now)().saturating_add(PENDING_CERT_TTL_SECS);
                 if let Some(claim) = &self.remote {

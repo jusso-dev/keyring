@@ -283,6 +283,11 @@ fn audit_actions_and_reasons_are_in_the_deploy_doc() {
     has(
         DEPLOY,
         "deploy.md",
+        &format!("`{}`", keyring::audit::OUTCOME_UNKNOWN),
+    );
+    has(
+        DEPLOY,
+        "deploy.md",
         &format!("cut to {} characters", keyring::audit::MAX_USER_AGENT),
     );
     has(README, "README.md", "`KEYRING_TRUSTED_PROXY_HOPS`");
