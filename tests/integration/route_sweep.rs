@@ -252,6 +252,12 @@ async fn check(w: &support::World, req: Request<axum::body::Body>, what: &str) -
     );
     if header("content-type").starts_with("text/html") {
         let text = support::body_text(res).await;
+        if what.starts_with("GET /reports/executive/export") {
+            // A file to keep, with no menu to skip.
+            assert_eq!(support::browser::structure_problem(&text), None, "{what}");
+        } else if !what.starts_with("HEAD ") {
+            crate::accessibility::page_basics(&text, what);
+        }
         for bad in ["<x onx", "<script>alert"] {
             assert!(!text.contains(bad), "{bad} in the page: {what}");
         }
@@ -294,9 +300,53 @@ fn only_plain_names_reached_key_vault(w: &support::World) {
     }
 }
 
+/// The structure check says no to each thing it is there to catch, and yes
+/// to a page that is fine.
+#[test]
+fn broken_markup_is_caught() {
+    use support::browser::structure_problem;
+    let page = |main: &str| {
+        format!(
+            "<!doctype html><html><body><a href=\"#main\">Skip</a>\
+             <main id=\"main\">{main}</main></body></html>"
+        )
+    };
+    let fine = "<h1>A</h1><p>b<br>c &lt; d</p><ul><li>e</li></ul>\
+                <label for=\"q\">Q</label><input id=\"q\" name=\"q\"><textarea id=\"t\"><p></textarea>";
+    assert_eq!(structure_problem(&page(fine)), None);
+    for (bad, why) in [
+        ("<div>", "closes"),
+        ("</div>", "closes"),
+        ("<p>a<div>b</div></p>", "<div> inside"),
+        ("<ul><a href=\"/\">b</a></ul>", "straight inside <ul>"),
+        (
+            "<table><tbody><td>a</td></tbody></table>",
+            "straight inside <tbody>",
+        ),
+        ("<a href=\"/\">a<button>b</button></a>", "<button> inside"),
+        ("<p id=\"x\">a</p><p id=\"x\">b</p>", "twice"),
+        ("<label for=\"gone\">a</label>", "nothing has the id"),
+        (
+            "<p aria-describedby=\"main gone\">a</p>",
+            "nothing has the id",
+        ),
+        ("<a href=\"#gone\">a</a>", "nothing has the id"),
+        ("a < b", "a bare <"),
+        ("<!-- a", "comment left open"),
+        ("<textarea>a", "left open"),
+    ] {
+        let problem = structure_problem(&page(bad)).unwrap_or_default();
+        assert!(problem.contains(why), "{bad} gave {problem:?}");
+    }
+}
+
 #[tokio::test]
 async fn any_address_and_query_gets_an_answer() {
-    let w = crate::hardening::seeded().await;
+    sweep_addresses(crate::hardening::seeded().await).await;
+    sweep_addresses(crate::hardening::seeded_strict().await).await;
+}
+
+async fn sweep_addresses(w: support::World) {
     let r = &mut Rng::from_env(0x5eed_0001);
     let mut answers = Vec::new();
     for (pattern, get, _) in routes() {
@@ -309,12 +359,12 @@ async fn any_address_and_query_gets_an_answer() {
             if !query.is_empty() {
                 path = format!("{path}?{}", body_of(&query));
             }
-            let what = format!("GET {}", path.chars().take(400).collect::<String>());
             let method = if r.usize(8) == 0 {
                 Method::HEAD
             } else {
                 Method::GET
             };
+            let what = format!("{method} {}", path.chars().take(400).collect::<String>());
             let req = Request::builder()
                 .method(method)
                 .uri(&path)
@@ -352,12 +402,20 @@ async fn any_form_gets_an_answer() {
         // Its own world: these change things, and one signs out.
         let mut w = crate::hardening::seeded().await;
         for n in 0..rounds() {
+            if n == rounds() / 2 {
+                w = crate::hardening::seeded_strict().await;
+            }
             let path = fill(r, &pattern, n % 2 == 0);
             let mut form = pairs(r, if n % 2 == 0 { 3 } else { 12 });
             if n % 2 == 0 {
                 // A body that would do it, with whatever was picked above
                 // in its place: past the first check, into the handler.
-                let good = crate::hardening::fields_for(path.trim_start_matches("/v/kv-test"));
+                let mut good = crate::hardening::fields_for(path.trim_start_matches("/v/kv-test"));
+                good.extend([
+                    ("reason", "Sweeping every form".to_owned()),
+                    ("ticket", "INC0012345".to_owned()),
+                    ("owner", "ann@example.com".to_owned()),
+                ]);
                 let shown = if get {
                     shown_by(&w, &path).await
                 } else {
@@ -393,7 +451,11 @@ async fn any_form_gets_an_answer() {
             if status.is_redirection() {
                 // It worked, so the item may be gone: start again.
                 only_plain_names_reached_key_vault(&w);
-                w = crate::hardening::seeded().await;
+                w = if n < rounds() / 2 {
+                    crate::hardening::seeded().await
+                } else {
+                    crate::hardening::seeded_strict().await
+                };
             }
         }
         only_plain_names_reached_key_vault(&w);

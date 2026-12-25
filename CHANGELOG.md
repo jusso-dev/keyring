@@ -28,7 +28,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Event Grid deliveries were lost when Keyring couldn't fetch Entra's signing keys, such as just after a restart: it answered 401, which Event Grid doesn't retry. It now answers 503.
 - On shutdown, audit events waiting out Keyring's own retry backoff were dropped without a last try or a log line.
 - Turning a PIM role on or off that ended in a server error or a dropped connection was reported as a plain failure, although PIM may have done it. The page now says so and links to My access.
-- A reason that was too short was wiped from the form that asked for a better one.
+- A reason that was too short was wiped from the form that asked for a better one. When the form held a value, which Keyring doesn't repeat, the page said to go back to the form but linked to the list; it links to the form now.
 - **Expiry** and **Age** put every item on one page: 20 vaults of 1,000 secrets made 14.6 MB of HTML. Each group now shows its first 100, and **Show all** opens the group on its own, 100 to a page. The CSV still has everything. **Environments** is paged the same way. On the age view, picking one group made the others say 0.
 - Deleting, recovering or purging an item, and revoking a share, took any 200 for a yes. If something between Keyring and Azure answered with a page of its own, such as a proxy that blocks the address, Keyring said it was done and recorded a success. It now checks the answer is Azure's, and otherwise says it can't tell. Audit events answered that way counted as delivered and were lost; they are now sent again.
 - **Search**, **Expiry**, **Age** and **Environments** said nothing was there when nothing could be read, and Home left out its summary without saying why.
@@ -37,6 +37,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A sign-in that couldn't finish because Entra didn't answer was a 400, as if the browser had sent something wrong. It is a 502 now, as at the start of sign-in.
 - Cancelling a certificate request that another change was holding said it may have worked, though nothing was sent.
 - A secret whose start date is after its expiry, set outside Keyring, couldn't be edited at all, not even its tags. Dates you don't touch are left alone. Saving an edit form untouched also trimmed spaces around a content type and dropped an empty description tag; it now changes nothing.
+- Accessibility: help text on **Copy to another vault**, on tags a form can't show, and on the reason asked for when loosening a reveal limit wasn't tied to its fields, so a screen reader didn't read it out.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.

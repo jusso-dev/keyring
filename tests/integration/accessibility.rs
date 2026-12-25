@@ -30,8 +30,7 @@ fn controls_have_labels(html: &str, path: &str) {
     }
 }
 
-/// Every id that `aria-describedby` points at must exist, and attribute
-/// quotes must balance (catches template edits that break markup).
+/// Every id that `aria-describedby` points at must exist.
 fn describedby_targets_exist(html: &str, path: &str) {
     for chunk in html.split("aria-describedby=\"").skip(1) {
         let ids = chunk.split('"').next().unwrap_or_default();
@@ -39,14 +38,6 @@ fn describedby_targets_exist(html: &str, path: &str) {
             assert!(
                 html.contains(&format!("id=\"{id}\"")),
                 "{path}: aria-describedby points at missing #{id}"
-            );
-        }
-    }
-    for line in html.lines() {
-        if line.trim_start().starts_with('<') && !line.contains("<script") {
-            assert!(
-                line.matches('"').count() % 2 == 0,
-                "{path}: unbalanced quotes in {line}"
             );
         }
     }
@@ -138,12 +129,13 @@ fn help_text_is_linked(html: &str, path: &str) {
 }
 
 /// Fields that hold names, values or tags don't let a phone keyboard
-/// change what is typed.
+/// change what is typed. A reason is a sentence, so there it may help.
 fn identifier_fields_keep_case(html: &str, path: &str) {
     for prefix in ["<input", "<textarea"] {
         for tag in tags(html, prefix) {
             let kind = attr(tag, "type").unwrap_or("text");
-            if !matches!(kind, "text" | "search" | "password") {
+            let prose = matches!(attr(tag, "name"), Some("reason" | "justification"));
+            if prose || !matches!(kind, "text" | "search" | "password") {
                 continue;
             }
             for a in [
@@ -222,7 +214,12 @@ fn unnamed_controls_are_caught() {
     }
 }
 
-fn page_basics(html: &str, path: &str) {
+/// What every page has to have, whatever it is about. The route sweep asks it
+/// of every page it opens.
+pub(crate) fn page_basics(html: &str, path: &str) {
+    if let Some(problem) = support::browser::structure_problem(html) {
+        panic!("{path}: {problem}");
+    }
     describedby_targets_exist(html, path);
     labelledby_targets_exist(html, path);
     no_live_roles_on_load(html, path);

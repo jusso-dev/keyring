@@ -64,6 +64,24 @@ pub(crate) async fn seeded() -> support::World {
         .await
 }
 
+/// [`seeded`] with every check that adds to a page or a post turned on.
+pub(crate) async fn seeded_strict() -> support::World {
+    seed(
+        support::world_with(&[
+            ("KEYRING_ALLOW_PURGE", "true"),
+            ("KEYRING_SHARING", "true"),
+            ("KEYRING_REQUIRE_REASON", "all"),
+            ("KEYRING_REASON_TICKET_PATTERN", "(INC|CHG)[0-9]{7}"),
+            ("KEYRING_PASSWORD_POLICY", "min=14,upper,lower,digit,symbol"),
+            ("KEYRING_REQUIRE_OWNER", "true"),
+            ("KEYRING_STEP_UP_MAX_AGE", "720"),
+            ("KEYRING_STALE_AFTER_DAYS", "1"),
+        ])
+        .await,
+    )
+    .await
+}
+
 /// A secret, a certificate and a key in use, and one of each deleted.
 pub(crate) async fn seed(w: support::World) -> support::World {
     let s = &w.kv.state;

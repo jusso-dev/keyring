@@ -31,6 +31,7 @@ use crate::audit::{Action, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::vaults::is_valid_vault_name;
 use crate::config::Config;
+use crate::environments::MAX_COMPARE_VAULTS;
 use crate::reason::Problems;
 use crate::routes::assets::render;
 use crate::routes::error::{PageError, Problem};
@@ -240,11 +241,21 @@ fn ask(
     fields: &[(String, String)],
     problems: Option<Problems>,
 ) -> Response {
+    let carried: Vec<(String, String)> = fields
+        .iter()
+        .filter(|(k, _)| !NOT_CARRIED.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    let carry = carried.len() <= MAX_CARRIED_FIELDS
+        && !action.holds_secret_material()
+        && !carried.iter().any(|(k, _)| k == "value");
+    // Without the fields there is nothing on the page to link a problem to.
+    let on = |field: &'static str| if carry { field } else { "" };
     let mut errors = FieldErrors::new();
     if let Some(p) = problems {
         if p.reason {
             errors.push(
-                "reason",
+                on("reason"),
                 format!(
                     "Give a reason of {} to {} characters.",
                     crate::reason::MIN_REASON_CHARS,
@@ -260,7 +271,7 @@ fn ask(
                 .map(|t| t.source().to_owned())
                 .unwrap_or_default();
             errors.push(
-                "ticket",
+                on("ticket"),
                 format!("Give a ticket reference that matches {pattern}."),
             );
         }
@@ -272,14 +283,6 @@ fn ask(
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
-    let carried: Vec<(String, String)> = fields
-        .iter()
-        .filter(|(k, _)| !NOT_CARRIED.contains(&k.as_str()))
-        .cloned()
-        .collect();
-    let carry = carried.len() <= MAX_CARRIED_FIELDS
-        && !action.holds_secret_material()
-        && !carried.iter().any(|(k, _)| k == "value");
     let (heading, intro, button) = words(action);
     let status = if errors.is_empty() {
         StatusCode::FORBIDDEN
@@ -292,7 +295,11 @@ fn ask(
         intro,
         button,
         action: crate::auth::return_to::sanitise(Some(path)),
-        cancel: target.cancel_url(),
+        cancel: if carry {
+            target.cancel_url()
+        } else {
+            target.form_url(action, &field("vaults"), &field("name"))
+        },
         fields: if carry { carried } else { Vec::new() },
         carry,
         errors,
@@ -386,6 +393,29 @@ impl Target {
         })
     }
 
+    /// The form to fill in again, when what was posted can't be carried.
+    /// Where Keyring has no form for `action`, it's where "Cancel" goes.
+    /// `vaults` and `name` are what the Environments form posted.
+    fn form_url(&self, action: Action, vaults: &str, name: &str) -> String {
+        match (action, &self.vault, &self.name) {
+            (Action::SecretCreate, Some(v), _) => format!("/v/{v}/secrets/-/new"),
+            (Action::SecretSet, Some(v), Some(n)) => format!("/v/{v}/secrets/{n}/value"),
+            (Action::SecretMultiEnvSet, ..) => {
+                let vaults: Vec<&str> = vaults
+                    .split(',')
+                    .filter(|v| is_valid_vault_name(v))
+                    .take(MAX_COMPARE_VAULTS)
+                    .collect();
+                let name = if is_valid_object_name(name) { name } else { "" };
+                format!(
+                    "/environments/set?vaults={}&name={name}",
+                    vaults.join("%2C")
+                )
+            }
+            _ => self.cancel_url(),
+        }
+    }
+
     /// Where "Cancel" goes: the item's page, the list, or Environments.
     fn cancel_url(&self) -> String {
         let Some(vault) = &self.vault else {
@@ -416,6 +446,10 @@ mod tests {
         assert_eq!(t.cancel_url(), "/v/kv-test/keys/-/deleted/old");
         let t = Target::from_parts(Action::CertificateUpload, "kv-test", None).unwrap();
         assert_eq!(t.cancel_url(), "/v/kv-test/certificates");
+        assert_eq!(
+            t.form_url(Action::CertificateUpload, "", ""),
+            "/v/kv-test/certificates"
+        );
         // A bad item name isn't used, but the request is still placed.
         let t = Target::from_parts(Action::SecretReveal, "kv-test", Some("bad name")).unwrap();
         assert_eq!(t.cancel_url(), "/v/kv-test/secrets");

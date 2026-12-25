@@ -321,6 +321,49 @@ async fn a_secret_value_is_never_written_back_into_the_reason_page() {
     );
 }
 
+/// A form that holds a value isn't carried onto the reason page. The page
+/// links to the form itself, not to the list or the item, and its errors
+/// don't link to fields it doesn't have.
+#[tokio::test]
+async fn a_form_that_isnt_carried_is_linked_to() {
+    let w = seeded(&[ALL, PATTERN]).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let bad = [("reason", "Rotating after a leak"), ("ticket", "nope")];
+    let across: &[(&str, &str)] = &[
+        ("vaults", "kv-test,\"><script>,x"),
+        ("name", "db-password"),
+        ("env-vault-1", "kv-test"),
+        ("env-val-1", "Brand-New-Value-999"),
+    ];
+    let one: &[(&str, &str)] = &[("name", "fresh"), ("value", "Brand-New-Value-999")];
+    for (path, fields, form) in [
+        ("/v/kv-test/secrets/-/new", one, "/v/kv-test/secrets/-/new"),
+        (
+            "/v/kv-test/secrets/db-password/value",
+            one,
+            "/v/kv-test/secrets/db-password/value",
+        ),
+        (
+            "/environments/set",
+            across,
+            "/environments/set?vaults=kv-test&name=db-password",
+        ),
+    ] {
+        let res = w.post(path, &[fields, &bad].concat()).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let html = body_text(res).await;
+        crate::accessibility::page_basics(&html, path);
+        assert!(!html.contains("Brand-New-Value-999"), "{path}");
+        assert!(html.contains("Give a ticket reference"), "{path}");
+        assert!(!html.contains("href=\"#ticket\""), "{path}");
+        let link = format!("href=\"{}\">Back to the form", form.replace('&', "&#38;"));
+        assert!(html.contains(&link), "{path}: no {link} in {html}");
+        let (status, html) = w.page(form).await;
+        assert_eq!(status, StatusCode::OK, "{form}");
+        assert!(html.contains("name=\"ticket\""), "{form}");
+    }
+}
+
 #[tokio::test]
 async fn order_is_csrf_then_step_up_then_reason() {
     let w = seeded(&[REVEAL, ("KEYRING_STEP_UP_AUTH_CONTEXT", "c1")]).await;

@@ -170,3 +170,125 @@ pub(crate) fn untouched_form(html: &str, action: &str) -> Vec<(String, String)> 
     fields.retain(|(name, _)| !name.is_empty());
     fields
 }
+
+/// What is wrong with a page's structure, if anything: a tag left open or
+/// closed twice, an id used twice, a label or link to an id that isn't
+/// there, or an element inside one it can't be in, which a browser would
+/// quietly move somewhere else.
+pub(crate) fn structure_problem(html: &str) -> Option<String> {
+    const VOID: [&str; 8] = [
+        "!doctype", "meta", "link", "input", "br", "hr", "img", "rect",
+    ];
+    // Elements that end an open paragraph when they start.
+    const BLOCKS: [&str; 16] = [
+        "p", "div", "ul", "ol", "dl", "table", "form", "fieldset", "section", "nav", "h1", "h2",
+        "h3", "h4", "pre", "details",
+    ];
+    let mut open: Vec<String> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    let mut wanted: Vec<String> = Vec::new();
+    let mut i = 0;
+    while let Some(lt) = html[i..].find('<') {
+        i += lt + 1;
+        let near = || {
+            html[i.saturating_sub(60)..]
+                .chars()
+                .take(160)
+                .collect::<String>()
+        };
+        if html[i..].starts_with("!--") {
+            let Some(end) = html[i..].find("-->") else {
+                return Some(format!("a comment left open: {}", near()));
+            };
+            i += end + 3;
+            continue;
+        }
+        if let Some(rest) = html[i..].strip_prefix('/') {
+            let Some(end) = rest.find('>') else {
+                return Some(format!("a closing tag left open: {}", near()));
+            };
+            let name = rest[..end].trim().to_ascii_lowercase();
+            // An option may be left open: the next one, or the end of the
+            // list, closes it.
+            if matches!(name.as_str(), "datalist" | "select") {
+                open.pop_if(|o| o == "option");
+            }
+            match open.pop() {
+                Some(top) if top == name => {}
+                top => return Some(format!("</{name}> closes {top:?}: {}", near())),
+            }
+            continue;
+        }
+        let (tag, end) = tag_at(html, i);
+        let closed_itself = html[..end - 1].ends_with('/');
+        if tag.name.is_empty()
+            || !tag
+                .name
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '!')
+        {
+            return Some(format!("a bare <: {}", near()));
+        }
+        if let Some(id) = tag.get("id") {
+            if ids.iter().any(|x| x == id) {
+                return Some(format!("id {id:?} twice"));
+            }
+            ids.push(id.to_owned());
+        }
+        for (k, v) in &tag.attributes {
+            match k.as_str() {
+                "for" | "list" => wanted.push(v.clone()),
+                "aria-describedby" | "aria-labelledby" | "aria-controls" => {
+                    wanted.extend(v.split_whitespace().map(str::to_owned));
+                }
+                "href" if v.starts_with('#') && v.len() > 1 => wanted.push(v[1..].to_owned()),
+                _ => {}
+            }
+        }
+        if tag.name == "option" {
+            open.pop_if(|o| o == "option");
+        }
+        let inside = |what: &str| open.iter().any(|o| o == what);
+        let name = tag.name.as_str();
+        let misplaced = (inside("p") && BLOCKS.contains(&name))
+            || (inside("a") && matches!(name, "a" | "button" | "input" | "select" | "textarea"))
+            || (inside("button") && matches!(name, "a" | "button" | "input" | "select"))
+            || (inside("form") && name == "form");
+        if misplaced {
+            return Some(format!("<{name}> inside {open:?}: {}", near()));
+        }
+        if matches!(name, "ul" | "ol") {
+            // Its children are checked as they come.
+        } else if let Some(parent) = open.last() {
+            let ok = match parent.as_str() {
+                "ul" | "ol" => name == "li",
+                "tbody" | "thead" => name == "tr",
+                "tr" => matches!(name, "td" | "th"),
+                "select" => matches!(name, "option" | "optgroup"),
+                "dl" => matches!(name, "dt" | "dd" | "div"),
+                _ => true,
+            };
+            if !ok {
+                return Some(format!("<{name}> straight inside <{parent}>: {}", near()));
+            }
+        }
+        i = end;
+        if VOID.contains(&name) || closed_itself {
+            continue;
+        }
+        if matches!(name, "script" | "style" | "textarea" | "title") {
+            let Some(end) = html[i..].find(&format!("</{name}>")) else {
+                return Some(format!("<{name}> left open"));
+            };
+            i += end + name.len() + 3;
+            continue;
+        }
+        open.push(tag.name);
+    }
+    if !open.is_empty() {
+        return Some(format!("left open: {open:?}"));
+    }
+    wanted
+        .into_iter()
+        .find(|w| !ids.contains(w))
+        .map(|w| format!("nothing has the id {w:?}"))
+}

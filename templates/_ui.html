@@ -217,7 +217,6 @@
   </select>
   {% include "_field_error.html" %}
   {%- if shell.asks_reason_to_reveal() && !shell.asks_reason_to_change() && r.limited %}
-  <p class="field-help">If you loosen the limit, give a reason. Otherwise leave it empty.</p>
   {% call reason_fields("", "", "", errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default(), false) %}{% endcall %}
   {%- endif %}
 {%- endmacro -%}
@@ -248,13 +247,13 @@
     and adds and removes rows. Tags a row can't show are listed and kept. -#}
 {%- macro tag_field(t, help) -%}
 {%- let field_name = "tags" %}
-  <fieldset class="tag-rows" id="tags" data-tag-rows data-tag-max="{{ crate::routes::tag_rows::MAX_ROWS }}"{% call aria("tags", "tags-help") %}{% endcall %}>
+  <fieldset class="tag-rows" id="tags" data-tag-rows data-tag-max="{{ crate::routes::tag_rows::MAX_ROWS }}"{% if t.locked.is_empty() %}{% call aria("tags", "tags-help") %}{% endcall %}{% else %}{% call aria("tags", "tags-help tags-locked") %}{% endcall %}{% endif %}>
     <legend>Tags <span class="muted">(optional)</span></legend>
     <input type="hidden" name="tag-rows" value="1">
     <p class="field-help" id="tags-help">{{ help }} Clear a row's name and value to remove that tag.</p>
     {% include "_field_error.html" %}
     {%- if !t.locked.is_empty() %}
-    <p class="field-help">This form can't show these tags, because they have a line break in them. They're kept as they are. Change them in the Azure portal or the Azure CLI.</p>
+    <p class="field-help" id="tags-locked">This form can't show these tags, because they have a line break in them. They're kept as they are. Change them in the Azure portal or the Azure CLI.</p>
     <ul class="tag-locked">{% for (k, v) in t.locked %}<li class="mono">{{ k }}: {{ v }}</li>{% endfor %}</ul>
     {%- endif %}
     {%- for r in t.rows %}
@@ -329,7 +328,7 @@
     previous post, except on the reason page itself. -#}
 {%- macro reason_fields(id, reason = "", ticket = "", reason_error = "", ticket_error = "", required = true) -%}
 <label for="reason{{ id }}">Reason</label>
-<p class="field-help" id="reason{{ id }}-help">Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
+<p class="field-help" id="reason{{ id }}-help">{% if !required %}Only if you loosen the reveal limit; otherwise leave it empty. {% endif %}Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
 <input id="reason{{ id }}" name="reason" type="text"{% if required %} required{% endif %} minlength="5" maxlength="200" value="{{ reason }}" autocomplete="off" aria-describedby="reason{{ id }}-help{% if !reason_error.is_empty() %} reason{{ id }}-error{% endif %}"{% if !reason_error.is_empty() %} aria-invalid="true"{% endif %}>
 {%- if !reason_error.is_empty() %}<p class="field-error" id="reason{{ id }}-error">{{ reason_error }}</p>{% endif %}
 {%- if !shell.ticket_pattern().is_empty() %}
