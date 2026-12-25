@@ -406,6 +406,28 @@ async fn import(
     Some(said)
 }
 
+/// Expiry reads the lists that Keyring keeps for a minute, and drops at
+/// every change: it has each secret there is in either vault, with the day
+/// it expires, and none that has gone.
+async fn on_expiry(w: &World, both: &[Model; 2], said: &str) {
+    let (_, html) = w.page("/expiry").await;
+    for (vault, m) in VAULTS.iter().zip(both) {
+        for name in NAMES {
+            let link = format!("href=\"/v/{vault}/secrets/{name}\"");
+            let row = html.split("<tr").find(|r| r.contains(&link));
+            let now = m.live.get(name).and_then(|v| v.last());
+            assert_eq!(row.is_some(), now.is_some(), "{said}: {vault} {name}");
+            let (Some(row), Some(now)) = (row, now) else {
+                continue;
+            };
+            let day = keyring::dates::parse_iso_date(&now.expires);
+            let day = day.map_or("No expiry".into(), keyring::dates::format_date);
+            assert!(row.contains(&day), "{said}: {vault} {name}: {day}: {row}");
+            assert_eq!(row.contains(">Disabled<"), !now.enabled, "{said}: {row}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_long_day_leaves_what_the_model_says() {
     let mut did: BTreeMap<&str, usize> = BTreeMap::new();
@@ -445,6 +467,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                 for (kv, m) in states.iter().zip(&both) {
                     assert_eq!(stored(kv), *m, "day {day} step {step}: {said}");
                 }
+                on_expiry(&w, &both, &said).await;
                 continue;
             } else if !done.0.is_empty() {
                 continue;
@@ -632,6 +655,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                     .replace('\'', "&#39;");
                 assert_eq!(html.contains(&shown), can, "{said}: {html}");
             }
+            on_expiry(&w, &both, &said).await;
         }
     }
     assert_eq!(did.len(), 12, "{did:?}");
