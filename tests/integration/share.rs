@@ -1107,6 +1107,37 @@ async fn a_revoke_that_fails_says_what_is_left() {
     }
 }
 
+/// A share made by mistake is taken back at once, which PIM doesn't allow in
+/// its first five minutes. They need to know it is still there.
+#[tokio::test]
+async fn revoking_a_share_too_soon_says_they_can_still_read_it() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    w.arm.state.share.lock().unwrap().pim_fail = Some((400, "ActiveDurationTooShort"));
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/share/revoke",
+            &[("principal", BLAIR), ("confirm_name", "db-password")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("Not revoked yet"), "{html}");
+    assert!(
+        html.contains("the person can still read this secret"),
+        "{html}"
+    );
+    assert!(html.contains("disable the secret"), "{html}");
+
+    w.arm.state.share.lock().unwrap().pim_fail = Some((400, "PendingRoleAssignmentRequest"));
+    let res = share_with(&w, TEAM, "", &in_days(5)).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(body_text(res).await.contains("Already asked for"));
+}
+
 /// PIM takes a request and answers with a word. Done, waiting for someone,
 /// and refused are three different things on the page and in the audit log,
 /// and a word Keyring doesn't know is none of them.

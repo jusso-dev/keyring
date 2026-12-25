@@ -932,6 +932,14 @@ pub(super) async fn activate(
                     page.already_on = true;
                     Ok(render(&page).into_response())
                 }
+                e if pim::already_asked(e) => {
+                    let page = result(
+                        Outcome::Waiting,
+                        "You've asked for this already",
+                        String::new(),
+                    );
+                    Ok(render(&page).into_response())
+                }
                 AzureError::Status {
                     status: 400..=499,
                     code,
@@ -1517,13 +1525,12 @@ pub(super) async fn deactivate(
                 .as_deref()
                 .map(crate::audit::safe_code)
                 .unwrap_or_else(|| "no code".into());
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::error(format!(
-                    "PIM didn't turn the role off. Azure gave the code {code}."
-                )),
-            );
+            let said = if pim::too_soon_to_end(err) {
+                "PIM keeps a role on for its first five minutes, so it's still on. Turn it off again in a few minutes.".to_owned()
+            } else {
+                format!("PIM didn't turn the role off. Azure gave the code {code}.")
+            };
+            flash::set(&state, &mut res, &Flash::error(said));
             Ok(res)
         }
         Ok(Err(e)) if e.may_have_applied() => Err(in_doubt(&session.0, shell, &vault, false)),

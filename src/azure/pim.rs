@@ -648,6 +648,28 @@ pub fn broken_rules(err: &AzureError) -> Vec<BrokenRule> {
     .collect()
 }
 
+fn has_code(err: &AzureError, codes: &[&str]) -> bool {
+    matches!(err, AzureError::Status { code: Some(c), .. } if codes.contains(&c.as_str()))
+}
+
+/// PIM doesn't end an assignment within five minutes of it being made or
+/// turned on: "Can't be removed within five minutes of it being assigned".
+pub fn too_soon_to_end(err: &AzureError) -> bool {
+    has_code(err, &["ActiveDurationTooShort"])
+}
+
+/// The person has asked for this role already, and PIM hasn't finished with
+/// that request.
+pub fn already_asked(err: &AzureError) -> bool {
+    has_code(
+        err,
+        &[
+            "PendingRoleAssignmentRequest",
+            "RoleAssignmentRequestExists",
+        ],
+    )
+}
+
 /// Largest claims challenge Keyring will pass on, in bytes, as for #235.
 pub const MAX_CLAIMS_BYTES: usize = 4096;
 

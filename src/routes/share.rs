@@ -430,6 +430,18 @@ fn azure_refused(
             "Already shared",
             format!("{lead} They already have Key Vault Secrets User on this secret."),
         ),
+        e if asked == Asked::Share && crate::azure::pim::already_asked(e) => Problem::new(
+            StatusCode::CONFLICT,
+            "Already asked for",
+            format!("{lead} PIM already has a request to give them this, which hasn't finished. Someone may have to approve it."),
+        ),
+        e if asked == Asked::Revoke && crate::azure::pim::too_soon_to_end(e) => Problem::new(
+            StatusCode::CONFLICT,
+            "Not revoked yet",
+            "PIM doesn't end access in the first five minutes after it's given, so the person can still read this secret. Nothing was changed.",
+        )
+        .with_hint("Revoke it again in a few minutes. To stop them reading it before then, disable the secret: nobody can read it while it's disabled.")
+        .leading_to(item, "Back to the secret"),
         AzureError::Status { code: Some(c), .. } if c == crate::azure::pim::POLICY_FAILED => {
             use crate::azure::pim::BrokenRule as B;
             // Only the rule's name is read from Azure's message.

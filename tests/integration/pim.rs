@@ -646,6 +646,11 @@ async fn no_clear_answer_from_pim_is_not_called_a_failure() {
             serde_json::json!({"properties": {"status": "Revoked"}}),
             "Role turned off.",
         ),
+        (
+            400,
+            serde_json::json!({"error": {"code": "ActiveDurationTooShort", "message": "x"}}),
+            "PIM keeps a role on for its first five minutes, so it&#39;s still on.",
+        ),
     ] {
         reply(&w, status, body);
         let res = w.post("/v/kv-test/my-access/deactivate", &off).await;
@@ -1302,6 +1307,28 @@ async fn already_on_names_no_duration() {
     assert!(html.contains("This role is already on"), "{html}");
     assert!(html.contains("was already on"), "{html}");
     assert!(!html.contains("for 1 hour"), "{html}");
+}
+
+/// Asked for twice, from two tabs or by two clicks.
+#[tokio::test]
+async fn a_role_asked_for_already_is_waiting_not_refused() {
+    for (status, code) in [
+        (400, "PendingRoleAssignmentRequest"),
+        (409, "RoleAssignmentRequestExists"),
+    ] {
+        let w = eligible(pim_rules("PT8H", true, false, true)).await;
+        reply(
+            &w,
+            status,
+            serde_json::json!({"error": {"code": code, "message": "x"}}),
+        );
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::OK, "{code}");
+        let html = body_text(res).await;
+        assert!(html.contains("You&#39;ve asked for this already"), "{html}");
+        assert!(html.contains("is waiting for approval"), "{html}");
+        assert!(!html.contains("refused"), "{html}");
+    }
 }
 
 #[tokio::test]

@@ -75,6 +75,8 @@ Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secre
 
    Keyring says "Revoked the share of" the secret. "Azure can take a few minutes to apply it."
 
+   Shared by mistake a moment ago? PIM doesn't end access in its first five minutes, and Keyring says "Not revoked yet". The person can still read the secret until you revoke it again a few minutes later, so disable the secret if they mustn't.
+
 ### Read My shares
 
 9. Select **My access**, then **My shares**.
