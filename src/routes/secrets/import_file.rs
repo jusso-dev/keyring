@@ -1024,4 +1024,142 @@ mod tests {
             assert_eq!(raws[0].value.as_str(), want, "{line}");
         }
     }
+
+    // -----------------------------------------------------------------
+    // Properties, over generated text that leans on what the two formats
+    // treat specially. Seeded, so a failure repeats.
+    // -----------------------------------------------------------------
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, below: usize) -> usize {
+            // SplitMix64.
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % below as u64) as usize
+        }
+
+        fn text(&mut self, most: usize) -> String {
+            const PIECES: [&str; 24] = [
+                "\"",
+                "\"\"",
+                "'",
+                ",",
+                "\n",
+                "\r\n",
+                "\r",
+                "\\",
+                "\\n",
+                "=",
+                "#",
+                " #",
+                " ",
+                "\t",
+                "export ",
+                "a",
+                "Z9",
+                "-",
+                "_",
+                "\u{e9}",
+                "\u{1f511}",
+                "\u{feff}",
+                ";",
+                "name,value",
+            ];
+            let n = self.next(most + 1);
+            (0..n).map(|_| PIECES[self.next(PIECES.len())]).collect()
+        }
+
+        /// Never blank, and stored as it is: every line break already LF.
+        fn value(&mut self) -> String {
+            let mut v = self.text(12);
+            while v.contains("\r\n") {
+                v = v.replace("\r\n", "\n");
+            }
+            if v.is_empty() { "x".into() } else { v }
+        }
+    }
+
+    const ROUNDS: u64 = 3_000;
+
+    /// Whatever is in a value, a CSV written by the rules gives it back.
+    #[test]
+    fn prop_csv_values_come_back_as_written() {
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| r.value()).collect();
+            let eol = ["\n", "\r\n"][r.next(2)];
+            let mut file = format!("name,value,description{eol}");
+            for (i, v) in values.iter().enumerate() {
+                let quoted = v.replace('"', "\"\"").replace('\n', eol);
+                file.push_str(&format!("k{i},\"{quoted}\",\"\"{eol}"));
+            }
+            // The last line end is optional.
+            let file = if r.next(2) == 0 {
+                file.trim_end_matches(['\r', '\n'])
+            } else {
+                &file
+            };
+            let rows = parse(file.as_bytes(), Format::Csv, NOW, crate::owner::Rules::OFF)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{file:?}"));
+            let got: Vec<&str> = rows.iter().map(|r| r.value.expose()).collect();
+            assert_eq!(got, values, "seed {seed}: {file:?}");
+            assert!(rows.iter().all(|r| r.problem.is_none()), "seed {seed}");
+        }
+    }
+
+    /// The same for a double-quoted `.env` value, by its escapes.
+    #[test]
+    fn prop_env_values_come_back_as_written() {
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| r.value()).collect();
+            let eol = ["\n", "\r\n"][r.next(2)];
+            let mut file = String::new();
+            for (i, v) in values.iter().enumerate() {
+                let mut quoted = v.replace('\\', "\\\\").replace('"', "\\\"");
+                // A line break may be written as `\n` or as itself.
+                quoted = quoted.replace('\n', if r.next(2) == 0 { "\\n" } else { eol });
+                let export = ["", "export ", "export\t"][r.next(3)];
+                let after = ["", " ", " # note", "\t#\""][r.next(4)];
+                file.push_str(&format!("{export}k{i}=\"{quoted}\"{after}{eol}"));
+            }
+            let rows = parse(file.as_bytes(), Format::Env, NOW, crate::owner::Rules::OFF)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{file:?}"));
+            let got: Vec<&str> = rows.iter().map(|r| r.value.expose()).collect();
+            assert_eq!(got, values, "seed {seed}: {file:?}");
+        }
+    }
+
+    /// Any bytes at all: no panic, and nothing from the file is in what is
+    /// said about it, except a name Key Vault would take.
+    #[test]
+    fn prop_a_bad_file_is_refused_without_quoting_it() {
+        const MARK: &str = "S3CR3T\u{2603}";
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let file = if r.next(3) == 0 {
+                format!("name,value\n{}{MARK}{}", r.text(10), r.text(20))
+            } else {
+                format!("{}{MARK}{}", r.text(10), r.text(20))
+            };
+            let mut bytes = file.into_bytes();
+            if r.next(4) == 0 {
+                bytes.truncate(r.next(bytes.len() + 1));
+            }
+            for format in [Format::Env, Format::Csv] {
+                let said = match parse(&bytes, format, NOW, crate::owner::Rules::OFF) {
+                    Err(e) => e,
+                    Ok(rows) => rows
+                        .iter()
+                        .map(|r| format!("{r:?} {}", r.problem.as_deref().unwrap_or_default()))
+                        .collect(),
+                };
+                assert!(!said.contains(MARK), "seed {seed} {format:?}: {said}");
+            }
+        }
+    }
 }
