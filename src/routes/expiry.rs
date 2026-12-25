@@ -22,6 +22,7 @@ use crate::rotation::Rotation;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
+use crate::routes::paging::{Pager, group_rows};
 use crate::routes::shell::{Section, Shell};
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -37,6 +38,10 @@ pub(super) struct ExpiryFilter {
     /// A group slug, or empty for all.
     #[serde(default)]
     pub group: String,
+    /// With a group: which page of it. Never in the links [`Self::query`]
+    /// makes, so a changed filter starts at the first page.
+    #[serde(default)]
+    pub page: Option<usize>,
 }
 
 impl ExpiryFilter {
@@ -106,6 +111,8 @@ pub(super) struct GroupView {
     /// This page with only this group.
     pub url: String,
     pub rows: Vec<RowView>,
+    /// When this is the only group shown.
+    pub pager: Option<Pager>,
 }
 
 pub(super) struct RowView {
@@ -138,6 +145,8 @@ struct ExpiryPage {
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
+    /// The page with every group again, when it shows only one.
+    all_url: Option<String>,
     filter: ExpiryFilter,
     csv_url: String,
     max_vaults: usize,
@@ -195,35 +204,46 @@ pub(super) async fn page(
     let groups = Group::ALL
         .iter()
         .enumerate()
-        .map(|(idx, g)| GroupView {
-            group: *g,
-            count: counts[idx],
-            url: format!(
+        .map(|(idx, g)| {
+            let url = format!(
                 "/expiry?{}",
                 ExpiryFilter {
                     group: g.slug().to_owned(),
                     ..filter.clone()
                 }
                 .query()
-            ),
-            rows: items
-                .iter()
-                .filter(|i| i.group(now) == *g)
-                .map(|i| RowView {
-                    vault: i.vault.clone(),
-                    kind: i.kind,
-                    name: i.name.clone(),
-                    enabled: i.enabled,
-                    expires: i.expires_text(),
-                    note: i.expires_note(now),
-                    owner: crate::owner::Display::of_owner(i.owner()),
-                    tags: i.tags_text(),
-                })
-                .collect(),
+            );
+            let (rows, pager) = group_rows(
+                items.iter().filter(|i| i.group(now) == *g).collect(),
+                filter.group == g.slug(),
+                filter.page,
+                "items",
+                |p| format!("{url}&page={p}"),
+            );
+            GroupView {
+                group: *g,
+                count: counts[idx],
+                rows: rows
+                    .into_iter()
+                    .map(|i| RowView {
+                        vault: i.vault.clone(),
+                        kind: i.kind,
+                        name: i.name.clone(),
+                        enabled: i.enabled,
+                        expires: i.expires_text(),
+                        note: i.expires_note(now),
+                        owner: crate::owner::Display::of_owner(i.owner()),
+                        tags: i.tags_text(),
+                    })
+                    .collect(),
+                pager,
+                url,
+            }
         })
         .collect();
     Ok(render(&ExpiryPage {
         csv_url: format!("/expiry.csv?{}", filter.query()),
+        all_url: (!filter.group.is_empty()).then(|| format!("/expiry?{}", any_group.query())),
         shell,
         groups,
         failed,

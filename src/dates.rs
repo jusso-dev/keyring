@@ -275,6 +275,10 @@ mod tests {
     #[test]
     fn rejects_bad_dates() {
         for bad in [
+            // Rust reads "+5" as a number, so each part must be digits.
+            "+026-05-01",
+            "2026-+5-01",
+            "2026-05-+1",
             "",
             "2026-02-30",
             "2026-13-01",

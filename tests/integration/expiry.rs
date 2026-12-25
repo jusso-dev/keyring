@@ -299,6 +299,45 @@ async fn empty_groups_are_not_links_and_the_form_is_a_search() {
     assert!(html.contains("<span class=\"badge badge-muted\">0</span> Expired"));
 }
 
+/// Thousands of items are pages to turn, not one page of them all: each
+/// group shows its first hundred and links to the rest. The CSV has all.
+#[tokio::test]
+async fn a_long_group_is_cut_short_then_paged_on_its_own() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let n = now();
+    for i in 0..230 {
+        w.kv.state
+            .put_with(&format!("s{i:03}"), "x", |v| v.exp = Some(n + 20 * DAY + i));
+    }
+    w.kv.state.put("forever", "x");
+    let rows = |html: &str| html.matches("button button-small").count();
+    let (_, html) = w.page("/expiry?type=secret").await;
+    assert_eq!(rows(&html), 101, "a hundred, and the one in its own group");
+    assert!(html.contains("The first 100 of 230."), "{html}");
+    let one = "/expiry?vault=&#38;type=secret&#38;tag=&#38;group=30";
+    assert!(
+        html.contains(&format!("href=\"{one}\">Show all<")),
+        "{html}"
+    );
+    assert!(!html.contains("Show every group"));
+
+    let (_, html) = w.page("/expiry?type=secret&group=30").await;
+    assert_eq!(rows(&html), 100);
+    assert!(html.contains("Page 1 of 3, items 1 to 100"), "{html}");
+    assert!(html.contains(&format!("href=\"{one}&#38;page=2\">Next</a>")));
+    assert!(html.contains(
+        "href=\"/expiry?vault=&#38;type=secret&#38;tag=&#38;group=\">Show every group</a>"
+    ));
+    let (_, html) = w.page("/expiry?type=secret&group=30&page=3").await;
+    assert_eq!(rows(&html), 30);
+    assert!(html.contains(">s229<") && !html.contains(">s199<"));
+    // The filter and the CSV links start again from the whole list.
+    assert!(!html.contains(".csv?vault=&#38;type=secret&#38;tag=&#38;group=30&#38;page"));
+    let csv = body_text(w.get("/expiry.csv?type=secret&group=30").await).await;
+    assert_eq!(csv.lines().count(), 231, "a heading and every one");
+}
+
 /// A page for one group still says how many the others have, and links there.
 #[tokio::test]
 async fn one_group_keeps_the_other_counts() {

@@ -579,6 +579,15 @@ fn unique<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<Address> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_short_single_owner_fits_a_cell() {
+        let ann = "ann@example.com";
+        assert!(Display::of(ann).fits(ann.len()));
+        assert!(!Display::of(ann).fits(ann.len() - 1));
+        assert!(!Display::of("ann@example.com, bo@example.com").fits(100));
+        assert!(Display::of("").fits(0), "nothing to show");
+    }
+
     fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()

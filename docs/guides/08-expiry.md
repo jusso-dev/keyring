@@ -19,7 +19,7 @@ Nothing. Both pages read names and dates only, never values.
 
 1. Select **Expiry**.
 
-   Secrets, certificates and keys across your vaults are grouped by when they expire: **Expired**, **Next 7 days**, **8 to 30 days**, **31 to 90 days**, **More than 90 days** and **No expiry set**. The counts at the top link to each group.
+   Secrets, certificates and keys across your vaults are grouped by when they expire: **Expired**, **Next 7 days**, **8 to 30 days**, **31 to 90 days**, **More than 90 days** and **No expiry set**. A group with more than 100 items shows the first 100: select **Show all** to see that group on its own, 100 to a page, and **Show every group** to come back. The counts at the top link to each group.
 
    ![The expiry dashboard.](../images/screenshots/expiry.png)
 

@@ -454,6 +454,9 @@ padding above and below each row. It stacks below 30rem.
   count, not a status, and keeps the badge's glyph so the tone isn't colour
   alone.
 - Then a ledger table per group, most urgent first. No charts, no score.
+  Each shows its first 100 rows, with "The first 100 of N." and a Show all
+  link in a `p.pager` under the table. The link opens the group on its own,
+  with the usual pager and a "Show every group" link under the tiles.
 - Before the groups, a "Rotation failed" ledger table (Name with the Failed
   badge, Vault, Rotated by, Last attempt, Open), only when a secret's
   `rotation-status` tag is `failed`, with a muted line saying it is what the

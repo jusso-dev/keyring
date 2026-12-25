@@ -281,3 +281,29 @@ async fn no_vaults_and_unknown_vault() {
     let csv = body_text(w.get("/expiry/age.csv?vault=kv-gone").await).await;
     assert!(csv.contains("kv-gone,NOT READ,Not in the list of vaults you can see"));
 }
+
+/// The same as the expiry dashboard: one band says how many the others have,
+/// a long one is cut short beside them, and is paged on its own.
+#[tokio::test]
+async fn one_band_keeps_the_other_counts_and_long_bands_are_paged() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let now = keyring::azure::secrets::now_ts();
+    for i in 0..120 {
+        w.kv.state.put_with(&format!("new{i:03}"), "x", |v| {
+            v.created = now - 86_400 - i;
+        });
+    }
+    w.kv.state
+        .put_with("ancient", "x", |v| v.created = now - 800 * 86_400);
+    let (_, html) = w.page("/expiry/age").await;
+    assert!(band(&html, "90").contains("The first 100 of 120."));
+    let (_, html) = w.page("/expiry/age?band=older").await;
+    assert!(html.contains(">ancient<") && !html.contains(">new000<"));
+    assert!(html.contains(">120</span> Under 90 days</a>"), "{html}");
+    assert!(html.contains("band=90\"><span"), "{html}");
+    assert!(html.contains("Show every group"));
+    let (_, html) = w.page("/expiry/age?band=90&page=2").await;
+    assert!(html.contains("Page 2 of 2, items 101 to 120"), "{html}");
+    assert_eq!(html.matches("button button-small").count(), 20);
+}
