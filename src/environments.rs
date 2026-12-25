@@ -411,6 +411,29 @@ pub struct MatrixRow {
 }
 
 impl MatrixRow {
+    /// Nothing is wrong where it was read, and not every vault was. That
+    /// isn't in sync: the one Keyring couldn't read may lack it.
+    fn in_sync_so_far(&self) -> bool {
+        self.parity == Parity::Complete
+            && self.cells.iter().any(|c| matches!(c, CellState::NotRead))
+    }
+
+    pub fn parity_label(&self) -> &'static str {
+        if self.in_sync_so_far() {
+            "In sync where read"
+        } else {
+            self.parity.label()
+        }
+    }
+
+    pub fn parity_badge(&self) -> &'static str {
+        if self.in_sync_so_far() {
+            "badge-muted"
+        } else {
+            self.parity.badge_class()
+        }
+    }
+
     pub fn drift_summary(&self) -> String {
         self.drift_notes.join("; ")
     }
@@ -713,7 +736,7 @@ impl Matrix {
 
         for row in &self.rows {
             w.field(&row.name);
-            w.field(row.parity.label());
+            w.field(row.parity_label());
             w.field(&row.drift_summary());
             for cell in &row.cells {
                 match cell {

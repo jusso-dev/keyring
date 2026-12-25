@@ -78,7 +78,7 @@
   <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}{% if counts.missing > 0 %} tile-error{% endif %}"{% if query.parity == "missing" %} aria-current="true"{% endif %} href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
   <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}{% if counts.attention > 0 %} tile-warn{% endif %}"{% if query.parity == "attention" %} aria-current="true"{% endif %} href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
   <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}{% if counts.drift > 0 %} tile-warn{% endif %}"{% if query.parity == "drift" %} aria-current="true"{% endif %} href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
-  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">In sync</span></a>
+  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">{% if self.all_read() %}In sync{% else %}In sync where read{% endif %}</span></a>
 </div>
 
 <form class="filters" method="get" action="/environments" role="search" aria-label="Filters" data-live-filter="env-table">
@@ -126,7 +126,7 @@
     <tr data-filter-text="{{ row.filter_text }}">
       <th scope="row" class="item-name">{{ row.name }}{% if !row.drift_notes.is_empty() %}<span class="env-why muted small">{{ row.drift_summary() }}</span>{% endif %}</th>
       <td class="nowrap env-parity">
-        <span class="badge {{ row.parity.badge_class() }}">{{ row.parity.label() }}</span>
+        <span class="badge {{ row.parity_badge() }}">{{ row.parity_label() }}</span>
         {% if !row.drift_notes.is_empty() %}<div class="muted small">{{ row.drift_summary() }}</div>{% endif %}
       </td>
       {% for cell in row.cells %}

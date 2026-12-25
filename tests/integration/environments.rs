@@ -277,6 +277,25 @@ async fn unreadable_vault_shows_not_read_instead_of_missing() {
     assert!(html.contains(">Not read<"));
     let (_, csv) = w.get("/environments.csv").await;
     assert!(csv.contains("kv-payments-prod,NOT READ,"));
+
+    // The same in the other two, and nobody knows about production, so it
+    // is no more than in sync where it was read.
+    let w = multi_world(&[]).await;
+    w.dev.put("api-token", "dev-val");
+    w.test.put("api-token", "test-val");
+    *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, html) = w.get("/environments").await;
+    assert!(
+        html.contains("badge-muted\">In sync where read</span>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("tile-label\">In sync where read</span>"),
+        "{html}"
+    );
+    assert!(!html.contains("badge-ok\">In sync"), "{html}");
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("api-token,In sync where read,"), "{csv}");
 }
 
 #[tokio::test]

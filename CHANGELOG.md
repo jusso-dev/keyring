@@ -55,6 +55,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- **Environments** called a secret **In sync** when one of the vaults compared couldn't be read. It says **In sync where read**, on the page and in the CSV.
 - Copying a secret whose only tag is its reveal limit over one with tags took the owner and every other tag off the target. The limit isn't one of the tags a copy brings: it goes with it either way.
 - Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies. Each is read on its own now, and only a cookie with exactly Keyring's name is Keyring's.
 - Event Grid deliveries were lost when Keyring couldn't fetch Entra's signing keys, such as just after a restart: it answered 401, which Event Grid doesn't retry. It now answers 503.
