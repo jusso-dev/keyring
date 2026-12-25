@@ -14,6 +14,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::secrets::{SecretItem, SetSecret, is_managed, is_valid_version, now_ts};
 use crate::dates;
+use crate::reveal_limit::Limit;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
@@ -32,10 +33,13 @@ pub(crate) struct VersionRow {
     pub expires: String,
     pub is_current: bool,
     pub content_type: String,
+    /// The stricter of its own reveal limit and the current version's, as a
+    /// reveal of it would go by.
+    pub limit: Limit,
 }
 
 impl VersionRow {
-    fn from_item(item: &SecretItem, is_current: bool) -> Self {
+    fn from_item(item: &SecretItem, current: Limit, is_current: bool) -> Self {
         let a = &item.attributes;
         let version = item.version().to_owned();
         Self {
@@ -46,6 +50,7 @@ impl VersionRow {
             expires: a.expires.map(dates::format_date).unwrap_or_default(),
             is_current,
             content_type: super::type_shown(item.content_type.as_deref().unwrap_or_default()),
+            limit: current.max(crate::reveal_limit::of(item.tags())),
         }
     }
 }
@@ -104,7 +109,7 @@ pub(crate) async fn list(
     let versions = items
         .iter()
         .enumerate()
-        .map(|(i, item)| VersionRow::from_item(item, i == 0))
+        .map(|(i, item)| VersionRow::from_item(item, row.limit, i == 0))
         .collect();
     Ok(render(&VersionsPage {
         shell,
@@ -210,8 +215,8 @@ pub(crate) async fn confirm(
     let (shell, target) = pick(&items, &q.version, shell, &vault, &name)?;
     Ok(render(&RollbackPage {
         used_by,
-        target: VersionRow::from_item(target, false),
-        current: VersionRow::from_item(&items[0], true),
+        target: VersionRow::from_item(target, Limit::Open, false),
+        current: VersionRow::from_item(&items[0], Limit::Open, true),
         expiry_dropped: items[0].attributes.expires.is_some()
             && carried_expiry(&items[0], now_ts()).is_none(),
         shell,

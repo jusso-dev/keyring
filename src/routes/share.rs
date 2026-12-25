@@ -67,10 +67,15 @@ pub(crate) const PICKER_MAX_SESSIONS: usize = 10_000;
 /// The roles that can make a share, named on a 403.
 const WHO_CAN_SHARE: &str = "You need a role that can create role assignments on this secret or its vault: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User). Ask your admin for one of them.";
 
+/// Why a secret whose current version has no reveal limit can't be shared.
+/// Keyring writes tags to the current version only, so the way out is not in
+/// Keyring.
+pub(crate) const OLDER_LIMIT: &str = "an older version still has a reveal limit (its keyring-reveal tag), and a share lets them read every version. To share it, take the tag off that version with the Azure CLI, or make a new secret.";
+
 /// True when the tags hold a reveal limit (`keyring-reveal`, #261 part 2)
 /// under any spelling and with any value: no value is less strict than
 /// the default, so any of them refuses a share.
-fn has_reveal_limit(tags: &std::collections::BTreeMap<String, String>) -> bool {
+pub(crate) fn has_reveal_limit(tags: &std::collections::BTreeMap<String, String>) -> bool {
     tags.keys().any(|k| crate::reveal_limit::is_tag(k))
 }
 
@@ -196,15 +201,20 @@ async fn shareable(
     if is_managed(&versions) {
         return Err(managed_problem(shell, vault, name));
     }
-    if versions.iter().any(|v| has_reveal_limit(v.tags())) {
+    if let Some(on) = versions.iter().position(|v| has_reveal_limit(v.tags())) {
+        let why = if on == 0 {
+            format!(
+                "{name} has the keyring-reveal tag, so Keyring won't give anyone else access to read it. Nothing was shared."
+            )
+        } else {
+            format!("{name}: {OLDER_LIMIT} Nothing was shared.")
+        };
         return Err(refused(
             shell,
             Refusal::ShareNotAllowed,
             StatusCode::CONFLICT,
             "This secret has a reveal limit",
-            format!(
-                "{name} has the keyring-reveal tag, so Keyring won't give anyone else access to read it. Nothing was shared."
-            ),
+            why,
             to_the_secret(vault, name),
         ));
     }
@@ -294,6 +304,9 @@ pub(crate) async fn form(
     let (name, shell) = checked_name(&name, shell)?;
     let (shell, _) = rbac_vault(&state, &session, shell, &vault, &name).await?;
     let shell = shareable(&state, &session, shell, &vault, &name).await?;
+    // Before the form is filled in: a new sign-in would lose what was typed.
+    let (here, item) = (form_path(&vault, &name), secret_path(&vault, &name));
+    let shell = crate::routes::step_up::require(&state, &session.0, shell, &here, &item)?;
     Ok(no_store(
         render(&page_for(
             &state,
@@ -1361,9 +1374,14 @@ pub(crate) async fn my_shares(
     let (s, sess, v) = (state.clone(), session.clone(), vault.clone());
     let task = tokio::spawn(async move { read_mine(&s, &sess, &v).await });
     let (with_me, by_me, notes) = match tokio::time::timeout(READ_TIMEOUT * 2, task).await {
-        Ok(Ok(Some(m))) => m,
-        Ok(Ok(None)) => {
+        Ok(Ok(Ok(Some(m)))) => m,
+        Ok(Ok(Ok(None))) => {
             return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
+        }
+        Ok(Ok(Err(e))) => {
+            let page = vault_path(&vault, "/my-access/shares");
+            let problem = Problem::from_azure(&e, Need::ListVaults).returning_to(&page);
+            return Err(PageError::new(shell, problem).into());
         }
         _ => (
             Vec::new(),
@@ -1383,7 +1401,11 @@ pub(crate) async fn my_shares(
 
 type Mine = (Vec<MineRow>, Vec<MineRow>, Vec<String>);
 
-async fn read_mine(state: &AppState, session: &CurrentSession, vault: &str) -> Option<Mine> {
+async fn read_mine(
+    state: &AppState,
+    session: &CurrentSession,
+    vault: &str,
+) -> Result<Option<Mine>, AzureError> {
     let Some(me) = session
         .0
         .user
@@ -1393,18 +1415,18 @@ async fn read_mine(state: &AppState, session: &CurrentSession, vault: &str) -> O
         .filter(|o| is_guid(o))
         .map(|o| o.to_ascii_lowercase())
     else {
-        return Some((
+        return Ok(Some((
             Vec::new(),
             Vec::new(),
             vec![
                 "Keyring couldn't tell your object ID from your sign-in. Sign out and in again."
                     .into(),
             ],
-        ));
+        )));
     };
-    let vault_id = crate::routes::audit::vault_id(state, session, vault)
-        .await
-        .ok()??;
+    let Some(vault_id) = crate::routes::audit::vault_id(state, session, vault).await? else {
+        return Ok(None);
+    };
     let url = &state.config.management_url;
     let s = &session.0;
     let mine_filter = format!("principalId%20eq%20'{me}'");
@@ -1520,7 +1542,7 @@ async fn read_mine(state: &AppState, session: &CurrentSession, vault: &str) -> O
         .into_iter()
         .map(|(secret, to, until, via_pim)| row(secret, name_of(&to), Some(until), via_pim))
         .collect();
-    Some((with_me, by_me, notes))
+    Ok(Some((with_me, by_me, notes)))
 }
 
 #[cfg(test)]

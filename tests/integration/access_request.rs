@@ -462,3 +462,38 @@ async fn a_newcomers_request_is_logged_as_sent() {
         "{row:#?}"
     );
 }
+
+/// Ten live requests is as many as one person can have, whatever they are
+/// for. The page doesn't say they asked for this one.
+#[tokio::test]
+async fn too_many_requests_isnt_called_a_repeat() {
+    let r = rig(Some("owner@example.com")).await;
+    let me = support::USER_OID.to_ascii_lowercase();
+    for i in 0..keyring::notify::access::MAX_PER_PERSON {
+        let key = format!("{me}|kv-{i}|r");
+        assert_eq!(
+            r.w.state.access_requests.take(&key),
+            keyring::notify::access::Taken::Yes
+        );
+    }
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(res).await;
+    assert!(html.contains("as many as you can ask for now"), "{html}");
+    assert!(html.contains("up to 10 requests"), "{html}");
+    assert!(!html.contains("already asked"), "{html}");
+}
+
+/// Opened from one item, the request starts as one for that item.
+#[tokio::test]
+async fn a_request_from_an_item_starts_with_that_item() {
+    let r = rig(Some("owner@example.com")).await;
+    let url = format!("{FORM}?role={SECRETS_USER}");
+    let (_, html) =
+        r.w.page(&format!("{url}&kind=secret&name=db-password"))
+            .await;
+    assert!(html.contains("value=\"item\" checked"), "{html}");
+    assert!(html.contains("value=\"vault\">"), "{html}");
+    let (_, html) = r.w.page(&url).await;
+    assert!(html.contains("name=\"scope\" value=\"vault\""), "{html}");
+}

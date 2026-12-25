@@ -423,6 +423,9 @@ struct DetailPage {
     shell: Shell,
     vault: String,
     row: CertRow,
+    /// There is a certificate to download, whether or not Keyring can read
+    /// what is in it.
+    issued: bool,
     cert: Option<CertView>,
     policy: Option<PolicyView>,
     pending: Option<PendingView>,
@@ -495,6 +498,7 @@ pub(super) async fn detail(
     };
     Ok(render(&DetailPage {
         row: CertRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now),
+        issued: bundle.der().is_some(),
         cert: CertView::from_bundle(&bundle),
         policy: bundle.policy.as_ref().map(PolicyView::from_policy),
         pending,

@@ -26,7 +26,7 @@ use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 use crate::audit::{self, ItemEvents, Outcome, Refusal};
@@ -42,6 +42,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::batch::{self, Deadlines, Failure, Ran};
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::forms::FieldErrors;
 use crate::routes::hints;
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::form::{MAX_TAGS, new_expiry, one_tag};
@@ -250,6 +251,19 @@ impl Posted {
             "disable" => Ok(Op::Disable),
             "" => Err("Choose what to change.".into()),
             _ => Err("Choose one of the changes in the list.".into()),
+        }
+    }
+
+    /// The field on the form that this change is typed into, for a mistake in
+    /// it. `None` for one that takes nothing, or that isn't in the list.
+    fn field(&self) -> Option<&'static str> {
+        match self.op.as_str() {
+            "tag_set" | "tag_remove" => Some("tag_name"),
+            "description_set" => Some("description"),
+            "owner_set" => Some("owner"),
+            "notify_set" => Some("notify"),
+            "expiry" => Some("expires"),
+            _ => None,
         }
     }
 
@@ -657,19 +671,71 @@ fn checked(
     let (vault, shell) = vault_ctx::path_vault(session, shell, kind.section(), vault)?;
     let p = Posted::parse(body);
     let shell = check_csrf(session, &vault, &p.csrf, shell)?;
-    let wanted = p
-        .op(kind, now, crate::owner::Rules::of(&state.config))
-        .and_then(|op| Ok((op, p.items(kind)?)));
-    match wanted {
-        Ok((op, names)) => Ok(Checked {
+    let op = p.op(kind, now, crate::owner::Rules::of(&state.config));
+    match (op, p.items(kind)) {
+        (Ok(op), Ok(names)) => Ok(Checked {
             vault,
             shell,
             p,
             op,
             names,
         }),
-        Err(m) => Err(bad_form(shell, kind, &vault, m)),
+        // A slip in the one thing that was typed: it is asked for again, with
+        // everything that was ticked still ticked.
+        (Err(m), Ok(names))
+            if p.field().is_some() && !(kind == Kind::Certificate && p.op == "expiry") =>
+        {
+            audit::refuse(Refusal::InvalidRequest);
+            let field = p.field().unwrap_or_default();
+            Err(fix_page(shell, vault, kind, p, names, field, m).into())
+        }
+        (Err(m), _) | (_, Err(m)) => Err(bad_form(shell, kind, &vault, m)),
     }
+}
+
+#[derive(Template)]
+#[template(path = "bulk/fix.html")]
+struct FixPage {
+    shell: Shell,
+    vault: String,
+    kind: Kind,
+    names: Vec<String>,
+    field: &'static str,
+    heading: String,
+    p: Posted,
+    errors: FieldErrors,
+}
+
+fn fix_page(
+    shell: Shell,
+    vault: String,
+    kind: Kind,
+    p: Posted,
+    names: Vec<String>,
+    field: &'static str,
+    message: String,
+) -> Response {
+    let these = crate::text::count(names.len(), kind.noun());
+    let heading = match p.op.as_str() {
+        "tag_set" => format!("Add or change a tag on {these}"),
+        "tag_remove" => format!("Remove a tag from {these}"),
+        "description_set" => format!("Set the description on {these}"),
+        "owner_set" => format!("Set the owner on {these}"),
+        "notify_set" => format!("Set the notify list on {these}"),
+        "disable" => format!("Disable {these}"),
+        _ => format!("Set the expiry date on {these}"),
+    };
+    let page = render(&FixPage {
+        shell,
+        vault,
+        kind,
+        names,
+        field,
+        heading,
+        p,
+        errors: FieldErrors::one(field, message),
+    });
+    no_store((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
 }
 
 /// One row of the review page.
@@ -790,25 +856,23 @@ pub(crate) async fn review<K: Which>(
         };
         rows.push(row);
     }
-    Ok(no_store(
-        render(&ReviewPage {
-            shell,
-            vault,
-            kind,
-            change: op.describe(),
-            rows,
-            changing,
-            disable: op == Op::Disable,
-            op: p.op,
-            tag_name: p.tag_name,
-            tag_value: p.tag_value,
-            description: p.description,
-            owner: p.owner,
-            notify: p.notify,
-            expires: p.expires,
-        })
-        .into_response(),
-    ))
+    let page = render(&ReviewPage {
+        shell,
+        vault,
+        kind,
+        change: op.describe(),
+        rows,
+        changing,
+        disable: op == Op::Disable,
+        op: p.op,
+        tag_name: p.tag_name,
+        tag_value: p.tag_value,
+        description: p.description,
+        owner: p.owner,
+        notify: p.notify,
+        expires: p.expires,
+    });
+    Ok(no_store(page.into_response()))
 }
 
 /// How one item ended.
@@ -874,20 +938,12 @@ pub(crate) async fn apply<K: Which>(
     } = checked(&state, &session, shell, kind, &vault, &body, now)?;
     if op == Op::Disable && p.confirm_count.trim() != names.len().to_string() {
         audit::refuse(Refusal::TypedNameMismatch);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "The number didn't match",
-                format!(
-                    "Nothing was disabled. To confirm, type {} exactly, the number of {} to disable.",
-                    names.len(),
-                    kind.plural()
-                ),
-            )
-            .returning_to(&kind.list_url(&vault)),
-        )
-        .into());
+        let message = format!(
+            "Nothing was disabled. To confirm, type {} exactly, the number of {} to disable.",
+            names.len(),
+            kind.plural()
+        );
+        return Err(fix_page(shell, vault, kind, p, names, "confirm_count", message).into());
     }
 
     let api = Vault::new(&state, &session, &vault);

@@ -182,6 +182,12 @@ async fn disable_needs_the_count_typed() {
         let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &g).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{typed:?}");
         assert!(html.contains("type 2 exactly"), "{html}");
+        // The review again, still about both, and not an error to start from.
+        for n in ["one", "two"] {
+            let ticked = format!("name=\"item\" value=\"{n}\"");
+            assert!(html.contains(&ticked), "{html}");
+        }
+        assert!(html.contains("aria-invalid=\"true\""), "{html}");
     }
     assert_eq!(patches(&w), 0);
     f.push(("confirm_count", " 2 "));
@@ -331,7 +337,9 @@ async fn readers_see_the_button_disabled_with_the_role() {
     let at = html.find(">Review changes<").unwrap();
     let tag = &html[html[..at].rfind("<button").unwrap()..at];
     assert!(tag.contains(" disabled"), "{tag}");
-    assert!(html.contains("id=\"bulk-needs\">Needs Key Vault Secrets Officer"));
+    assert!(html.contains(
+        "id=\"bulk-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault Secrets Officer<"
+    ));
 }
 
 #[tokio::test]
@@ -563,4 +571,51 @@ async fn the_review_asks_in_plain_words() {
             }
         }
     }
+}
+
+/// A slip in what was typed is asked for again with every tick kept, and the
+/// answer goes on to the review.
+#[tokio::test]
+async fn a_mistake_in_the_change_keeps_what_was_ticked() {
+    let w = support::world().await;
+    w.kv.state.put("one", VALUE);
+    w.kv.state.put("two", VALUE);
+    for (op, field, wrong, right) in [
+        ("tag_set", "tag_name", "", "env"),
+        ("tag_remove", "tag_name", "", "env"),
+        ("description_set", "description", "", "A note"),
+        ("owner_set", "owner", "not an address", "sam@example.com"),
+        ("notify_set", "notify", "nope", "sam@example.com"),
+        ("expiry", "expires", "2001-01-01", "2099-01-01"),
+    ] {
+        let mut f = items(&["one", "two"]);
+        f.extend([("op", op), ("tag_value", "prod")]);
+        let mut first = f.clone();
+        first.push((field, wrong));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &first).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{op}");
+        crate::accessibility::page_basics(&html, op);
+        for n in ["one", "two"] {
+            let ticked = format!("name=\"item\" value=\"{n}\"");
+            assert!(html.contains(&ticked), "{op}: {html}");
+        }
+        assert!(
+            html.contains(&format!("name=\"op\" value=\"{op}\"")),
+            "{op}"
+        );
+        assert!(html.contains(&format!("href=\"#{field}\"")), "{op}: {html}");
+        assert!(html.contains(&format!("id=\"{field}\"")), "{op}: {html}");
+        if !wrong.is_empty() {
+            assert!(html.contains(&format!("value=\"{wrong}\"")), "{op}: {html}");
+        }
+        assert_eq!(html.contains("value=\"prod\""), op == "tag_set", "{op}");
+        f.push((field, right));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        assert_eq!(status, StatusCode::OK, "{op}");
+        assert!(
+            html.contains("What will happen to each secret"),
+            "{op}: {html}"
+        );
+    }
+    assert_eq!(patches(&w), 0);
 }

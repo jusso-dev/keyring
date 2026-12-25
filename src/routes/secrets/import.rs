@@ -24,7 +24,7 @@ use crate::auth::CurrentSession;
 use crate::auth::crypto::random_token;
 use crate::auth::session::{PendingImport, PendingSecret, SkippedSecret};
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
+use crate::azure::secrets::{Attributes, SecretItem, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -293,6 +293,42 @@ async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
     Ok(Existing { live, deleted })
 }
 
+/// What matters about the secret a row's value would go onto.
+#[derive(Default)]
+struct There {
+    owned: bool,
+    disabled: bool,
+    /// The Keyring type it has. The file has one plain value, while whatever
+    /// reads this secret expects its fields.
+    typed: Option<String>,
+}
+
+impl There {
+    fn of(current: &SecretItem) -> Self {
+        let kind = crate::secret_types::classify(current.content_type.as_deref());
+        Self {
+            owned: crate::owner::owner_of(current.tags()).is_some(),
+            disabled: !current.attributes.is_enabled(),
+            typed: (kind != crate::secret_types::ContentKind::Plain)
+                .then(|| super::type_shown(current.content_type.as_deref().unwrap_or_default())),
+        }
+    }
+
+    /// What a new version would change that the file doesn't say, or leave.
+    fn note(&self) -> String {
+        let mut says = Vec::new();
+        if let Some(t) = &self.typed {
+            says.push(format!(
+                "This is a {t} secret now. The import makes it a plain one, without its fields."
+            ));
+        }
+        if self.disabled {
+            says.push("It's disabled now, and stays disabled.".into());
+        }
+        says.join(" ")
+    }
+}
+
 pub(crate) async fn preview(
     State(state): State<AppState>,
     session: CurrentSession,
@@ -358,10 +394,8 @@ pub(crate) async fn preview(
                 let (state, session, vault) = (state.clone(), session.clone(), vault.clone());
                 tasks.spawn(async move {
                     let versions = api(&state, &session, &vault).versions(&name).await?;
-                    let owned = versions
-                        .first()
-                        .is_some_and(|v| crate::owner::owner_of(v.tags()).is_some());
-                    Ok::<_, AzureError>((key, head_stamp(&versions).map(|s| (s, owned))))
+                    let there = versions.first().map(There::of).unwrap_or_default();
+                    Ok::<_, AzureError>((key, head_stamp(&versions).map(|s| (s, there))))
                 });
             }
         }
@@ -396,7 +430,7 @@ pub(crate) async fn preview(
                 "This name belongs to a certificate. Change it through the certificate.".into(),
             ),
             (None, Some(false)) if !snapshots.contains_key(&key) => (Plan::Invalid, "The secret changed while preparing the preview. Preview it again.".into()),
-            (None, Some(false)) => (Plan::NewVersion, String::new()),
+            (None, Some(false)) => (Plan::NewVersion, snapshots[&key].1.note()),
             (None, None) if deleted => (
                 Plan::BlockedDeleted,
                 "A deleted secret with this name can still be recovered. Recover or purge it first, or rename this one.".into(),
@@ -415,7 +449,7 @@ pub(crate) async fn preview(
         } else if writes
             && rules.require
             && crate::owner::owner_of(&row.tags).is_none()
-            && !snapshots.get(&key).is_some_and(|(_, owned)| *owned)
+            && !snapshots.get(&key).is_some_and(|(_, there)| there.owned)
         {
             Some((crate::audit::Refusal::OwnerRequired, OWNER_PROBLEM))
         } else {

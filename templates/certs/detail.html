@@ -33,11 +33,13 @@
 <p class="notice" data-reveal-limit>This certificate's private key is set not to be downloaded in Keyring, by its <span class="mono">keyring-reveal</span> tag. The public certificate can still be downloaded. Apps should read the certificate with their own identity. This is a Keyring control: the Azure CLI and portal aren't limited by it.</p>
 {% endif %}
 <div class="commandbar">
+  {% if issued %}
   <a class="button" href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/cer">Download .cer</a>
   <span class="cmd-item">{{ ui::icon("download") }}<a class="button cmd" href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/cer?format=pem">Download PEM (public)</a></span>
-  {% if let Some(pol) = policy %}{% if pol.exportable && row.limit == crate::reveal_limit::Limit::Open %}
+  {% if let Some(pol) = policy %}{% if row.enabled && pol.exportable && row.limit == crate::reveal_limit::Limit::Open %}
   <span class="cmd-item">{{ ui::icon("download") }}<a class="button cmd" href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/download-key">Download with private key</a></span>
   {% endif %}{% endif %}
+  {% endif %}
   {{ ui::cmd(hints.needs(Action::UpdateCertificate), "edit", "{}/certificates/{}/details"|format(shell.vault_prefix(), row.name), "edit", "Edit details") }}
   <details class="menu" data-behavior="menu">
     <summary class="cmd">More<span class="visually-hidden"> actions for {{ row.name }}</span></summary>
@@ -116,7 +118,7 @@
         <td>{{ ui::or_none(v.created) }}</td>
         <td>{{ ui::expires(v.expires) }}</td>
         <td class="mono small">{{ ui::or_none(v.thumbprint) }}</td>
-        <td><a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/cer?version={{ v.version }}">.cer<span class="visually-hidden"> for version {{ v.short_version() }}</span></a></td>
+        <td>{% if issued || !loop.first %}<a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/cer?version={{ v.version }}">.cer<span class="visually-hidden"> for version {{ v.short_version() }}</span></a>{% else %}<span class="muted">Not issued yet</span>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

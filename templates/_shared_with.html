@@ -2,7 +2,7 @@
 <section aria-labelledby="shared-heading">
   <h2 id="shared-heading">Shared with</h2>
   <p>People and groups with a role on this secret on its own. Shares made in Keyring say who shared them and until when.</p>
-  {% if sw.can_share && row.limit.is_on() %}<p class="muted">Keyring won't share this secret while it has a reveal limit.</p>{% endif %}
+  {% if sw.can_share && row.limit.is_on() %}<p class="muted">Keyring won't share this secret while it has a reveal limit.</p>{% elif sw.can_share && older_limited %}<p class="muted">Keyring won't share this secret: {{ crate::routes::share::OLDER_LIMIT }}</p>{% endif %}
   {% if let Some(n) = sw.note %}<div class="notice notice-warn"><p>{{ n }}</p></div>{% endif %}
   {% if sw.rows.is_empty() %}
   {% if sw.note.is_none() %}<div class="empty-state"><p>Nobody has a role on this secret on its own. Access to the whole vault is listed under Access.</p></div>{% endif %}

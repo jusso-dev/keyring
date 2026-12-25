@@ -381,7 +381,10 @@ async fn disabled_buttons_keep_their_label_and_say_why() {
                 "{p}: a disabled button keeps its label"
             );
         }
-        assert!(html.contains("Needs Key Vault"), "{p}: the role, as text");
+        assert!(
+            html.contains("-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault"),
+            "{p}: the role, as text, and where to get it"
+        );
     }
 }
 

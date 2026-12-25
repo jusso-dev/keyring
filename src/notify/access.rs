@@ -271,6 +271,16 @@ fn dec_person(per_person: &mut HashMap<String, usize>, key: &str) {
     }
 }
 
+/// What came of asking for a request to be let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    Yes,
+    /// The same person asked for the same role on the same vault.
+    Already,
+    /// This person has [`MAX_PER_PERSON`] live, or the map is full.
+    TooMany,
+}
+
 /// One request per person, vault and role in [`WINDOW`], in memory, and at
 /// most [`MAX_PER_PERSON`] for one person. A key is `person|vault|role`,
 /// the vault in lower case. A restart resets it. The map is bounded: when
@@ -300,13 +310,13 @@ impl RequestLimit {
         }
     }
 
-    /// Take the one request for `key`. False when it was taken within the
-    /// window, or the map is full.
-    pub fn take(&self, key: &str) -> bool {
+    /// Take the one request for `key`, unless it was taken within the window,
+    /// or this person or everybody has as many live as there can be.
+    pub fn take(&self, key: &str) -> Taken {
         self.take_at(key, Instant::now())
     }
 
-    pub fn take_at(&self, key: &str, now: Instant) -> bool {
+    pub fn take_at(&self, key: &str, now: Instant) -> Taken {
         let mut st = self
             .state
             .lock()
@@ -315,20 +325,20 @@ impl RequestLimit {
         seen.expire(now, self.window, |k, ()| dec_person(per_person, k));
         if let Some((t, ())) = seen.get(key) {
             if now.saturating_duration_since(*t) < self.window {
-                return false;
+                return Taken::Already;
             }
             seen.remove(key);
             dec_person(per_person, key);
         } else if seen.is_full() {
-            return false;
+            return Taken::TooMany;
         }
         let person = person_of(key);
         if per_person.get(person).copied().unwrap_or(0) >= MAX_PER_PERSON {
-            return false;
+            return Taken::TooMany;
         }
         seen.insert(key.to_owned(), now, ());
         *per_person.entry(person.to_owned()).or_insert(0) += 1;
-        true
+        Taken::Yes
     }
 
     /// Give a request back, when nothing was sent for it.
@@ -500,12 +510,12 @@ mod tests {
     fn one_request_per_key_an_hour() {
         let l = RequestLimit::new(Duration::from_secs(3600), 100);
         let t0 = Instant::now();
-        assert!(l.take_at("a", t0));
-        assert!(!l.take_at("a", t0 + Duration::from_secs(3599)));
-        assert!(l.take_at("b", t0));
-        assert!(l.take_at("a", t0 + Duration::from_secs(3600)));
+        assert_eq!(l.take_at("a", t0), Taken::Yes);
+        assert_ne!(l.take_at("a", t0 + Duration::from_secs(3599)), Taken::Yes);
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
+        assert_eq!(l.take_at("a", t0 + Duration::from_secs(3600)), Taken::Yes);
         l.release("b");
-        assert!(l.take_at("b", t0));
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
     }
 
     #[test]
@@ -513,28 +523,31 @@ mod tests {
         let l = RequestLimit::new(Duration::from_secs(3600), 1000);
         let t0 = Instant::now();
         for i in 0..MAX_PER_PERSON {
-            assert!(l.take_at(&format!("alex|kv-{i}|r"), t0));
+            assert_eq!(l.take_at(&format!("alex|kv-{i}|r"), t0), Taken::Yes);
         }
-        assert!(!l.take_at("alex|kv-more|r", t0));
+        assert_ne!(l.take_at("alex|kv-more|r", t0), Taken::Yes);
         // Someone else is not held by it.
-        assert!(l.take_at("sam|kv-0|r", t0));
-        assert!(l.take_at("alex|kv-more|r", t0 + Duration::from_secs(3600)));
+        assert_eq!(l.take_at("sam|kv-0|r", t0), Taken::Yes);
+        assert_eq!(
+            l.take_at("alex|kv-more|r", t0 + Duration::from_secs(3600)),
+            Taken::Yes
+        );
     }
 
     #[test]
     fn a_full_map_refuses_new_keys_and_never_forgets_a_live_one() {
         let l = RequestLimit::new(Duration::from_secs(3600), 2);
         let t0 = Instant::now();
-        assert!(l.take_at("a", t0));
-        assert!(l.take_at("b", t0));
+        assert_eq!(l.take_at("a", t0), Taken::Yes);
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
         // Full of live entries: a new key is refused, and the old ones
         // are still limited.
-        assert!(!l.take_at("c", t0));
-        assert!(!l.take_at("a", t0));
+        assert_ne!(l.take_at("c", t0), Taken::Yes);
+        assert_ne!(l.take_at("a", t0), Taken::Yes);
         assert_eq!(l.tracked(), 2);
         // Once their windows pass, room is made.
         let later = t0 + Duration::from_secs(3600);
-        assert!(l.take_at("c", later));
+        assert_eq!(l.take_at("c", later), Taken::Yes);
         assert_eq!(l.tracked(), 1);
     }
 }

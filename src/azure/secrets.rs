@@ -348,11 +348,7 @@ impl SecretsApi<'_> {
     pub async fn properties(&self, name: &str) -> Result<SecretItem, AzureError> {
         let versions = self.versions(name).await?;
         // Key Vault's current version is the most recently created one.
-        versions.into_iter().next().ok_or(AzureError::Status {
-            status: 404,
-            code: Some("SecretNotFound".into()),
-            message: None,
-        })
+        versions.into_iter().next().ok_or_else(not_there)
     }
 
     /// Read a secret's value. `version` of `None` means the current one.
@@ -505,6 +501,15 @@ impl UpdateProperties {
             },
             tags: None,
         }
+    }
+}
+
+/// A name with no versions: Key Vault answers its list with an empty one.
+pub(crate) fn not_there() -> AzureError {
+    AzureError::Status {
+        status: 404,
+        code: Some("SecretNotFound".into()),
+        message: None,
     }
 }
 

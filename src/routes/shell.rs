@@ -170,6 +170,8 @@ pub struct Shell {
     pub require_owner: bool,
     /// `KEYRING_SHARING` is on.
     pub sharing: bool,
+    /// Step-up is on, so some steps ask for a new sign-in.
+    pub step_up: bool,
 }
 
 /// What the reason fields on a form need to know.
@@ -304,6 +306,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;
             shell.sharing = config.sharing;
+            shell.step_up = config.step_up.is_on();
         }
         Ok(shell)
     }

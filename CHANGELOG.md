@@ -175,6 +175,15 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Admin SOPs: the leaver steps missed Key Vault roles given on a resource group or subscription and said that leaving a group takes effect within minutes, the response to a suspicious read left a stolen session working, and six named a role that can't run the deployment.
 - `.env.example`: loading the file into a shell, as the README says, stopped at `KEYRING_REASON_TICKET_PATTERN` and left out every setting after it.
 - Smaller corrections to the deployment, private vault, Terraform, Sentinel, alerts and developer docs, found by following each one step by step.
+- Copying onto a disabled secret turned it back on without a word. The review says so, and how to keep it disabled.
+- The import preview says when a row turns a typed secret, such as a Login, into a plain one, and when it goes onto a disabled secret, which stays disabled.
+- **Share** and an old version's **Show value** were offered, and always refused, when only an older version had a reveal limit. The pages say so instead, and the refusal names the older version and the way out.
+- A mistake in a bulk change (a mistyped count, an empty tag name, a bad address or date) lost every tick. The one field is asked for again, with the ticks kept.
+- With step-up on, sharing and copying ask for the new sign-in before the form is filled in, not after.
+- A disabled button's role is a link to **My access**, where it can be turned on or asked for.
+- A request for access past the limit of ten said that you had asked for the same thing already. A request opened from one item starts as one for that item, not the whole vault.
+- A refused list sent people with only a share to **My shares**, which can't work without Reader on the vault. My shares also called any failed lookup, such as throttling, a missing role.
+- A certificate that isn't issued yet no longer offers downloads, nor a disabled one its private key. The Defender page says which alerts it lists.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

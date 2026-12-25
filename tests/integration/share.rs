@@ -734,6 +734,13 @@ async fn the_reason_gate_and_step_up_apply_as_for_reveal() {
     let res = share_with(&w, BLAIR, "", &in_days(7)).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(body_text(res).await.contains("Confirm it"));
+    let (status, html) = w.page(FORM).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "before the form is filled in"
+    );
+    assert!(html.contains("Confirm it"), "{html}");
     let res = w
         .post(
             "/v/kv-test/secrets/db-password/share/revoke",
@@ -1295,4 +1302,51 @@ async fn shares_through_pim_that_cannot_be_read_are_said() {
         let (_, html) = w.page(item).await;
         assert_eq!(html.contains(warning), said, "{code}: {html}");
     }
+}
+
+/// A share lets them read every version, so a limit on an older one stops it.
+/// The page doesn't offer what would always be refused, and says why.
+#[tokio::test]
+async fn a_limit_on_an_older_version_is_named() {
+    let t = world().await;
+    let kv = &t.w.kv.state;
+    kv.put_with("db-password", "limited", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    let old = kv.current("db-password").unwrap().version;
+    let page = "/v/kv-test/secrets/db-password";
+    let (_, html) = t.w.page(page).await;
+    assert!(!html.contains("/db-password/share\">Share<"), "{html}");
+    kv.put("db-password", "open again");
+    let (_, html) = t.w.page(page).await;
+    let html = html.replace("&#39;", "'");
+    assert!(!html.contains("/db-password/share\">Share<"), "{html}");
+    let why = "an older version still has a reveal limit";
+    assert!(html.contains(why), "{html}");
+    let (status, html) = t.w.page(FORM).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains(why), "{html}");
+    assert!(!html.contains("has the keyring-reveal tag, so"), "{html}");
+
+    // Nor is the old version's own value, while the others' are.
+    let (_, html) = t.w.page(&format!("{page}/versions")).await;
+    let row = |version: &str| {
+        let from = html.find(&format!("version-id\">{version}<")).unwrap();
+        let rest = &html[from..];
+        rest[..rest.find("</tr>").unwrap()].to_owned()
+    };
+    assert!(!row(&old).contains("Show value"), "{}", row(&old));
+    assert!(row(&old).contains("Its reveal limit was No reveal"));
+    let now = kv.current("db-password").unwrap().version;
+    assert!(row(&now).contains("Show value"), "{}", row(&now));
+}
+
+/// Azure throttling the vault lookup isn't a missing role.
+#[tokio::test]
+async fn my_shares_tells_a_failed_lookup_from_a_vault_not_listed() {
+    let t = world().await;
+    *t.w.arm.state.fail.lock().unwrap() = Some((429, "TooManyRequests"));
+    let (status, html) = t.w.page("/v/kv-test/my-access/shares").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{html}");
+    assert!(!html.contains("list this vault for you"), "{html}");
 }

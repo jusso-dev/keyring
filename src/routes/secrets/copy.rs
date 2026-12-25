@@ -138,6 +138,11 @@ impl AtTarget {
         }
     }
 
+    /// It exists, and is disabled now.
+    fn is_disabled(&self) -> bool {
+        matches!(self, Self::Exists(v) if !v[0].attributes.is_enabled())
+    }
+
     /// What the review posts back. Empty when there is nothing to hold the
     /// copy to: Keyring couldn't look, or won't copy there.
     fn stamp(&self) -> String {
@@ -410,6 +415,8 @@ async fn page_inner(
     let (name, shell) = checked_name(&name, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let (shell, _) = check_copyable_source(shell, &vault, &name, item)?;
+    // Before the form is filled in: a new sign-in would lose what was picked.
+    let shell = copy_step_up(&state, &session, shell, &vault, &name)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
     let prefill_vault = vaults

@@ -32,7 +32,9 @@ async fn page(w: &support::World, path: &str) -> String {
 
 /// The control labelled `label`: disabled, with "Needs {role}" tied to it.
 fn assert_disabled(html: &str, id: &str, label: &str, role: &str) {
-    let needs = format!("<span class=\"needs-role\" id=\"{id}-needs\">Needs {role}</span>");
+    let needs = format!(
+        "<span class=\"needs-role\" id=\"{id}-needs\">Needs <a href=\"/v/kv-test/my-access\">{role}<span class=\"visually-hidden\">: see My access</span></a></span>"
+    );
     assert!(html.contains(&needs), "no '{needs}' for {label}");
     let button = html
         .split("<button")
@@ -405,11 +407,14 @@ async fn a_list_that_is_refused_offers_to_open_one_item() {
             html.contains(&format!("Open one {noun} by its name")),
             "{html}"
         );
+        // Not "My shares": somebody with only a share can't see the vault in
+        // Azure, and that page needs it.
         assert_eq!(
-            html.contains("/my-access/shares\""),
+            html.contains("such as one somebody shared with you"),
             noun == "secret",
             "{html}"
         );
+        assert!(!html.contains("/my-access/shares"), "{html}");
 
         // Its name, with the spaces a paste brings, opens it.
         let res = w.get(&format!("{page}?open=+{name}+")).await;

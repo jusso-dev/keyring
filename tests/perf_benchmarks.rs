@@ -8,7 +8,7 @@ use keyring::auth::session::{SessionStore, User, UserId, UserTokens};
 use keyring::azure::authz::action_matches;
 use keyring::azure::paging::id_part;
 use keyring::defender::{Defender, RawAlert};
-use keyring::notify::access::RequestLimit;
+use keyring::notify::access::{RequestLimit, Taken};
 use keyring::notify::rate::RateLimit;
 use keyring::notify::{Address, NotifyType};
 use keyring::password_policy::PasswordPolicy;
@@ -81,7 +81,7 @@ fn run_all_benchmarks() {
             let lim = RequestLimit::new(Duration::from_secs(3600), 10_000);
             let mut ok = 0usize;
             for k in &keys {
-                if lim.take_at(k, t0) {
+                if lim.take_at(k, t0) == Taken::Yes {
                     ok += 1;
                 }
             }
@@ -94,13 +94,13 @@ fn run_all_benchmarks() {
         let lim = RequestLimit::new(Duration::from_secs(3600), 10_000);
         let t0 = Instant::now();
         for i in 0..10_000 {
-            assert!(lim.take_at(&format!("p{i}|v1|r1"), t0));
+            assert_eq!(lim.take_at(&format!("p{i}|v1|r1"), t0), Taken::Yes);
         }
         let keys: Vec<String> = (0..2_000).map(|i| format!("overflow{i}|v1|r1")).collect();
         bench("3. request_limit_full_map_2000_new_keys", 5, || {
             let mut denied = 0usize;
             for k in &keys {
-                if !lim.take_at(k, t0) {
+                if lim.take_at(k, t0) != Taken::Yes {
                     denied += 1;
                 }
             }

@@ -403,6 +403,8 @@ struct DetailPage {
     hints: crate::routes::hints::Hints,
     /// The Shared with panel, with `KEYRING_SHARING` on.
     shared_with: Option<crate::routes::share::SharedWith>,
+    /// An older version has a reveal limit, which a share would go round.
+    older_limited: bool,
     /// Sibling environments when this vault belongs to an environment group.
     siblings: Option<crate::routes::environments::SiblingsView>,
 }
@@ -416,24 +418,35 @@ pub(super) async fn detail(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let secrets = api(&state, &session, &vault);
-    let (item, used_by, access, hints, shared_with, siblings) = tokio::join!(
-        secrets.properties(&name),
+    let (versions, used_by, access, hints, shared_with, siblings) = tokio::join!(
+        secrets.versions(&name),
         crate::routes::used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::access::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::hints::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::share::for_item(&state, &session, &vault, &name),
         crate::routes::environments::siblings_for_secret(&state, &session, &vault, &name),
     );
-    let item = match item {
-        Ok(item) => item,
+    let versions = versions.and_then(|v| {
+        if v.is_empty() {
+            Err(crate::azure::secrets::not_there())
+        } else {
+            Ok(v)
+        }
+    });
+    let versions = match versions {
+        Ok(v) => v,
         Err(err) => {
             let path = vault_path(&vault, &format!("/secrets/{name}"));
             return Err(azure_problem(shell, &err, Need::ReadSecrets, &path));
         }
     };
+    let (item, older) = (&versions[0], &versions[1..]);
+    let older_limited = older
+        .iter()
+        .any(|v| crate::routes::share::has_reveal_limit(v.tags()));
     let now = now_ts();
     let a = &item.attributes;
-    let row = SecretRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now);
+    let row = SecretRow::from_item(item, now).mark_stale(state.config.stale_after_days, now);
     let can_copy = row.enabled && !row.limit.refuses_reveal();
     let siblings = siblings
         .filter(|_| !row.managed)
@@ -452,6 +465,7 @@ pub(super) async fn detail(
         access,
         hints,
         shared_with,
+        older_limited,
         siblings,
     })
     .into_response())

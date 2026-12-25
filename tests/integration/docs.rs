@@ -323,7 +323,6 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
         "src/routes/secrets/versions.rs",
     ),
     ("The name didn't match", "src/routes/confirm.rs"),
-    ("The number didn't match", "src/routes/bulk.rs"),
     (
         "The private key can't be downloaded",
         "src/routes/certs/download.rs",

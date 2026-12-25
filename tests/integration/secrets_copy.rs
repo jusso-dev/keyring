@@ -440,6 +440,9 @@ async fn step_up_is_needed_as_for_a_reveal() {
         t.w.get(&format!("{COPY}/review?to_vault=kv-prod&to_name=db-copy"))
             .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // So does the form, before anything is picked on it.
+    let res = t.w.get(COPY).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
     // Met: the copy goes ahead.
     let id = t.w.cookie.split('=').nth(1).unwrap();
     t.w.state
@@ -500,7 +503,7 @@ async fn the_button_is_disabled_without_read_access() {
         "{html}"
     );
     assert!(html.contains(
-        "<span class=\"needs-role\" id=\"copy-needs\">Needs Key Vault Secrets User</span>"
+        "<span class=\"needs-role\" id=\"copy-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault Secrets User<"
     ));
 }
 
@@ -802,4 +805,21 @@ async fn the_review_says_what_the_copy_brings() {
         let note = "It doesn't bring the expiry date, which has passed.";
         assert_eq!(html.contains(note), passed, "{what}: {html}");
     }
+}
+
+/// Something disabled there is off for a reason, so turning it back on is
+/// never a surprise.
+#[tokio::test]
+async fn the_review_says_when_the_copy_turns_a_secret_back_on() {
+    let t = two(&[]).await;
+    t.target.put("db-password", "old");
+    let says = "is disabled now, and this copy turns it back on.";
+    let review = async || t.w.page(REVIEW).await.1;
+    assert!(!review().await.contains(says));
+    t.target
+        .put_with("db-password", "old", |v| v.enabled = false);
+    let html = review().await;
+    assert!(html.contains(says), "{html}");
+    let (_, html) = t.w.page(&REVIEW.replace("&enabled=on", "")).await;
+    assert!(!html.contains(says), "{html}");
 }

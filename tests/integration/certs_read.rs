@@ -396,3 +396,39 @@ async fn an_unreadable_pfx_is_an_error_page() {
     assert!(html.contains("unreadable file"), "{html}");
     assert!(!html.contains("not base64!"), "never the value");
 }
+
+/// Until it is issued there is nothing to download, and Key Vault won't read
+/// the private key of a disabled one.
+#[tokio::test]
+async fn downloads_are_offered_when_there_is_something_to_download() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.cert_extra
+        .issuers
+        .lock()
+        .unwrap()
+        .push("DigiCert-OV".into());
+    w.post(
+        "/v/kv-test/certificates/-/new",
+        &[
+            ("name", "waiting"),
+            ("common_name", "waiting.example.com"),
+            ("validity_months", "12"),
+            ("issuer", "DigiCert-OV"),
+            ("key", "RSA-2048"),
+            ("exportable", "on"),
+            ("format", "pfx"),
+            ("renewal", "auto"),
+            ("renew_days", "30"),
+        ],
+    )
+    .await;
+    s.add_cert("web-tls", true, "UEZY");
+    let (status, html) = w.page("/v/kv-test/certificates/waiting").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("/certificates/waiting/cer"), "{html}");
+    assert!(!html.contains("/download-key"), "{html}");
+    let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+    assert!(html.contains("/certificates/web-tls/cer\""));
+    assert!(html.contains("/download-key"));
+}

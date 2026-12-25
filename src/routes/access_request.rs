@@ -30,7 +30,7 @@ use crate::audit::{Outcome as AuditOutcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::azure::authz::is_guid;
-use crate::notify::access::{self, Request, SentTo};
+use crate::notify::access::{self, Request, SentTo, Taken};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, PageError, PageResult, Problem};
@@ -172,6 +172,8 @@ struct SentPage {
 #[template(path = "access_request/limited.html")]
 struct LimitedPage {
     shell: Shell,
+    /// For this role on this vault, not only for as many as one person can.
+    already: bool,
     role_name: &'static str,
     back: String,
 }
@@ -236,12 +238,14 @@ pub(super) async fn form(
         return Err(off(shell));
     };
     let back = safe_back(&vault, q.back.as_deref());
+    // Opened from one item, that item is what they were after.
+    let whole_vault = n.item.is_none();
     Ok(form_page(
         shell,
         vault,
         &n,
         back,
-        true,
+        whole_vault,
         "",
         "",
         FieldErrors::new(),
@@ -386,12 +390,14 @@ pub(super) async fn send(
     // The vault in lower case: the address keeps the capitals typed, and
     // each spelling must not be its own request.
     let key = format!("{who}|{}|{}", vault.to_ascii_lowercase(), n.role);
-    if !state.access_requests.take(&key) {
+    let taken = state.access_requests.take(&key);
+    if taken != Taken::Yes {
         crate::audit::refuse(Refusal::RateLimited);
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             render(&LimitedPage {
                 shell,
+                already: taken == Taken::Already,
                 role_name: n.role_name,
                 back,
             }),

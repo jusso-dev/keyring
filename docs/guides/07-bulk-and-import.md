@@ -74,7 +74,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 | A certificate's backing secret or key is ticked | **Can't change**: it belongs to the certificate. The others change |
 | An item already has 15 tags | **Can't change** for that item |
 | An expiry date on certificates | Not offered: "A certificate's expiry date comes from the certificate. Renew it to change it." |
-| The typed number for Disable didn't match | **The number didn't match**, and nothing was disabled |
+| The typed number for Disable didn't match | The number is asked for again, with "Nothing was disabled. To confirm, type" the number "exactly" |
 | Your Keyring needs an owner | **Remove the owner** isn't offered. An import row without an owner: "It has no owner, and Keyring is set to need one. Add an owner column with an address for each row." |
 | Your Keyring has a password policy | A row whose value misses it: "Its value doesn't meet Keyring's password policy." The rest is imported |
 | A row has a Keyring content type | **Can't import**. Typed secrets (Login and the others) are made on the create form only |

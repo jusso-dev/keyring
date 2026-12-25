@@ -348,6 +348,7 @@ async fn importing_over_a_secret_keeps_what_the_file_leaves_blank() {
     let file = "name,value,tags\nDB_PASSWORD,new,env=test\n";
     let (_, html) = preview(&w, file.as_bytes(), "secrets.csv").await;
     assert!(html.contains("keeps what the secret has now"), "{html}");
+    assert!(html.contains("disabled now, and stays disabled."), "{html}");
     let (_, html) = confirm(&w, &html).await;
     assert!(html.contains("Imported 1 secret"), "{html}");
     let v = w.kv.state.current("DB-PASSWORD").unwrap();
@@ -408,4 +409,23 @@ async fn a_date_that_clashes_with_one_kept_there_is_explained() {
         "{html}"
     );
     assert_eq!(w.kv.state.current("later").unwrap().value, "old");
+}
+
+/// A file has one plain value, while whatever reads a Login or a Database
+/// secret expects its fields. The row says what becomes of it.
+#[tokio::test]
+async fn the_preview_says_when_a_typed_secret_becomes_a_plain_one() {
+    let w = support::world().await;
+    w.kv.state.put_with("SITE", "{}", |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+        v.enabled = false;
+    });
+    w.kv.state.put("PLAIN", "old");
+    let (_, html) = preview(&w, b"SITE=new\nPLAIN=new\n", ".env").await;
+    let says = "This is a Login secret now. The import makes it a plain one, without its fields. It&#39;s disabled now, and stays disabled.";
+    assert!(html.contains(says), "{html}");
+    assert_eq!(html.matches("The import makes it").count(), 1, "{html}");
+    let (_, _) = confirm(&w, &html).await;
+    let now = w.kv.state.current("SITE").unwrap();
+    assert_eq!((now.content_type, now.enabled), (None, false));
 }

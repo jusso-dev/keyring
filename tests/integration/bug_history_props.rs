@@ -25,7 +25,7 @@ use keyring::config::{
 use keyring::dates;
 use keyring::defender::{Defender, RawAlert};
 use keyring::executive::clean_brand_text;
-use keyring::notify::access::{MAX_PER_PERSON, RequestLimit};
+use keyring::notify::access::{MAX_PER_PERSON, RequestLimit, Taken};
 use keyring::notify::rate::RateLimit;
 use keyring::notify::{Address, NotifyType};
 use keyring::password_policy::PasswordPolicy;
@@ -548,7 +548,13 @@ fn prop_request_limit_matches_reference_model() {
             "taken"
         };
         *decided.entry(why).or_default() += 1;
-        assert_eq!(lim.take_at(&key, now), why == "taken", "{why}: {key}");
+        // The page says which it was, so each has to be told apart.
+        let want = match why {
+            "taken" => Taken::Yes,
+            "asked already" => Taken::Already,
+            _ => Taken::TooMany,
+        };
+        assert_eq!(lim.take_at(&key, now), want, "{why}: {key}");
     }
     for why in ["asked already", "full", "their most", "taken"] {
         assert!(decided.get(why) > Some(&20), "{why}: {decided:?}");

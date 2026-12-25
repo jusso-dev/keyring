@@ -18,7 +18,7 @@
   {%- if let Some(o) = problem.open %}
   <form method="get" action="{{ o.action }}" class="stacked" novalidate>
     <label for="open">Open one {{ o.noun }} by its name</label>
-    <p class="field-help" id="open-help">You may have been given a single {{ o.noun }}{% if o.noun == "secret" && shell.sharing %}, such as one listed under <a href="{{ shell.vault_prefix() }}/my-access/shares">My shares</a>{% endif %}. Then you can open it, though not the list.</p>
+    <p class="field-help" id="open-help">You may have been given a single {{ o.noun }}{% if o.noun == "secret" && shell.sharing %}, such as one somebody shared with you{% endif %}. Then you can open it, though not the list.</p>
     {%- if o.bad_name %}
     <p class="field-error" id="open-error">A name is 1 to 127 letters, digits and hyphens, and doesn't start with a hyphen.</p>
     {%- endif %}
