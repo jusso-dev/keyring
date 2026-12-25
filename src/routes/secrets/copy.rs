@@ -276,7 +276,7 @@ fn check_copyable_source(
                 "This secret is disabled",
                 "Key Vault won't read the value of a disabled secret, so Keyring can't copy it. Enable it first.",
             )
-            .returning_to(&path),
+            .leading_to(&path, "Back to the secret"),
         )
         .into());
     }

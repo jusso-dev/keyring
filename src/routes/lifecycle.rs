@@ -376,7 +376,7 @@ fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Problem {
             kind.plural()
         ),
     )
-    .returning_to(&kind.deleted_url(vault, name))
+    .leading_to(&kind.deleted_url(vault, name), "Back to its details")
 }
 
 /// Whether a failed purge was refused because of purge protection. Key
@@ -453,6 +453,7 @@ struct DeletedList {
     kind: Kind,
     rows: Vec<DeletedRow>,
     pager: Pager,
+    hints: Hints,
 }
 
 /// The deleted list, one page of it.
@@ -462,6 +463,7 @@ pub(crate) fn deleted_list(
     kind: Kind,
     rows: Vec<DeletedRow>,
     page: Option<usize>,
+    hints: Hints,
 ) -> Response {
     let (rows, pager) = deleted_page(kind, &vault, rows, page);
     render(&DeletedList {
@@ -470,6 +472,7 @@ pub(crate) fn deleted_list(
         kind,
         rows,
         pager,
+        hints,
     })
     .into_response()
 }

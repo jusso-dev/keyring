@@ -37,6 +37,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A vault can be opened by its name on **Vaults**. Azure doesn't list a vault to people whose only role is on what's in it, such as Key Vault Secrets User, and they were told they had none.
 - **Audit**, **My access** and **My shares** said a vault didn't exist when Azure only doesn't list it for you, and **Search**, **Expiry** and **Age** said nothing matched when there was no vault to look in. They say which it is, and what to ask for.
 - "Can't reach this vault" says that there may be no vault with that name.
+- **Set across environments** said that an empty owner or notify field removes what a vault has. It keeps it, and only the forms that remove one say so now.
+- Refusals that trying again can't change, such as a permanent delete in a vault with purge protection, offered **Try again**. They link to what helps instead.
+- When nothing of Defender's could be read, Home and the executive report still counted "0 high", and the report "at least 0 open alerts". They say it wasn't read.
+- The lists of deleted items offered **Recover** to people whose roles don't allow it, where the item's own page didn't.
 - **Shared with** showed an object ID in place of a name for a share PIM hadn't set up yet, and left that share out when the person had another role on the secret. **My shares** named only the first 15 people.
 - **Request access** refused the people it is for: with no role on a vault Azure doesn't list it for them, and the request ended in "not found". When Key Vault shows that the vault is one of yours, the request goes to the admins.
 - Someone given one secret, by a share or a role on it, was told to ask for a role on the whole vault when they opened its list. That page now opens one secret, certificate or key by its name, and links to **My shares**.

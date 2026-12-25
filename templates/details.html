@@ -18,7 +18,7 @@
 
   {% call ui::description_field(description, kind.noun(), true) %}{% endcall %}
 
-  {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
+  {% call ui::owner_fields(owners, tags.suggest.owners, true) %}{% endcall %}
 
   {% if let Some(r) = reveal %}{% call ui::reveal_field(r, "certificate") %}{% endcall %}{% endif %}
 

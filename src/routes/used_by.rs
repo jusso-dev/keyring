@@ -160,7 +160,7 @@ impl UsedBy {
     /// What the log can't show, whatever it found.
     pub(crate) fn limits(&self) -> String {
         format!(
-            "Only allowed {} the vault's diagnostic setting sends to Log Analytics is counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
+            "This counts only allowed {} that the vault's diagnostic setting sends to Log Analytics. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
             activity(self.noun)
         )
     }
@@ -489,7 +489,10 @@ mod tests {
                 "{t}"
             );
         }
-        assert!(k.limits().starts_with("Only allowed key use (sign"));
+        assert!(
+            k.limits()
+                .starts_with("This counts only allowed key use (sign")
+        );
         assert_eq!(k.coverage(), None);
         assert_eq!(
             UsedBy::new("kv", Kind::Key, "k").audit_url,

@@ -117,14 +117,19 @@ fn refused(
     status: StatusCode,
     heading: &'static str,
     msg: String,
-    back: &str,
+    next: NextStep,
 ) -> Halt {
     crate::audit::refuse(why);
-    no_store(
-        PageError::new(shell, Problem::new(status, heading, msg).returning_to(back))
-            .into_response(),
-    )
-    .into()
+    let problem = Problem::new(status, heading, msg).with_next(next);
+    no_store(PageError::new(shell, problem).into_response()).into()
+}
+
+/// Where a refusal leads when sharing again would end the same way.
+fn to_the_secret(vault: &str, name: &str) -> NextStep {
+    NextStep::Go {
+        url: secret_path(vault, name),
+        label: "Back to the secret",
+    }
 }
 
 /// The vault's resource ID, and that it uses Azure RBAC. A vault with
@@ -155,7 +160,7 @@ async fn rbac_vault(
             format!(
                 "{vault} uses access policies, which can only give access to every secret in the vault. Sharing needs a vault that uses Azure RBAC. Nothing was shared."
             ),
-            &back,
+            to_the_secret(vault, name),
         )),
         Err(e) => Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &back)),
     }
@@ -200,7 +205,7 @@ async fn shareable(
             format!(
                 "{name} has the keyring-reveal tag, so Keyring won't give anyone else access to read it. Nothing was shared."
             ),
-            &back,
+            to_the_secret(vault, name),
         ));
     }
     Ok(shell)
@@ -481,7 +486,7 @@ pub(crate) async fn grant(
 
     // The server's own checks, before any change in Azure.
     let Some(me) = session.0.user.subject.oid.clone().filter(|o| is_guid(o)) else {
-        return Err(refused(shell, Refusal::InvalidRequest, StatusCode::FORBIDDEN, "Not shared", "Keyring couldn't tell your object ID from your sign-in, so it can't share as you. Sign out and in again.".into(), &back));
+        return Err(refused(shell, Refusal::InvalidRequest, StatusCode::FORBIDDEN, "Not shared", "Keyring couldn't tell your object ID from your sign-in, so it can't share as you. Sign out and in again.".into(), NextStep::Retry(back)));
     };
     let until = match checked_until(&f.until, state.config.share_max_days) {
         Ok(d) => d,
@@ -513,7 +518,7 @@ pub(crate) async fn grant(
             StatusCode::BAD_REQUEST,
             "Not shared",
             "Keyring couldn't place this secret in Azure. Nothing was shared.".into(),
-            &back,
+            NextStep::Retry(back),
         ));
     };
     let until_iso = crate::dates::iso_date(until);
@@ -531,7 +536,7 @@ pub(crate) async fn grant(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Not shared",
             "That's you. You can't share a secret with yourself. Nothing was shared.".into(),
-            &back,
+            NextStep::Retry(back),
         ));
     }
 
@@ -1119,7 +1124,7 @@ async fn revoke_target(
     };
     match find_share(state, session, &scope, assignment.trim(), principal.trim()).await {
         Ok(Some(f)) => Ok((shell, scope, f)),
-        Ok(None) => Err(refused(shell, Refusal::InvalidRequest, StatusCode::NOT_FOUND, "No such share", "Keyring couldn't find a share it made on this secret for that. It may already be gone. Nothing was changed.".into(), &back)),
+        Ok(None) => Err(refused(shell, Refusal::InvalidRequest, StatusCode::NOT_FOUND, "No such share", "Keyring couldn't find a share it made on this secret for that. It may already be gone. Nothing was changed.".into(), to_the_secret(vault, name))),
         Err(e) => Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &back)),
     }
 }
@@ -1235,7 +1240,7 @@ pub(crate) async fn revoke(
             StatusCode::FORBIDDEN,
             "Not revoked",
             "Keyring couldn't tell your object ID from your sign-in. Sign out and in again.".into(),
-            &back,
+            to_the_secret(&vault, &name),
         ));
     };
     let path = match &found {

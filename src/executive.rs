@@ -444,6 +444,16 @@ pub struct DefenderSummary {
     pub top: Vec<AlertBrief>,
 }
 
+impl DefenderSummary {
+    /// No alert came back, and there isn't a vault it could be told for:
+    /// to give a count, even "at least 0", would say too much.
+    pub(crate) fn nothing_read(&self) -> bool {
+        let vaults = self.vaults_on + self.vaults_off + self.vaults_unknown;
+        self.alerts_error.is_some()
+            || (vaults > 0 && self.vaults_alerts_unread == vaults && self.open.total() == 0)
+    }
+}
+
 /// One alert, as Home and the report show it. Text is already cleaned.
 #[derive(Debug, Clone, Serialize)]
 pub struct AlertBrief {
@@ -1393,13 +1403,13 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let subs_s = count(snap.subscriptions, "subscription");
     let posture_s = format!("{} ({score_str})", snap.posture_label);
     let summary_detail = format!(
-        "{} ({} read, {} skipped); {} secrets, {} certs, {} keys",
+        "{} ({} read, {} skipped); {}, {}, {}",
         count(snap.total_vaults, "vault"),
         snap.read_vaults,
         snap.skipped_vaults,
-        snap.secrets_count,
-        snap.certs_count,
-        snap.keys_count
+        count(snap.secrets_count, "secret"),
+        count(snap.certs_count, "cert"),
+        count(snap.keys_count, "key")
     );
     w.row(&[
         "Summary",

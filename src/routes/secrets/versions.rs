@@ -161,7 +161,7 @@ fn pick<'a>(
                 "That's already the current version",
                 "There's nothing to roll back to. Pick an older version from the list of versions.",
             )
-            .returning_to(&vault_path(vault, &format!("/secrets/{name}/versions"))),
+            .leading_to(&vault_path(vault, &format!("/secrets/{name}/versions")), "See its versions"),
         )
         .into()),
         // Key Vault won't hand out a disabled version's value.
@@ -172,7 +172,7 @@ fn pick<'a>(
                 "That version is disabled",
                 "Key Vault won't read the value of a disabled version, so Keyring can't copy it. Pick an enabled version.",
             )
-            .returning_to(&vault_path(vault, &format!("/secrets/{name}/versions"))),
+            .leading_to(&vault_path(vault, &format!("/secrets/{name}/versions")), "See its versions"),
         )
         .into()),
         Some(i) => Ok((shell, &items[i])),
@@ -283,7 +283,7 @@ pub(crate) async fn rollback(
                 "This secret changed since you opened it",
                 format!("Someone saved a new version of {name} after you opened the page, so nothing was rolled back. Check the versions again, then roll back if you still need to."),
             )
-            .returning_to(&back),
+            .leading_to(&back, "See its versions"),
         )
         .into());
     }
@@ -324,7 +324,7 @@ pub(crate) async fn rollback(
                     crate::routes::secrets::form::MAX_TAGS
                 ),
             )
-            .returning_to(&back),
+            .leading_to(&vault_path(&vault, &format!("/secrets/{name}/edit")), "Edit its tags"),
         )
         .into());
     }

@@ -260,7 +260,10 @@ async fn a_new_diagnostic_setting_with_no_rows_yet_is_unknown() {
         let p = panel(&html);
         assert!(p.contains(NOT_ARRIVED), "{path}");
         assert!(p.contains("can&#39;t tell what uses this secret"), "{path}");
-        assert!(p.contains("You can still go ahead."), "{path}");
+        assert!(
+            p.contains("This doesn't stop you making a change."),
+            "{path}"
+        );
         assert!(!p.contains("No secret reads found"), "{path}");
         assert_coverage(p, 1, 1);
         assert_no_assurance(p);
@@ -359,7 +362,7 @@ async fn a_forbidden_workspace_says_why_and_the_change_still_goes_ahead() {
     assert_eq!(status, StatusCode::OK);
     let p = panel(&html);
     assert!(p.contains("You don&#39;t have access to the Log Analytics workspace"));
-    assert!(p.contains("You can still go ahead."));
+    assert!(p.contains("This doesn't stop you making a change."));
     assert!(p.contains("Log Analytics Reader"));
     assert_coverage(p, 0, 1);
     assert_no_assurance(p);

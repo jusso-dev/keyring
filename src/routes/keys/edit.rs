@@ -467,7 +467,7 @@ pub(crate) async fn rotate(
                 "This key changed since you opened it",
                 format!("{name} has a new version since you opened the page, so it may already have been rotated. Nothing was changed. Check its versions, and rotate it again only if it still needs it."),
             )
-            .returning_to(&vault_path(&vault, &format!("/keys/{name}"))),
+            .leading_to(&vault_path(&vault, &format!("/keys/{name}")), "See the key"),
         )
         .into());
     }

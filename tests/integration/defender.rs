@@ -168,11 +168,19 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     *w.arm.state.defender_alerts.lock().unwrap() = Vec::new();
     let (_, html) = w.page("/defender").await;
+    assert!(html.contains("No alerts were read."), "{html}");
     assert!(
-        html.contains("At least 0 open alerts, on the subscriptions Keyring could read."),
+        !html.contains("open alerts,") && !html.contains("No open alerts"),
         "{html}"
     );
+    let (_, report) = w.page("/reports/executive/export").await;
+    assert!(report.contains("alerts could not be read for this report"));
+    assert!(
+        !report.contains("open alert") && !report.contains("0 high"),
+        "{report}"
+    );
     let (_, home) = w.page("/").await;
+    assert!(!home.contains("0 high"), "{home}");
     assert!(
         home.contains("<div class=\"kpi-value\">Not read</div>"),
         "Home's tile says so"
@@ -180,7 +188,14 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     // One vault read, and none open there: at least that.
     *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
     let (_, home) = w.page("/").await;
-    assert!(home.contains("&ge;0"), "{home}");
+    assert!(home.contains("&ge;0") && home.contains("0 high"), "{home}");
+    let (_, html) = w.page("/defender").await;
+    assert!(
+        html.contains("No open alerts, on the subscriptions Keyring could read."),
+        "{html}"
+    );
+    let (_, report) = w.page("/reports/executive/export").await;
+    assert!(report.contains("reports at least <strong>0</strong> open alerts"));
     *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     let res = w.get("/reports/executive/export?format=csv").await;
     let csv = support::body_text(res).await;

@@ -10,6 +10,8 @@
 {% if rows.is_empty() %}
 <div class="empty-state"><p>No deleted {{ kind.plural() }} in this vault.</p></div>
 {% else %}
+{% let needs = hints.needs(Action::recover(*kind)) %}
+{% if let Some(role) = needs %}<p class="muted" id="recover-needs">To recover one, you need {{ role }}. A role on a single {{ kind.noun() }} may do: open its details to see.</p>{% endif %}
 {% call ui::table_wrap("deleted-caption") %}
 <table>
   <caption class="visually-hidden" id="deleted-caption">Deleted {{ kind.plural() }} in {{ vault }}</caption>
@@ -24,7 +26,7 @@
         <div class="row-actions">
         <form method="post" action="{{ kind.deleted_url(vault, row.name) }}/recover">
           <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
-          <button type="submit" class="button-small">Recover<span class="visually-hidden"> {{ row.name }}</span></button>
+          <button type="submit" class="button-small"{{ ui::needs_attrs(needs, "recover") }}>Recover<span class="visually-hidden"> {{ row.name }}</span></button>
         </form>
         <a href="{{ kind.deleted_url(vault, row.name) }}">Details<span class="visually-hidden"> for {{ row.name }}</span></a>
         </div>

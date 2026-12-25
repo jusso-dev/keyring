@@ -213,3 +213,24 @@ async fn vaults_not_read_are_disclosed_and_never_green() {
     assert!(html.contains("flagged in the register below"), "{html}");
     assert!(html.contains("<th scope=\"row\">kv-locked</th>"), "{html}");
 }
+
+#[tokio::test]
+async fn one_of_each_is_one_secret_not_one_secrets() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    for (path, says) in [
+        ("/", "1 secret · 1 cert · 1 key<"),
+        ("/reports/executive", "1 secret · 1 cert · 1 key<"),
+        (
+            "/reports/executive/export",
+            "(1 secret, 1 certificate and 1 cryptographic key)",
+        ),
+        (
+            "/reports/executive/export?format=csv",
+            "; 1 secret, 1 cert, 1 key",
+        ),
+    ] {
+        let (_, body) = w.page(path).await;
+        assert!(body.contains(says), "{path}: {body}");
+    }
+}

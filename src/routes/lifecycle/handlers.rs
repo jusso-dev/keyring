@@ -164,11 +164,23 @@ pub(crate) async fn list_deleted<L: Lifecycle>(
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let url = state.config.vault_url(&vault);
-    match calls::<L>(&state, &session, &url).list().await {
+    let calls = calls::<L>(&state, &session, &url);
+    let (items, hints) = tokio::join!(
+        calls.list(),
+        crate::routes::hints::for_vault(&state, &session, &vault),
+    );
+    match items {
         Ok(items) => {
             let now = now_ts();
             let rows = items.iter().map(|d| DeletedRow::of(d, now)).collect();
-            Ok(super::deleted_list(shell, vault, L::KIND, rows, query.page))
+            Ok(super::deleted_list(
+                shell,
+                vault,
+                L::KIND,
+                rows,
+                query.page,
+                hints,
+            ))
         }
         Err(e) => Err(azure_problem(
             shell,

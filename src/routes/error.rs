@@ -205,6 +205,14 @@ impl Problem {
         self
     }
 
+    /// Say what to open next, when trying again would end the same way.
+    pub fn leading_to(self, path: &str, label: &'static str) -> Self {
+        self.with_next(NextStep::Go {
+            url: return_to::sanitise(Some(path)),
+            label,
+        })
+    }
+
     /// Point "Try again" or "Sign in again" back at this path. A
     /// [`NextStep::Go`] link is kept as it is.
     pub fn returning_to(mut self, path: &str) -> Self {

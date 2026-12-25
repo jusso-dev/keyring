@@ -315,6 +315,40 @@ async fn a_post_from_a_disabled_button_still_reaches_key_vault() {
     }
 }
 
+/// Said once above the table, and each button points at it. Without a hint
+/// (here: ARM won't say what the person's roles are) every button works.
+#[tokio::test]
+async fn a_deleted_list_says_what_recover_needs() {
+    for (kind, name, role) in [
+        ("secrets", "old-secret", "Key Vault Secrets Officer"),
+        ("certificates", "old-cert", "Key Vault Certificates Officer"),
+        ("keys", "old-key", "Key Vault Crypto Officer"),
+    ] {
+        for (has, needs) in [
+            (None, false),
+            (Some("Key Vault Administrator"), false),
+            (Some("Key Vault Reader"), true),
+        ] {
+            let w = crate::hardening::seeded().await;
+            *w.arm.state.vaults.lock().unwrap() =
+                vec![support::vault_row("kv-test", "sub-a", true)];
+            w.arm.state.authz.lock().unwrap().permissions = has.map(|r| vec![role_data_actions(r)]);
+            let html = page(&w, &format!("/v/kv-test/{kind}/-/deleted")).await;
+            let button = html
+                .split("<button")
+                .find(|b| b.contains(&format!(" {name}</span></button>")))
+                .unwrap_or_else(|| panic!("{kind}: {html}"));
+            let off = button.contains(" disabled aria-describedby=\"recover-needs\"");
+            assert_eq!(off, needs, "{kind} {has:?}: {button}");
+            assert_eq!(
+                html.matches("id=\"recover-needs\"").count(),
+                usize::from(needs)
+            );
+            assert_eq!(html.contains(&format!("you need {role}")), needs, "{has:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn deleted_item_recover_and_purge_are_hinted_at_the_items_scope() {
     let w = support::world_with(&[("KEYRING_ALLOW_PURGE", "true")]).await;
@@ -461,6 +495,97 @@ async fn a_vault_azure_doesnt_list_is_never_called_missing_or_empty() {
             "vaults are empty",
         ] {
             assert!(!html.contains(wrong), "{page} says {wrong:?}: {html}");
+        }
+    }
+}
+
+/// A page that refuses something for good links to what helps, not to the
+/// same thing again.
+#[tokio::test]
+async fn a_refusal_that_wont_change_doesnt_say_try_again() {
+    let w = crate::hardening::seeded().await;
+    let s = &w.kv.state;
+    *s.retention.lock().unwrap() = Some(("Recoverable", 90));
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", false)];
+    let old = s.put_with("db-password", "off", |v| v.enabled = false);
+    let current = s.put("db-password", "three");
+    s.put_with("switched-off", "x", |v| v.enabled = false);
+    let item = "/v/kv-test/secrets/db-password";
+    let deleted = "/v/kv-test/secrets/-/deleted/old-secret";
+    for (path, says, url, label) in [
+        (
+            format!("{deleted}/purge"),
+            "purge protection",
+            deleted,
+            "Back to its details",
+        ),
+        (
+            format!("{item}/rollback?version={current}"),
+            "already the current version",
+            &format!("{item}/versions"),
+            "See its versions",
+        ),
+        (
+            format!("{item}/rollback?version={old}"),
+            "That version is disabled",
+            &format!("{item}/versions"),
+            "See its versions",
+        ),
+        (
+            "/v/kv-test/secrets/switched-off/copy".into(),
+            "This secret is disabled",
+            "/v/kv-test/secrets/switched-off",
+            "Back to the secret",
+        ),
+        (
+            format!("{item}/share"),
+            "This vault can&#39;t share one secret",
+            item,
+            "Back to the secret",
+        ),
+    ] {
+        let (status, html) = w.page(&path).await;
+        assert!(status.is_client_error(), "{path}: {status}");
+        assert!(html.contains(says), "{path}: {html}");
+        assert!(!html.contains("Try again"), "{path}: {html}");
+        let link = html
+            .split("<a ")
+            .find(|a| a.contains(&format!(">{label}</a>")))
+            .unwrap_or_else(|| panic!("{path}: {html}"));
+        assert!(link.contains(&format!("href=\"{url}\"")), "{path}: {link}");
+    }
+}
+
+/// What an empty field does depends on the page: on an item's own form it
+/// removes the owner, across environments it keeps each vault's, and on a
+/// new item there is none to remove.
+#[tokio::test]
+async fn only_a_form_that_edits_says_an_empty_owner_is_removed() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    for (path, edits) in [
+        ("/v/kv-test/secrets/-/new", false),
+        ("/v/kv-test/certificates/-/new", false),
+        ("/v/kv-test/certificates/-/upload", false),
+        ("/v/kv-test/keys/-/new", false),
+        ("/environments/set?vaults=kv-test&name=db-password", false),
+        ("/v/kv-test/secrets/db-password/edit", true),
+        ("/v/kv-test/secrets/db-password/value", true),
+        ("/v/kv-test/certificates/web-tls/details", true),
+        ("/v/kv-test/keys/app-key/details", true),
+    ] {
+        let html = page(&w, path).await;
+        for field in ["description", "owner", "notify"] {
+            let help = html
+                .split(&format!("id=\"{field}-help\">"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{path}: no {field}"));
+            let help = &help[..help.find("</p>").unwrap()];
+            assert_eq!(
+                help.contains("Leave it empty to remove it"),
+                edits,
+                "{path} {field}: {help}"
+            );
         }
     }
 }

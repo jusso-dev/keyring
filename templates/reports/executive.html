@@ -121,7 +121,7 @@
       <div class="kpi-card">
         <span class="kpi-label">Managed credentials</span>
         <div class="kpi-value">{{ snap.total_items }}</div>
-        <div class="kpi-sub">{{ snap.secrets_count }} secrets · {{ snap.certs_count }} certs · {{ snap.keys_count }} keys</div>
+        <div class="kpi-sub">{{ crate::text::count(snap.secrets_count, "secret") }} · {{ crate::text::count(snap.certs_count, "cert") }} · {{ crate::text::count(snap.keys_count, "key") }}</div>
       </div>
       <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
         <span class="kpi-label">Expired or within {{ snap.expiry_warn_days }} days</span>

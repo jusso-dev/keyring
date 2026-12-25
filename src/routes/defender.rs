@@ -145,6 +145,14 @@ struct DefenderPage {
     capped: bool,
 }
 
+impl DefenderPage {
+    /// No alert came back, and no subscription's plan could be read: a count
+    /// of none would say too much.
+    fn nothing_read(&self) -> bool {
+        self.open.total() == 0 && !self.plans.is_empty() && self.plans_unknown == self.plans.len()
+    }
+}
+
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,

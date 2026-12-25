@@ -285,6 +285,10 @@ async fn revoke_a_plain_share_and_a_pim_share() {
         .name
         .clone();
     let path = "/v/kv-test/secrets/db-password/share/revoke";
+    let gone = "assignment=dddddddd-0000-0000-0000-0000000000ff";
+    let (status, html) = w.page(&format!("{path}?{gone}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(html.contains("No such share") && html.contains("Back to the secret"));
     let (status, html) = w.page(&format!("{path}?assignment={name}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Blair Example"));

@@ -177,11 +177,11 @@
     an owner::Fields, `owners` the owner addresses used in the vault. Plain
     text inputs, so a value set elsewhere comes back as it was shown. A
     value Keyring wouldn't write is shown as it is with a note, and kept
-    unless it is changed. -#}
-{%- macro owner_fields(v, owners) -%}
+    unless it is changed. `editing`: leaving one empty removes it. -#}
+{%- macro owner_fields(v, owners, editing = false) -%}
 {%- let field_name = "owner" %}
   <label for="owner">Owner{% if !shell.require_owner %} <span class="muted">(optional)</span>{% endif %}</label>
-  <p class="field-help" id="owner-help">The email address of the person or team who looks after this, such as alex@example.com. One address, saved as the <span class="mono">owner</span> tag, so anyone who can see the tags can read it.{% if shell.require_owner %} Keyring is set to need one.{% else %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="owner-help">The email address of the person or team who looks after this, such as alex@example.com. One address, saved as the <span class="mono">owner</span> tag, so anyone who can see the tags can read it.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.owner_odd %}
   <p class="field-help" id="owner-note">This owner was set outside Keyring and isn't one plain address. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -190,7 +190,7 @@
   {% include "_field_error.html" %}
 {%- let field_name = "notify" %}
   <label for="notify">Notify <span class="muted">(optional)</span></label>
-  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses to tell about this, separated by commas. Saved as the <span class="mono">notify</span> tag. Leave it empty to remove it.</p>
+  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses to tell about this, separated by commas. Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.notify_odd %}
   <p class="field-help" id="notify-note">This list was set outside Keyring and isn't plain addresses separated by commas. It's kept as it is unless you change it.</p>
   {%- endif %}
