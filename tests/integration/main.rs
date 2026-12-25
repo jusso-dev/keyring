@@ -68,6 +68,7 @@ mod shell;
 mod smoke;
 mod step_up;
 mod tag_rows;
+mod untouched_forms;
 mod used_by;
 mod vault_health;
 mod vault_urls;

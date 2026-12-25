@@ -339,8 +339,12 @@ fn properties(
             "The expiry date has already passed. Pick a later date, or leave it blank.",
         );
     }
+    // An odd pair the secret already has, set elsewhere, is left alone, so it
+    // doesn't stop an edit to something else.
+    let dates_changed = current.is_none_or(|c| (c.expires, c.not_before) != (expires, not_before));
     if let (Some(exp), Some(nbf)) = (expires, not_before)
         && nbf >= exp
+        && dates_changed
     {
         errors.push(
             "not_before",
@@ -370,6 +374,15 @@ fn properties(
     }
 }
 
+/// The content type to save: `posted`, or `current` to the byte when that is
+/// what was posted but for the spaces around it.
+fn same_type(posted: Option<String>, current: Option<&str>) -> Option<String> {
+    match (&posted, current) {
+        (Some(p), Some(c)) if p == c.trim() => Some(c.to_owned()),
+        _ => posted,
+    }
+}
+
 impl SecretForm {
     pub(crate) fn owners(&self) -> owner::Posted<'_> {
         owner::Posted {
@@ -394,11 +407,12 @@ pub(crate) fn with_fields(
     let tags = owner::with_owners(tags, current, owners, rules, errors);
     // A note posted back as it was is kept to the byte, whatever is in it, so
     // one set in the portal never blocks, or is changed by, another edit.
-    // An empty field always removes it, even one that was only spaces.
-    let untouched =
-        description::of(current).filter(|s| !note.is_empty() && description::same(s, note));
+    // Emptying the field removes it, even one that was only spaces.
+    let untouched = current
+        .get(description::TAG)
+        .filter(|s| s.is_empty() == note.is_empty() && description::same(s, note));
     let note = match untouched {
-        Some(stored) => Ok(Some(stored.to_owned())),
+        Some(stored) => Ok(Some(stored.clone())),
         None => description::clean(note),
     };
     match note.and_then(|n| description::merge(&tags, n.as_deref())) {
@@ -620,7 +634,9 @@ pub(crate) fn for_update(
         (Some(expires), Some(not_before)) if errors.is_empty() => Ok(UpdateSecret {
             // Send an empty string to clear a content type that was
             // removed. A typed secret's is never sent, so it stays typed.
-            content_type: (!typed).then(|| props.content_type.unwrap_or_default()),
+            content_type: (!typed).then(|| {
+                same_type(props.content_type, item.content_type.as_deref()).unwrap_or_default()
+            }),
             attributes: UpdateAttributes {
                 enabled: props.attributes.enabled,
                 not_before,

@@ -36,6 +36,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A change that may have been made, because Azure gave no clear answer, was in the audit log as an ordinary failure. Its `reason_code` is now `outcome_unknown`. One that was never sent, because another change held the item, is `item_busy` instead of `server_error`.
 - A sign-in that couldn't finish because Entra didn't answer was a 400, as if the browser had sent something wrong. It is a 502 now, as at the start of sign-in.
 - Cancelling a certificate request that another change was holding said it may have worked, though nothing was sent.
+- A secret whose start date is after its expiry, set outside Keyring, couldn't be edited at all, not even its tags. Dates you don't touch are left alone. Saving an edit form untouched also trimmed spaces around a content type and dropped an empty description tag; it now changes nothing.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.

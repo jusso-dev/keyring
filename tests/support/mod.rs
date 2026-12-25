@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod acs;
+pub(crate) mod browser;
 pub(crate) mod certs;
 pub(crate) mod eventgrid;
 pub(crate) mod fault;
