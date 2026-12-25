@@ -16,6 +16,10 @@ param keyVaultTable = 'AzureDiagnostics'
 param keyringOutboundIps = [
   '203.0.113.10'
 ]
+// Keyring's own config vault, which those two rules leave out.
+param keyringConfigVaults = [
+  'kv-keyring-config-01'
+]
 
 param enableManyReveals = false
 param revealThreshold = 20

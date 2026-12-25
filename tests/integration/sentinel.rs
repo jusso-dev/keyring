@@ -478,6 +478,52 @@ fn the_parser_declares_the_audit_event_filtering_parameters() {
     }
 }
 
+/// The parser sorts actions by the last part of their name. One it doesn't
+/// know becomes `Other`, so a SOC filtering on `Set` or `Delete` never sees
+/// it: a new action has to be given a type, or added to the list here.
+#[test]
+fn every_action_has_an_event_type_or_is_known_not_to() {
+    let kql = KQL[0].1;
+    let known: Vec<&str> = kql
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("Verb in (") || l.starts_with("Action in (\"secret."))
+        .chain(
+            kql.lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("Action == ")),
+        )
+        .flat_map(|l| {
+            // The names, without the event type that ends the line.
+            let quoted: Vec<&str> = l.split('"').skip(1).step_by(2).collect();
+            quoted[..quoted.len() - 1].to_vec()
+        })
+        .collect();
+    assert!(known.contains(&"bulk_update") && known.contains(&"share.grant"));
+    let other: Vec<&str> = keyring::audit::Action::ALL
+        .iter()
+        .map(|a| a.as_str())
+        .filter(|a| !a.starts_with("session."))
+        .filter(|a| {
+            let verb = a.rsplit('.').next().unwrap();
+            !known.contains(&verb) && !known.contains(a)
+        })
+        .collect();
+    assert_eq!(
+        other,
+        [
+            "secret.recover",
+            "certificate.recover",
+            "key.recover",
+            "access.request",
+            "request.refused",
+            "notify.sent",
+            "notify.failed",
+            "notify.webhook",
+        ]
+    );
+}
+
 /// Rule files, by key: the KQL files under `rules/` that main.bicep makes a
 /// rule from.
 fn rule_keys() -> Vec<&'static str> {
@@ -544,6 +590,7 @@ fn parameters_reach_kql_only_as_numbers_or_json() {
             "${offHoursTerms}",
             "${workDays}",
             "${keyringOutboundIps}",
+            "${keyringConfigVaults}",
         ] {
             assert!(
                 !line.contains(bad),
@@ -553,6 +600,7 @@ fn parameters_reach_kql_only_as_numbers_or_json() {
         }
     }
     assert!(MAIN.contains("var ipsLiteral = 'dynamic(${string(keyringOutboundIps)})'"));
+    assert!(MAIN.contains("var configVaultsLiteral = 'dynamic(${string(keyringConfigVaults)})'"));
 }
 
 #[test]

@@ -56,7 +56,16 @@ Keyring then calls `http://169.254.169.254/metadata/identity/oauth2/token` (`api
    packer build -var-file=keyring.pkrvars.hcl .
    ```
 
-4. Deploy the VM via Bicep (`infra/vm/main.bicep`) or Terraform (`infra/terraform/stacks/vm/`), passing the gallery image version ID, and put a TLS-terminating Azure Application Gateway or Front Door Private Link in front of port `3000`.
+4. Deploy the VM via Bicep (`infra/vm/main.bicep`) or Terraform (`infra/terraform/stacks/vm/`), passing the gallery image version ID (`galleryImageId` or `gallery_image_id`: without it the VM is a stock Azure Linux with no Keyring on it), and put a TLS-terminating Azure Application Gateway or Front Door Private Link in front of port `3000`.
+
+## Changing a setting or the image
+
+Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. The VM holds nothing worth keeping (sessions are in memory, secrets are in the config vault), so replace it:
+
+- **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
+- **Terraform:** `terraform apply` replaces the VM itself.
+
+Everyone is signed out, and Keyring is down until the new VM answers `/healthz`.
 
 > **Outbound networking note:** The VM template creates a private-only NIC with no public IP. Because Azure subnets no longer provide default outbound internet access, ensure the target subnet has explicit outbound connectivity to Entra ID, ARM and Key Vault (via Azure NAT Gateway, Azure Firewall, or Private Endpoints + DNS).
 

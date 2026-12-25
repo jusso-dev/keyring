@@ -87,6 +87,8 @@ let KeyVaultRows = datatable(MinutesAgo:int, ResourceId:string, OperationName:st
     30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-password", "203.0.113.10", "kv-6", "x9",
     // A list call, which no audited action makes on its own.
     30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-three", "SecretList", "", "203.0.113.10", "kv-7", "a1",
+    // Azure reading Keyring's own session secret, as its managed identity.
+    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/KV-CFG", "SecretGet", "session-secret", "203.0.113.10", "kv-8", "m1",
 ]
 | extend TimeGenerated = ago(MinutesAgo * 1m)
 | project-away MinutesAgo;

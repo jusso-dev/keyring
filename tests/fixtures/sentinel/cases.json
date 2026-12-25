@@ -37,20 +37,20 @@
   },
   {
     "rule": "audit-gap",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
     "rows": 0,
     "why": "Keyring wrote events in the window"
   },
   {
     "rule": "audit-gap",
-    "lets": "let KeyringAudit_CL = KeyringRows | take 0;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "lets": "let KeyringAudit_CL = KeyringRows | take 0;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
     "rows": 2,
-    "why": "No Keyring events, and Key Vault saw SecretGet from Keyring's address on kv-one and kv-two. kv-three had only a list call"
+    "why": "No Keyring events, and Key Vault saw SecretGet from Keyring's address on kv-one and kv-two. kv-three had only a list call, and kv-cfg is Keyring's own config vault"
   },
   {
     "rule": "unmatched-secret-get",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
     "rows": 1,
-    "why": "kv-4 on kv-two. kv-1 matches by ID, kv-2 by Alex's rollback, kv-5 isn't Keyring's address, kv-6 is too recent"
+    "why": "kv-4 on kv-two. kv-1 matches by ID, kv-2 by Alex's rollback, kv-5 isn't Keyring's address, kv-6 is too recent, kv-8 is Keyring's own config vault"
   }
 ]

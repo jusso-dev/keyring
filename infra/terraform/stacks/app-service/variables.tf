@@ -228,13 +228,13 @@ variable "audit_workspace_id" {
 variable "audit_workspace_resource_group_id" {
   type        = string
   default     = ""
-  description = "Resource group ID containing audit_workspace_id."
+  description = "Resource group ID for the audit data collection rule. Leave empty for the one audit_workspace_id is in."
 }
 
 variable "audit_workspace_location" {
   type        = string
   default     = ""
-  description = "Azure region of audit_workspace_id."
+  description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
 }
 
 variable "audit_retention_in_days" {
@@ -259,6 +259,12 @@ variable "notify_data_location" {
   type        = string
   default     = "Australia"
   description = "ACS data residency location."
+}
+
+variable "notify_domain_verified" {
+  type        = bool
+  default     = true
+  description = "Only for your own domain in notify_domain: false for the first apply. Azure refuses to link a domain before its DNS records are verified, and that apply makes the domain. Verify it, then apply again with true."
 }
 
 variable "notify_types" {

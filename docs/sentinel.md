@@ -119,7 +119,7 @@ All Keyring detections query `KeyringAudit_CL` and Key Vault's Log Analytics dia
 
 | ASIM field | From |
 | --- | --- |
-| `EventType` | `Read` for `secret.reveal`, `secret.copy.read` and `certificate.download_private_key`; `Create` for create, upload, import and rotate; `Delete` for delete, purge and cancel; `Set` for set, update, rollback, bulk update and the write of a copy (`secret.copy.write`); `Enable` for `role.activate` and `Disable` for `role.deactivate`; `Other` for the rest (enable and disable settings, recover, `request.refused`, `access.request`) |
+| `EventType` | `Read` for `secret.reveal`, `secret.copy.read` and `certificate.download_private_key`; `Create` for create, upload, import and rotate; `Delete` for delete, purge and cancel; `Set` for set, update, enable and disable, rollback, bulk update, set across environments and the write of a copy (`secret.copy.write`); `Enable` for `role.activate` and `share.grant`; `Disable` for `role.deactivate` and `share.revoke`; `Other` for the rest (recover, `request.refused`, `access.request`, `notify.*`) |
 | `EventSubType` | `Recover` for the recover actions |
 | `EventResult` | `Success` for `success`, otherwise `Failure` |
 | `EventResultDetails` | "Denied by Azure", "Refused by Keyring" or "Failed" |
@@ -139,9 +139,9 @@ All Keyring detections query `KeyringAudit_CL` and Key Vault's Log Analytics dia
 | `EventProduct`, `EventVendor`, `Dvc` | `Keyring` |
 | `EventProductVersion` | `KeyringVersion` |
 | `EventOriginalUid`, `EventUid` | `EventId`, and Log Analytics' `_ItemId` |
-| `AdditionalFields` | `ReasonCode`, `ItemVersion`, `KvRequestId`, `Reason`, `Ticket`, `Role`, `RoleScope`, `RoleDuration`, `WriterIdentityClientId`, `KeyringInstance` |
+| `AdditionalFields` | `ReasonCode`, `ItemVersion`, `KvRequestId`, `Reason`, `Ticket`, `Role`, `RoleScope`, `RoleDuration`, the `Notify*`, `RevealLimit*` and `Share*` columns, `WriterIdentityClientId`, `KeyringInstance` |
 
-The parser reads the `Role`, `RoleScope` and `RoleDuration` columns with `column_ifexists`, so it keeps working on a `KeyringAudit_CL` table made before those columns were added. Run the audit sink template again to add them.
+The parser reads the columns added after the first release (`Role*`, `Notify*`, `RevealLimit*` and `Share*`) with `column_ifexists`, so it keeps working on a `KeyringAudit_CL` table made before those columns were added. Run the audit sink template again to add them.
 
 `session.*` events (sign-in, failed sign-in, sign-out, expiry) are left out: they belong to ASIM's Authentication schema, which has no Keyring parser yet. `NewValue` is always empty, because Keyring never logs a value.
 
@@ -176,9 +176,9 @@ Each is a Sentinel Scheduled rule, created with `enabled` set to its parameter (
 
 **Working hours** may run past midnight (`workStartHour` 22, `workEndHour` 6). They use a fixed offset from UTC, so they don't follow daylight saving. Set `utcOffsetMinutes` for the half of the year that matters more, or widen the hours.
 
-**Keyring's outbound addresses.** The last two rules compare with Key Vault's log, which sees Keyring's outbound address, not the browser's. Keyring can't know that address, so give it in `keyringOutboundIps`: the App Service app's outbound IP addresses (`az webapp show --query outboundIpAddresses`), or the Container Apps environment's static outbound IP or NAT gateway. With the list empty, those two rules aren't created at all. Set `keyVaultTable` to the table your vaults' diagnostic settings write to.
+**Keyring's outbound addresses.** The last two rules compare with Key Vault's log, which sees Keyring's outbound address, not the browser's. Keyring can't know that address, so give it in `keyringOutboundIps`: the App Service app's outbound IP addresses (`az webapp show --query outboundIpAddresses`), or the Container Apps environment's static outbound IP or NAT gateway. With the list empty, those two rules aren't created at all. Name Keyring's own config vault in `keyringConfigVaults`: Azure reads the session secret from it when Keyring starts and on a refresh, from the same addresses and with no Keyring event, so without this a quiet night can look like a broken sink. Set `keyVaultTable` to the table your vaults' diagnostic settings write to.
 
-**The unmatched SecretGet rule** joins Key Vault's `CorrelationId` to Keyring's `KvRequestId`. That Key Vault records Keyring's `x-ms-client-request-id` as `CorrelationId` hasn't been confirmed on a real vault yet (see the [checklist](real-vault-checklist.md), "Sentinel: kv_request_id is CorrelationId"). Until it has, the rule would alert on every read Keyring makes. Leave `enableUnmatchedSecretGet` off until that row passes. A rollback reads the old value and then writes it, so its event carries the write's request ID; the rule counts a read as matched if the same person has a reveal, rollback or private key download on the same item within two minutes.
+**The unmatched SecretGet rule** joins Key Vault's `CorrelationId` to Keyring's `KvRequestId`. That Key Vault records Keyring's `x-ms-client-request-id` as `CorrelationId` hasn't been confirmed on a real vault yet (see the [checklist](real-vault-checklist.md), "Sentinel: kv_request_id is CorrelationId"). Until it has, the rule would alert on every read Keyring makes. Leave `enableUnmatchedSecretGet` off until that row passes. A rollback reads the old value and then writes it, so its event carries the write's request ID; the rule counts a read as matched if the same person has a reveal, rollback, copy or private key download on the same item within two minutes.
 
 **Checking a rule.** Log Analytics can't run offline, so the rules are checked against sample rows in a workspace. `tests/fixtures/sentinel/sample-rows.kql` has the rows, and `tests/fixtures/sentinel/cases.json` the `let` lines and the expected count for each rule. Paste the sample rows, then a case's `lets`, then the rule's file, into **Logs** and run it. Nothing is written to the workspace.
 

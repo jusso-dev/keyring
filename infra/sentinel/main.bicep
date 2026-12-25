@@ -50,6 +50,9 @@ param keyVaultTable string = 'AzureDiagnostics'
 @description('Keyring\'s outbound IP addresses, as Key Vault sees them (the App Service outbound addresses, or the Container Apps environment\'s static outbound IP or NAT gateway). Keyring can\'t know these itself. Leave empty and the audit gap and unmatched SecretGet rules aren\'t created.')
 param keyringOutboundIps array = []
 
+@description('Names of Keyring\'s own config vaults (configVaultName in the host template). Azure reads the session secret from there as Keyring\'s identity, from Keyring\'s addresses, with no person and no Keyring event, so the audit gap and unmatched SecretGet rules leave these vaults out. Needed when the config vault logs to this workspace, which it does when auditWorkspaceId names it.')
+param keyringConfigVaults array = []
+
 @description('Minutes rows can take to arrive in KeyringAudit_CL after they happen. Each rule looks back this much further than it runs, and counts a row in the run after it arrives, so a late row is neither missed nor raised twice. Measure it in your workspace (see docs/sentinel.md) and set it above what you see.')
 @minValue(0)
 @maxValue(60)
@@ -182,7 +185,8 @@ var ipsLiteral = 'dynamic(${string(keyringOutboundIps)})'
 var keyVaultSource = keyVaultTable == 'AzureDiagnostics'
   ? loadTextContent('rules/keyvault-diagnostics.kql')
   : loadTextContent('rules/keyvault-azkv.kql')
-var keyVaultLet = 'let keyringIps = ${ipsLiteral};\nlet KeyVaultCalls = ${keyVaultSource};\n'
+var configVaultsLiteral = 'dynamic(${string(keyringConfigVaults)})'
+var keyVaultLet = 'let keyringIps = ${ipsLiteral};\nlet configVaults = ${configVaultsLiteral};\nlet KeyVaultCalls = ${keyVaultSource};\n'
 var hasIps = !empty(keyringOutboundIps)
 var delayLet = 'let delay = ${ingestionDelayMinutes}m;\n'
 

@@ -36,7 +36,7 @@ Use the image by digest (`<registry>/keyring@sha256:...`) in the templates, so a
 
 ### Or use a published image
 
-This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed CI, repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
+This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed CI's four required checks (Rust, supply chain, Bicep and container), repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
 
 ```
 ghcr.io/jusso-dev/keyring@sha256:<digest>
@@ -175,6 +175,7 @@ App Service (`infra/app-service/main.bicep`):
 | `auditRequired` | Sets `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads while the sink is degraded. Needs `auditWorkspaceId` | `false` |
 | `notifyDomain` | Turn on email through Azure Communication Services: `AzureManaged` for an Azure-managed domain, or your own domain name, such as `mail.example.com` (see [Email](#email)) | None (off) |
 | `notifyDataLocation` | Where ACS keeps its data at rest | `Australia` |
+| `notifyDomainVerified` | Only for your own domain: `false` for the first deployment, then `true` once its DNS records are verified (see [Email](#email)) | `true` |
 | `notifyTypes` | Sets `KEYRING_NOTIFY_TYPES`. Needs `notifyDomain` | None (no type on) |
 | `notifyAdmins` | Sets `KEYRING_NOTIFY_ADMINS`. Needs `notifyDomain` | None |
 | `notifyAllowedDomains` | Sets `KEYRING_NOTIFY_ALLOWED_DOMAINS`. Needs `notifyDomain` | None (any domain) |
@@ -453,6 +454,8 @@ Key Vault's own diagnostic logs (what the audit view reads) are separate and rec
 
 ## Email
 
+> **ACS Email is being retired.** Microsoft ends it on 30 September 2028, and since 23 October 2026 has limited it for customers who had no Communication Services resource before then ([Microsoft's guide](https://learn.microsoft.com/azure/communication-services/acs-retirement-and-breaking-changes-guide)). Keyring has no other way to send email yet. Expiry email through `infra/alerts` and an action group doesn't use your ACS resource.
+
 Optional. Keyring can send email notices through Azure Communication Services (ACS), as its managed identity. Each kind of notice (expiry, access requests, watched reads, deletes and bulk changes, role use, health) is added by its own change. So far: `expiry`, pushed by Event Grid to `/hooks/eventgrid` (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)), access requests to a vault's owners (see [Access requests](#access-requests)), and health notices to the admins (see [Health notices](#health-notices)), watched reads, deletes and bulk changes, and role use (see [Activity emails](#activity-emails)), and shares (see [Sharing a secret](../README.md#sharing-a-secret)).
 
 **Turning it on with the templates.** Set `notifyDomain` to `AzureManaged` or to your own domain name. `infra/modules/notify.bicep` then makes, in Keyring's own resource group (so they aren't shared with any other workload):
@@ -465,7 +468,7 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_NOTIFY_ACS_ENDPOINT`, `K
 
 **Why that role.** Azure has no "send email" permission under `Microsoft.Communication`, so Read and Write on the Communication Services resource is the narrowest role that can send (Microsoft's managed identity email sample uses the same pair). Write also lets the holder change that one resource's settings, such as its linked domains. The role has no `ListKeys` or `RegenerateKey`, no Email Service permission, no data action and no wildcard. It's assigned to the identity directly, not through an Entra group: group assignments don't work for managed identities with ACS. Keyring uses no access key, connection string or SMTP password, and the templates never read or output one.
 
-**A custom domain.** The template makes the domain but doesn't verify it. In the portal, open the Email Communication Service, then the domain, then **Provision domains**, and add the TXT record it shows (domain ownership), the SPF record (`v=spf1 include:spf.protection.outlook.com -all`, merged with any SPF record you already have) and the two DKIM CNAME records, then select **Verify** for each. Add a DMARC record (`_dmarc.<domain>` TXT, `v=DMARC1; p=quarantine; rua=mailto:<your report address>`) as your mail policy says. Mail from an unverified domain is refused. An Azure-managed domain needs none of this, but its sender address can't be changed and it has the low limits below.
+**A custom domain takes two deployments.** Azure refuses to link a domain before it is verified, and the domain is made by the first deployment. Deploy first with `notifyDomainVerified` set to `false` (`notify_domain_verified` in Terraform), verify the domain as below, then deploy again with `true`. Until then Keyring runs, but its email is refused. In the portal, open the Email Communication Service, then the domain, then **Provision domains**, and add the TXT record it shows (domain ownership), the SPF record (`v=spf1 include:spf.protection.outlook.com -all`, merged with any SPF record you already have) and the two DKIM CNAME records, then select **Verify** for each. Add a DMARC record (`_dmarc.<domain>` TXT, `v=DMARC1; p=quarantine; rua=mailto:<your report address>`) as your mail policy says. Mail from an unverified domain is refused. An Azure-managed domain needs none of this, but its sender address can't be changed and it has the low limits below.
 
 **ACS's own limits.** By default, per subscription: an Azure-managed domain sends at most 5 emails a minute and 10 an hour (fixed); a custom domain 30 a minute and 100 an hour, which a support request can raise once the domain's failure rate is under 1%. At most 50 recipients an email and 10 MB a request. Over a limit, ACS answers 429 with `Retry-After`, which Keyring honours. Keyring's own rate limit below is per recipient, so a busy deployment on a managed domain will meet ACS's limit first: use a custom domain for anything beyond a trial.
 
@@ -676,6 +679,8 @@ Container Apps refuses to remove a secret that the running revision still uses, 
 
 1. Add the federated credential, then deploy with `useFederatedCredential=true` and `keepClientSecretEntry=true`. The new revision signs in with the identity and no longer reads the client secret, but the secret entry stays defined.
 2. Once the new revision is running and the old one is inactive (`az containerapp revision list -g <rg> -n <name> -o table`), deploy again with `keepClientSecretEntry=false`.
+
+In Terraform the setting is `keep_client_secret_entry`.
 
 Then delete the client secret from the app registration and `entra-client-secret` from the config vault. A new deployment that starts with `useFederatedCredential=true` needs none of this.
 

@@ -1,6 +1,9 @@
 #cloud-config
-# Standalone cloud-init template for running Keyring on a stock Azure Linux 3.0
-# or Ubuntu 24.04 VM without building a custom Compute Gallery image first.
+# Reference cloud-init for a stock Azure Linux 3.0 or Ubuntu 24.04 VM. It writes
+# Keyring's settings and starts the service, but doesn't install Keyring: put
+# the binary, scripts/fetch-config-secrets.sh and systemd/keyring.service on the
+# VM yourself (packer/keyring.pkr.hcl shows where each goes), then run the last
+# line again. Without them, it does nothing.
 #
 # When using the pre-baked Compute Gallery image from infra/vm/packer/, the
 # binary, fetch-config-secrets.sh and systemd unit are already baked in —

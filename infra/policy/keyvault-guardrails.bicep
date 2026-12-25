@@ -46,13 +46,16 @@ param createAssignment bool = true
 @description('Assignment display name when createAssignment is true.')
 param assignmentName string = 'keyring-kv-guardrails'
 
-// Built-in Azure Policy definition IDs (Microsoft official GUIDs).
+// Built-in Azure Policy definition IDs, from Microsoft's lists:
+// https://learn.microsoft.com/azure/key-vault/policy-reference (and Defender's
+// own under Security Center). One wrong ID and Azure refuses the whole
+// initiative; `bicep build` can't tell.
 var builtInPolicies = {
   rbacEnabled: '/providers/Microsoft.Authorization/policyDefinitions/12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5'
   softDeleteEnabled: '/providers/Microsoft.Authorization/policyDefinitions/1e66c121-a66a-4b1f-9b83-0fd99bf0fc2d'
   purgeProtectionEnabled: '/providers/Microsoft.Authorization/policyDefinitions/0b60c0b2-2dc2-4e1c-b5c9-abbed971de53'
   disablePublicAccess: '/providers/Microsoft.Authorization/policyDefinitions/405c5871-3e91-4644-8a63-58e19d68ff5b'
-  firewallEnabled: '/providers/Microsoft.Authorization/policyDefinitions/55615ac9-af46-4a59-874e-391ccbaace49'
+  firewallEnabled: '/providers/Microsoft.Authorization/policyDefinitions/55615ac9-af46-4a59-874e-391cc3dfb490'
   diagnosticsEnabled: '/providers/Microsoft.Authorization/policyDefinitions/cf820ca0-f99e-4f3e-84fb-66e913812d21'
   defenderForKeyVault: '/providers/Microsoft.Authorization/policyDefinitions/0e6763cc-5078-4e64-889d-ff4d9a839047'
 }

@@ -101,8 +101,8 @@ module "audit_sink" {
   source = "../../modules/audit-sink"
 
   workspace_id                = var.audit_workspace_id
-  workspace_resource_group_id = var.audit_workspace_resource_group_id != "" ? var.audit_workspace_resource_group_id : data.azurerm_resource_group.this.id
-  location                    = var.audit_workspace_location != "" ? var.audit_workspace_location : local.location
+  workspace_resource_group_id = var.audit_workspace_resource_group_id
+  location                    = var.audit_workspace_location
   rule_name                   = "${var.name}-audit"
   identity_principal_id       = module.config_vault.identity_principal_id
   retention_in_days           = var.audit_retention_in_days
@@ -118,6 +118,7 @@ module "notify" {
   name                  = var.name
   notify_domain         = var.notify_domain
   data_location         = var.notify_data_location
+  domain_verified       = var.notify_domain_verified
   identity_principal_id = module.config_vault.identity_principal_id
   tags                  = var.tags
 }

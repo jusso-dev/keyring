@@ -84,7 +84,7 @@ variable "allowed_ip_ranges" {
 variable "infrastructure_subnet_id" {
   type        = string
   default     = ""
-  description = "Delegated subnet ID for the Container Apps environment (required for internal ingress, zone redundancy and reaching private vaults)."
+  description = "Subnet ID for the Container Apps environment: /27 or larger, delegated to Microsoft.App/environments (required for internal ingress, zone redundancy and reaching private vaults)."
 }
 
 variable "zone_redundant" {
@@ -126,6 +126,12 @@ variable "use_federated_credential" {
   type        = bool
   default     = true
   description = "Sign in to Entra with Keyring's managed identity federated credential instead of a client secret."
+}
+
+variable "keep_client_secret_entry" {
+  type        = bool
+  default     = false
+  description = "Only when moving an existing app to use_federated_credential: keep the entra-client-secret entry defined (the container no longer reads it), because Container Apps refuses to remove a secret an active revision still uses. Apply once with this true, then again with it false once the old revision is inactive."
 }
 
 variable "allow_purge" {
@@ -227,13 +233,13 @@ variable "audit_workspace_id" {
 variable "audit_workspace_resource_group_id" {
   type        = string
   default     = ""
-  description = "Resource group ID containing audit_workspace_id (required when audit_workspace_id is set)."
+  description = "Resource group ID for the audit data collection rule. Leave empty for the one audit_workspace_id is in."
 }
 
 variable "audit_workspace_location" {
   type        = string
   default     = ""
-  description = "Azure region of audit_workspace_id (defaults to deployment location)."
+  description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
 }
 
 variable "audit_retention_in_days" {
@@ -258,6 +264,12 @@ variable "notify_data_location" {
   type        = string
   default     = "Australia"
   description = "ACS data residency location."
+}
+
+variable "notify_domain_verified" {
+  type        = bool
+  default     = true
+  description = "Only for your own domain in notify_domain: false for the first apply. Azure refuses to link a domain before its DNS records are verified, and that apply makes the domain. Verify it, then apply again with true."
 }
 
 variable "notify_types" {

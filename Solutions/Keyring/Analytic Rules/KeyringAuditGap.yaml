@@ -24,6 +24,8 @@ query: |
   let window = 6h;
   // Populate with Keyring's outbound IP addresses before enabling this rule.
   let keyringIps = dynamic([]);
+  // And with the name of Keyring's own config vault, which Azure reads for it.
+  let configVaults = dynamic([]);
   // Uses AzureDiagnostics by default; replace with infra/sentinel/rules/keyvault-azkv.kql if vaults write to AZKVAuditLogs.
   let KeyVaultCalls = AzureDiagnostics
   | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'
@@ -36,12 +38,15 @@ query: |
           tostring(column_ifexists('identity_claim_oid_g', '')));
   // No Keyring events at all in the window while Key Vault logged calls from
   // Keyring's outbound addresses that only an audited action makes: the audit
-  // sink is broken or turned off.
-  // Set by main.bicep: window, KeyVaultCalls, keyringIps
+  // sink is broken or turned off. Keyring's own config vault is left out: Azure
+  // reads the session secret from it at start and on a refresh, with nobody
+  // signed in.
+  // Set by main.bicep: window, KeyVaultCalls, keyringIps, configVaults
   let KeyringEvents = toscalar(KeyringAudit_CL | where TimeGenerated > ago(window) | count);
   KeyVaultCalls
   | where TimeGenerated > ago(window)
   | where CallerIpAddress in (keyringIps)
+  | where tostring(split(ResourceId, "/")[-1]) !in~ (configVaults)
   | where OperationName in ("SecretGet", "SecretSet", "SecretDelete", "SecretPurge", "SecretRecover",
       "CertificateImport", "CertificateCreate", "CertificateDelete", "CertificatePurge", "CertificateRecover",
       "KeyCreate", "KeyRotate", "KeyDelete", "KeyPurge", "KeyRecover")

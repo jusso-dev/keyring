@@ -73,7 +73,7 @@ ParserQuery: |
       Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key"), "Read",
       Verb in ("create", "upload", "import", "rotate"), "Create",
       Verb in ("delete", "purge", "cancel"), "Delete",
-      Verb in ("set", "update", "rollback", "bulk_update", "write"), "Set",
+      Verb in ("set", "update", "rollback", "bulk_update", "multi_env_set", "write"), "Set",
       Action == "role.activate", "Enable",
       Action == "role.deactivate", "Disable",
       Action == "share.grant", "Enable",

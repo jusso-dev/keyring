@@ -3,7 +3,7 @@
 Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `azurerm ~> 5.15`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
 
 - **Zero standing user-vault roles:** Keyring's user-assigned managed identity only receives `Key Vault Secrets User` on its own config vault, `Monitoring Metrics Publisher` on its own audit DCR (when enabled), and the two-action ACS email sender role on its own Communication Services resource (when enabled).
-- **No secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment.
+- **No secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment. **With `notify_domain` set there is an exception:** the `azurerm` provider records the Communication Services resource's access keys in state, though Keyring never uses them. Whoever reads the state could send email from that resource, past Keyring's allow-list and rate limit, so keep state encrypted and as tightly held as the resource itself. The Bicep templates have no state and never read the keys.
 - **Schema parity enforced by tests:** `tests/audit_events.rs` verifies that `modules/audit-sink/main.tf` defines the exact same `KeyringAudit_CL` column schema as `src/audit/sink.rs` and `infra/modules/audit-sink.bicep`.
 
 ## Layout
@@ -14,7 +14,7 @@ Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `az
 | `modules/audit-sink/` | `KeyringAudit_CL` custom Log Analytics table, Direct DCR, and `Monitoring Metrics Publisher` role |
 | `modules/notify/` | Azure Communication Services email + two-action custom sender role (no access keys) |
 | `modules/entra-app/` | Single-tenant Entra ID app registration (`api://<client_id>/access_as_user`, delegated permissions only, redirect URIs, optional federated credential for Keyring's managed identity) |
-| `stacks/container-apps/` | Enterprise Azure Container Apps deployment (internal/external ingress, VNet, zone redundancy, private DNS, audit sink, ACS email) |
+| `stacks/container-apps/` | Enterprise Azure Container Apps deployment (internal/external ingress, a delegated /27 VNet subnet, zone redundancy, private DNS, audit sink, ACS email) |
 | `stacks/app-service/` | Enterprise Azure App Service (Linux container) deployment (VNet integration, inbound & config-vault private endpoints, zone redundancy, ARR affinity, diagnostic logs) |
 | `stacks/vm/` | Enterprise Azure VM / Confidential VM deployment (Trusted Launch or AMD SEV-SNP Confidential VM, private VNet NIC, NSG, IMDS managed identity, Compute Gallery image or Azure Linux 3.0) |
 
@@ -37,6 +37,12 @@ az keyvault secret set --vault-name <config_vault_name> --name session-secret --
 # Second pass: deploy the Container App
 terraform apply
 ```
+
+## Things that replace a resource
+
+- **Container Apps with a subnet:** the environment has a `Consumption` workload profile, as the Bicep template's does, so its subnet is a /27 or larger delegated to `Microsoft.App/environments`. Azure can't add a profile to an environment made without one: an environment made by an earlier version of this stack, in an undelegated /23, is replaced, along with its address. Check `terraform plan`, and delegate the subnet first. Without a subnet nothing changes.
+- **The audit data collection rule** is made in the workspace's own resource group and region, read from `audit_workspace_id`. One an earlier version made elsewhere is replaced; Keyring's settings follow it. `audit_workspace_resource_group_id` and `audit_workspace_location` still override both.
+- **The VM's settings** are its `custom_data`, so changing one replaces the VM.
 
 ## Optional: automate the Entra ID app registration
 

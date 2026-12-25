@@ -103,4 +103,40 @@ run "internal_and_zone_redundant" {
     condition     = azurerm_container_app_environment.this[0].internal_load_balancer_enabled
     error_message = "Internal ingress must be internal."
   }
+  assert {
+    condition     = one(azurerm_container_app_environment.this[0].workload_profile).workload_profile_type == "Consumption"
+    error_message = "Without a workload profile Azure wants an undelegated /23, not the delegated /27 the docs ask for."
+  }
+}
+
+run "private_config_vault_needs_a_way_in" {
+  command = plan
+  variables {
+    config_vault_private_endpoint_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "private_dns_is_for_internal_ingress" {
+  command = plan
+  variables {
+    private_dns_vnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v"
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "client_secret_entry_goes_in_two_steps" {
+  command = plan
+  variables {
+    use_federated_credential = true
+    keep_client_secret_entry = true
+  }
+  assert {
+    condition     = length([for s in azurerm_container_app.this[0].secret : s if s.name == "entra-client-secret"]) == 1
+    error_message = "The old revision still uses the entry, so Azure refuses to remove it."
+  }
+  assert {
+    condition     = length([for e in azurerm_container_app.this[0].template[0].container[0].env : e if e.name == "ENTRA_CLIENT_SECRET"]) == 0
+    error_message = "The new revision mustn't read the client secret."
+  }
 }

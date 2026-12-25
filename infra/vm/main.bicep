@@ -43,7 +43,7 @@ param subnetId string
 @description('CIDR prefix allowed to reach port 3000 on the VM (for example your Application Gateway or reverse proxy subnet).')
 param allowedProxySourcePrefix string = 'VirtualNetwork'
 
-@description('Optional Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2.')
+@description('Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2, which has no Keyring on it: the VM starts, but nothing answers until you install it yourself.')
 param galleryImageId string = ''
 
 @description('VM SKU. Standard_DC2as_v5 supports both TrustedLaunch and ConfidentialVM (AMD SEV-SNP).')
@@ -185,6 +185,9 @@ param notifyDomain string = ''
 @description('Where ACS keeps data at rest.')
 param notifyDataLocation string = 'Australia'
 
+@description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
+param notifyDomainVerified bool = true
+
 @description('Comma-separated notice types.')
 param notifyTypes string = ''
 
@@ -273,6 +276,7 @@ module notify '../modules/notify.bicep' = if (useNotify) {
     name: name
     notifyDomain: notifyDomain
     dataLocation: notifyDataLocation
+    domainVerified: notifyDomainVerified
     identityPrincipalId: config.outputs.identityPrincipalId
     tags: tags
   }

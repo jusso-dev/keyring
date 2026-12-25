@@ -5,12 +5,14 @@ variable "workspace_id" {
 
 variable "workspace_resource_group_id" {
   type        = string
-  description = "ARM resource ID of the resource group containing the Log Analytics workspace."
+  default     = ""
+  description = "ARM resource ID of the resource group for the Data Collection Rule. Empty for the workspace's own."
 }
 
 variable "location" {
   type        = string
-  description = "Azure region of the Log Analytics workspace."
+  default     = ""
+  description = "Azure region of the Log Analytics workspace, which the rule must be in. Empty to read it from the workspace."
 }
 
 variable "rule_name" {

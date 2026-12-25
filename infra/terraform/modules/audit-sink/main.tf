@@ -44,10 +44,21 @@ locals {
     { name = "KeyringInstance", type = "string" },
     { name = "KeyringVersion", type = "string" },
   ]
+  # /subscriptions/<id>/resourceGroups/<name>, from the workspace's own ID.
+  resource_group_id = var.workspace_resource_group_id != "" ? var.workspace_resource_group_id : join("/", slice(split("/", var.workspace_id), 0, 5))
+  location          = var.location != "" ? var.location : data.azapi_resource.workspace[0].location
   table_columns = concat(
     [{ name = "TimeGenerated", type = "datetime" }],
     [for c in local.stream_columns : c if c.name != "time"]
   )
+}
+
+# The rule must be in the workspace's region.
+data "azapi_resource" "workspace" {
+  count = var.location == "" ? 1 : 0
+
+  type        = "Microsoft.OperationalInsights/workspaces@2022-10-01"
+  resource_id = var.workspace_id
 }
 
 resource "azapi_resource" "audit_table" {
@@ -72,8 +83,8 @@ resource "azapi_resource" "audit_table" {
 resource "azapi_resource" "dcr" {
   type      = "Microsoft.Insights/dataCollectionRules@2023-03-11"
   name      = var.rule_name
-  location  = var.location
-  parent_id = var.workspace_resource_group_id
+  location  = local.location
+  parent_id = local.resource_group_id
   tags      = var.tags
 
   body = {
