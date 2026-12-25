@@ -1,10 +1,13 @@
 //! Helpers shared by the secrets, certificates and keys pages: the chosen
 //! vault, name checks and turning Azure errors into pages.
 
+use axum::response::{IntoResponse, Redirect, Response};
+
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::vaults::is_valid_vault_name;
-use crate::routes::error::{Halt, Need, PageError, Problem};
+use crate::routes::error::{Halt, Need, OpenByName, PageError, Problem};
+use crate::routes::lifecycle::Kind;
 use crate::routes::shell::{Section, Shell};
 
 /// The vault named in the path. Checked against Key Vault naming rules.
@@ -41,6 +44,36 @@ pub(crate) fn vault_path(vault: &str, rest: &str) -> String {
 /// Turn a failed Azure call into an error page that offers to retry `path`.
 pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &str) -> Halt {
     PageError::new(shell, Problem::from_azure(err, need).returning_to(path)).into()
+}
+
+/// [`azure_problem`] for a list of `kind`. Someone let in to one item can't
+/// read the list, so a refusal also offers to open an item by its name.
+/// `typed` is what they last typed there.
+pub(crate) fn list_problem(
+    shell: Shell,
+    err: &AzureError,
+    need: Need,
+    kind: Kind,
+    vault: &str,
+    typed: &str,
+) -> Halt {
+    let list = kind.list_url(vault);
+    let mut problem = Problem::from_azure(err, need).returning_to(&list);
+    if problem.status == axum::http::StatusCode::FORBIDDEN {
+        problem.open = Some(OpenByName {
+            noun: kind.noun(),
+            action: list,
+            bad_name: !typed.trim().is_empty(),
+        });
+    }
+    PageError::new(shell, problem).into()
+}
+
+/// The item a list was asked to open by its name ([`list_problem`]), if that
+/// is a name. Whether they may see it is Key Vault's to say.
+pub(crate) fn open_by_name(kind: Kind, vault: &str, typed: &str) -> Option<Response> {
+    let name = typed.trim();
+    is_valid_object_name(name).then(|| Redirect::to(&kind.item_url(vault, name)).into_response())
 }
 
 /// The page for the error from a guarded write. When Key Vault may have
@@ -179,14 +212,12 @@ pub(crate) async fn item_guard(
     state: &crate::AppState,
     session: &CurrentSession,
     shell: &Shell,
-    kind: crate::routes::lifecycle::Kind,
+    kind: Kind,
     vault: &str,
     name: &str,
 ) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
     match kind {
-        crate::routes::lifecycle::Kind::Certificate => {
-            cert_write_guard(state, &session.0, shell, vault, name).await
-        }
+        Kind::Certificate => cert_write_guard(state, &session.0, shell, vault, name).await,
         _ => write_guard(state, shell, vault, name).await,
     }
 }

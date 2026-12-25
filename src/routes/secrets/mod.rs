@@ -256,6 +256,9 @@ pub(super) async fn list(
     Query(filter): Query<SecretFilter>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
+    if let Some(item) = vault_ctx::open_by_name(Kind::Secret, &vault, &filter.common.open) {
+        return Ok(item);
+    }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
         async {
@@ -285,11 +288,13 @@ pub(super) async fn list(
     let (items, window) = match items {
         Ok(items) => items,
         Err(err) => {
-            return Err(azure_problem(
+            return Err(vault_ctx::list_problem(
                 shell,
                 &err,
                 Need::ReadSecrets,
-                &vault_path(&vault, "/secrets"),
+                Kind::Secret,
+                &vault,
+                &filter.common.open,
             ));
         }
     };
@@ -503,6 +508,7 @@ mod tests {
                 q: q.into(),
                 tag: tag.into(),
                 mine: String::new(),
+                open: String::new(),
             },
             show: show.into(),
             older: String::new(),

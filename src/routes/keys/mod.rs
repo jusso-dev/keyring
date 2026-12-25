@@ -206,6 +206,9 @@ pub(super) async fn list(
     Query(filter): Query<KeyFilter>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
+    if let Some(item) = vault_ctx::open_by_name(Kind::Key, &vault, &filter.common.open) {
+        return Ok(item);
+    }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
         list_api.list(),
@@ -214,11 +217,13 @@ pub(super) async fn list(
     let items = match items {
         Ok(i) => i,
         Err(e) => {
-            return Err(azure_problem(
+            return Err(vault_ctx::list_problem(
                 shell,
                 &e,
                 Need::ReadKeys,
-                &vault_path(&vault, "/keys"),
+                Kind::Key,
+                &vault,
+                &filter.common.open,
             ));
         }
     };

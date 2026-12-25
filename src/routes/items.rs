@@ -54,6 +54,10 @@ pub(crate) struct CommonListFilter {
     /// `key` or `key=value`.
     #[serde(default)]
     pub tag: String,
+    /// "Open it by its name", from the page shown when the list can't be
+    /// read. Not a filter.
+    #[serde(default)]
+    pub open: String,
     /// "Owned by me": any value turns it on. Matched against the signed-in
     /// person's UPN, never a posted address.
     #[serde(default)]

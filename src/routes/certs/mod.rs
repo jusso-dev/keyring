@@ -219,6 +219,9 @@ pub(super) async fn list(
     Query(filter): Query<CertFilter>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
+    if let Some(item) = vault_ctx::open_by_name(Kind::Certificate, &vault, &filter.common.open) {
+        return Ok(item);
+    }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
         list_api.list(),
@@ -227,11 +230,13 @@ pub(super) async fn list(
     let items = match items {
         Ok(i) => i,
         Err(err) => {
-            return Err(azure_problem(
+            return Err(vault_ctx::list_problem(
                 shell,
                 &err,
                 Need::ReadCertificates,
-                &vault_path(&vault, "/certificates"),
+                Kind::Certificate,
+                &vault,
+                &filter.common.open,
             ));
         }
     };

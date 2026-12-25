@@ -136,9 +136,23 @@ pub struct Problem {
     pub pim_need: Option<Need>,
     /// "Activate" for that role, when the person is eligible for it.
     pub offer: Option<Offer>,
+    pub open: Option<OpenByName>,
     /// "Request access" for that role, when no PIM eligibility is offered
     /// and access requests are on (#258): the form, a local path.
     pub request: Option<Offer>,
+}
+
+/// "Open it by its name", on the page for a list that can't be read. A role
+/// can be on a single item, such as a secret someone shared, and then the
+/// list is refused and the item isn't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenByName {
+    /// `secret`, `certificate` or `key`.
+    pub noun: &'static str,
+    /// The list itself, which sends a name on to its item.
+    pub action: String,
+    /// What was typed isn't a name Key Vault allows.
+    pub bad_name: bool,
 }
 
 /// An offer to turn on an eligible PIM role, shown beside "What to ask for".
@@ -162,6 +176,7 @@ impl Problem {
             also: None,
             pim_need: None,
             offer: None,
+            open: None,
             request: None,
         }
     }

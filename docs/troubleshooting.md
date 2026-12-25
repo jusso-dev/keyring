@@ -56,6 +56,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | --- | --- |
 | The vault list is empty | You need Reader on the subscription, resource group or vault. New role assignments take a few minutes |
 | "You don't have access" | The page names the role to ask for, for example Key Vault Secrets User. For access-policy vaults, ask for the matching access policy |
+| "You don't have access" to a vault's secrets, though you were given one of them | A role on one secret doesn't let you list the vault. Type its name in **Open one secret by its name** on that page, or open it from **My shares**. The same goes for one certificate or key |
 | "This vault is blocked from here" | The vault firewall doesn't allow Keyring's address. Add it, or use a private endpoint |
 | "Can't reach this vault" | The vault probably has public access off. See [private-vaults.md](private-vaults.md) |
 | "Keyring can't tell if that worked" | Key Vault gave no clear answer to a change (a server error or a lost connection), so it may have been made. Select **Check it now** before you try again. If nothing changed, the item may say it "cannot be changed right now" for up to 5 minutes |

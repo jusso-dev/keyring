@@ -344,3 +344,59 @@ async fn deleted_item_recover_and_purge_are_hinted_at_the_items_scope() {
         "{paths:?}"
     );
 }
+
+/// Someone given a single item, by a share or a role on it, can't list the
+/// vault. The page for that says how to open the one they have, and doesn't
+/// leave them asking for the whole vault.
+#[tokio::test]
+async fn a_list_that_is_refused_offers_to_open_one_item() {
+    for (list, name, noun) in [
+        ("secrets", "db-password", "secret"),
+        ("certificates", "web-tls", "certificate"),
+        ("keys", "app-key", "key"),
+    ] {
+        let w = crate::hardening::seeded().await;
+        w.kv.state.fail_each.lock().unwrap().push((
+            axum::http::Method::GET,
+            format!("/kv-test/{list}$"),
+            403,
+            "ForbiddenByRbac",
+        ));
+        let page = format!("/v/kv-test/{list}");
+        let (status, html) = w.page(&page).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{list}");
+        crate::accessibility::page_basics(&html, &page);
+        assert!(html.contains("What to ask for:"), "the hint stays: {html}");
+        assert!(
+            html.contains(&format!("Open one {noun} by its name")),
+            "{html}"
+        );
+        assert_eq!(
+            html.contains("/my-access/shares\""),
+            noun == "secret",
+            "{html}"
+        );
+
+        // Its name, with the spaces a paste brings, opens it.
+        let res = w.get(&format!("{page}?open=+{name}+")).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(support::location(&res), format!("{page}/{name}"));
+        let (status, _) = w.page(&format!("{page}/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+
+        // Anything that isn't a name goes nowhere, and is explained.
+        for bad in ["..%2F..%2Fvaults", "%2F%2Fevil.example", "a+b", "-x"] {
+            let (status, html) = w.page(&format!("{page}?open={bad}")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{bad}");
+            assert!(html.contains("id=\"open-error\""), "{bad}: {html}");
+            crate::accessibility::page_basics(&html, &page);
+        }
+        let (_, html) = w.page(&format!("{page}?open=")).await;
+        assert!(!html.contains("id=\"open-error\""), "{html}");
+    }
+    // Any other failure isn't about access, so it isn't offered.
+    let w = crate::hardening::seeded().await;
+    *w.kv.state.fail.lock().unwrap() = Some((500, "InternalServerError"));
+    let (_, html) = w.page("/v/kv-test/secrets").await;
+    assert!(!html.contains("by its name"), "{html}");
+}
