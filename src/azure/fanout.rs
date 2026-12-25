@@ -189,6 +189,23 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn a_firewall_is_not_called_a_missing_role() {
+        let why = |status, code: &str| {
+            reason(&AzureError::Status {
+                status,
+                code: Some(code.into()),
+                message: Some("private".into()),
+            })
+        };
+        for code in ["ForbiddenByFirewall", "ForbiddenByConnection"] {
+            assert_eq!(why(403, code), "Blocked by the vault's firewall");
+        }
+        assert!(why(403, "ForbiddenByRbac").contains("Key Vault role"));
+        assert!(why(429, "Throttled").contains("throttling"));
+        assert_eq!(why(500, "ForbiddenByFirewall"), "Azure returned an error");
+    }
+
     fn quick(deadline_ms: u64) -> Limits {
         Limits {
             concurrency: CONCURRENCY,

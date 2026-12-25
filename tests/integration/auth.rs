@@ -898,6 +898,20 @@ async fn mfa_refusal_without_a_challenge_asks_for_mfa_next() {
     assert_eq!(query(&url, "prompt").as_deref(), Some("login"));
 }
 
+/// A session that ran out (700082, an expired refresh token) needs a sign-in,
+/// not MFA on top: the next one is as plain as the first.
+#[tokio::test]
+async fn a_refusal_that_is_not_about_mfa_asks_for_nothing_more() {
+    let h = Harness::new().await;
+    let (session, _) = h.sign_in("/").await;
+    let (status, html) = h.refused_with(&session, "invalid_grant", 700_082).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(html.contains("Please sign in again"), "{html}");
+    let (url, _) = h.start_from(&session).await;
+    assert_eq!(query(&url, "claims"), None);
+    assert_eq!(query(&url, "prompt"), None);
+}
+
 #[tokio::test]
 async fn a_second_mfa_refusal_shows_a_page_instead_of_looping() {
     let h = Harness::new().await;

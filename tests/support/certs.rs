@@ -409,13 +409,17 @@ async fn issuers(
     json_response(StatusCode::OK, json!({"value": items, "nextLink": null}))
 }
 
-/// "Update Certificate Operation": records `cancellation_requested`.
+/// "Update Certificate Operation": records `cancellation_requested`, the
+/// only thing it takes, and only as `true`.
 async fn cancel_pending(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
     body: String,
 ) -> Response {
     let body: Value = serde_json::from_str(&body).unwrap();
+    if body != json!({"cancellation_requested": true}) {
+        return err(400, "BadParameter");
+    }
     let mut certs = s.certs.lock().unwrap();
     match certs.get_mut(&name).and_then(|c| c.pending.as_mut()) {
         Some(p) => {

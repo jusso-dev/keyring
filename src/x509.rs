@@ -235,6 +235,14 @@ pub(crate) mod tests {
         let mut other = key.clone();
         other[100] ^= 0x01;
         assert_eq!(key_matches(cert, &other), Some(false));
+        // Another kind of key altogether: PKCS #8 with id-ecPublicKey.
+        let ec = [
+            &[0x30, 0x13, 0x02, 0x01, 0x00, 0x30, 0x09, 0x06, 0x07][..],
+            OID_EC,
+            &[0x04, 0x03, 0x30, 0x01, 0x00],
+        ]
+        .concat();
+        assert_eq!(key_matches(cert, &ec), Some(false));
     }
 
     #[test]

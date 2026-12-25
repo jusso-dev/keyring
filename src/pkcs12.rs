@@ -230,6 +230,24 @@ pub(crate) mod tests {
         assert!(!looks_like_pfx(&pem_cert[0]), "a certificate isn't a PFX");
     }
 
+    /// A PFX signed with a public key wraps its contents in SignedData, not
+    /// plain data. Keyring can't read inside, and doesn't guess.
+    #[test]
+    fn other_wrappings_are_not_read() {
+        const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+        let r = &mut Rng(1);
+        let contents = tlv(r, SEQUENCE, &[]);
+        let contents = tlv(r, OCTET_STRING, &contents);
+        let mut file = |kind: &[u8]| {
+            let body = [vec![INTEGER, 1, 3], typed(r, kind, &contents)].concat();
+            tlv(r, SEQUENCE, &body)
+        };
+        assert_eq!(inspect(&file(OID_DATA)), Some(PfxInfo::default()));
+        let signed = file(SIGNED_DATA);
+        assert_eq!(inspect(&signed), None);
+        assert!(looks_like_pfx(&signed), "still worth sending to Key Vault");
+    }
+
     #[test]
     fn rejects_other_files() {
         assert!(inspect(b"").is_none());
