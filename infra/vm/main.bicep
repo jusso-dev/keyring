@@ -40,8 +40,8 @@ param configVaultName string
 @description('Resource ID of the VNet subnet for the VM NIC. No public IP is created; front Keyring with Application Gateway, Front Door Private Link or an internal load balancer.')
 param subnetId string
 
-@description('CIDR prefix allowed to reach port 3000 on the VM (for example your Application Gateway or reverse proxy subnet).')
-param allowedProxySourcePrefix string = 'VirtualNetwork'
+@description('IPv4 range of your reverse proxy (for example the Application Gateway subnet), the only one allowed to reach port 3000: one CIDR, /16 or narrower, not a service tag. With trustedProxyHops above 0 Keyring takes the browser\'s address from what the proxy adds, so anything else that reached the port could write a false one into the audit log.')
+param allowedProxySourcePrefix string
 
 @description('Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2, which has no Keyring on it: the VM starts, but nothing answers until you install it yourself.')
 param galleryImageId string = ''
@@ -228,6 +228,7 @@ param tags object = {}
 var identityName = '${name}-id'
 var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', identityName)
 var useAuditSink = !empty(auditWorkspaceId)
+var proxyCheck = contains(allowedProxySourcePrefix, '/') && !contains(allowedProxySourcePrefix, ':') && !contains(allowedProxySourcePrefix, ',') && parseCidr(allowedProxySourcePrefix).cidr >= 16 ? 'ok' : fail('allowedProxySourcePrefix must be your reverse proxy\'s own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork.')
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var useNotify = !empty(notifyDomain)
 var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains) && notifyRatePerHour == 0 && notifyBurstThreshold == 0 && !notifyAuditRecipients && !notifyOwnerOnRead) ? 'ok' : fail('The other notify settings need notifyDomain.')
@@ -353,7 +354,7 @@ var envLines = concat(
 var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-03-01' = {
-  name: '${name}-nsg'
+  name: '${name}-nsg${proxyCheck == 'ok' ? '' : '-invalid'}'
   location: location
   tags: tags
   properties: {
@@ -515,6 +516,6 @@ output privateIpAddress string = nic.properties.ipConfigurations[0].properties.p
 output configVaultName string = config.outputs.vaultName
 output identityClientId string = config.outputs.identityClientId
 output identityPrincipalId string = config.outputs.identityPrincipalId
-output checks string = '${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
+output checks string = '${proxyCheck} ${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
 output auditRuleId string = useAuditSink ? audit!.outputs.ruleImmutableId : ''
 output notifyEndpoint string = useNotify ? notify!.outputs.endpoint : ''

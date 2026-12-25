@@ -1,7 +1,7 @@
 id: 3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b02
 name: 'Keyring: secret revealed from a new address'
 description: |
-  Identifies when a person reveals a secret value or downloads a private key through Keyring from a client IP address not seen for that person in the preceding 14 days. Only alerts for people previously observed in KeyringAudit_CL.
+  Identifies when a person reveals or copies a secret value or downloads a private key through Keyring from a client IP address they had neither read from before nor used more than a day before, in the preceding 14 days. Only alerts for people observed in KeyringAudit_CL more than a day before.
 severity: Medium
 status: Available
 requiredDataConnectors:
@@ -21,21 +21,29 @@ relevantTechniques:
 query: |
   let window = 1h;
   let delay = 10m;
-  // A reveal or private key download from an address not seen for that
-  // person in the 14 days before. Only for people seen before, so a first
-  // sign-in doesn't alert. The rule looks back 14 days.
+  // A secret value read or a private key downloaded from an address new to that
+  // person. An address counts as known once they have read something from it, or
+  // have used Keyring from it more than a day before: signing in from a new
+  // address and waiting an hour or two doesn't make it known, though waiting a
+  // whole day does. Only for people seen more than a day before, so a first use
+  // doesn't alert. The rule looks back 14 days.
   // Reads are taken by when they arrived, so a late row is still looked at
   // once.
   // Set by main.bicep: window, delay
-  let Known = KeyringAudit_CL
+  let Before = KeyringAudit_CL
   | where TimeGenerated between (ago(14d) .. ago(window + delay))
-  | where isnotempty(ActorObjectId) and isnotempty(ClientIp)
+  | where isnotempty(ActorObjectId) and isnotempty(ClientIp);
+  let People = Before
+  | where TimeGenerated < ago(1d)
+  | summarize by ActorObjectId;
+  let Known = Before
+  | where TimeGenerated < ago(1d)
+      or (Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key") and Outcome == "success")
   | summarize by ActorObjectId, ClientIp;
-  let People = Known | summarize by ActorObjectId;
   KeyringAudit_CL
   | where TimeGenerated > ago(window + delay)
   | where coalesce(ingestion_time(), TimeGenerated) > ago(window)
-  | where Action in ("secret.reveal", "certificate.download_private_key") and Outcome == "success"
+  | where Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key") and Outcome == "success"
   | where isnotempty(ActorObjectId) and isnotempty(ClientIp)
   | join kind=leftsemi People on ActorObjectId
   | join kind=leftanti Known on ActorObjectId, ClientIp
@@ -55,5 +63,5 @@ entityMappings:
         columnName: ClientIp
 eventGroupingSettings:
   aggregationKind: AlertPerResult
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled

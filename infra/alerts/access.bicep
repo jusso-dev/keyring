@@ -49,7 +49,7 @@ param alertOnPurge bool = true
 @minValue(0)
 param refusedThreshold int = 10
 
-@description('How often the read and purge rules run, and the window each run looks at.')
+@description('How often the read and purge rules run. Each run takes what reached the workspace since the last.')
 @allowed([
   'PT5M'
   'PT10M'
@@ -84,8 +84,17 @@ var namesLiteral = 'dynamic(${string(watchedSecretNames)})'
 // HTTP status code) for refusals. AzureDiagnostics only has a column once
 // data with it has arrived, so every optional column goes through
 // column_ifexists, as in src/azure/audit.rs.
+//
+// Key Vault's log usually takes 3 to 10 minutes to reach the workspace, and
+// sometimes longer. A rule that looked at the last 5 minutes by event time
+// would miss most of it. So each looks back 2 hours and takes the rows that
+// arrived (ingestion_time) in its own last few minutes: once each, however
+// late. ARRIVED is a timespan literal, since a log alert's ago() takes no
+// variable.
+var lookBack = 'PT2H'
 var diagnosticsSource = '''
 AzureDiagnostics
+| where ingestion_time() > ago(ARRIVED)
 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'
 | where Resource =~ vaultName
 | extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])
@@ -101,6 +110,7 @@ AzureDiagnostics
 
 var resourceSpecificSource = '''
 AZKVAuditLogs
+| where ingestion_time() > ago(ARRIVED)
 | where _ResourceId endswith strcat('/vaults/', tolower(vaultName))
 | extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])
 | extend Claims = column_ifexists('Identity', dynamic(null)).claim
@@ -114,7 +124,14 @@ AZKVAuditLogs
 | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))
 '''
 
-var source = 'let vaultName = ${vaultLiteral};\n${table == 'AzureDiagnostics' ? diagnosticsSource : resourceSpecificSource}| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists(\'ResultSignature\', \'\')), CallerIpAddress = Client, Status\n'
+var tableSource = table == 'AzureDiagnostics' ? diagnosticsSource : resourceSpecificSource
+var vaultLet = 'let vaultName = ${vaultLiteral};\n'
+var columns = '| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists(\'ResultSignature\', \'\')), CallerIpAddress = Client, Status\n'
+
+// PT5M as the literal 5m, PT1H as 1h.
+var sinceLastRunSpan = toLower(replace(evaluationFrequency, 'PT', ''))
+var sinceLastRun = '${vaultLet}${replace(tableSource, 'ARRIVED', sinceLastRunSpan)}${columns}'
+var lastQuarterHour = '${vaultLet}${replace(tableSource, 'ARRIVED', '15m')}${columns}'
 
 var readsQuery = '''
 | where OperationName in ('SecretGet', 'CertificateGet')
@@ -157,10 +174,9 @@ var rules = filter(
       displayName: 'Watched secret read in ${vaultName}'
       description: 'A watched secret or certificate in ${vaultName} was read (SecretGet or CertificateGet).'
       severity: 2
-      query: 'let watched = ${namesLiteral};\n${source}${readsQuery}'
+      query: 'let watched = ${namesLiteral};\n${sinceLastRun}${readsQuery}'
       measure: 'Count'
       threshold: 0
-      window: evaluationFrequency
       frequency: evaluationFrequency
       dimensions: eventDimensions
     }
@@ -170,10 +186,9 @@ var rules = filter(
       displayName: 'Purge in ${vaultName}'
       description: 'A secret, certificate or key in ${vaultName} was purged (permanently deleted).'
       severity: 1
-      query: '${source}${purgeQuery}'
+      query: '${sinceLastRun}${purgeQuery}'
       measure: 'Count'
       threshold: 0
-      window: evaluationFrequency
       frequency: evaluationFrequency
       dimensions: eventDimensions
     }
@@ -181,12 +196,11 @@ var rules = filter(
       enabled: refusedThreshold > 0
       key: 'refusals'
       displayName: 'Repeated refusals in ${vaultName}'
-      description: 'One caller was refused (HTTP 403) by ${vaultName} more than ${refusedThreshold} times in 15 minutes.'
+      description: 'One caller was refused (HTTP 403) by ${vaultName} more than ${refusedThreshold} times in about 15 minutes.'
       severity: 2
-      query: '${source}${refusedQuery}'
+      query: '${lastQuarterHour}${refusedQuery}'
       measure: 'Refused'
       threshold: refusedThreshold
-      window: 'PT15M'
       frequency: 'PT5M'
       dimensions: refusalDimensions
     }
@@ -238,7 +252,7 @@ resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [
         workspaceId
       ]
       evaluationFrequency: rule.frequency
-      windowSize: rule.window
+      windowSize: lookBack
       // Every match notifies. A log alert has no "resolved" state worth sending.
       autoMitigate: false
       criteria: {

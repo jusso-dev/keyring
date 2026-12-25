@@ -59,9 +59,9 @@ param keyringConfigVaults array = []
 param ingestionDelayMinutes int = 10
 
 // Many reveals by one person
-@description('Turn on: many secret reveals or private key downloads by one person in a short time.')
+@description('Turn on: many secret values read (shown or copied) or private keys downloaded by one person in a short time.')
 param enableManyReveals bool = false
-@description('Reveals (and private key downloads) by one person in the window that raise an alert.')
+@description('Values read and private keys downloaded by one person in the window that raise an alert.')
 @minValue(2)
 param revealThreshold int = 20
 @description('Window for the many reveals rule, in minutes. The rule also runs this often.')
@@ -70,7 +70,7 @@ param revealThreshold int = 20
 param revealWindowMinutes int = 60
 
 // Reveal from a new address
-@description('Turn on: a reveal or private key download from an address not seen for that person in the last 14 days.')
+@description('Turn on: a secret value read or private key downloaded from an address new to that person.')
 param enableRevealNewIp bool = false
 @description('How often the new address rule runs, and how far back it looks for new reads, in hours. Sentinel needs at least an hour for a rule that looks back 14 days.')
 @minValue(1)
@@ -223,7 +223,7 @@ var allRules = [
     create: true
     enabled: enableManyReveals
     displayName: 'Keyring: many secret reveals by one person'
-    description: 'One person revealed secret values or downloaded private keys through Keyring ${revealThreshold} or more times in ${revealWindowMinutes} minutes.'
+    description: 'One person revealed or copied secret values or downloaded private keys through Keyring ${revealThreshold} or more times in ${revealWindowMinutes} minutes.'
     query: 'let window = ${revealWindowMinutes}m;\n${delayLet}let revealThreshold = ${revealThreshold};\n${loadTextContent('rules/many-reveals.kql')}'
     frequency: 'PT${revealWindowMinutes}M'
     period: 'PT${revealWindowMinutes + ingestionDelayMinutes}M'
@@ -235,7 +235,7 @@ var allRules = [
     create: true
     enabled: enableRevealNewIp
     displayName: 'Keyring: secret revealed from a new address'
-    description: 'A person revealed a secret value or downloaded a private key through Keyring from an address they hadn\'t used in the 14 days before.'
+    description: 'A person revealed or copied a secret value or downloaded a private key through Keyring from an address they hadn\'t read from in the 14 days before, or used more than a day before.'
     query: 'let window = ${newIpWindowHours}h;\n${delayLet}${loadTextContent('rules/reveal-new-ip.kql')}'
     frequency: 'PT${newIpWindowHours}H'
     period: 'P14D'
@@ -404,7 +404,7 @@ var huntingQueries = [
   {
     key: 'secret-values-read'
     displayName: 'Keyring: secret values read'
-    description: 'Secret values revealed through Keyring, with who, vault, item, address and Key Vault request ID.'
+    description: 'Secret values revealed or copied through Keyring, with who, vault, item, address and Key Vault request ID.'
     query: loadTextContent('hunting/secret-values-read.kql')
     tactics: 'CredentialAccess'
   }

@@ -239,9 +239,9 @@ Keyring's audit page shows who read what when you look. To hear about it without
 | Purge | Any `SecretPurge`, `CertificatePurge` or `KeyPurge` | `alertOnPurge` (default on) |
 | Repeated refusals | One caller gets more than N refusals (HTTP 403) in 15 minutes | `refusedThreshold` (default 10, 0 turns it off) |
 
-The read and purge rules run every 5 minutes and look at the last 5 minutes (`evaluationFrequency` changes both). The refusal rule runs every 5 minutes and looks at the last 15.
+The read and purge rules run every 5 minutes (`evaluationFrequency`) and take what reached the workspace since the last run. The refusal rule runs every 5 minutes and counts what reached it in the last 15. Going by arrival rather than by the time of the event means a late row is still looked at, up to 2 hours late: Key Vault's log usually takes 3 to 10 minutes to arrive.
 
-Each alert goes to an action group, which emails the addresses you give and can call a webhook. The alert says who (UPN, app ID or object ID, the same as the audit page), what (the operation and the item's name), the caller's IP address and the time window. Key Vault's log has no values in it, so no alert can carry one. A refusal alert names the caller, the operations refused and the addresses they came from.
+Each alert goes to an action group, which emails the addresses you give and can call a webhook. The alert says who (UPN, app ID or object ID, the same as the audit page), what (the operation and the item's name), the caller's IP address and the time window (the 2 hours each run looks back over, not the time of the event, which the audit page has). Key Vault's log has no values in it, so no alert can carry one. A refusal alert names the caller, the operations refused and the addresses they came from.
 
 Logs take a few minutes to reach the workspace, so an alert usually arrives 5 to 15 minutes after the read.
 

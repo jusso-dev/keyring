@@ -115,7 +115,7 @@ Keyring is a console for secrets, so it must only be reachable from networks you
 | --- | --- | --- |
 | App Service | `inboundPrivateEndpointSubnetId` (and `appPrivateDnsZoneId`): public access is turned off | `allowedIpRanges`: everything else is refused, the deployment (SCM) site included |
 | Container Apps | `ingress = 'internal'` with `infrastructureSubnetId` | `ingress = 'external'` with `allowedIpRanges` |
-| VM | Always private: no public IP, and the NSG allows only `allowedProxySourcePrefix` | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
+| VM | Always private: no public IP, and the NSG allows only `allowedProxySourcePrefix`, your reverse proxy's own range (required: one IPv4 CIDR, /16 or narrower) | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
 
 `allowedIpRanges` takes one IPv4 CIDR per entry, /16 or narrower (a /32 for one address), with no commas, so no list can add up to the whole internet. Terraform has the same rules as `allowed_ip_ranges` and `inbound_private_endpoint_subnet_id`.
 

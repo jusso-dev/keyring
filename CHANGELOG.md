@@ -31,6 +31,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A `.pem` file of unclosed headers was read once for each of them, so a small one could keep a server thread busy. It's read a fixed number of times.
 - A request's path is logged as plain ASCII, so a crafted one can't put terminal codes or line breaks in the log.
 - Behind a trusted proxy, one byte outside ASCII in an `X-Forwarded-For` header a browser sent made Keyring ignore the whole header, so its events carried the proxy's address in place of theirs. Each entry is read on its own now.
+- The VM templates let the whole virtual network reach Keyring's port unless told otherwise. With a trusted proxy hop, anything there could go round the proxy and write a false client address into the audit log. `allowedProxySourcePrefix` (Bicep) and `allowed_proxy_source_prefix` (Terraform) now have no default and must be the proxy's own IPv4 range, /16 or narrower. **A deployment that relied on the default must set it.**
+- The Sentinel rule "secret revealed from a new address" could be avoided by signing in from the new address and waiting an hour or so: the sign-in itself made the address known. An address is now known once a value was read from it, or after a day.
 
 ### Fixed
 - Nobody could stay signed in while another app on the same domain had set a cookie with a character outside ASCII in it, such as a person's name: Keyring then read none of the cookies. Each is read on its own now, and only a cookie with exactly Keyring's name is Keyring's.
@@ -155,6 +157,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The access review CSV had no word of what a log can't show, and marked its line about what was looked at `NOT READ`. It now ends with a `LOOKED AT` row that has both.
 - The access review left out people who can turn on a role given on a single secret, certificate or key (PIM eligible). They're on that item's row.
 - An item's **Access** section, and "Who has access" in the access review CSV, listed people whose role can't reach that kind of item, such as Key Vault Crypto User on a secret. They're left out, and the vault's **Access** page marks such roles "(keys only)" or the like.
+- The read and purge alerts in `infra/alerts/access.bicep` looked at the last 5 minutes by the time of the event, but Key Vault's log usually takes 3 to 10 minutes to arrive, so most events were never looked at. All three rules now take what arrived since the last run, up to 2 hours late. Deploy the template again to get this.
+- The Sentinel rules for many reveals and for a new address, the "secret values read" hunting query and the workbook left out values read to copy a secret to another vault (`secret.copy.read`).
+- `docs/sentinel.md` and the probing rule say that a page Key Vault refuses to fill writes no Keyring event, so the rule doesn't see somebody only opening vaults.
+- `infra/terraform/README.md` said no secrets are in Terraform state. State holds keys of the Log Analytics workspace the Container Apps stack makes.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

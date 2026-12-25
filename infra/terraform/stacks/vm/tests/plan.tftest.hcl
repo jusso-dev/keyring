@@ -41,12 +41,29 @@ variables {
   app_base_url        = "https://keyring.example"
   config_vault_name   = "kv-cfg"
   subnet_id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/s"
+  allowed_proxy_source_prefix = "10.0.1.0/24"
   # A throwaway key: its private half was never kept.
   ssh_public_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDdxoBLVCBt9TPLQu8P45mX7aGKEgy3zNBpffHOHrkmVyX94IHrpNqDKDfDy7mrQpX7QCBXFaEhw1ZXVeAbJwyDJ6uyNk1EoU9TqOOmh4eyih92sOGAnaPejUcQZo8x7aYX6yX/G4odsjmHUn8DPzsA6vjlGiVRSkU/NctvdNZxNErtRRM4r2Ou8/7193QwxXAmDeRa1ViiGkUQ+fzJg+jWrA/QPo1iUjJKUe5qyjGvSN9jAC2jkeezaA7N77XkmSqkiU3Oga/Ht/GF3wdqVwgJvUwZFoO6US2mL71KqwUSPDSLBcMXvSbn+cBEXsl3qZFge+HMgJIsokayQfa3J5Or"
 }
 
 run "defaults_plan" {
   command = plan
+}
+
+run "only_the_proxy_reaches_keyring" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "VirtualNetwork"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "the_proxy_range_is_not_a_whole_network" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "10.0.0.0/8"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
 }
 
 run "audit_required_needs_a_workspace" {

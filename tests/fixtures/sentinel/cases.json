@@ -1,15 +1,15 @@
 [
   {
     "rule": "many-reveals",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet revealThreshold = 3;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet revealThreshold = 4;",
     "rows": 1,
-    "why": "Alex's four reveals in the hour. Blair and Eli have one each"
+    "why": "Alex's three reveals and a copy in the hour. Finn has two reads, Blair and Eli one each"
   },
   {
     "rule": "reveal-new-ip",
     "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 1h;",
-    "rows": 1,
-    "why": "Alex from 198.51.100.7. Blair and Eli were never seen before, so they don't count"
+    "rows": 2,
+    "why": "Alex from 198.51.100.7, and Finn from 198.51.100.9 although it signed in there two hours before. Not Finn's usual address. Blair and Eli weren't seen more than a day before, so they don't count"
   },
   {
     "rule": "denied-probing",

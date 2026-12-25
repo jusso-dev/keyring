@@ -47,8 +47,12 @@ variable "subnet_id" {
 
 variable "allowed_proxy_source_prefix" {
   type        = string
-  default     = "VirtualNetwork"
-  description = "CIDR prefix allowed to reach port 3000 (for example Application Gateway / reverse proxy subnet)."
+  description = "IPv4 range of your reverse proxy (for example the Application Gateway subnet), the only one allowed to reach port 3000. With trusted_proxy_hops above 0 Keyring takes the browser's address from what the proxy adds, so anything else that reached the port could write a false one into the audit log."
+
+  validation {
+    condition     = can(cidrhost(var.allowed_proxy_source_prefix, 0)) && !strcontains(var.allowed_proxy_source_prefix, ":") && try(tonumber(element(split("/", var.allowed_proxy_source_prefix), 1)) >= 16, false)
+    error_message = "allowed_proxy_source_prefix must be your reverse proxy's own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork."
+  }
 }
 
 variable "gallery_image_id" {

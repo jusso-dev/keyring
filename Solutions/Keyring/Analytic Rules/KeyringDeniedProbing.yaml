@@ -1,7 +1,7 @@
 id: 3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b03
 name: 'Keyring: one person denied in several vaults'
 description: |
-  Identifies when Azure Key Vault denies one person through Keyring at least 5 times across 3 or more distinct vaults within 60 minutes, indicating possible access probing.
+  Identifies when Azure Key Vault denies one person through Keyring at least 5 times across 3 or more distinct vaults within 60 minutes, indicating possible access probing. Counts reads of a value, downloads and changes, not refused page views.
 severity: Medium
 status: Available
 requiredDataConnectors:
@@ -23,6 +23,10 @@ query: |
   let probingVaults = 3;
   let probingDenied = 5;
   // One person denied by Key Vault in several vaults: probing for access.
+  // Counts what Keyring records: reads of a value, downloads and changes. A page
+  // that lists a vault or shows an item writes no event, so somebody only
+  // opening vaults they have no role on isn't seen here. Key Vault logs those
+  // refusals itself (HTTP 403): infra/alerts/access.bicep alerts on them.
   // Looks back window + delay for late rows; alerts only when a row counted
   // arrived in the last window.
   // Set by main.bicep: window, delay, probingVaults, probingDenied
@@ -47,5 +51,5 @@ entityMappings:
         columnName: ClientIp
 eventGroupingSettings:
   aggregationKind: AlertPerResult
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled

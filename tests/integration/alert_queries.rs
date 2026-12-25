@@ -95,7 +95,8 @@ fn template_reads_columns_the_way_the_audit_view_does() {
         let squashed_audit = squash(&audit);
         for line in template.split("\n| ") {
             let line = squash(line);
-            if line.contains("Status") {
+            // Nor does it go by when a row arrived: see the next test.
+            if line.contains("Status") || line.contains("ingestion_time") {
                 continue;
             }
             assert!(
@@ -104,6 +105,32 @@ fn template_reads_columns_the_way_the_audit_view_does() {
             );
         }
     }
+}
+
+/// Key Vault's log takes minutes to reach the workspace, so a rule that went
+/// by the time of the event would miss what arrived after it ran.
+#[test]
+fn every_rule_goes_by_when_a_row_arrived() {
+    for name in ["diagnosticsSource", "resourceSpecificSource"] {
+        let second = block(name).lines().nth(1).unwrap();
+        assert_eq!(second, "| where ingestion_time() > ago(ARRIVED)", "{name}");
+    }
+    let queries: Vec<&str> = TEMPLATE
+        .lines()
+        .filter(|l| l.trim_start().starts_with("query: '"))
+        .collect();
+    assert_eq!(queries.len(), 3);
+    for q in queries {
+        assert!(
+            q.contains("${sinceLastRun}") || q.contains("${lastQuarterHour}"),
+            "{q}"
+        );
+    }
+    // Longer than any of the evaluationFrequency values.
+    assert!(TEMPLATE.contains("var lookBack = 'PT2H'\n"));
+    assert!(TEMPLATE.contains("      windowSize: lookBack\n"));
+    // Azure Monitor takes no ingestion_time() in a rule that runs each minute.
+    assert!(!TEMPLATE.contains("'PT1M'"));
 }
 
 #[test]
@@ -126,7 +153,7 @@ fn template_puts_names_into_kql_only_as_json() {
     );
     assert!(TEMPLATE.contains("var namesLiteral = 'dynamic(${string(watchedSecretNames)})'"));
     for (i, line) in TEMPLATE.lines().enumerate() {
-        if line.contains("query:") || line.starts_with("var source") {
+        if line.contains("query:") || line.starts_with("var ") {
             assert!(
                 !line.contains("${vaultName}") && !line.contains("${watchedSecretNames"),
                 "line {} puts a raw parameter into KQL",

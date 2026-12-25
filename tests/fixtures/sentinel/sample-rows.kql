@@ -11,17 +11,25 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     Vault:string, ItemKind:string, ItemName:string, KvRequestId:string,
     SharePrincipalId:string, SharePrincipalType:string)
 [
-    // Alex: seen from 203.0.113.5 three days ago, then four reveals in the
-    // last half hour, one from a new address.
+    // Alex: seen from 203.0.113.5 three days ago, then three reveals and a
+    // copy in the last half hour, one from a new address.
     4320, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-0", "", "",
     90, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-1", "", "",
     95, "secret.rollback", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-old", "kv-3", "", "",
     30, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-10", "", "",
-    25, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "api-key", "kv-11", "", "",
+    25, "secret.copy.read", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "api-key", "kv-11", "", "",
     20, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-two", "secret", "smtp", "kv-12", "", "",
     10, "secret.reveal", "success", "", "a1", "alex@example.com", "198.51.100.7", "Firefox", "kv-one", "secret", "db-password", "kv-13", "", "",
-    // Blair: first time seen, one reveal. No new address alert for a
-    // first-time person.
+    // Finn: at work from 203.0.113.6 for days. Somebody signs in as them from
+    // 198.51.100.9, waits two hours and copies a secret: still a new address.
+    // They also reveal one from the usual address, for the first time.
+    2880, "session.sign_in", "success", "", "n14", "finn@example.com", "203.0.113.6", "Firefox", "", "", "", "", "", "",
+    140, "session.sign_in", "success", "", "n14", "finn@example.com", "198.51.100.9", "Chrome", "", "", "", "", "", "",
+    15, "secret.copy.read", "success", "", "n14", "finn@example.com", "198.51.100.9", "Chrome", "kv-one", "secret", "smtp", "kv-60", "", "",
+    12, "secret.reveal", "success", "", "n14", "finn@example.com", "203.0.113.6", "Firefox", "kv-one", "secret", "smtp", "kv-61", "", "",
+    // Blair: signed in for the first time two hours ago, one reveal. No new
+    // address alert for a first-time person.
+    120, "session.sign_in", "success", "", "b2", "blair@example.com", "192.0.2.9", "Edge", "", "", "", "", "", "",
     20, "secret.reveal", "success", "", "b2", "blair@example.com", "192.0.2.9", "Edge", "kv-one", "secret", "db-password", "kv-14", "", "",
     // Casey: denied in three vaults, six times.
     40, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-one", "secret", "a", "kv-20", "", "",
