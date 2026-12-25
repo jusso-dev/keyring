@@ -66,15 +66,15 @@
     </a>
 
     <a class="kpi-card {% if s.expired > 0 || s.expiring_warn > 0 %}kpi-danger{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry">
-      <div class="kpi-top"><span class="kpi-label">Expired or within {{ s.expiry_warn_days }} days</span></div>
+      <div class="kpi-top"><span class="kpi-label">Expired or within {{ crate::text::days(s.expiry_warn_days) }}</span></div>
       <div class="kpi-value">{{ s.tally(s.expired + s.expiring_warn) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.expired }} expired · {{ s.least() }}{{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.expired }} expired · {{ s.least() }}{{ s.expiring_warn }} within {{ crate::text::days(s.expiry_warn_days) }}{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.neglected > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
       <div class="kpi-top"><span class="kpi-label">Stale or no expiry</span></div>
       <div class="kpi-value">{{ s.tally(s.neglected) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.least() }}{{ s.no_expiry }} no expiry{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.stale }} over {{ crate::text::days(s.stale_after_days) }} old · {{ s.least() }}{{ s.no_expiry }} no expiry{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.defender.open.high > 0 %}kpi-danger{% elif s.defender.open.total() > 0 || s.defender.vaults_off > 0 %}kpi-warn{% elif s.defender.alerts_error.is_some() || s.defender.vaults_unknown > 0 %}kpi-accent{% else %}kpi-ok{% endif %}" href="/defender">

@@ -6,7 +6,7 @@
 <h1 style="margin:0 0 12px;font-size:20px;font-weight:600">{{ n.heading }}</h1>
 {% for l in n.lines %}<p style="margin:0 0 12px">{{ l }}</p>
 {% endfor %}
-{%- if let Some(n_max) = last_of %}<p style="margin:0 0 12px;font-weight:600">Keyring sends one address at most {{ n_max }} emails of this kind in an hour, and for somebody this is the last for now. If more happens before then, it is only in the audit log.</p>
+{%- if let Some(n_max) = last_of %}<p style="margin:0 0 12px;font-weight:600">This may be the last of these emails you get for up to an hour: Keyring sends one address at most {{ n_max }} email{% if *n_max != 1 %}s{% endif %} of this kind in that time. If more happens, it is only in the audit log.</p>
 {% endif %}
 {%- if (n.show_ctx_item && item.is_some()) || !n.facts.is_empty() %}
 <table style="border-collapse:collapse;margin:0 0 16px">

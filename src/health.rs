@@ -317,11 +317,11 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         .as_deref()
         .map(|p| format!(" ({})", lower_first(p)))
         .unwrap_or_default();
-    let days = l.thresholds.expiry_warn_days;
+    let days = crate::text::days(l.thresholds.expiry_warn_days);
     let expiring = if l.expired + l.expiring > 0 {
         let what = match (l.expired, l.expiring) {
             (0, n) => format!(
-                "{} {} within {days} days",
+                "{} {} within {days}",
                 items(n),
                 if n == 1 { "expires" } else { "expire" }
             ),
@@ -331,7 +331,7 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
                 if n == 1 { "has" } else { "have" }
             ),
             (x, n) => format!(
-                "{} expired and {n} more {} within {days} days",
+                "{} expired and {n} more {} within {days}",
                 items(x),
                 if n == 1 { "expires" } else { "expire" }
             ),

@@ -639,6 +639,11 @@ async fn every_link_opens() {
         ("KEYRING_SHARING", "true"),
         ("KEYRING_ALLOW_PURGE", "true"),
         ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE),
+        // One of each, as "1 days" is easily written.
+        ("KEYRING_EXPIRY_WARN_DAYS", "1"),
+        ("KEYRING_STALE_AFTER_DAYS", "1"),
+        ("KEYRING_SHARE_MAX_DAYS", "1"),
+        ("KEYRING_PASSWORD_POLICY", "min=1,digit"),
     ];
     let vaults = VAULTS.into_iter().zip(states).collect();
     let w = support::world_of_vaults_with(vaults, &settings).await;
@@ -660,6 +665,30 @@ async fn every_link_opens() {
             continue;
         }
         let html = support::body_text(res).await;
+        let said = words(&html);
+        for noun in [
+            "days",
+            "months",
+            "hours",
+            "minutes",
+            "vaults",
+            "secrets",
+            "certificates",
+            "certs",
+            "keys",
+            "items",
+            "events",
+            "alerts",
+            "people",
+            "characters",
+            "warnings",
+            "checks",
+            "subscriptions",
+            "credentials",
+            "requests",
+        ] {
+            assert!(!said.contains(&format!(" 1 {noun}")), "{path}: 1 {noun}");
+        }
         if path.starts_with("/reports/executive/export") {
             // A document of its own, with no menu to skip.
             let problem = support::browser::structure_problem(&html);

@@ -16,7 +16,7 @@ use crate::defender::{self, Defender, PlanState, SeverityCounts, VaultDefender};
 use crate::environments::{self, EnvLabel};
 use crate::expiry::{Item, ItemType};
 use crate::owner;
-use crate::text::count;
+use crate::text::{count, days};
 
 /// Maximum characters for white-label report text fields.
 const MAX_BRAND_TEXT: usize = 100;
@@ -955,7 +955,7 @@ fn controls(
         )
         .of_items(skipped_vaults),
         control_bar(
-            &format!("Rotated within {stale_after_days} days"),
+            &format!("Rotated within {}", days(stale_after_days)),
             n.enabled() - n.stale,
             n.enabled(),
         )
@@ -1235,7 +1235,7 @@ fn actions(
     open: SeverityCounts,
     t: Thresholds,
 ) -> Vec<ActionItem> {
-    let (warn_days, stale_days) = (t.expiry_warn_days, t.stale_after_days);
+    let (warn, stale) = (days(t.expiry_warn_days), days(t.stale_after_days));
     let mut actions = Vec::new();
     if open.high + open.medium > 0 {
         actions.push(ActionItem {
@@ -1265,7 +1265,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Schedule renewal for {} expiring within {warn_days} days", count(n.expiring_warn, "credential")),
+            title: format!("Schedule renewal for {} expiring within {warn}", count(n.expiring_warn, "credential")),
             detail: "Confirm owners and notify lists on each expiring item and rotate before expiry to prevent service disruption.".to_owned(),
             // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
             // group holds "within N days": link to all of it, soonest first.
@@ -1325,7 +1325,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Review {} unchanged for over {stale_days} days", count(n.stale, "stale credential")),
+            title: format!("Review {} unchanged for over {stale}", count(n.stale, "stale credential")),
             detail: "Long-lived static credentials widen blast radius; rotate or migrate workloads to Managed Identities where possible.".to_owned(),
             href: "/expiry/age",
         });

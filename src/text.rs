@@ -20,6 +20,11 @@ pub(crate) fn count(n: impl Borrow<usize>, one: &str) -> String {
     format!("{n} {one}{}", s(n))
 }
 
+/// "1 day", "30 days": for a number that comes from a setting.
+pub(crate) fn days(n: impl Borrow<u32>) -> String {
+    count(*n.borrow() as usize, "day")
+}
+
 /// The parts as a sentence has them: "a", "a and b", "a, b and c".
 pub(crate) fn and(parts: &[String]) -> String {
     match parts {
@@ -58,5 +63,6 @@ mod tests {
             ["0 vaults", "1 vault", "2 vaults", "21 vaults"]
         );
         assert_eq!([0, 1, 2].map(them), ["them", "it", "them"]);
+        assert_eq!([1, 30].map(days), ["1 day", "30 days"]);
     }
 }

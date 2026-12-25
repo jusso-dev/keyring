@@ -372,7 +372,8 @@ fn checked_until(raw: &str, max_days: u32) -> Result<i64, String> {
     }
     if day > today + i64::from(max_days) * 86_400 {
         return Err(format!(
-            "A share can last at most {max_days} days. Pick an earlier end date."
+            "A share can last at most {}. Pick an earlier end date.",
+            crate::text::days(max_days)
         ));
     }
     Ok(day)

@@ -546,7 +546,7 @@ async fn reaching_the_limit_is_said_to_them_and_in_the_audit_log() {
         .iter()
         .map(|a| {
             let c = &a.body["content"];
-            let last = "at most 3 emails of this kind in an hour";
+            let last = "at most 3 emails of this kind in that time";
             let both = ["plainText", "html"].map(|k| c[k].as_str().unwrap().contains(last));
             assert_eq!(both[0], both[1]);
             both[0]
@@ -1030,6 +1030,7 @@ mod health {
             m[1].0
         );
         assert!(m[1].0.contains("Dropped in this incident: 0"), "{}", m[1].0);
+        assert!(m[1].0.contains("None were dropped"), "{}", m[1].0);
         // Healthy again: nothing more.
         clock.advance(min(5));
         w.tick();

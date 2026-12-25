@@ -363,7 +363,11 @@ impl HealthWatch {
                 Notice::plain("Keyring's audit sink has recovered")
                     .footer(HEALTH_FOOTER)
                     .line("Keyring is sending its audit events to Log Analytics again.")
-                    .line("Events dropped while it was failing are not in KeyringAudit_CL. They are still in Keyring's standard output log for that time.")
+                    .line(if dropped == 0 {
+                        "None were dropped while it was failing."
+                    } else {
+                        "Events dropped while it was failing are not in KeyringAudit_CL. They are still in Keyring's standard output log for that time."
+                    })
                     .fact("Failing for about", format!("{minutes} minutes"))
                     .fact("Dropped in this incident", dropped.to_string())
             }

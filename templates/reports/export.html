@@ -270,7 +270,7 @@
         <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }} · {{ snap.least() }}{{ crate::text::count(snap.certs_count, "cert") }} · {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</div>
       </div>
       <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
-        <div class="kpi-lbl">Expired or within {{ snap.expiry_warn_days }} days</div>
+        <div class="kpi-lbl">Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</div>
         <div class="kpi-num">{{ snap.tally(snap.expired + snap.expiring_warn) }}</div>
         <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired · {{ snap.least() }}{{ snap.expiring_warn }} soon{% endif %}</div>
       </div>
@@ -290,7 +290,7 @@
       <div class="kpi {% if snap.neglected > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
         <div class="kpi-lbl">Stale or no expiry</div>
         <div class="kpi-num">{{ snap.tally(snap.neglected) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} over {{ snap.stale_after_days }} days old · {{ snap.least() }}{{ snap.no_expiry }} no expiry{% endif %}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} over {{ crate::text::days(snap.stale_after_days) }} old · {{ snap.least() }}{{ snap.no_expiry }} no expiry{% endif %}</div>
       </div>
     </div>
 

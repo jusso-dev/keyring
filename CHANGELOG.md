@@ -75,6 +75,8 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - Uploading or creating a certificate while a request for the same name was in progress blamed a deleted certificate that wasn't there. The page says what the request is and leads to it. Names being recovered or deleted are told apart as well.
 - PIM doesn't end access in its first five minutes, so revoking a share just made by mistake failed with only Azure's code to go by. The page says that the person can still read the secret, when to try again, and that disabling the secret stops them. Turning a role off too soon, and asking for one twice, are explained as well.
 - "Cancel this request" could never work on a certificate request that had failed, because Key Vault only takes a request to cancel for one in progress. It is now "Remove this request", and does. One that was issued meanwhile is said to be, and cancelling one with an issuer says that the issuer may still issue it.
+- The last email somebody can have within the hour says so in plainer words, and a recovered audit sink says that no event was dropped when none was.
+- "1 days" and "1 months", in a certificate's renewal and wherever a setting of 1 is shown.
 - **Search** showed Keyring's own secret types as `application/vnd.keyring.login+json;v=1`, where every other page says **Login**. Search and a vault's list both find them by that name now.
 - The JSON report counted a credential tagged `Owner` as owned, where every page goes by the tag `owner` and shows it as having none.
 - For the last day before each limit an item contradicted itself: **Active** beside "in 30 days", or "in 7 days" under **8 to 30 days**. Every page counts the days left the way it says them now.

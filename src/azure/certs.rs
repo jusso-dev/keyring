@@ -171,7 +171,7 @@ impl Policy {
             return "Nothing happens automatically".into();
         };
         let when = match (a.trigger.days_before_expiry, a.trigger.lifetime_percentage) {
-            (Some(d), _) => format!("{d} days before it expires"),
+            (Some(d), _) => format!("{} before it expires", crate::text::days(d)),
             (_, Some(p)) => format!("at {p}% of its lifetime"),
             _ => "near expiry".into(),
         };

@@ -381,7 +381,7 @@ impl PolicyView {
                 .x509_props
                 .as_ref()
                 .and_then(|x| x.validity_months)
-                .map(|m| format!("{m} months"))
+                .map(|m| crate::text::count(m as usize, "month"))
                 .unwrap_or_default(),
         }
     }
