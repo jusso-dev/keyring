@@ -547,7 +547,49 @@ async fn import_409_names_the_deleted_certificate() {
         .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     let html = body_text(res).await;
-    assert!(html.contains("A deleted certificate called web-tls can still be recovered"));
+    assert!(html.contains("A deleted certificate called web-tls is still being kept"));
+}
+
+/// Someone asked an issuer for the certificate in the portal, got it another
+/// way and uploads it. Key Vault refuses until the request has ended, which
+/// has nothing to do with deleted certificates.
+#[tokio::test]
+async fn import_409_for_a_request_in_progress_leads_to_it() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    let ask = |status: &str| {
+        w.kv.state
+            .certs
+            .lock()
+            .unwrap()
+            .get_mut("web-tls")
+            .unwrap()
+            .pending =
+            Some(serde_json::json!({"status": status, "issuer": {"name": "DigiCert-OV"}}));
+    };
+    ask("inProgress");
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("Nothing was uploaded"), "{html}");
+    assert!(
+        html.contains("A request for web-tls hasn&#39;t finished"),
+        "{html}"
+    );
+    assert!(!html.contains("deleted"), "{html}");
+    assert!(
+        html.contains("href=\"/v/kv-test/certificates/web-tls\">See the certificate</a>"),
+        "{html}"
+    );
+    // Once it has ended the upload goes through.
+    ask("cancelled");
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

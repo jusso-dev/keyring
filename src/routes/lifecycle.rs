@@ -537,6 +537,53 @@ pub(crate) fn deleted_detail(
     .into_response()
 }
 
+/// Why Key Vault answered 409 to making something with a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotFree {
+    /// A deleted one is still kept.
+    Deleted,
+    Recovering,
+    Deleting,
+    /// Anything else. For a certificate, Microsoft says a request in
+    /// progress for the same name.
+    Busy,
+}
+
+impl NotFree {
+    pub(crate) fn of(err: &AzureError) -> Self {
+        let AzureError::Status { code: Some(c), .. } = err else {
+            return Self::Busy;
+        };
+        match c.to_ascii_lowercase().as_str() {
+            "objectisdeletedbutrecoverable" => Self::Deleted,
+            "objectisbeingrecovered" => Self::Recovering,
+            "objectisbeingdeleted" => Self::Deleting,
+            _ => Self::Busy,
+        }
+    }
+
+    pub(crate) fn says(self, kind: Kind, name: &str) -> String {
+        let (noun, plural) = (kind.noun(), kind.plural());
+        match self {
+            Self::Deleted => format!(
+                "A deleted {noun} called {name} is still being kept. Recover it from deleted {plural}, or pick another name."
+            ),
+            Self::Recovering => format!(
+                "A deleted {noun} called {name} is being recovered. Wait a few seconds, then open it from the list of {plural}."
+            ),
+            Self::Deleting => format!(
+                "A {noun} called {name} is being deleted. Wait a minute and try again, or pick another name."
+            ),
+            Self::Busy if kind == Kind::Certificate => format!(
+                "A request for {name} hasn't finished, and Key Vault takes nothing else for that name until it has. Wait for it, or cancel it on the certificate's page."
+            ),
+            Self::Busy => format!(
+                "Key Vault is busy with a {noun} called {name}. Wait a moment and try again, or pick another name."
+            ),
+        }
+    }
+}
+
 pub(crate) fn redirect_with(state: &AppState, to: &str, message: String) -> Response {
     flash::redirect_success(state, to, message)
 }
@@ -563,6 +610,47 @@ pub(crate) fn recovered(state: &AppState, kind: Kind, vault: &str, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_isnt_free_says_why() {
+        let conflict = |code: Option<&str>| AzureError::Status {
+            status: 409,
+            code: code.map(str::to_owned),
+            message: None,
+        };
+        for (code, why, says) in [
+            (
+                Some("ObjectIsDeletedButRecoverable"),
+                NotFree::Deleted,
+                "A deleted key called k is still being kept. Recover it from deleted keys, or pick another name.",
+            ),
+            (
+                Some("ObjectIsBeingRecovered"),
+                NotFree::Recovering,
+                "is being recovered",
+            ),
+            (
+                Some("ObjectIsBeingDeleted"),
+                NotFree::Deleting,
+                "is being deleted",
+            ),
+            (
+                Some("Conflict"),
+                NotFree::Busy,
+                "Key Vault is busy with a key called k",
+            ),
+            (None, NotFree::Busy, "try again"),
+        ] {
+            assert_eq!(NotFree::of(&conflict(code)), why, "{code:?}");
+            let said = why.says(Kind::Key, "k");
+            assert!(said.contains(says), "{said}");
+        }
+        assert!(
+            NotFree::Busy
+                .says(Kind::Certificate, "c")
+                .starts_with("A request for c hasn't finished")
+        );
+    }
 
     #[test]
     fn recovery_levels() {

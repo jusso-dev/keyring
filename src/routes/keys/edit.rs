@@ -18,8 +18,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::forms::{FieldErrors, name_problem, policy_changed, stamp};
-use crate::routes::lifecycle::Kind;
-use crate::routes::lifecycle::redirect_with;
+use crate::routes::lifecycle::{Kind, NotFree, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
@@ -355,13 +354,8 @@ pub(crate) async fn create(
             &vault_path(&vault, &format!("/keys/{name}")),
             format!("Created {name}."),
         )),
-        Err(AzureError::Status { status: 409, .. }) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "A deleted key called {name} is still being kept. Recover it from deleted keys, or pick another name."
-                ),
-            );
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let errors = FieldErrors::one("name", NotFree::of(&e).says(Kind::Key, &name));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             Ok(create_page(shell, vault, (f, suggest), errors))
         }

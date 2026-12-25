@@ -148,6 +148,20 @@ fn deleted_name_conflict() -> Response {
     )
 }
 
+/// "When a pending request's state is inProgress, create (and import)
+/// operations will fail with an http status code of 409".
+fn pending_conflict(s: &KvState, name: &str) -> Option<Response> {
+    settle(s, name);
+    let certs = s.certs.lock().unwrap();
+    let pending = certs.get(name)?.pending.as_ref()?;
+    (pending["status"] == "inProgress").then(|| {
+        json_response(
+            StatusCode::CONFLICT,
+            json!({"error": {"code": "Conflict", "message": "A new key vault certificate can not be created or imported while a pending key vault certificate's status is inProgress."}}),
+        )
+    })
+}
+
 /// A 400 with Key Vault's own message, which Keyring now shows.
 fn bad_request(message: &str) -> Response {
     json_response(
@@ -538,6 +552,9 @@ async fn import(
     if s.deleted_certs.lock().unwrap().contains_key(&name) {
         return deleted_name_conflict();
     }
+    if let Some(busy) = pending_conflict(&s, &name) {
+        return busy;
+    }
     if let Some(refused) = super::keyvault::tag_problem(&body) {
         return refused;
     }
@@ -615,6 +632,9 @@ async fn create(
     let body: Value = serde_json::from_str(&body).unwrap();
     if s.deleted_certs.lock().unwrap().contains_key(&name) {
         return deleted_name_conflict();
+    }
+    if let Some(busy) = pending_conflict(&s, &name) {
+        return busy;
     }
     s.creates.lock().unwrap().push(ImportRecord {
         name: name.clone(),

@@ -104,6 +104,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | The certificate has already expired | "This certificate has already expired." on the preview |
 | The key stays in Key Vault | **The private key can't be downloaded**: "You can still download the public certificate." |
 | Not issued yet | **No certificate yet**: "Check the pending request on its page." |
+| A request for the name hasn't finished | "A request for" the name "hasn't finished, and Key Vault takes nothing else for that name until it has." Wait for it, or cancel it on the certificate's page |
 | A deleted certificate has the name | "A deleted certificate called" the name "is still being kept. Recover it from deleted certificates, or pick another name." |
 | Your Keyring asks for a reason or a fresh sign-in before a private key download | As for a secret's value, see [02 Secrets](02-secrets.md) |
 

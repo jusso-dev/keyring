@@ -22,7 +22,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash;
 use crate::routes::forms::{CsrfForm, FieldErrors};
-use crate::routes::lifecycle::redirect_with;
+use crate::routes::lifecycle::{Kind, NotFree, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
@@ -539,13 +539,8 @@ pub(crate) async fn create(
                 message,
             ))
         }
-        Err(AzureError::Status { status: 409, .. }) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "A deleted certificate called {name} is still being kept. Recover it from deleted certificates, or pick another name."
-                ),
-            );
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let errors = FieldErrors::one("name", NotFree::of(&e).says(Kind::Certificate, &name));
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(

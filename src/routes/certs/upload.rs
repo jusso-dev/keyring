@@ -27,9 +27,10 @@ use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::pkcs12;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
+use crate::routes::error::{Need, NextStep, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
@@ -761,10 +762,18 @@ pub(crate) async fn confirm(
             ));
         }
     }
-    match guard.write(api(&state, &session, &vault).import(&name, &body)).await {
+    match guard
+        .write(api(&state, &session, &vault).import(&name, &body))
+        .await
+    {
         Ok(_) => {
-            let mut res = Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
-            flash::set(&state, &mut res, &Flash::success(format!("Uploaded {name}.")));
+            let mut res =
+                Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
+            flash::set(
+                &state,
+                &mut res,
+                &Flash::success(format!("Uploaded {name}.")),
+            );
             Ok(res)
         }
         // Key Vault answers 400 when it can't open the file. Say what's
@@ -778,21 +787,38 @@ pub(crate) async fn confirm(
             };
             let errors = FieldErrors::one("file", message);
             Ok(upload_page(
-            Some((&state, &session)),
-            shell, vault, view, errors, rejection_message(&e)).await)
-        }
-        // An existing live certificate never gives 409 on import. Only a
-        // deleted one that can still be recovered does.
-        Err(AzureError::Status { status: 409, .. }) => Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::CONFLICT,
-                "That name is taken",
-                format!("A deleted certificate called {name} can still be recovered. Recover it from deleted certificates, or pick another name."),
+                Some((&state, &session)),
+                shell,
+                vault,
+                view,
+                errors,
+                rejection_message(&e),
             )
-            .returning_to(&vault_path(&vault, "/certificates/-/upload")),
-        )
-        .into()),
+            .await)
+        }
+        // An existing live certificate doesn't give 409 on import.
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let why = NotFree::of(&e);
+            let problem = Problem::new(
+                StatusCode::CONFLICT,
+                "Nothing was uploaded",
+                why.says(Kind::Certificate, &name),
+            );
+            let form = vault_path(&vault, "/certificates/-/upload");
+            Err(PageError::new(
+                shell,
+                match why {
+                    NotFree::Busy => problem
+                        .leading_to(
+                            &Kind::Certificate.item_url(&vault, &name),
+                            "See the certificate",
+                        )
+                        .with_also(NextStep::Retry(form)),
+                    _ => problem.returning_to(&form),
+                },
+            )
+            .into())
+        }
         Err(err) => Err(write_problem(
             shell,
             &err,
