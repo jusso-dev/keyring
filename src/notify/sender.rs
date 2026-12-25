@@ -42,7 +42,7 @@ use serde_json::json;
 use tokio::sync::{Notify, watch};
 use url::Url;
 
-use super::rate::RateLimit;
+use super::rate::{Allowed, RateLimit};
 use super::{
     Address, EmailBody, EmailContext, Enqueued, ItemRef, MAX_BODY_BYTES, MAX_RECIPIENTS,
     Notification, NotifyType, subject,
@@ -373,12 +373,13 @@ impl Notifier {
         // Rendered before any rate limit is used, so a body that can't be
         // sent costs nobody their count.
         let link = n.item.as_ref().map(|i| i.link(&self.settings.base_url));
-        let ctx = EmailContext {
+        let mut ctx = EmailContext {
             kind: n.kind,
             item: n.item.as_ref(),
             link: link.as_deref(),
+            last_of: None,
         };
-        let rendered = match n.data.render(&ctx) {
+        let mut rendered = match n.data.render(&ctx) {
             Ok(r) if r.text.len() + r.html.len() <= MAX_BODY_BYTES => r,
             _ => {
                 self.counts.invalid.fetch_add(1, Ordering::Relaxed);
@@ -393,6 +394,9 @@ impl Notifier {
         // Was anyone left out only by the rate limit? Then a later try can
         // reach them, whoever else can never be sent to.
         let mut limited = false;
+        // Said once an hour in the audit log, or anyone could keep somebody
+        // from hearing of one thing by sending them plenty of another.
+        let mut newly_limited = Vec::new();
         for a in n.to {
             // One mailbox once, however its address is written.
             let key = a.mailbox_key();
@@ -403,12 +407,33 @@ impl Notifier {
                 self.counts.not_allowed.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            if !self.rate.allow(n.kind, &a) {
-                self.counts.rate_limited.fetch_add(1, Ordering::Relaxed);
-                limited = true;
-                continue;
+            match self.rate.allow(n.kind, &a) {
+                Allowed::Yes => {}
+                Allowed::Last => ctx.last_of = Some(self.rate.most()),
+                Allowed::No { first } => {
+                    self.counts.rate_limited.fetch_add(1, Ordering::Relaxed);
+                    limited = true;
+                    if first {
+                        newly_limited.push(a);
+                    }
+                    continue;
+                }
             }
             to.push(a);
+        }
+        if !newly_limited.is_empty() {
+            self.audit_event(
+                n.kind,
+                n.item.as_ref(),
+                &newly_limited,
+                Ending::GaveUp,
+                Some("recipient_rate_limited"),
+            );
+        }
+        if ctx.last_of.is_some()
+            && let Ok(r) = n.data.render(&ctx)
+        {
+            rendered = r;
         }
         if to.is_empty() {
             tracing::info!(

@@ -523,6 +523,47 @@ async fn the_rate_limit_holds_each_recipient_and_type() {
     until("sent", || r.n.health().delivered == 4).await;
 }
 
+/// Anyone can have Keyring email a colleague, by naming them on a secret of
+/// their own. So using up the hour's emails to them isn't quiet: the last one
+/// says that it is, and the audit log says so once.
+#[tokio::test]
+async fn reaching_the_limit_is_said_to_them_and_in_the_audit_log() {
+    let r = rig_with(|s| s.per_hour = 3).await;
+    for _ in 0..3 {
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    }
+    for _ in 0..4 {
+        assert_eq!(
+            r.n.enqueue(notice(&["alex@example.com"])),
+            Enqueued::RateLimited
+        );
+    }
+    until("sent", || r.n.health().delivered == 3).await;
+    let said: Vec<bool> = r
+        .acs
+        .state
+        .attempts()
+        .iter()
+        .map(|a| {
+            let c = &a.body["content"];
+            let last = "at most 3 emails of this kind in an hour";
+            let both = ["plainText", "html"].map(|k| c[k].as_str().unwrap().contains(last));
+            assert_eq!(both[0], both[1]);
+            both[0]
+        })
+        .collect();
+    assert_eq!(said, [false, false, true]);
+    // Three sent, and one event for the four that weren't.
+    let rows = notify_rows(&r, 4).await;
+    let limited: Vec<_> = rows
+        .iter()
+        .filter(|r| r["ReasonCode"] == "recipient_rate_limited")
+        .collect();
+    assert_eq!(limited.len(), 1, "{rows:#?}");
+    assert_eq!(limited[0]["Action"], "notify.failed");
+    assert_eq!(limited[0]["NotifyRecipientCount"], 1);
+}
+
 #[tokio::test]
 async fn the_allow_list_holds_every_recipient() {
     let r = rig_with(|s| s.allowed_domains = Some(vec!["example.com".into()])).await;

@@ -55,7 +55,7 @@ fn run_all_benchmarks() {
         let rl = RateLimit::new(20, Duration::from_secs(3600), 10_000);
         for i in 0..10_000 {
             let addr = Address::parse(&format!("u{i}@example.com")).unwrap();
-            assert!(rl.allow(NotifyType::Expiry, &addr));
+            assert!(rl.allow(NotifyType::Expiry, &addr).sent());
         }
         let probes: Vec<Address> = (0..2_000)
             .map(|i| Address::parse(&format!("flood{i}@example.com")).unwrap())
@@ -63,7 +63,7 @@ fn run_all_benchmarks() {
         bench("1. rate_limit_full_map_2000_new_keys", 5, || {
             let mut denied = 0usize;
             for addr in &probes {
-                if !rl.allow(NotifyType::Expiry, addr) {
+                if !rl.allow(NotifyType::Expiry, addr).sent() {
                     denied += 1;
                 }
             }

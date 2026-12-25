@@ -749,6 +749,7 @@ mod tests {
                 kind: NotifyType::Health,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap();
         assert!(

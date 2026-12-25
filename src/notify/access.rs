@@ -457,6 +457,7 @@ mod tests {
                 kind: super::super::NotifyType::AccessRequests,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap()
     }

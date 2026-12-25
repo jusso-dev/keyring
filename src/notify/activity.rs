@@ -761,6 +761,7 @@ mod tests {
                 kind: NotifyType::Destructive,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap();
         assert!(

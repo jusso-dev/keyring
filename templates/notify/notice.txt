@@ -2,6 +2,10 @@
 {% for l in n.lines %}
 {{ l }}
 {%- endfor %}
+{%- if let Some(n_max) = last_of %}
+
+Keyring sends one address at most {{ n_max }} emails of this kind in an hour, and for somebody this is the last for now. If more happens before then, it is only in the audit log.
+{%- endif %}
 {%- if n.show_ctx_item %}{% if let Some(i) = item %}
 Item: {{ i.kind().as_str() }} {{ i.name() }}
 Vault: {{ i.vault() }}

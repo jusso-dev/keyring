@@ -504,7 +504,7 @@ fn prop_request_limit_matches_reference_model() {
     let zero_rl = RateLimit::new(0, window, 2);
     for i in 0..5 {
         let a = Address::parse(&format!("u{i}@example.com")).unwrap();
-        assert!(!zero_rl.allow(NotifyType::Expiry, &a));
+        assert!(!zero_rl.allow(NotifyType::Expiry, &a).sent());
     }
     assert_eq!(zero_rl.tracked(), 0);
 

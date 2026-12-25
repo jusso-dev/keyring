@@ -956,6 +956,7 @@ mod tests {
                 kind: NotifyType::Expiry,
                 item: Some(&e.item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         for b in [&r.text, &r.html] {
@@ -988,6 +989,7 @@ mod tests {
                 kind: NotifyType::Expiry,
                 item: Some(&e.item),
                 link: None,
+                last_of: None,
             })
             .unwrap();
         for b in [&r.text, &r.html] {

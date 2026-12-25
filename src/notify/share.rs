@@ -86,6 +86,7 @@ mod tests {
                 kind: NotifyType::Shares,
                 item: Some(&item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         assert!(!r.html.contains("<a href=\"https://evil"), "{}", r.html);

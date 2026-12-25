@@ -371,6 +371,9 @@ pub struct EmailContext<'a> {
     pub item: Option<&'a ItemRef>,
     /// The item's page in Keyring, when there is an item.
     pub link: Option<&'a str>,
+    /// Set on the last email of this kind that somebody it goes to can have
+    /// within the hour: how many that is.
+    pub last_of: Option<u32>,
 }
 
 /// A rendered body.
@@ -511,6 +514,7 @@ struct EmailText<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 #[derive(askama::Template)]
@@ -520,6 +524,7 @@ struct EmailHtml<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 impl EmailBody for Notice {
@@ -531,6 +536,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -538,6 +544,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -726,6 +733,7 @@ mod tests {
                 kind: NotifyType::Expiry,
                 item: Some(&item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         assert!(!r.html.contains("<script>"), "{}", r.html);
