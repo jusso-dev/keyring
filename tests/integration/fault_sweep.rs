@@ -110,7 +110,7 @@ async fn a_change_is_never_called_done_unless_key_vault_says_so() {
             assert_ne!(a.status, StatusCode::INTERNAL_SERVER_ERROR, "{what}");
             // A plain refusal is one. After anything else the change may
             // have been made, so the page says that and nothing firmer.
-            let refused = matches!(how, Broken::Status(400..=499));
+            let refused = matches!(how, Broken::Status(400..=499) | Broken::WantsMfa(_));
             assert_eq!(
                 a.text.contains("can't tell if that worked"),
                 !refused,

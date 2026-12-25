@@ -18,7 +18,7 @@ pub(crate) enum Broken {
     /// An error status with Azure's error body.
     Status(u16),
     /// An error status that asks for a sign-in with MFA, as Azure Resource
-    /// Manager does. Not in [`Self::ALL`]: it leads to that sign-in.
+    /// Manager does.
     WantsMfa(u16),
     /// An error status with a page of HTML, as a gateway sends.
     HtmlStatus(u16),
@@ -41,7 +41,7 @@ pub(crate) enum Broken {
 }
 
 impl Broken {
-    pub(crate) const ALL: [Broken; 14] = [
+    pub(crate) const ALL: [Broken; 16] = [
         Broken::Status(400),
         Broken::Status(401),
         Broken::Status(403),
@@ -56,6 +56,8 @@ impl Broken {
         Broken::Null,
         Broken::WrongTypes,
         Broken::CutShort,
+        Broken::WantsMfa(401),
+        Broken::WantsMfa(403),
     ];
 
     /// The service did what was asked, whatever it answered.
