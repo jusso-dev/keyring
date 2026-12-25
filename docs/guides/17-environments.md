@@ -73,7 +73,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 | A value is a PEM key or certificate that lost its line breaks | Refused inline beside that vault's input. Each box holds one line, so set a value with line breaks from that vault's own **Create a secret** or **Set a new value** page |
 | A target vault already has a stricter `keyring-reveal` limit (`copy-only` or `none`) | Keyring automatically carries the stricter limit onto the new version; **Set across environments** never weakens an existing reveal limit |
 | A target vault has a certificate's backing secret or a soft-deleted secret of that name | That vault is marked **Managed** or **Deleted** without overwriting; the other environments still write |
-| `KEYRING_REQUIRE_REASON=all` is on | Asks for a reason (and ticket if configured) before writing; values are never written back into the reason page |
+| `KEYRING_REQUIRE_REASON=all` is on | Asks for a reason (and ticket if configured) before writing. Without one the form is shown again with what you typed, bar the values |
 
 ## What is recorded
 

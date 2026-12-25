@@ -26,6 +26,12 @@ async fn seeded(extra: &[(&'static str, &'static str)]) -> World {
     w
 }
 
+/// Changes sent to Key Vault so far.
+fn kv_writes(w: &support::World) -> usize {
+    let log = w.kv.state.log.lock().unwrap();
+    log.iter().filter(|l| !l.starts_with("GET ")).count()
+}
+
 /// Key Vault calls that read a value or change something. The reveal
 /// limit check before the reason reads properties only (the versions list,
 /// or the certificate), which aren't counted.
@@ -289,19 +295,24 @@ async fn all_covers_changes() {
 #[tokio::test]
 async fn a_secret_value_is_never_written_back_into_the_reason_page() {
     let w = seeded(&[ALL]).await;
+    let before = kv_writes(&w);
     let res = w
         .post(
             "/v/kv-test/secrets/db-password/value",
-            &[("value", "Brand-New-Value-999")],
+            &[
+                ("value", "Brand-New-Value-999"),
+                ("description", "The one for reports"),
+            ],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body_text(res).await;
     assert!(!html.contains("Brand-New-Value-999"), "{html}");
-    assert!(html.contains("type the value again"));
     assert!(
-        !html.contains("<form method=\"post\" action=\"/v/kv-test/secrets/db-password/value\"")
+        html.contains("value=\"The one for reports\"") || html.contains(">The one for reports<"),
+        "{html}"
     );
+    assert_eq!(kv_writes(&w), before, "nothing was saved");
     // The form itself has the field, so it can be filled in first time.
     let (_, html) = w.page("/v/kv-test/secrets/db-password/value").await;
     assert!(html.contains("name=\"reason\""));
@@ -321,46 +332,94 @@ async fn a_secret_value_is_never_written_back_into_the_reason_page() {
     );
 }
 
-/// A form that holds a value isn't carried onto the reason page. The page
-/// links to the form itself, not to the list or the item, and its errors
-/// don't link to fields it doesn't have.
+/// A form that holds a value is shown again with everything else that was
+/// typed, the short reason included, and says what is wrong with it. The value
+/// is not in it, and nothing is saved.
 #[tokio::test]
-async fn a_form_that_isnt_carried_is_linked_to() {
+async fn a_form_with_a_value_is_shown_again_with_what_was_typed() {
     let w = seeded(&[ALL, PATTERN]).await;
     *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
-    let bad = [("reason", "Rotating after a leak"), ("ticket", "nope")];
+    let before = kv_writes(&w);
+    let typed = [
+        ("description", "The one for reports"),
+        ("owner", "sam@example.com"),
+        ("tag_name_1", "team"),
+        ("tag_value_1", "payments"),
+        ("expires", "2099-01-01"),
+        ("reason", "Rotating after a leak"),
+        ("ticket", "nope"),
+    ];
     let across: &[(&str, &str)] = &[
         ("vaults", "kv-test,\"><script>,x"),
         ("name", "db-password"),
         ("env-vault-1", "kv-test"),
         ("env-val-1", "Brand-New-Value-999"),
     ];
-    let one: &[(&str, &str)] = &[("name", "fresh"), ("value", "Brand-New-Value-999")];
-    for (path, fields, form) in [
-        ("/v/kv-test/secrets/-/new", one, "/v/kv-test/secrets/-/new"),
-        (
-            "/v/kv-test/secrets/db-password/value",
-            one,
-            "/v/kv-test/secrets/db-password/value",
-        ),
-        (
-            "/environments/set",
-            across,
-            "/environments/set?vaults=kv-test&name=db-password",
-        ),
+    let new: &[(&str, &str)] = &[("name", "fresh"), ("value", "Brand-New-Value-999")];
+    for (path, fields, name) in [
+        ("/v/kv-test/secrets/-/new", new, "fresh"),
+        ("/v/kv-test/secrets/db-password/value", new, "db-password"),
+        ("/environments/set", across, "db-password"),
     ] {
-        let res = w.post(path, &[fields, &bad].concat()).await;
+        let res = w.post(path, &[fields, &typed].concat()).await;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert!(
+            res.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("no-store"),
+            "{path}"
+        );
         let html = body_text(res).await;
         crate::accessibility::page_basics(&html, path);
         assert!(!html.contains("Brand-New-Value-999"), "{path}");
-        assert!(html.contains("Give a ticket reference"), "{path}");
-        assert!(!html.contains("href=\"#ticket\""), "{path}");
-        let link = format!("href=\"{}\">Back to the form", form.replace('&', "&#38;"));
-        assert!(html.contains(&link), "{path}: no {link} in {html}");
-        let (status, html) = w.page(form).await;
-        assert_eq!(status, StatusCode::OK, "{form}");
-        assert!(html.contains("name=\"ticket\""), "{form}");
+        assert!(!html.contains("<script>,x"), "{path}");
+        assert!(
+            html.contains(&format!("action=\"{path}\"")),
+            "{path}: {html}"
+        );
+        assert!(
+            html.contains("href=\"#ticket\">Give a ticket reference"),
+            "{path}: {html}"
+        );
+        assert!(
+            !html.contains("href=\"#reason\""),
+            "{path}: the reason is fine"
+        );
+        assert!(html.contains(name), "{path}");
+        for kept in [
+            "The one for reports",
+            "sam@example.com",
+            "2099-01-01",
+            "Rotating after a leak",
+        ] {
+            assert!(html.contains(kept), "{path} lost {kept}: {html}");
+        }
+    }
+    assert_eq!(kv_writes(&w), before, "nothing was saved");
+    assert!(w.kv.state.current("fresh").is_none());
+}
+
+/// What else is wrong is said at the same time, not one after the other.
+#[tokio::test]
+async fn a_missing_reason_is_said_with_everything_else() {
+    let w = seeded(&[ALL]).await;
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[
+                ("name", "not a name"),
+                ("value", ""),
+                ("expires", "2001-01-01"),
+            ],
+        )
+        .await;
+    let html = body_text(res).await;
+    for field in ["name", "value", "expires", "reason"] {
+        assert!(
+            html.contains(&format!("href=\"#{field}\"")),
+            "{field}: {html}"
+        );
     }
 }
 

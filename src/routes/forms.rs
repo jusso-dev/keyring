@@ -155,6 +155,10 @@ impl FieldErrors {
         });
     }
 
+    pub fn extend(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
+
     /// The first message for `field`, if there is one.
     pub fn error_for(&self, field: &str) -> Option<&str> {
         self.0

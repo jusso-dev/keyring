@@ -189,6 +189,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - A refused list sent people with only a share to **My shares**, which can't work without Reader on the vault. My shares also called any failed lookup, such as throttling, a missing role.
 - A certificate that isn't issued yet no longer offers downloads, nor a disabled one its private key. The Defender page says which alerts it lists.
 - The walkthroughs were followed step by step against the pages, and some 40 steps, quotes and limits that had drifted are corrected, such as where **Disable** and **Delete** are, who can ask for access, and how to find a request ID.
+- With `KEYRING_REQUIRE_REASON=all`, creating a secret, setting a new value or setting one across environments without a good reason lost the whole form. The form is shown again with what was typed, bar the value, and says everything that is wrong at once.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

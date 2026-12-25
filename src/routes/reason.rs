@@ -66,6 +66,51 @@ struct ReasonPage {
     ticket: String,
 }
 
+/// A post with a value in it that the gate refused for want of a reason. The
+/// form is shown again with what was typed, bar the value, so only that and
+/// the reason have to be typed again.
+#[derive(Default)]
+pub(crate) struct ReasonAsked {
+    pub errors: FieldErrors,
+    pub reason: String,
+    pub ticket: String,
+}
+
+/// The form `action` was posted from, again. None of these can write: they
+/// only build the page. `None` when there is no such form, or it can't be read.
+async fn form_again(
+    action: Action,
+    parts: &axum::http::request::Parts,
+    bytes: axum::body::Bytes,
+    session: &CurrentSession,
+    shell: &Shell,
+    target: &Target,
+    asked: ReasonAsked,
+) -> Option<Response> {
+    let state = parts.extensions.get::<crate::AppState>()?;
+    let shell = shell.clone();
+    if action == Action::SecretMultiEnvSet {
+        let page = super::environments::again(state, session, shell, bytes, asked).await;
+        return Some(page.into_response());
+    }
+    let vault = target.vault.as_deref()?;
+    let posted = Request::from_parts(parts.clone(), Body::from(bytes));
+    let axum::Form(form) =
+        axum::Form::<super::secrets::form::SecretForm>::from_request(posted, &())
+            .await
+            .ok()?;
+    let page = match (action, target.name.as_deref()) {
+        (Action::SecretCreate, _) => {
+            super::secrets::edit::create_again(state, session, shell, vault, &form, asked).await
+        }
+        (Action::SecretSet, Some(name)) => {
+            super::secrets::edit::value_again(state, session, shell, vault, name, form, asked).await
+        }
+        _ => return None,
+    };
+    Some(page.into_response())
+}
+
 /// Run before an audited route's handler. Does nothing unless the
 /// settings ask for a reason for `action`.
 ///
@@ -197,6 +242,24 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
                     Some(v) => base_shell.for_vault(v, &session).at(target.section),
                     None => base_shell.at(target.section),
                 };
+                if action.holds_secret_material() {
+                    let asked = ReasonAsked {
+                        errors: said(&config, &problems, true),
+                        reason: crate::reason::typed(
+                            field("reason").unwrap_or_default(),
+                            crate::reason::MAX_REASON_CHARS,
+                        ),
+                        ticket: crate::reason::typed(
+                            field("ticket").unwrap_or_default(),
+                            crate::reason::MAX_TICKET_CHARS,
+                        ),
+                    };
+                    let again =
+                        form_again(action, &parts, bytes, &session, &shell, &target, asked).await;
+                    if let Some(page) = again {
+                        return no_store(page);
+                    }
+                }
                 return ask(
                     shell,
                     action,
@@ -249,33 +312,7 @@ fn ask(
     let carry = carried.len() <= MAX_CARRIED_FIELDS
         && !action.holds_secret_material()
         && !carried.iter().any(|(k, _)| k == "value");
-    // Without the fields there is nothing on the page to link a problem to.
-    let on = |field: &'static str| if carry { field } else { "" };
-    let mut errors = FieldErrors::new();
-    if let Some(p) = problems {
-        if p.reason {
-            errors.push(
-                on("reason"),
-                format!(
-                    "Give a reason of {} to {} characters.",
-                    crate::reason::MIN_REASON_CHARS,
-                    crate::reason::MAX_REASON_CHARS
-                ),
-            );
-        }
-        if p.ticket {
-            let pattern = config
-                .reason
-                .ticket
-                .as_ref()
-                .map(|t| t.source().to_owned())
-                .unwrap_or_default();
-            errors.push(
-                on("ticket"),
-                format!("Give a ticket reference that matches {pattern}."),
-            );
-        }
-    }
+    let errors = problems.map_or_else(FieldErrors::new, |p| said(config, &p, carry));
     let field = |k: &str| {
         fields
             .iter()
@@ -307,6 +344,36 @@ fn ask(
         ticket: crate::reason::typed(&field("ticket"), crate::reason::MAX_TICKET_CHARS),
     };
     no_store((status, render(&page)).into_response())
+}
+
+/// What is wrong with the reason and the ticket. `linked` when the page has
+/// their fields to link to.
+fn said(config: &Config, problems: &Problems, linked: bool) -> FieldErrors {
+    let on = |field: &'static str| if linked { field } else { "" };
+    let mut errors = FieldErrors::new();
+    if problems.reason {
+        errors.push(
+            on("reason"),
+            format!(
+                "Give a reason of {} to {} characters.",
+                crate::reason::MIN_REASON_CHARS,
+                crate::reason::MAX_REASON_CHARS
+            ),
+        );
+    }
+    if problems.ticket {
+        let pattern = config
+            .reason
+            .ticket
+            .as_ref()
+            .map(|t| t.source().to_owned())
+            .unwrap_or_default();
+        errors.push(
+            on("ticket"),
+            format!("Give a ticket reference that matches {pattern}."),
+        );
+    }
+    errors
 }
 
 /// What the page says for each kind of action.

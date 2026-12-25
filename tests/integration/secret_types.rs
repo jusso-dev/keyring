@@ -436,13 +436,15 @@ async fn the_reason_page_never_carries_typed_fields() {
         post.extend(fields.iter().copied());
         markers.extend(fields.iter().map(|(_, v)| *v));
         let res = w.post("/v/kv-test/secrets/-/new", &post).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{slug}");
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{slug}");
         let html = body_text(res).await;
-        assert!(html.contains("Go back to the form"), "{slug}: sent back");
+        assert!(html.contains("href=\"#reason\""), "{slug}: {html}");
+        let kind = format!("name=\"secret_type\" value=\"{slug}\"");
+        assert!(html.contains(&kind), "{slug}: still that type: {html}");
         assert!(!html.contains("type=\"hidden\" name=\"password\""));
         for (k, v) in &fields {
             let shown = html.contains(*v) || html.contains(&escaped(v));
-            assert!(!shown, "{slug}: {k} written into the reason page");
+            assert!(!shown, "{slug}: {k} written into the page");
         }
     }
     // Set a new value is never carried either.
@@ -457,7 +459,7 @@ async fn the_reason_page_never_carries_typed_fields() {
             &[("key", "SETVALUEKEY"), ("endpoint", "SETVALUEEND")],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body_text(res).await;
     assert!(!html.contains("SETVALUEKEY") && !html.contains("SETVALUEEND"));
     assert!(w.kv.state.current("gated").is_none(), "nothing saved");

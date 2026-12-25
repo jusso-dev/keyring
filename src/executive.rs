@@ -1946,6 +1946,10 @@ mod tests {
         let off = Defender::from_rows(Ok(vec![("sub-1".into(), "Free".into())]), Ok(vec![]));
         let off = snapshot(&[good("kv-a")], &[], &[], &off);
         assert_eq!(bar(&off, "Defender"), (6, "bar-danger"));
+        assert_eq!(bar(&whole, "Azure RBAC"), (220, "bar-ok"));
+        // No vaults at all isn't the same as vaults nobody could read.
+        assert!(!snapshot(&[], &[], &[], &all_read()).items_unread());
+        assert!(blind.items_unread());
         assert_eq!(
             blind.score_basis(),
             "From 6 of 9 security controls, 3 not read"

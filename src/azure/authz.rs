@@ -787,6 +787,12 @@ mod tests {
                 [true; 3],
             ),
             (&[KV], &["*"], [false; 3]),
+            // One of several is enough.
+            (
+                &["Microsoft.Storage/*", "Microsoft.KeyVault/vaults/keys/*"],
+                &[],
+                [false, false, true],
+            ),
         ] {
             assert_eq!(role(&[(yes, no)]), want, "{yes:?} without {no:?}");
         }

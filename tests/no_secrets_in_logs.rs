@@ -205,7 +205,7 @@ async fn values_never_reach_the_logs() {
     let res = wr
         .post("/v/kv-test/secrets/db-password/value", &[("value", VALUE)])
         .await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!support::body_text(res).await.contains("Sup3r-S3cret"));
 
     // Typed secrets: create, set a new value and reveal, with a marker in
@@ -279,7 +279,7 @@ async fn values_never_reach_the_logs() {
             .await;
         assert!(!support::body_text(res).await.contains("TYPLEAK"));
         let res = wr.post("/v/kv-test/secrets/-/new", &post).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!support::body_text(res).await.contains("TYPLEAK"));
     }
 

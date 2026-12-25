@@ -18,6 +18,7 @@ use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
 use crate::routes::lifecycle::Kind;
+use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{self, SecretForm};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::secrets::{api, azure_problem, checked_name, current_vault, write_problem};
@@ -58,9 +59,19 @@ pub(crate) struct FormView {
     /// A typed secret: one input per field in place of the value box.
     /// Field values are never put back into the form.
     pub secret_type: Option<SecretType>,
+    /// The reason and ticket as typed, after the reason gate refused them.
+    /// Empty otherwise: they are never filled in from an earlier post.
+    pub reason: String,
+    pub ticket: String,
 }
 
 impl FormView {
+    fn asked(mut self, asked: &ReasonAsked) -> Self {
+        self.reason.clone_from(&asked.reason);
+        self.ticket.clone_from(&asked.ticket);
+        self
+    }
+
     /// The form as posted. `current` is the item's tags, for the ones a
     /// row can't show.
     fn from_form(f: &SecretForm, current: &BTreeMap<String, String>) -> Self {
@@ -77,6 +88,8 @@ impl FormView {
             version: f.version.clone(),
             updated: f.updated.clone(),
             secret_type: f.chosen_type().ok().flatten(),
+            reason: String::new(),
+            ticket: String::new(),
         }
     }
 
@@ -110,6 +123,8 @@ impl FormView {
             version: item.version().to_owned(),
             updated: updated_stamp(item),
             secret_type: None,
+            reason: String::new(),
+            ticket: String::new(),
         }
         .typed_as(item)
     }
@@ -358,6 +373,74 @@ pub(crate) async fn new_form(
         Mode::Create,
         view,
         FieldErrors::new(),
+        None,
+    ))
+}
+
+/// The create form again, for [`ReasonAsked`].
+/// Nothing here can write.
+pub(crate) async fn create_again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    f: &SecretForm,
+    asked: ReasonAsked,
+) -> PageResult {
+    let view = FormView::from_form(f, &BTreeMap::new()).asked(&asked);
+    // Whatever else is wrong is said at the same time.
+    let mut errors = form::for_create(
+        f,
+        now_ts(),
+        &state.config.password_policy,
+        crate::owner::Rules::of(&state.config),
+    )
+    .err()
+    .unwrap_or_default();
+    errors.extend(asked.errors);
+    let suggest = tag_rows::for_vault(state, session, vault).await;
+    Ok(form_page(
+        shell,
+        vault.to_owned(),
+        Mode::Create,
+        view.suggesting(suggest),
+        errors,
+        None,
+    ))
+}
+
+/// The "Set a new value" form again, as [`create_again`].
+pub(crate) async fn value_again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    name: &str,
+    mut f: SecretForm,
+    asked: ReasonAsked,
+) -> PageResult {
+    let (shell, item) = fetch_for_value(state, session, shell, vault, name).await?;
+    name.clone_into(&mut f.name);
+    let mut errors = form::for_new_value(
+        &f,
+        &item,
+        now_ts(),
+        &state.config.password_policy,
+        crate::owner::Rules::of(&state.config),
+    )
+    .err()
+    .unwrap_or_default();
+    errors.extend(asked.errors.clone());
+    let suggest = tag_rows::for_vault(state, session, vault).await;
+    Ok(form_page(
+        shell,
+        vault.to_owned(),
+        Mode::NewValue,
+        FormView::from_form(&f, item.tags())
+            .typed_as(&item)
+            .asked(&asked)
+            .suggesting(suggest),
+        errors,
         None,
     ))
 }

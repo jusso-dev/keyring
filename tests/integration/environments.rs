@@ -478,9 +478,12 @@ async fn set_across_environments_enforces_password_policy_owner_reveal_carry_and
             ],
         )
         .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(reason_html.contains("Why are you making this change?"));
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reason_html.contains("href=\"#reason\">Give a reason of 5 to 200 characters."));
     assert!(!reason_html.contains("StrongDevPass1234"));
+    assert!(reason_html.contains("alex@example.com"), "the rest is kept");
+    let now = w.dev.current("db-pass").map(|v| v.value);
+    assert_ne!(now.as_deref(), Some("StrongDevPass1234"), "nothing saved");
 
     // Weak password + missing owner refused with reason supplied.
     let (status, err_html) = w

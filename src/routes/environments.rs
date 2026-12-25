@@ -40,6 +40,7 @@ use crate::routes::every_vault;
 use crate::routes::forms::{FieldErrors, name_problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
+use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{
     DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
 };
@@ -756,6 +757,9 @@ struct SetFormView {
     tags: TagField,
     enabled: bool,
     allow_duplicate: bool,
+    /// As typed, after the reason gate refused them. Empty otherwise.
+    reason: String,
+    ticket: String,
 }
 
 #[derive(Template)]
@@ -1211,6 +1215,31 @@ pub(super) async fn apply(
     shell: Shell,
     body: Bytes,
 ) -> PageResult {
+    check_and_write(state, session, shell, body, ReasonAsked::default()).await
+}
+
+/// The form again, for [`ReasonAsked`]. It
+/// always has a problem to show, so it stops before the first write.
+pub(super) async fn again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    body: Bytes,
+    mut asked: ReasonAsked,
+) -> PageResult {
+    if asked.errors.is_empty() {
+        asked.errors.push("reason", "Give a reason.");
+    }
+    check_and_write(state.clone(), session.clone(), shell, body, asked).await
+}
+
+async fn check_and_write(
+    state: AppState,
+    session: CurrentSession,
+    shell: Shell,
+    body: Bytes,
+    asked: ReasonAsked,
+) -> PageResult {
     let shell = shell.at(Section::Environments);
 
     // Parse URL-encoded body manually so per-vault secret values go straight
@@ -1292,7 +1321,7 @@ pub(super) async fn apply(
     }
 
     let trimmed_name = name.trim().to_owned();
-    let mut errors = FieldErrors::new();
+    let mut errors = asked.errors;
     let mut refusal_code: Option<Refusal> = None;
 
     if let Some(msg) = name_problem(Kind::Secret, &trimmed_name) {
@@ -1575,6 +1604,8 @@ pub(super) async fn apply(
                 tags,
                 enabled,
                 allow_duplicate,
+                reason: asked.reason,
+                ticket: asked.ticket,
             },
             errors,
             show_duplicate_confirm,
