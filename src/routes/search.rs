@@ -140,6 +140,11 @@ impl SearchQuery {
                 }
             })
             || contains_ci(&i.content_type, needle_lc, ascii)
+            || contains_ci(
+                crate::secret_types::shown(&i.content_type),
+                needle_lc,
+                ascii,
+            )
     }
 
     fn matches_with(&self, i: &Item, now: i64, needle_lc: &str, ascii: bool) -> bool {
@@ -285,7 +290,7 @@ pub(super) async fn page(
             kind: i.kind,
             name: i.name.clone(),
             status: Status::of(i, now),
-            content_type: i.content_type.clone(),
+            content_type: crate::secret_types::shown(&i.content_type).to_owned(),
             expires: i.expires.map(dates::format_date).unwrap_or_default(),
             expires_note: i
                 .expires

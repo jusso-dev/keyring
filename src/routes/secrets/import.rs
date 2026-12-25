@@ -309,8 +309,10 @@ impl There {
         Self {
             owned: crate::owner::owner_of(current.tags()).is_some(),
             disabled: !current.attributes.is_enabled(),
-            typed: (kind != crate::secret_types::ContentKind::Plain)
-                .then(|| super::type_shown(current.content_type.as_deref().unwrap_or_default())),
+            typed: (kind != crate::secret_types::ContentKind::Plain).then(|| {
+                let t = current.content_type.as_deref().unwrap_or_default();
+                crate::secret_types::shown(t).to_owned()
+            }),
         }
     }
 

@@ -49,7 +49,10 @@ impl VersionRow {
             enabled: a.is_enabled(),
             expires: a.expires.map(dates::format_date).unwrap_or_default(),
             is_current,
-            content_type: super::type_shown(item.content_type.as_deref().unwrap_or_default()),
+            content_type: crate::secret_types::shown(
+                item.content_type.as_deref().unwrap_or_default(),
+            )
+            .to_owned(),
             limit: current.max(crate::reveal_limit::of(item.tags())),
         }
     }

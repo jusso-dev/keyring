@@ -224,6 +224,15 @@ pub(crate) fn classify(content_type: Option<&str>) -> ContentKind {
     }
 }
 
+/// A content type as the pages show it: a Keyring type's name, or the
+/// content type as it is. From the content type alone, so no value is read.
+pub(crate) fn shown(content_type: &str) -> &str {
+    match classify((!content_type.is_empty()).then_some(content_type)) {
+        ContentKind::Typed(t) => t.label(),
+        _ => content_type,
+    }
+}
+
 /// A stored value that isn't in its type's shape. Says nothing about the
 /// value, so it can't leak any of it.
 #[derive(Debug, PartialEq, Eq)]

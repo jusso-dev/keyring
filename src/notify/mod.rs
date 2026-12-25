@@ -261,20 +261,7 @@ pub fn parse_domains(raw: &str) -> Result<Vec<String>, String> {
 /// Free text for a body: each run of whitespace and control or invisible
 /// characters becomes one space, ends trimmed, cut to `max` characters.
 pub fn clean_line(raw: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in raw.chars() {
-        if c.is_whitespace() || crate::reason::is_unsafe(c) {
-            gap = true;
-            continue;
-        }
-        if gap && !out.is_empty() {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    out.chars().take(max).collect()
+    crate::text::one_line(raw).chars().take(max).collect()
 }
 
 /// Which kind of Key Vault item a notice is about.

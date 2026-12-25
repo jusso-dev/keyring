@@ -1,4 +1,4 @@
-//! Wording that depends on a number.
+//! Wording: what depends on a number, and text made fit for one line.
 
 use std::borrow::Borrow;
 
@@ -27,6 +27,15 @@ pub(crate) fn and(parts: &[String]) -> String {
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
+}
+
+/// `raw` on one line: each run of white space and control, format or other
+/// invisible characters ([`crate::reason::is_unsafe`]) is one space, and
+/// there is none at the ends.
+pub(crate) fn one_line(raw: &str) -> String {
+    let gap = |c: char| c.is_whitespace() || crate::reason::is_unsafe(c);
+    let words = raw.split(gap).filter(|w| !w.is_empty());
+    words.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

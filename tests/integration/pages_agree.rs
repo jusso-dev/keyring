@@ -376,7 +376,9 @@ async fn search_finds_what_the_lists_find() {
                     Some("text/plain"),
                     Some("application/JSON"),
                     Some("Café"),
-                ][rng.usize(4)];
+                    Some("application/vnd.keyring.login+json;v=1"),
+                    Some("application/vnd.keyring.ssh-key+json;v=1"),
+                ][rng.usize(6)];
                 let t = odd_tags(&mut rng);
                 s.put_with(&format!("App-s{n}"), "x", |v| {
                     v.content_type = ct.map(Into::into);
@@ -439,9 +441,14 @@ async fn search_finds_what_the_lists_find() {
             "k3",
             "e",
             "rotation",
+            "login",
+            "SSH private key",
+            "vnd.keyring",
         ] {
             let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
             let (_, found) = w.page(&format!("/search?q={enc}")).await;
+            // Keyring's own types go by their names, as in the lists.
+            assert!(!found.contains(">application/vnd.keyring."), "{q}: {found}");
             for v in VAULTS {
                 let mut listed = BTreeSet::new();
                 for kind in ["secrets", "certificates", "keys"] {

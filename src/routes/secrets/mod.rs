@@ -93,7 +93,11 @@ impl SecretRow {
             limit_odd: crate::reveal_limit::Field::of(item.tags()).odd,
             filter_tags: meta.filter_tags,
             filter_text: match item.content_type.as_deref() {
-                Some(t) if !t.is_empty() => format!("{} {}", meta.filter_text, t.to_lowercase()),
+                // By either of its names.
+                Some(t) if !t.is_empty() => {
+                    let shown = crate::secret_types::shown(t);
+                    format!("{} {t} {shown}", meta.filter_text).to_lowercase()
+                }
                 _ => meta.filter_text,
             },
         }
@@ -102,8 +106,8 @@ impl SecretRow {
     /// The content type as the pages show it: a Keyring type's name, from
     /// the content type alone (no value is read), or the content type as
     /// it is.
-    pub(super) fn type_shown(&self) -> String {
-        type_shown(&self.content_type)
+    pub(super) fn type_shown(&self) -> &str {
+        crate::secret_types::shown(&self.content_type)
     }
 
     pub(super) fn is_expired(&self) -> bool {
@@ -124,15 +128,6 @@ impl SecretRow {
     /// certificate's backing secret, which changes with the certificate.
     fn older_than(&self, days: u32, now: i64) -> bool {
         !self.managed && age::is_stale(self.created_at, days, now)
-    }
-}
-
-/// See [`SecretRow::type_shown`].
-pub(super) fn type_shown(content_type: &str) -> String {
-    use crate::secret_types::{ContentKind, classify};
-    match classify((!content_type.is_empty()).then_some(content_type)) {
-        ContentKind::Typed(t) => t.label().to_owned(),
-        _ => content_type.to_owned(),
     }
 }
 
@@ -528,20 +523,20 @@ mod tests {
     #[test]
     fn types_show_by_name() {
         assert_eq!(
-            type_shown("application/vnd.keyring.login+json;v=1"),
+            crate::secret_types::shown("application/vnd.keyring.login+json;v=1"),
             "Login"
         );
         assert_eq!(
-            type_shown("application/vnd.keyring.ssh-key+json;v=1"),
+            crate::secret_types::shown("application/vnd.keyring.ssh-key+json;v=1"),
             "SSH private key"
         );
-        assert_eq!(type_shown("text/plain"), "text/plain");
+        assert_eq!(crate::secret_types::shown("text/plain"), "text/plain");
         // Unknown version: shown as it is.
         assert_eq!(
-            type_shown("application/vnd.keyring.login+json;v=9"),
+            crate::secret_types::shown("application/vnd.keyring.login+json;v=9"),
             "application/vnd.keyring.login+json;v=9"
         );
-        assert_eq!(type_shown(""), "");
+        assert_eq!(crate::secret_types::shown(""), "");
     }
 
     #[test]

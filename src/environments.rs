@@ -484,14 +484,6 @@ fn secret_type_slug(content_type: &str) -> &'static str {
     }
 }
 
-fn type_shown(content_type: &str) -> String {
-    use crate::secret_types::{ContentKind, classify};
-    match classify((!content_type.is_empty()).then_some(content_type)) {
-        ContentKind::Typed(t) => t.label().to_owned(),
-        _ => content_type.to_owned(),
-    }
-}
-
 fn limit_label(l: Limit) -> &'static str {
     match l {
         Limit::Open => "none",
@@ -592,7 +584,7 @@ impl Matrix {
                                 .map(|e| dates::relative_days(e, now))
                                 .unwrap_or_default(),
                             content_type: item.content_type.clone(),
-                            type_shown: type_shown(&item.content_type),
+                            type_shown: crate::secret_types::shown(&item.content_type).to_owned(),
                             owners: owners.clone(),
                             limit,
                             tags: item.tags.clone(),

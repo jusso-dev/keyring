@@ -42,7 +42,8 @@ use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{
-    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
+    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, normalise_newlines,
+    value_len,
 };
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
@@ -1047,11 +1048,6 @@ struct ResultsPage {
     compare_url: String,
 }
 
-/// Normalise CRLF/CR line breaks to LF as browsers send CRLF.
-fn normalise_lf(raw: &str) -> String {
-    raw.replace("\r\n", "\n").replace('\r', "\n")
-}
-
 /// How one vault's write ended, short of an Azure error.
 enum Wrote {
     Version { version: String, existed: bool },
@@ -1271,7 +1267,8 @@ async fn check_and_write(
 
     for (k, v) in url::form_urlencoded::parse(&body) {
         let key = k.as_ref();
-        if tag_post.take(key, v.to_string()) {
+        if tag_rows::is_tag_field(key) {
+            tag_post.take(key, v.into_owned());
             continue;
         }
         match key {
@@ -1288,7 +1285,7 @@ async fn check_and_write(
             "enabled" => enabled = true,
             "allow_duplicate" => allow_duplicate = true,
             other if ENV_VAL_IDS.contains(&other) => {
-                values_by_id.insert(other.to_owned(), Secret::new(normalise_lf(&v)));
+                values_by_id.insert(other.to_owned(), Secret::new(normalise_newlines(&v)));
             }
             other if ENV_VAULT_IDS.contains(&other) => {
                 vaults_by_id.insert(other.to_owned(), v.trim().to_owned());

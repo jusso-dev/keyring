@@ -860,21 +860,8 @@ pub fn clean_line(raw: &str, max: usize) -> Option<String> {
     if raw.len() > max * 16 {
         return None;
     }
-    let mut out = String::with_capacity(raw.len());
-    let mut gap = false;
-    for c in raw.chars() {
-        if c.is_whitespace() || crate::reason::is_unsafe(c) {
-            gap = true;
-            continue;
-        }
-        if gap && !out.is_empty() {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    let n = out.chars().count();
-    (1..=max).contains(&n).then_some(out)
+    let out = crate::text::one_line(raw);
+    (1..=max).contains(&out.chars().count()).then_some(out)
 }
 
 #[cfg(test)]
