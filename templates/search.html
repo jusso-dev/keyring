@@ -45,7 +45,8 @@
 </div>
 {% endif %}
 
-{% if unknown_vault %}
+{% if vault_names.is_empty() && skipped.is_empty() %}{% include "_no_vaults.html" %}
+{% elif unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ query.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access.</p></div>
 {% elif total == 0 %}
 <div class="empty-state"><p>{% if skipped.is_empty() %}Nothing matches.{% else %}Nothing matches in what could be read.{% endif %} Try a shorter search, or change the filters.</p></div>

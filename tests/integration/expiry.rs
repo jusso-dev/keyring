@@ -178,7 +178,7 @@ async fn no_vaults() {
     let w = support::world().await;
     let (status, html) = w.page("/expiry").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Nothing to show"));
+    assert!(html.contains("You can't see any vaults yet"));
 }
 
 #[tokio::test]

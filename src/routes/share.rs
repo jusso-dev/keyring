@@ -139,7 +139,9 @@ async fn rbac_vault(
     let back = secret_path(vault, name);
     let id = match crate::routes::audit::vault_id(state, session, vault).await {
         Ok(Some(id)) => id,
-        Ok(None) => return Err(PageError::new(shell, Problem::not_found()).into()),
+        Ok(None) => {
+            return Err(PageError::new(shell, Problem::vault_not_listed(vault)).into());
+        }
         Err(e) => return Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &back)),
     };
     let url = &state.config.management_url;
@@ -1337,7 +1339,9 @@ pub(crate) async fn my_shares(
     let task = tokio::spawn(async move { read_mine(&s, &sess, &v).await });
     let (with_me, by_me, notes) = match tokio::time::timeout(READ_TIMEOUT * 2, task).await {
         Ok(Ok(Some(m))) => m,
-        Ok(Ok(None)) => return Err(PageError::new(shell, Problem::not_found()).into()),
+        Ok(Ok(None)) => {
+            return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
+        }
         _ => (
             Vec::new(),
             Vec::new(),

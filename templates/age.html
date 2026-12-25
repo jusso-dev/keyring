@@ -51,7 +51,8 @@
 {% if let Some(url) = all_url %}<p><a href="{{ url }}">Show every group</a></p>{% endif %}
 </nav>
 
-{% if unknown_vault %}
+{% if vault_names.is_empty() && skipped.is_empty() %}{% include "_no_vaults.html" %}
+{% elif unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ filter.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access. <a href="/expiry/age">Show all vaults</a></p></div>
 {% elif total == 0 %}
 <div class="empty-state"><p>{% if skipped.is_empty() %}Nothing to show. Either nothing matches the filters, or these vaults are empty.{% else %}Nothing to show from what could be read.{% endif %}</p></div>

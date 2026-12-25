@@ -225,6 +225,24 @@ impl Problem {
         )
     }
 
+    /// The page needs the vault's own entry in Azure, and Resource Graph
+    /// doesn't list it for this person. That isn't "it doesn't exist": Key
+    /// Vault Secrets User, for one, gives no right to read the vault itself.
+    pub fn vault_not_listed(vault: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "Azure doesn't list this vault for you",
+            format!(
+                "This page has to look {vault} up in Azure, and your account can't see it there. You may have a role on what's in it and none on the vault itself, or there may be no such vault."
+            ),
+        )
+        .with_role_hint("Ask your admin for the Reader role on the vault, its resource group or its subscription. Reader doesn't give access to anything in the vault.")
+        .with_next(NextStep::Go {
+            url: format!("/v/{vault}/secrets"),
+            label: "Open its secrets",
+        })
+    }
+
     /// The form's hidden token didn't match the session, or was rendered
     /// for another vault.
     pub fn stale_form() -> Self {

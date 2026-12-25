@@ -275,7 +275,7 @@ async fn no_vaults_and_unknown_vault() {
     let w = support::world().await;
     let (status, html) = w.page("/expiry/age").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Nothing to show"));
+    assert!(html.contains("You can't see any vaults yet"));
     seed_vaults(&w, &["kv-test"]);
     let (_, html) = w.page("/expiry/age?vault=kv-gone").await;
     assert!(html.contains("isn't one of the vaults you can see"));

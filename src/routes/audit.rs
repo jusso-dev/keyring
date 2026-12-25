@@ -251,6 +251,22 @@ pub(super) async fn vault_id(
     Ok(id)
 }
 
+/// The page for a failed [`load`].
+fn load_problem(shell: Shell, err: &AzureError, vault: &str) -> Halt {
+    let problem = match err {
+        AzureError::Status { code: Some(c), .. } if c == NOT_LISTED => {
+            Problem::vault_not_listed(vault)
+        }
+        _ => {
+            Problem::from_azure(err, Need::ReadAuditLogs).returning_to(&vault_path(vault, "/audit"))
+        }
+    };
+    PageError::new(shell, problem).into()
+}
+
+/// The code [`load`] gives when Resource Graph doesn't list the vault.
+const NOT_LISTED: &str = "VaultNotFound";
+
 /// Load events for the current vault and filter. A workspace that can't be
 /// read doesn't hide the others: the result says how many were left out.
 /// Only when none could be read is it an error or [`Unavailable`].
@@ -263,7 +279,7 @@ pub(super) async fn load(
     let Some(id) = vault_id(state, session, vault).await? else {
         return Err(AzureError::Status {
             status: 404,
-            code: Some("VaultNotFound".into()),
+            code: Some(NOT_LISTED.into()),
             message: None,
         });
     };
@@ -417,12 +433,7 @@ pub(super) async fn page(
         }
         Ok(Err(u)) => page.unavailable = Some(u),
         Err(e) => {
-            return Err(PageError::new(
-                page.shell,
-                Problem::from_azure(&e, Need::ReadAuditLogs)
-                    .returning_to(&vault_path(&vault, "/audit")),
-            )
-            .into());
+            return Err(load_problem(page.shell, &e, &vault));
         }
     }
     Ok(render(&page).into_response())
@@ -483,7 +494,7 @@ pub(super) async fn csv(
             return Ok((status, render(&page)).into_response());
         }
         Err(e) => {
-            return Err(PageError::new(shell, Problem::from_azure(&e, Need::ReadAuditLogs)).into());
+            return Err(load_problem(shell, &e, &vault));
         }
     };
     let mut w = CsvWriter::with_header(&to_csv(&loaded.events), 128);

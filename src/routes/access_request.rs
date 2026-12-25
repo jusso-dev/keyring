@@ -403,7 +403,7 @@ pub(super) async fn send(
             None => {
                 state.access_requests.release(&key);
                 crate::audit::refuse(Refusal::InvalidRequest);
-                return Err(PageError::new(shell, Problem::not_found()).into());
+                return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
             }
         },
         Ok(Err(_)) | Err(_) => {

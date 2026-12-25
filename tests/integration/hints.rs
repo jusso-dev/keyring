@@ -400,3 +400,60 @@ async fn a_list_that_is_refused_offers_to_open_one_item() {
     let (_, html) = w.page("/v/kv-test/secrets").await;
     assert!(!html.contains("by its name"), "{html}");
 }
+
+/// Key Vault Secrets User has no right to read the vault itself, so Azure
+/// lists no vault for someone with nothing else, while Key Vault lets them
+/// work in it. No page may tell them the vault is gone, that there is no such
+/// page, or that nothing is in it.
+#[tokio::test]
+async fn a_vault_azure_doesnt_list_is_never_called_missing_or_empty() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = Vec::new();
+    // What they came for works.
+    for page in ["/v/kv-test/secrets", "/v/kv-test/secrets/db-password"] {
+        assert_eq!(w.page(page).await.0, StatusCode::OK, "{page}");
+    }
+    for (page, needs_it) in [
+        ("/v/kv-test/audit", true),
+        ("/v/kv-test/audit.csv", true),
+        ("/v/kv-test/my-access", true),
+        ("/v/kv-test/my-access/shares", true),
+        ("/search?q=db", false),
+        ("/expiry", false),
+        ("/expiry/age", false),
+        ("/environments", false),
+        ("/vault-health", false),
+        ("/vaults", false),
+    ] {
+        let (status, html) = w.page(page).await;
+        crate::accessibility::page_basics(&html, page);
+        let html = html.replace("&#39;", "'");
+        if needs_it {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page}");
+            assert!(
+                html.contains("Azure doesn't list this vault for you"),
+                "{page}: {html}"
+            );
+            assert!(
+                html.contains("href=\"/v/kv-test/secrets\">Open its secrets"),
+                "{page}"
+            );
+        } else {
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert!(
+                html.contains("You can't see any vaults yet"),
+                "{page}: {html}"
+            );
+        }
+        assert!(html.contains("Reader"), "{page} says what to ask for");
+        for wrong in [
+            "Page not found",
+            "deleted or renamed",
+            "Nothing matches",
+            "Nothing to show",
+            "vaults are empty",
+        ] {
+            assert!(!html.contains(wrong), "{page} says {wrong:?}: {html}");
+        }
+    }
+}

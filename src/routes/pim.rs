@@ -1096,7 +1096,9 @@ pub(super) async fn my_access(
     let read = read_mine(&state, &session, &vault);
     let page = match tokio::time::timeout(LOOKUP_TIMEOUT * 2, read).await {
         Ok(Ok(Some(m))) => m,
-        Ok(Ok(None)) => return Err(PageError::new(shell, Problem::not_found()).into()),
+        Ok(Ok(None)) => {
+            return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
+        }
         Ok(Err(e)) => {
             return Err(vault_ctx::azure_problem(
                 shell,
