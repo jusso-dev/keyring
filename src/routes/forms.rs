@@ -71,7 +71,7 @@ pub(crate) fn csv_response(filename: &str, body: String) -> Response {
     no_store(res)
 }
 
-/// A form that posts only its token, such as recover, rotate or cancel.
+/// A form that posts only its token, such as recover or cancel.
 #[derive(Deserialize)]
 pub(crate) struct CsrfForm {
     #[serde(default)]

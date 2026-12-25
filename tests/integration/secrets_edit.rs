@@ -989,7 +989,7 @@ async fn a_write_in_doubt_says_so_and_links_to_the_item() {
         ),
     ];
     for (path, fields, check) in cases {
-        let res = w.post(path, &fields).await;
+        let res = w.post_seen(path, &fields).await;
         assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{path}");
         let html = body_text(res).await;
         assert!(

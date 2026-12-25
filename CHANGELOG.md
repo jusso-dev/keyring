@@ -32,6 +32,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - **Expiry** and **Age** put every item on one page: 20 vaults of 1,000 secrets made 14.6 MB of HTML. Each group now shows its first 100, and **Show all** opens the group on its own, 100 to a page. The CSV still has everything. **Environments** is paged the same way. On the age view, picking one group made the others say 0.
 - Deleting, recovering or purging an item, and revoking a share, took any 200 for a yes. If something between Keyring and Azure answered with a page of its own, such as a proxy that blocks the address, Keyring said it was done and recorded a success. It now checks the answer is Azure's, and otherwise says it can't tell. Audit events answered that way counted as delivered and were lost; they are now sent again.
 - **Search**, **Expiry**, **Age** and **Environments** said nothing was there when nothing could be read, and Home left out its summary without saying why.
+- Posting the **Rotate** page for a key twice, or after someone else had rotated it, made another version. It now stops and says so, as the other pages do.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.

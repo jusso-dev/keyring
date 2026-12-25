@@ -139,7 +139,7 @@ async fn write_guard_serializes_key_rotation_policy_and_cert_renewal_saves() {
     // racing a policy update onto a claimed key).
     *w.kv.state.fail_method.lock().unwrap() = Some(Method::POST);
     *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
-    let res = w.post("/v/kv-test/keys/app-key/rotate", &[]).await;
+    let res = w.post_seen("/v/kv-test/keys/app-key/rotate", &[]).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
     *w.kv.state.fail.lock().unwrap() = None;
     *w.kv.state.fail_method.lock().unwrap() = None;

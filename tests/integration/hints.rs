@@ -304,7 +304,7 @@ async fn a_post_from_a_disabled_button_still_reaches_key_vault() {
         ("/v/kv-test/keys/app-key/rotate", vec![]),
     ] {
         let before = w.kv.state.log.lock().unwrap().len();
-        let res = w.post(path, &fields).await;
+        let res = w.post_seen(path, &fields).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
         assert!(
             w.kv.state.log.lock().unwrap().len() > before,

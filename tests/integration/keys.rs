@@ -146,8 +146,25 @@ async fn rotate_now_makes_a_new_version() {
         1,
         "confirm page changes nothing"
     );
-    let res = w.post("/v/kv-test/keys/app-key/rotate", &[]).await;
+    let seen = support::hidden_value(&html, "seen").expect("the version it is for");
+    let res = w
+        .post("/v/kv-test/keys/app-key/rotate", &[("seen", &seen)])
+        .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(w.kv.state.key_versions("app-key"), 2);
+    // The same page again, from a colleague's tab or a resend, or a post
+    // with no version: it was rotated already.
+    for seen in [seen.as_str(), ""] {
+        let res = w
+            .post("/v/kv-test/keys/app-key/rotate", &[("seen", seen)])
+            .await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(
+            body_text(res)
+                .await
+                .contains("This key changed since you opened it")
+        );
+    }
     assert_eq!(w.kv.state.key_versions("app-key"), 2);
 }
 

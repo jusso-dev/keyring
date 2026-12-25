@@ -16,8 +16,8 @@ use crate::azure::keys::{CreateKey, RotateAt, RotationPolicy, iso_days};
 use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::forms::{CsrfForm, FieldErrors, name_problem, policy_changed, stamp};
+use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
+use crate::routes::forms::{FieldErrors, name_problem, policy_changed, stamp};
 use crate::routes::lifecycle::Kind;
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::secrets::form::with_fields;
@@ -401,6 +401,8 @@ struct RotatePage {
     shell: Shell,
     vault: String,
     name: String,
+    /// The version that is current now, posted back.
+    seen: String,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -422,14 +424,26 @@ pub(crate) async fn rotate_form(
             &name
         ),
     );
-    let (_, shell) = checked?;
+    let (key, shell) = checked?;
     Ok(render(&RotatePage {
         shell,
         vault,
         name,
+        seen: key.version().to_owned(),
         used_by,
     })
     .into_response())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RotateForm {
+    #[serde(default)]
+    csrf: String,
+    /// The current version when the page was opened. A key has moved on if
+    /// it's another one, so posting the page twice, or after a colleague
+    /// rotated the key, doesn't rotate it again.
+    #[serde(default)]
+    seen: String,
 }
 
 pub(crate) async fn rotate(
@@ -437,13 +451,26 @@ pub(crate) async fn rotate(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<CsrfForm>,
+    Form(f): Form<RotateForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
+    let (key, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
+    if key.version() != f.seen {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::CONFLICT,
+                "This key changed since you opened it",
+                format!("{name} has a new version since you opened the page, so it may already have been rotated. Nothing was changed. Check its versions, and rotate it again only if it still needs it."),
+            )
+            .returning_to(&vault_path(&vault, &format!("/keys/{name}"))),
+        )
+        .into());
+    }
     match guard
         .write(api(&state, &session, &vault).rotate(&name))
         .await
