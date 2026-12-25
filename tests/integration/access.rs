@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use support::{CERT_OFFICER, OWNER_ROLE, READER_ROLE, SECRETS_USER};
+use support::{CERT_OFFICER, CRYPTO_USER, OWNER_ROLE, READER_ROLE, SECRETS_USER};
 
 const SUB: &str = "/subscriptions/sub-a";
 const RG: &str = "/subscriptions/sub-a/resourceGroups/rg-kv-test";
@@ -100,6 +100,47 @@ async fn vault_page_lists_inherited_and_vault_assignments_and_drops_the_rest() {
     assert!(!html.contains(CAROL), "Reader and other vaults left out");
     assert!(html.contains("Keyring doesn't look up their names"));
     assert!(html.contains("4 assignments, 1 of them to groups"));
+}
+
+/// A role for one kind of item is on the pages of that kind, and on those of
+/// certificates when it reaches what one is made of. The vault's page says
+/// which kinds it is for.
+#[tokio::test]
+async fn an_items_page_leaves_out_roles_for_other_kinds() {
+    let w = world(true).await;
+    w.kv.state.put("db-password", "VALUE-1");
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments = vec![
+            a(SUB, OWNER_ROLE, ALICE, "User"),
+            a(VAULT, CRYPTO_USER, BOB, "User"),
+            a(VAULT, CERT_OFFICER, CAROL, "User"),
+        ];
+        m.eligible = vec![a(RG, SECRETS_USER, APP, "ServicePrincipal")];
+    }
+    for (path, listed, left_out) in [
+        ("secrets/db-password", &[ALICE, APP][..], &[BOB, CAROL][..]),
+        ("keys/app-key", &[ALICE, BOB], &[APP, CAROL]),
+        ("certificates/web-tls", &[ALICE, APP, BOB, CAROL], &[]),
+    ] {
+        let (status, html) = page(&w, &format!("/v/kv-test/{path}")).await;
+        assert_eq!(status, StatusCode::OK);
+        for who in listed {
+            row(&html, who);
+        }
+        for who in left_out {
+            assert!(!html.contains(who), "{who} on {path}");
+        }
+        assert!(html.contains("A role that reaches only other kinds of item isn't listed."));
+        assert!(!html.contains(" only)</span>"));
+    }
+    let (_, html) = page(&w, "/v/kv-test/access").await;
+    assert!(row(&html, BOB).contains("(keys only)"));
+    assert!(row(&html, CAROL).contains("(certificates only)"));
+    assert!(row(&html, APP).contains("(secrets only)"));
+    assert!(!row(&html, ALICE).contains("only)"));
 }
 
 #[tokio::test]

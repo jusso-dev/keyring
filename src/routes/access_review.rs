@@ -39,8 +39,11 @@ use crate::owner;
 use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
 use crate::routes::assets::render;
+use crate::routes::lifecycle::Kind;
 use crate::routes::shell::{Section, Shell};
-use crate::routes::used_by::{CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE};
+use crate::routes::used_by::{
+    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, first_event,
+};
 use crate::routes::vault_ctx;
 
 /// Most access entries in one CSV cell, before "and N more".
@@ -61,6 +64,10 @@ pub(crate) struct Usage {
     pub workspaces: usize,
     pub answered: usize,
     pub newest: String,
+    /// Time of the first event from the vault that any workspace has.
+    pub oldest: String,
+    /// Unix seconds of that event, when it leaves part of the 90 days out.
+    since: Option<i64>,
     answers: Vec<Answer>,
 }
 
@@ -77,8 +84,14 @@ impl Usage {
             review::DAYS,
             self.answered,
             self.workspaces,
+            &self.oldest,
             &self.newest,
         )
+    }
+
+    /// The day the vault's log starts, when that is later than the 90 days.
+    pub(crate) fn since(&self) -> Option<String> {
+        self.since.map(dates::format_date)
     }
 
     pub(crate) fn limits(&self) -> &'static str {
@@ -124,7 +137,7 @@ impl Usage {
             return if gaps {
                 UseCell::NotKnown
             } else {
-                UseCell::NoneFound
+                UseCell::NoneFound { since: self.since }
             };
         }
         UseCell::Callers {
@@ -139,8 +152,9 @@ impl Usage {
 pub(crate) enum UseCell {
     /// The log couldn't tell, or some of it is missing and nothing was found.
     NotKnown,
-    /// Every workspace answered in full and none had a use of it.
-    NoneFound,
+    /// Every workspace answered in full and none had a use of it, since
+    /// the vault's first event when that leaves part of the period out.
+    NoneFound { since: Option<i64> },
     Callers {
         callers: Vec<CallerRow>,
         /// More callers than [`review::MAX_PER_ITEM`].
@@ -151,10 +165,24 @@ pub(crate) enum UseCell {
 }
 
 impl UseCell {
+    /// What the page says for [`Self::NoneFound`].
+    pub(crate) fn none_found(&self) -> String {
+        match self {
+            Self::NoneFound { since: Some(t) } => {
+                format!("None found since {}", dates::format_date(*t))
+            }
+            _ => "None found".to_owned(),
+        }
+    }
+
     fn csv(&self) -> String {
         match self {
             Self::NotKnown => "NOT KNOWN: see the notes at the end".into(),
-            Self::NoneFound => "None found in the available logs".into(),
+            Self::NoneFound { since: None } => "None found in the available logs".into(),
+            Self::NoneFound { since: Some(t) } => format!(
+                "None found in the available logs, which start on {}",
+                dates::iso_date(*t)
+            ),
             Self::Callers {
                 callers,
                 more,
@@ -254,8 +282,11 @@ pub(crate) struct Report {
 struct AccessIndex {
     unavailable: bool,
     assignments_unavailable: bool,
-    /// Pre-formatted vault-wide entries (excluding item-scoped entries).
-    vault_wide_entries: Vec<String>,
+    /// Pre-formatted vault-wide entries (excluding item-scoped entries) that
+    /// reach each kind of item.
+    vault_wide_secret: Vec<String>,
+    vault_wide_cert: Vec<String>,
+    vault_wide_key: Vec<String>,
     /// Pre-formatted access policies per item kind (only when `!access.rbac`).
     policies_secret: Vec<String>,
     policies_cert: Vec<String>,
@@ -266,7 +297,7 @@ struct AccessIndex {
 
 impl AccessIndex {
     fn build(access: &Access) -> Self {
-        let mut vault_wide_entries = Vec::new();
+        let mut vault_wide = Vec::new();
         let mut by_item: std::collections::HashMap<(ItemType, String), Vec<Entry>> =
             std::collections::HashMap::new();
         if access.unavailable.is_none() && access.assignments_unavailable.is_none() {
@@ -293,7 +324,7 @@ impl AccessIndex {
                         }
                     }
                 } else {
-                    vault_wide_entries.push(entry_text(e));
+                    vault_wide.push(e);
                 }
             }
         }
@@ -308,10 +339,19 @@ impl AccessIndex {
                     .collect()
             }
         };
+        let reaching = |kind: ItemType| -> Vec<String> {
+            vault_wide
+                .iter()
+                .filter(|e| e.reaches(collections(kind)))
+                .map(|e| entry_text(e))
+                .collect()
+        };
         Self {
             unavailable: access.unavailable.is_some(),
             assignments_unavailable: access.assignments_unavailable.is_some(),
-            vault_wide_entries,
+            vault_wide_secret: reaching(ItemType::Secret),
+            vault_wide_cert: reaching(ItemType::Certificate),
+            vault_wide_key: reaching(ItemType::Key),
             policies_secret: collect_policies(ItemType::Secret),
             policies_cert: collect_policies(ItemType::Certificate),
             policies_key: collect_policies(ItemType::Key),
@@ -324,6 +364,14 @@ impl AccessIndex {
             ItemType::Secret => &self.policies_secret,
             ItemType::Certificate => &self.policies_cert,
             ItemType::Key => &self.policies_key,
+        }
+    }
+
+    fn vault_wide(&self, kind: ItemType) -> &[String] {
+        match kind {
+            ItemType::Secret => &self.vault_wide_secret,
+            ItemType::Certificate => &self.vault_wide_cert,
+            ItemType::Key => &self.vault_wide_key,
         }
     }
 
@@ -341,6 +389,7 @@ impl AccessIndex {
             .iter()
             .filter_map(|k| self.by_item.get(&(*k, name.clone())))
             .flatten()
+            .filter(|e| e.reaches(collections(kind)))
             .cloned()
             .collect()
     }
@@ -362,7 +411,8 @@ impl AccessIndex {
             return "NOT KNOWN: see the notes at the end".into();
         }
         let policies = self.policies(kind);
-        let total = policies.len() + self.vault_wide_entries.len() + own.len();
+        let vault_wide = self.vault_wide(kind);
+        let total = policies.len() + vault_wide.len() + own.len();
         let mut out = String::new();
         let mut written = 0usize;
         let mut push_part = |s: &str| -> bool {
@@ -381,7 +431,7 @@ impl AccessIndex {
                 break;
             }
         }
-        for v in &self.vault_wide_entries {
+        for v in vault_wide {
             if !push_part(v) {
                 break;
             }
@@ -424,6 +474,14 @@ fn access_all(access: &Access, kind: ItemType, name: &str) -> String {
 #[cfg(test)]
 fn access_cell(access: &Access, kind: ItemType, name: &str) -> AccessCell {
     AccessIndex::build(access).access_cell(kind, name)
+}
+
+fn collections(kind: ItemType) -> &'static [&'static str] {
+    access::collections(match kind {
+        ItemType::Secret => Kind::Secret,
+        ItemType::Certificate => Kind::Certificate,
+        ItemType::Key => Kind::Key,
+    })
 }
 
 fn policy_kind(kind: ItemType) -> &'static str {
@@ -568,11 +626,16 @@ async fn read_usage(
             let url = state.config.loganalytics_url.clone();
             let ws = by_key.get(&key).cloned();
             let q = q.clone();
+            // What the report can do without is given up a little early.
+            let until = tokio::time::Instant::now() + ws_limits.vault_timeout * 4 / 5;
             async move {
                 let Some(ws) = ws else {
                     return (Err(AzureError::Unreadable), None);
                 };
-                (review::query(&azure, &sess, &url, &ws, &q).await, None)
+                (
+                    review::query(&azure, &sess, &url, &ws, &q, until).await,
+                    None,
+                )
             }
         },
         ws_limits,
@@ -617,9 +680,11 @@ async fn read_usage(
         .answers
         .iter()
         .map(|a| a.newest.as_str())
-        .max()
+        .max_by_key(|t| dates::log_time_key(t))
         .unwrap_or_default()
         .to_owned();
+    u.oldest = first_event(u.answers.iter().map(|a| a.oldest.as_str()));
+    u.since = audit::starts_late(&u.oldest, review::DAYS, now_ts());
     let with_events = u
         .answers
         .iter()
@@ -770,7 +835,28 @@ pub(crate) fn to_csv(r: &Report) -> String {
     for n in notes(r) {
         w.not_read(&r.vault, &n, CSV_COLUMNS);
     }
+    if let Some(looked_at) = looked_at(r) {
+        w.status_row(&r.vault, "LOOKED AT", &looked_at, CSV_COLUMNS);
+    }
     w.into_string()
+}
+
+/// What the "Used by" column was worked out from, and what such a log can't
+/// show. The file may be read long after, by somebody who never saw the page.
+fn looked_at(r: &Report) -> Option<String> {
+    let coverage = r.usage.coverage()?;
+    Some(format!(
+        "Used by: {} {}",
+        coverage.trim_start_matches("Looked at: "),
+        r.usage.limits()
+    ))
+}
+
+/// What a log that starts inside the 90 days leaves out.
+pub(crate) fn starts(day: &str) -> String {
+    format!(
+        "The first event from this vault in its log is from {day}, so the report can't tell who used anything before then."
+    )
 }
 
 /// Everything the report couldn't read, in plain words, for the CSV.
@@ -787,8 +873,8 @@ fn notes(r: &Report) -> Vec<String> {
     for n in &r.usage.notes {
         out.push(format!("Used by: {n}"));
     }
-    if let Some(c) = r.usage.coverage() {
-        out.push(format!("Used by: {c}"));
+    if let Some(day) = r.usage.since() {
+        out.push(format!("Used by: {}", starts(&day)));
     }
     if let Some(u) = &r.access.unavailable {
         out.push(format!("Access: {}", u.message));
@@ -863,6 +949,7 @@ mod tests {
             scope: scope.into(),
             eligible: false,
             can_grant: false,
+            reach: access::Reach::ALL,
             has_condition: false,
             overdue_share: None,
         }
@@ -947,7 +1034,10 @@ mod tests {
             answers: vec![Answer::default()],
             ..Usage::default()
         };
-        assert!(matches!(u.of(ItemType::Secret, "x"), UseCell::NoneFound));
+        assert!(matches!(
+            u.of(ItemType::Secret, "x"),
+            UseCell::NoneFound { since: None }
+        ));
         u.notes.push("one workspace couldn't be read".into());
         assert!(matches!(u.of(ItemType::Secret, "x"), UseCell::NotKnown));
         let u = Usage::default().unavailable("no log", "");

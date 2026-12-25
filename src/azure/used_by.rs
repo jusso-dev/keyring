@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
+    BadFilter, VAULT_SUMMARY_KQL, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
 };
 use crate::azure::{AzureClient, AzureError};
 use crate::dates::log_time_key;
@@ -104,6 +104,8 @@ pub struct UsedByQuery {
     pub vault: String,
     pub item: String,
     pub usage: Usage,
+    /// Only what is older than this (Unix seconds).
+    before: Option<i64>,
 }
 
 impl UsedByQuery {
@@ -118,6 +120,7 @@ impl UsedByQuery {
             vault: vault.to_owned(),
             item: item.to_owned(),
             usage,
+            before: None,
         })
     }
 
@@ -138,7 +141,7 @@ impl UsedByQuery {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        q.push_str(&kv_vault_events_kql(resource_specific, DAYS));
+        q.push_str(&kv_vault_events_kql(resource_specific, DAYS, self.before));
         let item_expr = if resource_specific {
             "tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])"
         } else {
@@ -158,7 +161,7 @@ impl UsedByQuery {
             "| summarize Reads = count(), LastRead = max(TimeGenerated), Managed = countif(isnotempty(ManagedId)), ClientInfo = strcat_array(make_set(ClientInfo, {MAX_SEEN}), ', '), CallerIp = strcat_array(make_set(CallerIp, {MAX_SEEN}), ', ') by ObjectId, AppId, Upn\n\
              | order by LastRead desc\n\
              | take {MAX_CALLERS};\n\
-             union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))"
+             {VAULT_SUMMARY_KQL}"
         ));
         q
     }
@@ -175,7 +178,9 @@ pub struct Answer {
     /// diagnostic setting, or one that was off), not that nobody used
     /// the item.
     pub vault_events: u64,
-    /// Time of the vault's newest event, as Log Analytics gave it.
+    /// Times of the vault's first and last event in the period, as Log
+    /// Analytics gave them.
+    pub oldest: String,
     pub newest: String,
     /// Log Analytics said the answer was only partial.
     pub incomplete: bool,
@@ -191,8 +196,8 @@ fn parse(result: QueryResult) -> Answer {
     };
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let (vi, vault_events, newest) = t.vault_summary();
-    let summary = |r: &Vec<Value>| !get(r, vi).is_empty();
+    let vault = t.vault_summary();
+    let summary = |r: &Vec<Value>| !get(r, vault.col).is_empty();
     let (oi, ai, ui, ri, li, mi, ci, pi) = (
         idx("ObjectId"),
         idx("AppId"),
@@ -220,9 +225,24 @@ fn parse(result: QueryResult) -> Answer {
         .collect();
     Answer {
         callers,
-        vault_events,
-        newest,
+        vault_events: vault.events,
+        oldest: vault.oldest,
+        newest: vault.newest,
         incomplete,
+    }
+}
+
+impl Answer {
+    /// With `earlier`, an answer for the time before this one's first event.
+    fn after(mut self, earlier: Self) -> Self {
+        self.callers = add(vec![self.callers, earlier.callers]);
+        self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
+        self.oldest = earlier.oldest;
+        if self.newest.is_empty() {
+            self.newest = earlier.newest;
+        }
+        self.incomplete |= earlier.incomplete;
+        self
     }
 }
 
@@ -253,17 +273,34 @@ pub async fn query(
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &UsedByQuery,
+    until: tokio::time::Instant,
 ) -> Result<Answer, AzureError> {
-    let result = super::audit::run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &workspace.resource_id,
-        q.kql(workspace.resource_specific),
-        &format!("P{DAYS}D"),
+    super::audit::both_tables(
+        workspace.resource_specific,
+        DAYS,
+        until,
+        |resource_specific, before| {
+            let q = UsedByQuery {
+                before,
+                ..q.clone()
+            };
+            async move {
+                super::audit::run_kql(
+                    azure,
+                    session,
+                    loganalytics_url,
+                    &workspace.resource_id,
+                    q.kql(resource_specific),
+                    &format!("P{DAYS}D"),
+                )
+                .await
+                .map(parse)
+            }
+        },
+        |a: &Answer| &a.oldest,
+        Answer::after,
     )
-    .await?;
-    Ok(parse(result))
+    .await
 }
 
 /// Add `more` to a comma separated list of up to [`MAX_SEEN`] values,
@@ -420,9 +457,7 @@ mod tests {
                 assert!(k.contains("| summarize Reads = count(), LastRead = max(TimeGenerated)"));
                 assert!(k.contains("by ObjectId, AppId, Upn"));
                 assert!(k.contains(&format!("| take {MAX_CALLERS};\n")));
-                assert!(k.ends_with(
-                    "union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))"
-                ));
+                assert!(k.ends_with(VAULT_SUMMARY_KQL));
             }
         }
     }

@@ -229,6 +229,64 @@ async fn a_complete_empty_answer_is_neutral_not_a_promise() {
     }
 }
 
+/// The log goes back less than the 30 days: the panel says from when, with
+/// callers or without.
+#[tokio::test]
+async fn a_log_that_starts_late_says_since_when() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "v");
+    w.kv.state.put("quiet", "v");
+    let first = RawEvent::days_ago(12);
+    setup(
+        &w,
+        true,
+        vec![read(&first, "alex@example.com", "db-password")],
+    );
+    let day = keyring::dates::format_date(support::now_unix() - 12 * 86_400);
+    let (_, html) = w.page("/v/kv-test/secrets/quiet").await;
+    let p = panel(&html);
+    assert!(p.contains(&format!(
+        "No secret reads found in the available logs since {day}, the day of this vault&#39;s first event in them. Logs may be"
+    )), "{p}");
+    assert_no_assurance(p);
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let p = panel(&html);
+    assert!(p.contains("alex@example.com"));
+    assert!(p.contains(&format!(
+        "The first event from this vault in its log is from {day}. Uses before then aren&#39;t counted."
+    )) || p.contains(&format!(
+        "The first event from this vault in its log is from {day}. Uses before then aren't counted."
+    )));
+    assert_coverage(p, 1, 1);
+}
+
+/// What was read before the diagnostic setting changed tables is in the
+/// other one.
+#[tokio::test]
+async fn reads_from_before_a_change_of_table_are_found() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "v");
+    setup(
+        &w,
+        true,
+        vec![
+            RawEvent::long_ago("kv-test").in_table("AzureDiagnostics"),
+            read(&RawEvent::days_ago(20), "sam@example.com", "db-password")
+                .in_table("AzureDiagnostics"),
+            read(&RawEvent::days_ago(2), "alex@example.com", "db-password")
+                .in_table("AZKVAuditLogs"),
+        ],
+    );
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let p = panel(&html);
+    assert!(p.contains("sam@example.com") && p.contains("alex@example.com"));
+    assert!(
+        !p.contains("The first event from this vault"),
+        "the period is covered"
+    );
+    assert!(!p.contains("notice-warn"));
+}
+
 #[tokio::test]
 async fn a_new_diagnostic_setting_with_no_rows_yet_is_unknown() {
     let w = support::world().await;

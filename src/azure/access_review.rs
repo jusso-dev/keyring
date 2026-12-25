@@ -19,9 +19,10 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql, outcome_kql,
+    BadFilter, VAULT_SUMMARY_KQL, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
+    outcome_kql,
 };
-use crate::azure::used_by::{Caller, KEY_OPERATIONS};
+use crate::azure::used_by::{Caller, KEY_OPERATIONS, add};
 use crate::azure::{AzureClient, AzureError};
 use crate::dates::log_time_key;
 
@@ -43,6 +44,8 @@ pub const KEY: &str = "key";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewQuery {
     pub vault: String,
+    /// Only what is older than this (Unix seconds).
+    before: Option<i64>,
 }
 
 impl ReviewQuery {
@@ -52,6 +55,7 @@ impl ReviewQuery {
         }
         Ok(Self {
             vault: vault.to_owned(),
+            before: None,
         })
     }
 
@@ -66,7 +70,7 @@ impl ReviewQuery {
             .map(|o| format!("'{o}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        q.push_str(&kv_vault_events_kql(resource_specific, DAYS));
+        q.push_str(&kv_vault_events_kql(resource_specific, DAYS, self.before));
         let item_expr = if resource_specific {
             "tolower(tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2]))"
         } else {
@@ -91,7 +95,7 @@ impl ReviewQuery {
              | extend Rank = row_number(1, prev(Use) != Use or prev(Item) != Item)\n\
              | where Rank <= {per_item}\n\
              | take {rows};\n\
-             union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))",
+             {VAULT_SUMMARY_KQL}",
             per_item = MAX_PER_ITEM + 1,
             rows = MAX_ROWS + 1,
         ));
@@ -117,7 +121,9 @@ pub struct Answer {
     /// means the vault's logs haven't arrived in this workspace, not that
     /// its items went unread.
     pub vault_events: u64,
-    /// Time of the vault's newest event, as Log Analytics gave it.
+    /// Times of the vault's first and last event in the period, as Log
+    /// Analytics gave them.
+    pub oldest: String,
     pub newest: String,
     /// Log Analytics said the answer was only partial.
     pub incomplete: bool,
@@ -131,6 +137,29 @@ impl Answer {
     /// `(use, item)` because the row cap cut it there or before.
     pub fn cut_before(&self, key: &(String, String)) -> bool {
         self.cut_at.as_ref().is_some_and(|c| key >= c)
+    }
+
+    /// With `earlier`, an answer for the time before this one's first event.
+    fn after(mut self, earlier: Self) -> Self {
+        for (key, older) in earlier.items {
+            let entry = self.items.entry(key).or_default();
+            let mut callers = add(vec![std::mem::take(&mut entry.callers), older.callers]);
+            entry.capped |= older.capped || callers.len() > MAX_PER_ITEM;
+            callers.truncate(MAX_PER_ITEM);
+            entry.callers = callers;
+        }
+        self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
+        self.oldest = earlier.oldest;
+        if self.newest.is_empty() {
+            self.newest = earlier.newest;
+        }
+        self.incomplete |= earlier.incomplete;
+        // Either being cut leaves everything after that point unsure.
+        self.cut_at = match (self.cut_at, earlier.cut_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self
     }
 }
 
@@ -146,8 +175,8 @@ fn parse(result: QueryResult) -> Answer {
     };
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let (vi, vault_events, newest) = t.vault_summary();
-    let summary = |r: &Vec<Value>| !get(r, vi).is_empty();
+    let vault = t.vault_summary();
+    let summary = |r: &Vec<Value>| !get(r, vault.col).is_empty();
     let (usei, ii, oi, ai, ui, ci, li, mi) = (
         idx("Use"),
         idx("Item"),
@@ -208,8 +237,9 @@ fn parse(result: QueryResult) -> Answer {
     }
     Answer {
         items,
-        vault_events,
-        newest,
+        vault_events: vault.events,
+        oldest: vault.oldest,
+        newest: vault.newest,
         incomplete,
         cut_at,
     }
@@ -222,21 +252,80 @@ pub async fn query(
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &ReviewQuery,
+    until: tokio::time::Instant,
 ) -> Result<Answer, AzureError> {
-    let result = super::audit::run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &workspace.resource_id,
-        q.kql(workspace.resource_specific),
-        &format!("P{DAYS}D"),
+    super::audit::both_tables(
+        workspace.resource_specific,
+        DAYS,
+        until,
+        |resource_specific, before| {
+            let q = ReviewQuery {
+                before,
+                ..q.clone()
+            };
+            async move {
+                super::audit::run_kql(
+                    azure,
+                    session,
+                    loganalytics_url,
+                    &workspace.resource_id,
+                    q.kql(resource_specific),
+                    &format!("P{DAYS}D"),
+                )
+                .await
+                .map(parse)
+            }
+        },
+        |a: &Answer| &a.oldest,
+        Answer::after,
     )
-    .await?;
-    Ok(parse(result))
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    /// Two halves of one log: uses add up, and a cut in either leaves what
+    /// comes after it unsure.
+    #[test]
+    fn an_earlier_answer_goes_behind() {
+        let of = |n: usize, cut: Option<&str>| {
+            let mut a = Answer {
+                vault_events: 2,
+                cut_at: cut.map(|c| (SECRET.into(), c.into())),
+                ..Answer::default()
+            };
+            a.items.insert(
+                (SECRET.into(), "x".into()),
+                ItemUse {
+                    callers: (0..n)
+                        .map(|i| Caller {
+                            upn: format!("p{i}@example.com"),
+                            app_id: String::new(),
+                            object_id: String::new(),
+                            managed: false,
+                            reads: 1,
+                            last: format!("2026-11-01T00:00:{i:02}Z"),
+                            client_info: String::new(),
+                            ip: String::new(),
+                        })
+                        .collect(),
+                    capped: false,
+                },
+            );
+            a
+        };
+        let a = of(2, Some("m")).after(of(3, Some("c")));
+        let x = &a.items[&(SECRET.to_owned(), "x".to_owned())];
+        let reads: Vec<u64> = x.callers.iter().map(|c| c.reads).collect();
+        assert_eq!((reads, x.capped), (vec![1, 2, 2], false));
+        assert_eq!(a.vault_events, 4);
+        assert_eq!(a.cut_at.unwrap().1, "c");
+        assert_eq!(of(0, None).after(of(0, Some("c"))).cut_at.unwrap().1, "c");
+        let full = of(1, None).after(of(MAX_PER_ITEM + 1, None));
+        let x = &full.items[&(SECRET.to_owned(), "x".to_owned())];
+        assert_eq!((x.callers.len(), x.capped), (MAX_PER_ITEM, true));
+    }
+
     use super::*;
 
     #[test]
@@ -271,9 +360,7 @@ mod tests {
             assert!(k.contains(
                 "| where OperationName in ('SecretGet', 'KeySign', 'KeyVerify', 'KeyWrap', 'KeyUnwrap', 'KeyEncrypt', 'KeyDecrypt')\n"
             ));
-            assert!(k.ends_with(
-                "union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))"
-            ));
+            assert!(k.ends_with(VAULT_SUMMARY_KQL));
             // No item name: one query covers every item.
             assert!(!k.contains("itemName"));
             // The page doesn't show where a read came from, so it isn't asked for.

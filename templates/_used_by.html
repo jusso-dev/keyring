@@ -36,6 +36,7 @@
   {% endcall %}
   {% if used_by.capped %}<p class="muted">Showing the {{ used_by.callers.len() }} most recent. <a href="{{ used_by.audit_url }}">See every event</a> for the rest.</p>{% endif %}
   {% endif %}
+  {% if let Some(day) = used_by.since %}{% if !used_by.callers.is_empty() %}<p class="muted">The first event from this vault in its log is from {{ day }}. Uses before then aren't counted.</p>{% endif %}{% endif %}
   {% for n in used_by.notes %}<p class="notice notice-warn">{{ n }}</p>{% endfor %}
   <details class="about"><summary>How this is worked out</summary><p>{% if let Some(c) = used_by.coverage() %}{{ c }} {% endif %}{{ used_by.limits() }}</p></details>
 </section>

@@ -445,19 +445,69 @@ pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool
     }
 }
 
-/// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller queries.
-pub(crate) fn kv_vault_events_kql(resource_specific: bool, days: u32) -> String {
-    let vault_filter = if resource_specific {
-        "_ResourceId endswith strcat('/vaults/', tolower(vaultName));"
+/// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller
+/// queries. `before` (Unix seconds) leaves out what is no older.
+pub(crate) fn kv_vault_events_kql(
+    resource_specific: bool,
+    days: u32,
+    before: Option<i64>,
+) -> String {
+    let mut vault_filter = if resource_specific {
+        "_ResourceId endswith strcat('/vaults/', tolower(vaultName))".to_owned()
     } else {
-        "Resource =~ vaultName;"
+        "Resource =~ vaultName".to_owned()
     };
+    if let Some(t) = before {
+        vault_filter.push_str(&format!(
+            "\n| where TimeGenerated < datetime({})",
+            crate::dates::rfc3339(t)
+        ));
+    }
+    vault_filter.push(';');
     kv_source_kql(
         "let vaultEvents = ",
         resource_specific,
         &format!("{days}d"),
-        vault_filter,
+        &vault_filter,
     )
+}
+
+/// One workspace's log of one vault, for a query of the last `days`.
+///
+/// A diagnostic setting sends to one of two tables, and changing which leaves
+/// everything before in the other. So when the table it names now doesn't go
+/// back far enough, the other is asked too, for the time before that.
+/// `ask(resource_specific, before)` runs the query; `oldest` reads an answer's
+/// first event, and `with` puts the earlier one behind it. The other table
+/// isn't waited for past `until`: without it the answer says where it starts.
+pub(crate) async fn both_tables<A, F>(
+    resource_specific: bool,
+    days: u32,
+    until: tokio::time::Instant,
+    ask: impl Fn(bool, Option<i64>) -> F,
+    oldest: impl Fn(&A) -> &str,
+    with: impl Fn(A, A) -> A,
+) -> Result<A, AzureError>
+where
+    F: Future<Output = Result<A, AzureError>>,
+{
+    let now = crate::azure::secrets::now_ts();
+    let first = ask(resource_specific, None).await;
+    let before = match &first {
+        Ok(a) if oldest(a).is_empty() => now,
+        Ok(a) => match starts_late(oldest(a), days, now) {
+            Some(t) => t,
+            None => return first,
+        },
+        Err(e) if super::used_by::is_missing_table(e) => now,
+        Err(_) => return first,
+    };
+    let earlier = tokio::time::timeout_at(until, ask(!resource_specific, Some(before))).await;
+    match (first, earlier) {
+        (Ok(a), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(with(a, b)),
+        (Err(_), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(b),
+        (first, _) => first,
+    }
 }
 
 /// A KQL string literal. Double-quoted, with `\` and `"` escaped and any
@@ -759,17 +809,41 @@ impl Table {
         }
     }
 
-    /// Extract the `VaultEvents` / `Newest` summary row from a union table.
-    pub(crate) fn vault_summary(&self) -> (Option<usize>, u64, String) {
-        let (vi, ni) = (self.col("VaultEvents"), self.col("Newest"));
-        let (events, newest) = self
-            .rows
-            .iter()
-            .find(|r| !row_text(r, vi).is_empty())
-            .map(|r| (row_text(r, vi).parse().unwrap_or(0), row_text(r, ni)))
-            .unwrap_or_default();
-        (vi, events, newest)
+    /// The row [`VAULT_SUMMARY_KQL`] adds to a union.
+    pub(crate) fn vault_summary(&self) -> VaultSummary {
+        let col = self.col("VaultEvents");
+        let row = self.rows.iter().find(|r| !row_text(r, col).is_empty());
+        let get = |name: &str| row.map_or(String::new(), |r| row_text(r, self.col(name)));
+        VaultSummary {
+            col,
+            events: get("VaultEvents").parse().unwrap_or(0),
+            oldest: get("Oldest"),
+            newest: get("Newest"),
+        }
     }
+}
+
+/// Added to the callers a query finds: how much of the vault's log there is in
+/// the period, whatever it holds. An empty list can then be told apart from
+/// logs that haven't arrived, or that don't go back far enough.
+pub(crate) const VAULT_SUMMARY_KQL: &str = "union callers, (vaultEvents | summarize VaultEvents = count(), Oldest = min(TimeGenerated), Newest = max(TimeGenerated))";
+
+pub(crate) struct VaultSummary {
+    /// The column that only this row has something in.
+    pub(crate) col: Option<usize>,
+    pub(crate) events: u64,
+    /// Times of the first and last event, as Log Analytics gave them.
+    pub(crate) oldest: String,
+    pub(crate) newest: String,
+}
+
+/// Where a log that starts at `oldest` leaves part of the last `days` out:
+/// the day it starts. `None` when it covers them, near enough, or when there
+/// is nothing to go by.
+pub(crate) fn starts_late(oldest: &str, days: u32, now: i64) -> Option<i64> {
+    const DAY: i64 = 86_400;
+    let first = crate::dates::parse_rfc3339(oldest, true)?;
+    (first > now - i64::from(days) * DAY + DAY).then_some(first)
 }
 
 pub(crate) struct EventCols {
@@ -907,6 +981,103 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert!(w[0].resource_specific);
         assert!(!w[1].resource_specific);
+    }
+
+    /// Runs [`both_tables`] with an answer for each table, as the time of its
+    /// first event. Gives the answer and what was asked.
+    async fn asked(
+        now: Result<&'static str, AzureError>,
+        other: Option<Result<&'static str, AzureError>>,
+    ) -> (Result<String, AzureError>, Vec<(bool, Option<i64>)>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let answers = std::sync::Mutex::new((Some(now), other));
+        let got = both_tables(
+            true,
+            30,
+            tokio::time::Instant::now() + std::time::Duration::from_millis(40),
+            |resource_specific, before| {
+                asked.lock().unwrap().push((resource_specific, before));
+                let mut a = answers.lock().unwrap();
+                let answer = if resource_specific {
+                    a.0.take()
+                } else {
+                    a.1.take()
+                };
+                async move {
+                    match answer {
+                        Some(a) => a.map(str::to_owned),
+                        None => std::future::pending().await,
+                    }
+                }
+            },
+            |a: &String| a.as_str(),
+            |a, b| format!("{b}+{a}"),
+        )
+        .await;
+        (got, asked.into_inner().unwrap())
+    }
+
+    /// The table a setting no longer sends to is asked only for what the
+    /// other doesn't have, and never holds up or replaces an answer.
+    #[tokio::test]
+    async fn the_other_table_is_asked_for_what_came_before() {
+        const OLD: &str = "2020-01-01T00:00:00Z";
+        // In the last 30 days whenever this runs.
+        let now = crate::azure::secrets::now_ts();
+        let t = now - 5 * 86_400;
+        let late: &'static str = crate::dates::rfc3339(t).leak();
+        let missing = || AzureError::Status {
+            status: 400,
+            code: Some("SEM0100".into()),
+            message: None,
+        };
+        let refused = || AzureError::Status {
+            status: 403,
+            code: None,
+            message: None,
+        };
+
+        let (got, asked_for) = asked(Ok(OLD), None).await;
+        assert_eq!(got.unwrap(), OLD);
+        assert_eq!(asked_for, [(true, None)], "it covers the period");
+
+        let (got, asked_for) = asked(Ok(late), Some(Ok(OLD))).await;
+        assert_eq!(got.unwrap(), format!("{OLD}+{late}"));
+        assert_eq!(asked_for, [(true, None), (false, Some(t))]);
+
+        for other in [
+            Some(Ok("")),
+            Some(Err(missing())),
+            Some(Err(refused())),
+            None,
+        ] {
+            let (got, _) = asked(Ok(late), other).await;
+            assert_eq!(got.unwrap(), late);
+        }
+
+        // Nothing in the table the setting names, or no such table yet.
+        for first in [Ok(""), Err(missing())] {
+            let (got, asked_for) = asked(first, Some(Ok(OLD))).await;
+            assert!(got.unwrap().starts_with(OLD));
+            assert!(asked_for[1].1.unwrap() >= now);
+        }
+        let (got, _) = asked(Err(missing()), Some(Err(missing()))).await;
+        assert!(crate::azure::used_by::is_missing_table(&got.unwrap_err()));
+
+        let (got, asked_for) = asked(Err(refused()), None).await;
+        assert!(got.is_err());
+        assert_eq!(asked_for.len(), 1);
+    }
+
+    #[test]
+    fn a_log_starts_late_when_it_misses_more_than_a_day() {
+        let now = 1_800_000_000;
+        let at = |ago: i64| crate::dates::rfc3339(now - ago);
+        assert_eq!(starts_late(&at(30 * 86_400), 30, now), None);
+        assert_eq!(starts_late(&at(29 * 86_400), 30, now), None);
+        let t = now - 29 * 86_400 + 1;
+        assert_eq!(starts_late(&crate::dates::rfc3339(t), 30, now), Some(t));
+        assert_eq!(starts_late("", 30, now), None);
     }
 
     #[test]

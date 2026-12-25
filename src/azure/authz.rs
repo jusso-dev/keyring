@@ -173,6 +173,14 @@ impl RoleDefinition {
             .any(PermissionSet::has_key_vault_data_actions)
     }
 
+    /// True when the role allows at least one data action on the items of one
+    /// kind, `secrets`, `certificates` or `keys`. Key Vault Crypto User, say,
+    /// reaches keys and no secret.
+    pub fn reaches(&self, collection: &str) -> bool {
+        let reaches = |c: &str| self.sets.iter().any(|s| s.reaches(c));
+        reaches(collection) || (collection == "keys" && reaches("keyrotationpolicies"))
+    }
+
     /// True when the role may not reach a vault's contents, but lets its
     /// holder give themselves access that does: by making a role assignment,
     /// or, on a vault that uses access policies (`rbac` is false), by
@@ -368,11 +376,32 @@ pub async fn eligible_assignments(
     management_url: &str,
     scope: &str,
 ) -> Result<Vec<RoleAssignment>, AzureError> {
+    eligible(azure, session, management_url, scope, "&$filter=atScope()").await
+}
+
+/// PIM eligible assignments at, above and below `scope`: without the filter
+/// Azure lists the ones made on single items too.
+pub async fn eligible_assignments_below(
+    azure: &AzureClient,
+    session: &Session,
+    management_url: &str,
+    scope: &str,
+) -> Result<Vec<RoleAssignment>, AzureError> {
+    eligible(azure, session, management_url, scope, "").await
+}
+
+async fn eligible(
+    azure: &AzureClient,
+    session: &Session,
+    management_url: &str,
+    scope: &str,
+    filter: &str,
+) -> Result<Vec<RoleAssignment>, AzureError> {
     if !is_safe_resource_id(scope) {
         return Err(AzureError::Unreadable);
     }
     let url = format!(
-        "{management_url}{scope}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version={PIM_API}&$filter=atScope()"
+        "{management_url}{scope}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version={PIM_API}{filter}"
     );
     let rows: Vec<Wrapped<AssignmentProps>> = list_all(azure, session, management_url, url).await?;
     Ok(rows.into_iter().map(|w| w.properties.into()).collect())
@@ -469,6 +498,23 @@ impl PermissionSet {
         }) || DATA_ACTIONS.iter().any(|a| self.allows_data_action(a))
     }
 
+    /// [`Self::has_key_vault_data_actions`], for `vaults/{collection}/` only.
+    fn reaches(&self, collection: &str) -> bool {
+        let under = format!("Microsoft.KeyVault/vaults/{collection}/");
+        let all = format!("{under}*");
+        self.data_actions.iter().any(|a| {
+            key_vault_action_pattern(a).is_some_and(|kv_pat| {
+                may_start_with(&kv_pat, &under)
+                    && !self
+                        .not_data_actions
+                        .iter()
+                        .any(|excl| action_matches(excl, &kv_pat) || action_matches(excl, &all))
+            })
+        }) || DATA_ACTIONS
+            .iter()
+            .any(|a| a.starts_with(&under) && self.allows_data_action(a))
+    }
+
     /// This set allows `action`: one of its `dataActions` matches and none
     /// of its `notDataActions` does.
     pub fn allows_data_action(&self, action: &str) -> bool {
@@ -537,6 +583,20 @@ pub fn action_matches(pattern: &str, action: &str) -> bool {
         prev = next;
     }
     rest.len() >= prev.len() && rest[rest.len() - prev.len()..].eq_ignore_ascii_case(prev)
+}
+
+/// True when `pattern` covers something that starts with `start`, by the
+/// rules of [`action_matches`].
+fn may_start_with(pattern: &str, start: &str) -> bool {
+    let (pattern, start) = (
+        pattern.trim().to_ascii_lowercase(),
+        start.to_ascii_lowercase(),
+    );
+    match pattern.split_once('*') {
+        // A `*` can stand for whatever `start` still has after it.
+        Some((fixed, _)) => fixed.starts_with(&start) || start.starts_with(fixed),
+        None => pattern.starts_with(&start),
+    }
 }
 
 /// The signed-in person's own permissions at `scope`: the vault's ARM ID,
@@ -657,6 +717,87 @@ mod tests {
         assert_eq!(role_guid(""), None);
         assert!(!is_guid("4633458b-17de-408a-b874-0445c86b69e/"));
         assert!(!is_guid("4633458b?17de-408a-b874-0445c86b69e6"));
+    }
+
+    #[test]
+    fn which_kinds_a_role_reaches() {
+        let role = |sets: &[(&[&str], &[&str])]| {
+            let own = |l: &[&str]| l.iter().map(|a| (*a).to_owned()).collect();
+            let def = RoleDefinition {
+                name: String::new(),
+                role_name: String::new(),
+                sets: sets
+                    .iter()
+                    .map(|(yes, no)| PermissionSet {
+                        data_actions: own(yes),
+                        not_data_actions: own(no),
+                        ..PermissionSet::default()
+                    })
+                    .collect(),
+            };
+            ["secrets", "certificates", "keys"].map(|c| def.reaches(c))
+        };
+        const KV: &str = "Microsoft.KeyVault/vaults/*";
+        for (yes, no, want) in [
+            (
+                &["Microsoft.KeyVault/vaults/secrets/getSecret/action"][..],
+                &[][..],
+                [true, false, false],
+            ),
+            (
+                &["microsoft.keyvault/VAULTS/keys/sign/action"],
+                &[],
+                [false, false, true],
+            ),
+            (
+                &["Microsoft.KeyVault/vaults/certificates/*"],
+                &[],
+                [false, true, false],
+            ),
+            (
+                &["Microsoft.KeyVault/vaults/keyrotationpolicies/write"],
+                &[],
+                [false, false, true],
+            ),
+            // Not about any item.
+            (
+                &["Microsoft.KeyVault/vaults/certificatecontacts/write"],
+                &[],
+                [false; 3],
+            ),
+            (&["Microsoft.KeyVault/managedHSMs/keys/*"], &[], [false; 3]),
+            (&["Microsoft.Storage/*"], &[], [false; 3]),
+            // Wildcards that take in more than one kind.
+            (&["*"], &[], [true; 3]),
+            (&["Microsoft.KeyVault/*"], &[], [true; 3]),
+            (&[KV], &[], [true; 3]),
+            (&["Microsoft.KeyVault/vaults/*/read"], &[], [true; 3]),
+            (&["Microsoft.KeyVault/vaults/s*"], &[], [true, false, false]),
+            // Reading keys and certificates is `read`; no secret action is.
+            (&["*/read"], &[], [false, true, true]),
+            // What the same set leaves out.
+            (
+                &[KV],
+                &["Microsoft.KeyVault/vaults/secrets/*"],
+                [false, true, true],
+            ),
+            (
+                &[KV],
+                &["Microsoft.KeyVault/vaults/secrets/getSecret/action"],
+                [true; 3],
+            ),
+            (&[KV], &["*"], [false; 3]),
+        ] {
+            assert_eq!(role(&[(yes, no)]), want, "{yes:?} without {no:?}");
+        }
+        // One set doesn't take away from another.
+        assert_eq!(
+            role(&[
+                (&[KV], &[KV]),
+                (&["Microsoft.KeyVault/vaults/secrets/setSecret/action"], &[])
+            ]),
+            [true, false, false]
+        );
     }
 
     #[test]

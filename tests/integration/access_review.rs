@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use support::{OWNER_ROLE, RawEvent, SECRETS_USER, settings_to, vault_row};
+use support::{CRYPTO_USER, OWNER_ROLE, RawEvent, SECRETS_USER, settings_to, vault_row};
 
 const VAULT: &str =
     "/subscriptions/sub-a/resourceGroups/rg-kv-test/providers/Microsoft.KeyVault/vaults/kv-test";
@@ -67,6 +67,7 @@ async fn world(dedicated: bool) -> support::World {
     *w.arm.state.workspace_events.lock().unwrap() = vec![(
         "/workspaces/logs".into(),
         vec![
+            RawEvent::long_ago("kv-test"),
             RawEvent::new(
                 "kv-test",
                 "2026-11-10T10:00:00Z",
@@ -212,7 +213,7 @@ async fn page_and_csv_agree_row_for_row() {
         let csv_names: Vec<String> = csv
             .lines()
             .skip(1)
-            .filter(|l| !l.contains(",NOT READ,"))
+            .filter(|l| !l.contains(",NOT READ,") && !l.contains(",LOOKED AT,"))
             .map(|l| l.split(',').nth(2).unwrap().to_owned())
             .collect();
         let mut sorted = csv_names.clone();
@@ -294,10 +295,14 @@ async fn page_and_csv_agree_row_for_row() {
         assert!(above.contains(ALICE) && above.contains(CAROL));
         assert!(!above.contains(BOB), "item-scoped access is on its row");
 
-        // The only notes: what was looked at.
-        let n = notes(&csv);
-        assert_eq!(n.len(), 1, "{n:?}");
-        assert!(n[0].contains("Looked at: the last 90 days in 1 of 1"));
+        // Nothing was missed. What was looked at comes last, with what a
+        // log can't show, and isn't taken for something not read.
+        assert_eq!(notes(&csv), Vec::<&str>::new());
+        let last = csv.lines().last().unwrap();
+        assert!(last.starts_with(
+            "kv-test,LOOKED AT,\"Used by: the last 90 days in 1 of 1 Log Analytics workspace"
+        ));
+        assert!(last.contains("past the workspace's retention, is there"));
         assert!(html.contains("Looked at: the last 90 days in 1 of 1 Log Analytics workspace"));
 
         // One query, as the person, and no value read.
@@ -334,14 +339,17 @@ async fn one_query_per_workspace_however_many_items() {
     for i in 0..60 {
         w.kv.state.put(&format!("s-{i:02}"), "x");
     }
-    let events = vec![RawEvent::new(
-        "kv-test",
-        "2026-11-10T10:00:00Z",
-        "alex@example.com",
-        "SecretGet",
-        "s-07",
-        200,
-    )];
+    let events = vec![
+        RawEvent::long_ago("kv-test"),
+        RawEvent::new(
+            "kv-test",
+            "2026-11-10T10:00:00Z",
+            "alex@example.com",
+            "SecretGet",
+            "s-07",
+            200,
+        ),
+    ];
     *w.arm.state.workspace_events.lock().unwrap() = vec![
         ("/workspaces/logs".into(), events.clone()),
         ("/workspaces/logs-b".into(), events),
@@ -419,6 +427,83 @@ async fn caps_are_said_on_the_page_and_in_the_csv() {
         "NOT KNOWN: see the notes at the end"
     );
     assert!(row(&html, "other").contains("Not known"));
+}
+
+fn used(time: String, who: &str, item: &str) -> RawEvent {
+    RawEvent::new("kv-test", &time, who, "SecretGet", item, 200)
+}
+
+/// A setting turned on, or a retention, of less than the 90 days: what was
+/// read back then isn't there, so no cell and no file may speak for it.
+#[tokio::test]
+async fn a_log_that_starts_late_says_since_when() {
+    let w = world(true).await;
+    *w.arm.state.workspace_events.lock().unwrap() = vec![(
+        "/workspaces/logs".into(),
+        vec![
+            used(RawEvent::days_ago(20), "sam@example.com", "db-password"),
+            used(RawEvent::days_ago(3), "alex@example.com", "db-password"),
+        ],
+    )];
+    let day = keyring::dates::format_date(support::now_unix() - 20 * 86_400);
+    let html = page(&w).await;
+    assert!(row(&html, "quiet").contains(&format!(">None found since {day}<")));
+    let why = format!(
+        "The first event from this vault in its log is from {day}, so the report can't tell who used anything before then."
+    );
+    assert!(html.contains(&why));
+    assert!(row(&html, "db-password").contains("sam@example.com"));
+    let (_, csv) = get_csv(&w).await;
+    assert_eq!(
+        line(&csv, "quiet")[11],
+        format!(
+            "None found in the available logs, which start on {}",
+            support::iso_date_in_days(-20)
+        )
+    );
+    assert!(notes(&csv).iter().any(|n| n.contains(&why)), "{csv}");
+    no_assurance(&html);
+    no_assurance(&csv);
+}
+
+/// A diagnostic setting changed from one table to the other leaves what was
+/// logged before in the first. Both count, and nothing twice.
+#[tokio::test]
+async fn reads_from_before_a_change_of_table_are_found() {
+    for (dedicated, old, new) in [
+        (true, "AzureDiagnostics", "AZKVAuditLogs"),
+        (false, "AZKVAuditLogs", "AzureDiagnostics"),
+    ] {
+        for moved in [true, false] {
+            let w = world(dedicated).await;
+            let mut events = vec![
+                RawEvent::long_ago("kv-test").in_table(old),
+                used(RawEvent::days_ago(60), "sam@example.com", "quiet").in_table(old),
+                used(RawEvent::days_ago(50), "alex@example.com", "db-password").in_table(old),
+                // Both were on for a day.
+                used(RawEvent::days_ago(9), "alex@example.com", "db-password").in_table(old),
+            ];
+            if moved {
+                events.extend([
+                    used(RawEvent::days_ago(10), "alex@example.com", "db-password").in_table(new),
+                    used(RawEvent::days_ago(9), "alex@example.com", "db-password").in_table(new),
+                ]);
+            }
+            *w.arm.state.workspace_events.lock().unwrap() =
+                vec![("/workspaces/logs".into(), events)];
+            let html = page(&w).await;
+            assert!(row(&html, "quiet").contains("sam@example.com"), "{old}");
+            let n = if moved { 3 } else { 2 };
+            assert!(
+                row(&html, "db-password").contains(&format!("(Person, {n},")),
+                "{old}: {}",
+                row(&html, "db-password")
+            );
+            assert!(row(&html, "web-tls").contains(">None found<"), "{old}");
+            let queries = w.arm.state.audit_queries.lock().unwrap().clone();
+            assert_eq!(queries.len(), 2, "one for each table");
+        }
+    }
 }
 
 /// Each "used by" gap: said once at the top, every empty cell "Not known"
@@ -591,6 +676,68 @@ async fn access_that_cant_be_read() {
     assert!(notes(&csv).iter().any(|n| n.contains("couldn't look up")));
 }
 
+/// Somebody who can turn a role on for one item is on that item's row, as on
+/// the item's own page, and a role for keys isn't on a secret's.
+#[tokio::test]
+async fn each_row_has_who_can_reach_that_item() {
+    let w = world(true).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments = vec![
+            a(VAULT, CRYPTO_USER, CAROL, "Group"),
+            // Given on the certificate's secret, where it opens nothing.
+            a(
+                &format!("{VAULT}/secrets/web-tls"),
+                CRYPTO_USER,
+                MI_OID,
+                "User",
+            ),
+        ];
+        m.eligible = vec![
+            a(&format!("{VAULT}/secrets/quiet"), SECRETS_USER, BOB, "User"),
+            a(VAULT, SECRETS_USER, ALICE, "User"),
+        ];
+    }
+    let html = page(&w).await;
+    let quiet = row(&html, "quiet");
+    assert!(quiet.contains(BOB) && quiet.contains("Eligible"), "{quiet}");
+    assert!(!row(&html, "db-password").contains(BOB));
+    assert_eq!(
+        html.matches(ALICE).count(),
+        2,
+        "once above the table, with its link"
+    );
+    assert!(!html.contains(MI_OID));
+    let (_, csv) = get_csv(&w).await;
+    let q = line(&csv, "quiet");
+    assert!(q[12].contains(&format!(
+        "{BOB} (User): Key Vault Secrets User, eligible at This item"
+    )));
+    assert!(q[13].contains(BOB) && q[13].contains(ALICE));
+    for (name, keys_role) in [("quiet", false), ("app-key", true), ("web-tls", true)] {
+        let l = line(&csv, name);
+        assert_eq!(l[13].contains(CAROL), keys_role, "{name}: {}", l[13]);
+        assert_eq!(
+            l[13].contains(ALICE),
+            name != "app-key",
+            "{name}: {}",
+            l[13]
+        );
+        assert!(!l[12].contains(MI_OID) && !l[13].contains(MI_OID));
+    }
+    assert_eq!(notes(&csv), Vec::<&str>::new());
+
+    // Azure refuses the list of what is below the vault: said, and the rest
+    // still shows.
+    w.arm.state.authz.lock().unwrap().eligible_below_status = Some(400);
+    let html = page(&w).await;
+    let why = "Eligible (PIM) roles given on a single item aren't listed: Azure returned an error. The item's own page has them.";
+    assert!(html.contains(why));
+    assert!(html.contains(ALICE) && !html.contains(BOB));
+    let (_, csv) = get_csv(&w).await;
+    assert!(notes(&csv).iter().any(|n| n.contains(why)), "{csv}");
+}
+
 #[tokio::test]
 async fn an_access_policy_vault() {
     let w = world(true).await;
@@ -642,7 +789,8 @@ async fn a_vault_with_no_items() {
     assert!(html.contains("This vault has no secrets, certificates or keys you can list."));
     assert!(!html.contains("review-caption\">"));
     let (_, csv) = get_csv(&w).await;
-    assert_eq!(csv.lines().filter(|l| !l.contains(",NOT READ,")).count(), 1);
+    let about = |l: &&str| l.contains(",NOT READ,") || l.contains(",LOOKED AT,");
+    assert_eq!(csv.lines().filter(|l| !about(l)).count(), 1);
 }
 
 #[tokio::test]

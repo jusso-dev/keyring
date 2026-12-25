@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::audit;
+use crate::azure::secrets::now_ts;
 use crate::azure::used_by::{self, Answer, Caller, Usage, UsedByQuery};
 use crate::routes::lifecycle::Kind;
 use crate::routes::vault_ctx::vault_path;
@@ -103,6 +104,10 @@ pub(crate) struct UsedBy {
     pub answered: usize,
     /// Time of the newest event from this vault in any workspace.
     pub newest: String,
+    /// Time of the first event from this vault that any workspace has.
+    pub oldest: String,
+    /// The day of that event, when it leaves part of the period out.
+    pub since: Option<String>,
     /// The vault's audit view, filtered to this item.
     pub audit_url: String,
 }
@@ -121,10 +126,12 @@ impl UsedBy {
             unavailable: None,
             hint: String::new(),
             notes: Vec::new(),
-            empty: fill(kind.noun(), EMPTY),
+            empty: fill_period(kind.noun(), EMPTY, None),
             workspaces: 0,
             answered: 0,
             newest: String::new(),
+            oldest: String::new(),
+            since: None,
             audit_url: vault_path(vault, &format!("/audit?item={name}&range=30d&from={from}")),
         }
     }
@@ -154,7 +161,13 @@ impl UsedBy {
 
     /// What was looked at, when the workspaces are known.
     pub(crate) fn coverage(&self) -> Option<String> {
-        coverage_text(used_by::DAYS, self.answered, self.workspaces, &self.newest)
+        coverage_text(
+            used_by::DAYS,
+            self.answered,
+            self.workspaces,
+            &self.oldest,
+            &self.newest,
+        )
     }
 
     /// What the log can't show, whatever it found.
@@ -182,11 +195,21 @@ fn fill(noun: &str, template: &str) -> String {
         .replace("{noun}", noun)
 }
 
+/// [`fill`], with `{period}` as "for this period" or, when the vault's log
+/// doesn't cover it, since the day it starts.
+fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
+    let period = since.map_or_else(
+        || "for this period".to_owned(),
+        |day| format!("since {day}, the day of this vault's first event in them"),
+    );
+    fill(noun, template).replace("{period}", &period)
+}
+
 /// Every workspace answered and events from the vault arrived, but none
 /// were uses of this item.
-const EMPTY: &str = "No {activity} found in the available logs for this period. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
+const EMPTY: &str = "No {activity} found in the available logs {period}. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
 /// None found, but some of the log was left out.
-const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read for this period. Some of the log is missing (see below), so check consumers before changing this {noun}.";
+const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read {period}. Some of the log is missing (see below), so check consumers before changing this {noun}.";
 /// The workspaces answered, but nothing from this vault has arrived.
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace for this period, so Keyring can't tell what uses this {noun}. A diagnostic setting that was just turned on can take a while to send its first events. Check consumers before changing this {noun}.";
 pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check its diagnostic setting sends the \"audit\" log category to the workspace, then try again later.";
@@ -197,11 +220,22 @@ pub(crate) const HINT_WORKSPACE: &str =
     "the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.";
 pub(crate) const HINT_CONSENT: &str = "the delegated permission Log Analytics API, Data.Read, on the Keyring app registration, with admin consent.";
 
+/// The time of the first event any workspace has from the vault. Each has
+/// its own copy of the log, so the longest one counts.
+pub(crate) fn first_event<'a>(oldest: impl Iterator<Item = &'a str>) -> String {
+    oldest
+        .filter(|t| !t.is_empty())
+        .min_by_key(|t| crate::dates::log_time_key(t))
+        .unwrap_or_default()
+        .to_owned()
+}
+
 /// Plain-English summary of how many Log Analytics workspaces were queried.
 pub(crate) fn coverage_text(
     days: u32,
     answered: usize,
     workspaces: usize,
+    oldest: &str,
     newest: &str,
 ) -> Option<String> {
     if workspaces == 0 {
@@ -217,6 +251,9 @@ pub(crate) fn coverage_text(
     );
     if !newest.is_empty() {
         s.push_str(&format!(" Newest event from this vault: {}.", time(newest)));
+    }
+    if !oldest.is_empty() {
+        s.push_str(&format!(" Oldest in that time: {}.", time(oldest)));
     }
     Some(s)
 }
@@ -257,6 +294,7 @@ async fn read(
     vault: &str,
     kind: Kind,
     name: &str,
+    until: tokio::time::Instant,
 ) -> UsedBy {
     let panel = UsedBy::new(vault, kind, name);
     let usage = match kind {
@@ -315,7 +353,7 @@ async fn read(
         let sess = session.0.clone();
         let url = state.config.loganalytics_url.clone();
         let q = q.clone();
-        set.spawn(async move { used_by::query(&azure, &sess, &url, &ws, &q).await });
+        set.spawn(async move { used_by::query(&azure, &sess, &url, &ws, &q, until).await });
     }
     while let Some(joined) = set.join_next().await {
         match joined {
@@ -354,9 +392,12 @@ async fn read(
     panel.newest = answers
         .iter()
         .map(|a| a.newest.as_str())
-        .max()
+        .max_by_key(|t| crate::dates::log_time_key(t))
         .unwrap_or_default()
         .to_owned();
+    panel.oldest = first_event(answers.iter().map(|a| a.oldest.as_str()));
+    panel.since =
+        audit::starts_late(&panel.oldest, used_by::DAYS, now_ts()).map(crate::dates::format_date);
     // A partial answer may carry callers but not the vault's count row:
     // callers are events from the vault too.
     let with_events = answers
@@ -393,9 +434,12 @@ async fn read(
             of(quiet)
         ));
     }
-    if !panel.notes.is_empty() {
-        panel.empty = fill(panel.noun, EMPTY_PARTIAL);
-    }
+    let empty = if panel.notes.is_empty() {
+        EMPTY
+    } else {
+        EMPTY_PARTIAL
+    };
+    panel.empty = fill_period(panel.noun, empty, panel.since.as_deref());
     let (callers, capped) = used_by::merge(answers.into_iter().map(|a| a.callers).collect());
     panel.callers = callers.iter().map(CallerRow::from).collect();
     panel.capped = capped;
@@ -423,7 +467,9 @@ pub(crate) async fn within(
     name: &str,
     limit: Duration,
 ) -> UsedBy {
-    match tokio::time::timeout(limit, read(state, session, vault, kind, name)).await {
+    // What the panel can do without is given up a little before the rest.
+    let until = tokio::time::Instant::now() + limit * 4 / 5;
+    match tokio::time::timeout(limit, read(state, session, vault, kind, name, until)).await {
         Ok(p) => p,
         Err(_) => UsedBy::new(vault, kind, name).unavailable(
             format!(

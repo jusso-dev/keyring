@@ -717,6 +717,8 @@ pub(crate) struct AuthzMock {
     pub assignments_forbidden: bool,
     /// Answer this status to eligibility, as a tenant without PIM might.
     pub eligible_status: Option<u16>,
+    /// Only the list of what is given below the vault fails.
+    pub eligible_below_status: Option<u16>,
     /// Answer this status to every role definition read.
     pub definitions_status: Option<u16>,
     /// Answer 403 to the vault resource.
@@ -918,6 +920,7 @@ async fn pim_answer(
 pub(crate) const SECRETS_USER: &str = "4633458b-17de-408a-b874-0445c86b69e6";
 pub(crate) const OWNER_ROLE: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
 pub(crate) const READER_ROLE: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
+pub(crate) const CRYPTO_USER: &str = "12338af0-0e69-4776-bea7-57ae8d297424";
 pub(crate) const CERT_OFFICER: &str = "a4417e6f-fecd-4de8-b567-7b0420556985";
 
 /// One role's (dataActions, notDataActions).
@@ -971,6 +974,14 @@ impl AuthzMock {
                 vec![
                     "Microsoft.KeyVault/vaults/secrets/getSecret/action",
                     "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+                ],
+            ),
+            (
+                CRYPTO_USER,
+                "Key Vault Crypto User",
+                vec![
+                    "Microsoft.KeyVault/vaults/keys/read",
+                    "Microsoft.KeyVault/vaults/keys/sign/action",
                 ],
             ),
             (OWNER_ROLE, "Owner", vec![]),
@@ -1090,16 +1101,22 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }
     if path.ends_with(ELIGIBLE) {
-        assert!(query.contains("atScope()"), "{query}");
-        if let Some(status) = m.eligible_status {
+        // Without the filter ARM lists what is below the scope as well.
+        let at_scope = query.contains("atScope()");
+        if let Some(status) = m
+            .eligible_status
+            .or(m.eligible_below_status.filter(|_| !at_scope))
+        {
             return Some(json_response(
                 StatusCode::from_u16(status).unwrap(),
                 json!({"error": {"code": "AuthorizationFailed", "message": "x"}}),
             ));
         }
+        let below = format!("{}/", path.trim_end_matches(ELIGIBLE)).to_ascii_lowercase();
         let value: Vec<_> = m
             .eligible
             .iter()
+            .filter(|a| !at_scope || !a.0.to_ascii_lowercase().starts_with(&below))
             .map(|a| assignment_json("roleEligibilityScheduleInstances", a))
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
@@ -1583,6 +1600,8 @@ pub(crate) struct RawEvent {
     pub managed: bool,
     pub client_info: String,
     pub ip: String,
+    /// The one table it is in. `None` for whichever the query names.
+    pub table: Option<&'static str>,
 }
 
 impl RawEvent {
@@ -1608,7 +1627,43 @@ impl RawEvent {
             managed: false,
             client_info: "Mozilla/5.0".into(),
             ip: "203.0.113.5".into(),
+            table: None,
         }
+    }
+
+    /// Something else done in `vault` years ago, so that its log covers any
+    /// period asked for.
+    pub(crate) fn long_ago(vault: &str) -> Self {
+        Self::new(
+            vault,
+            "2020-01-01T00:00:00Z",
+            "old@example.com",
+            "VaultGet",
+            "",
+            200,
+        )
+    }
+
+    /// `n` whole days before now, as Log Analytics writes it.
+    pub(crate) fn days_ago(n: i64) -> String {
+        keyring::dates::rfc3339(now_unix() - n * 86_400)
+    }
+
+    /// The same event, kept in `table` only.
+    pub(crate) fn in_table(mut self, table: &'static str) -> Self {
+        self.table = Some(table);
+        self
+    }
+
+    /// Whether `query` reads the table it is in and, when it asks for what
+    /// is before a time, that time is later.
+    fn read_by(&self, query: &str) -> bool {
+        let before = query
+            .split_once("TimeGenerated < datetime(")
+            .and_then(|(_, r)| r.split_once(')'))
+            .map(|(t, _)| t);
+        self.table.is_none_or(|t| query.contains(&format!("{t}\n")))
+            && before.is_none_or(|t| self.time.as_str() < t)
     }
 
     /// The same event made by an app, not a person: `who` is empty and
@@ -1791,9 +1846,10 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
     }
     let mut groups: Vec<Group> = Vec::new();
     for e in events.iter().filter(|e| {
-        e.vault_id
-            .to_ascii_lowercase()
-            .ends_with(&format!("/vaults/{vault}"))
+        e.read_by(query)
+            && e.vault_id
+                .to_ascii_lowercase()
+                .ends_with(&format!("/vaults/{vault}"))
             && e.item.eq_ignore_ascii_case(&item)
             && ops.contains(&e.operation.as_str())
             && (200..300).contains(&e.status)
@@ -1835,12 +1891,14 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
     let from_vault: Vec<&RawEvent> = events
         .iter()
         .filter(|e| {
-            e.vault_id
-                .to_ascii_lowercase()
-                .ends_with(&format!("/vaults/{vault}"))
+            e.read_by(query)
+                && e.vault_id
+                    .to_ascii_lowercase()
+                    .ends_with(&format!("/vaults/{vault}"))
         })
         .collect();
     let newest = from_vault.iter().map(|e| e.time.clone()).max();
+    let oldest = from_vault.iter().map(|e| e.time.clone()).min();
     let mut rows: Vec<serde_json::Value> = groups
         .into_iter()
         .map(|g| {
@@ -1853,6 +1911,7 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
                 g.managed,
                 g.clients.join(", "),
                 g.ips.join(", "),
+                null,
                 null,
                 null
             ])
@@ -1868,12 +1927,13 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
         null,
         null,
         from_vault.len(),
+        oldest,
         newest
     ]));
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "ObjectId"}, {"name": "AppId"}, {"name": "Upn"}, {"name": "Reads"},
         {"name": "LastRead"}, {"name": "Managed"}, {"name": "ClientInfo"}, {"name": "CallerIp"},
-        {"name": "VaultEvents"}, {"name": "Newest"}
+        {"name": "VaultEvents"}, {"name": "Oldest"}, {"name": "Newest"}
     ], "rows": rows}]})
 }
 
@@ -1905,9 +1965,10 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
     let from_vault: Vec<&RawEvent> = events
         .iter()
         .filter(|e| {
-            e.vault_id
-                .to_ascii_lowercase()
-                .ends_with(&format!("/vaults/{vault}"))
+            e.read_by(query)
+                && e.vault_id
+                    .to_ascii_lowercase()
+                    .ends_with(&format!("/vaults/{vault}"))
         })
         .collect();
     // (use, item, oid, app, upn) -> (uses, last, managed)
@@ -1962,11 +2023,12 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
             continue;
         }
         rows.push(json!([
-            k.0, k.1, k.2, k.3, k.4, v.0, v.1, v.2, rank, null, null
+            k.0, k.1, k.2, k.3, k.4, v.0, v.1, v.2, rank, null, null, null
         ]));
     }
     rows.truncate(take);
     let newest = from_vault.iter().map(|e| e.time.clone()).max();
+    let oldest = from_vault.iter().map(|e| e.time.clone()).min();
     rows.push(json!([
         null,
         null,
@@ -1978,12 +2040,13 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
         null,
         null,
         from_vault.len(),
+        oldest,
         newest
     ]));
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "Use"}, {"name": "Item"}, {"name": "ObjectId"}, {"name": "AppId"}, {"name": "Upn"},
         {"name": "Uses"}, {"name": "LastUse"}, {"name": "Managed"}, {"name": "Rank"},
-        {"name": "VaultEvents"}, {"name": "Newest"}
+        {"name": "VaultEvents"}, {"name": "Oldest"}, {"name": "Newest"}
     ], "rows": rows}]})
 }
 

@@ -25,13 +25,13 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 2. Read the notices at the top first. Anything Keyring couldn't read (no diagnostic setting on the vault, a workspace you can't read, role assignments you can't read, no events yet, a partial or slow answer) is said once there, and every cell it affects says "Not known". "Not known" isn't the same as none.
 
-3. Read **Used by in the last 90 days**: the people, apps and managed identities that read a secret's value, read a certificate's private key or used a key, from Key Vault's audit log, up to 20 for each item. "None found" means none in the logs Keyring read for this period, not that nothing uses it.
+3. Read **Used by in the last 90 days**: the people, apps and managed identities that read a secret's value, read a certificate's private key or used a key, from Key Vault's audit log, up to 20 for each item. "None found" means none in the logs Keyring read for this period, not that nothing uses it. If the vault's log doesn't go back 90 days, a notice says which day it starts, and cells say "None found since" that day.
 
-4. Read **Who has access to the whole vault**. Everything listed there reaches every item, including roles given on the resource group or subscription, with **Eligible** for PIM assignments.
+4. Read **Who has access to the whole vault**. It includes roles given on the resource group or subscription, with **Eligible** for PIM assignments. Everything listed reaches every item, except a role marked with the kinds it is for, such as "(keys only)".
 
-5. Work down **Items**. Each row has **Name**, **Type**, **Expires**, **Owner**, **Description**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role on that item alone. Disabled items are marked **Disabled**.
+5. Work down **Items**. Each row has **Name**, **Type**, **Expires**, **Owner**, **Description**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role, active or eligible, on that item alone. Disabled items are marked **Disabled**.
 
-6. Select **Download CSV** to keep a copy with the review record. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row. Anything Keyring couldn't read is a `NOT READ` row at the end.
+6. Select **Download CSV** to keep a copy with the review record. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row. Anything Keyring couldn't read is a `NOT READ` row at the end. The last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show.
 
 7. Ask the vault's owners to confirm each assignment and each item, and have whoever looks after Azure roles remove what isn't needed. Keyring doesn't change role assignments.
 
@@ -47,6 +47,7 @@ Not yet confirmed on a real tenant: the 90-day query on a busy vault, certificat
 | --- | --- |
 | You can't read role assignments | A notice with "What to ask for:" and the role, and "Not known" in the access cells, not an empty table |
 | The vault sends no audit logs, or you can't read the workspace | A notice, with "What to ask for:" where a role would help. Every "Used by" cell says "Not known" |
+| The vault's log starts less than 90 days ago | A notice with the day of its first event, and "None found since" that day in the cells with no callers |
 | Some items couldn't be listed | "Some of this vault's secrets, certificates or keys couldn't be listed". Those aren't in the report |
 | An item has more than 20 callers | "More not listed. Open the item to see its callers." |
 | The vault uses access policies | Each policy by object ID, with what it allows, and those that read secret values marked |

@@ -105,10 +105,87 @@ pub(crate) struct Entry {
     pub eligible: bool,
     /// See [`RoleDefinition::can_grant_itself_access`].
     pub can_grant: bool,
+    pub reach: Reach,
     pub has_condition: bool,
     /// A share Keyring made whose end date has passed, but which Azure
     /// hasn't removed (a plain assignment, #286). `DD-MM-YYYY`.
     pub overdue_share: Option<String>,
+}
+
+/// Which kinds of item a role reaches. All of them for one that can grant
+/// itself more, or that couldn't be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reach {
+    pub secrets: bool,
+    pub certificates: bool,
+    pub keys: bool,
+}
+
+impl Reach {
+    pub(crate) const ALL: Self = Self {
+        secrets: true,
+        certificates: true,
+        keys: true,
+    };
+
+    fn of(role: &RoleDefinition) -> Self {
+        Self {
+            secrets: role.reaches("secrets"),
+            certificates: role.reaches("certificates"),
+            keys: role.reaches("keys"),
+        }
+    }
+
+    fn collection(self, name: &str) -> bool {
+        match name {
+            "secrets" => self.secrets,
+            "certificates" => self.certificates,
+            "keys" => self.keys,
+            _ => false,
+        }
+    }
+
+    /// "keys only", for a role that doesn't reach every kind of item.
+    fn only(self) -> Option<String> {
+        let kinds: Vec<String> = ["secrets", "certificates", "keys"]
+            .into_iter()
+            .filter(|c| self.collection(c))
+            .map(str::to_owned)
+            .collect();
+        match kinds.len() {
+            0 => Some("no secret, certificate or key".into()),
+            3 => None,
+            _ => Some(format!("{} only", crate::text::and(&kinds))),
+        }
+    }
+}
+
+/// Where what an item holds is kept: a certificate's private key is in a
+/// secret and a key of the same name.
+pub(crate) fn collections(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Secret => &["secrets"],
+        Kind::Certificate => &["certificates", "secrets", "keys"],
+        Kind::Key => &["keys"],
+    }
+}
+
+impl Entry {
+    /// Whether it reaches an item kept in `collections`. One made on a single
+    /// item reaches that and nothing beside it.
+    pub(crate) fn reaches(&self, collections: &[&str]) -> bool {
+        let made_on = (self.origin == Origin::Item)
+            .then(|| self.scope.trim_end_matches('/').rsplit('/').nth(1))
+            .flatten();
+        collections.iter().any(|c| {
+            self.reach.collection(c) && made_on.is_none_or(|on| on.eq_ignore_ascii_case(c))
+        })
+    }
+
+    /// The kinds it is limited to, for a list about the whole vault.
+    pub(crate) fn only(&self) -> Option<String> {
+        self.reach.only()
+    }
 }
 
 /// One access policy, in plain words.
@@ -136,10 +213,9 @@ pub(crate) struct Access {
     pub unavailable: Option<Unavailable>,
     /// `true` for Azure RBAC, `false` for access policies.
     pub rbac: bool,
-    /// On an item's page rather than the vault's.
-    pub for_item: bool,
-    /// That item is a certificate, so its secret and key count too.
-    pub for_certificate: bool,
+    /// On the page of an item of this kind, rather than the vault's. For a
+    /// certificate its secret and key count too.
+    pub item: Option<Kind>,
     pub entries: Vec<Entry>,
     /// Set when role assignments couldn't be read: shown in place of them.
     pub assignments_unavailable: Option<Unavailable>,
@@ -159,6 +235,14 @@ impl Access {
         }
     }
 
+    pub(crate) fn for_item(&self) -> bool {
+        self.item.is_some()
+    }
+
+    pub(crate) fn for_certificate(&self) -> bool {
+        self.item == Some(Kind::Certificate)
+    }
+
     /// Where an assignment comes from, for the table.
     pub(crate) fn comes_from(&self, e: &Entry) -> &'static str {
         let on = |collection: &str| {
@@ -167,8 +251,10 @@ impl Access {
                 .contains(&format!("/{collection}/"))
         };
         match e.origin {
-            Origin::Item if self.for_certificate && on("secrets") => "Its secret (the private key)",
-            Origin::Item if self.for_certificate && on("keys") => "Its key",
+            Origin::Item if self.for_certificate() && on("secrets") => {
+                "Its secret (the private key)"
+            }
+            Origin::Item if self.for_certificate() && on("keys") => "Its key",
             other => other.label(),
         }
     }
@@ -348,6 +434,13 @@ async fn assignments(
     access: &mut Access,
 ) {
     let url = &state.config.management_url;
+    let on_items = async {
+        if below {
+            authz::eligible_assignments_below(&state.azure, session, url, scope).await
+        } else {
+            Ok(Vec::new())
+        }
+    };
     let read = async |scope: Option<&str>| match scope {
         Some(scope) => tokio::join!(
             authz::role_assignments(&state.azure, session, url, scope),
@@ -359,12 +452,12 @@ async fn assignments(
     // policy vault, so there is nothing to ask for there.
     let behind = ["secrets", "keys"].map(|collection| {
         let name = scope.rsplit('/').next().unwrap_or_default();
-        (access.for_certificate && !only_can_grant)
+        (access.for_certificate() && !only_can_grant)
             .then(|| authz::item_scope(vault_id, collection, name))
     });
     let [secret, key] = behind.each_ref().map(Option::as_deref);
-    let ((active, eligible), on_secret, on_key) =
-        tokio::join!(read(Some(scope)), read(secret), read(key));
+    let ((active, eligible), on_items, on_secret, on_key) =
+        tokio::join!(read(Some(scope)), on_items, read(secret), read(key));
     let active = match active {
         Ok(a) => a,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -391,15 +484,14 @@ async fn assignments(
         Err(AzureError::Status { status: 403, .. }) => {
             access
                 .notes
-                .push("Eligible (PIM) assignments aren't listed: you can't read them here.".into());
+                .push(format!("{NOT_ELIGIBLE} you can't read them here."));
             Vec::new()
         }
         Err(e) => {
             tracing::info!(error = %e, "couldn't read eligible role assignments");
-            access.notes.push(format!(
-                "Eligible (PIM) assignments aren't listed: {}.",
-                arm_reason(&e)
-            ));
+            access
+                .notes
+                .push(format!("{NOT_ELIGIBLE} {}.", arm_reason(&e)));
             Vec::new()
         }
     };
@@ -410,6 +502,23 @@ async fn assignments(
     };
     let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
     let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
+    // The list at the vault leaves out what was given on single items.
+    match on_items {
+        Ok(list) => {
+            let on_item = |a: &RoleAssignment| Origin::of(&a.scope, vault_id) == Origin::Item;
+            eligible.retain(|a| !on_item(a));
+            eligible.extend(list.into_iter().filter(on_item));
+        }
+        // Said already when the other list failed too.
+        Err(_) if access.notes.iter().any(|n| n.starts_with(NOT_ELIGIBLE)) => {}
+        Err(e) => {
+            tracing::info!(error = %e, "couldn't read eligible role assignments on items");
+            access.notes.push(format!(
+                "Eligible (PIM) roles given on a single item aren't listed: {}. The item's own page has them.",
+                arm_reason(&e)
+            ));
+        }
+    }
     let mut behind_unread = false;
     for (at, (more_active, more_eligible)) in [(secret, on_secret), (key, on_key)] {
         // Only what was given on it: the rest is in the lists above.
@@ -444,15 +553,17 @@ async fn assignments(
     {
         let guid = authz::role_guid(&a.role_definition_id).map(str::to_ascii_lowercase);
         let def = guid.as_deref().and_then(|g| defs.get(g));
-        let (role, can_grant) = match def {
-            Some(d) if d.can_grant_itself_access(!only_can_grant) => (d.role_name.clone(), true),
+        let (role, can_grant, reach) = match def {
+            Some(d) if d.can_grant_itself_access(!only_can_grant) => {
+                (d.role_name.clone(), true, Reach::ALL)
+            }
             Some(d) if d.has_key_vault_data_actions() && !only_can_grant => {
-                (d.role_name.clone(), false)
+                (d.role_name.clone(), false, Reach::of(d))
             }
             Some(_) => continue,
             None => {
                 unread_roles += 1;
-                ("Role not read".to_owned(), false)
+                ("Role not read".to_owned(), false, Reach::ALL)
             }
         };
         let (principal_type, is_group, portal_url) = principal(&a.principal_type, &a.principal_id);
@@ -470,6 +581,7 @@ async fn assignments(
             scope: a.scope.clone(),
             eligible: is_eligible,
             can_grant,
+            reach,
             has_condition: a.has_condition,
             overdue_share: a
                 .shared_until
@@ -501,8 +613,15 @@ async fn assignments(
                 &b.principal_id,
             ))
     });
+    // An item's own page is about who reaches that item.
+    if let Some(kind) = access.item {
+        entries.retain(|e| e.reaches(collections(kind)));
+    }
     access.entries = entries;
 }
+
+/// Starts the note that says why eligible assignments are missing.
+const NOT_ELIGIBLE: &str = "Eligible (PIM) assignments aren't listed:";
 
 /// Read who has access to `vault`, or to one item in it when `item` is
 /// set. Never fails: anything that couldn't be read is in the result with
@@ -551,8 +670,7 @@ async fn read(
     };
     let mut access = Access {
         rbac: auth.rbac,
-        for_item: item.is_some(),
-        for_certificate: matches!(item, Some((Kind::Certificate, _))),
+        item: item.map(|(k, _)| k),
         ..Access::default()
     };
     let scope = match item {
@@ -615,7 +733,7 @@ async fn read_limited(
     match tokio::time::timeout(limit, read(state, session, vault, item, below)).await {
         Ok(a) => a,
         Err(_) => Access {
-            for_item: item.is_some(),
+            item: item.map(|(k, _)| k),
             ..Access::unavailable(
                 format!(
                     "Azure didn't answer within {} seconds, so Keyring stopped waiting. Refresh the page to try again.",
@@ -831,6 +949,7 @@ mod tests {
                 scope: VAULT.into(),
                 eligible: true,
                 can_grant: false,
+                reach: Reach::ALL,
                 has_condition: false,
                 overdue_share: None,
             }],

@@ -53,6 +53,18 @@ pub fn iso_date(ts: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// `2026-11-09T14:05:00Z`.
+pub fn rfc3339(ts: i64) -> String {
+    let secs = ts.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        iso_date(ts),
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
 /// Parse `YYYY-MM-DD` to midnight UTC. `None` if it isn't a real date.
 pub fn parse_iso_date(s: &str) -> Option<i64> {
     let s = s.trim();

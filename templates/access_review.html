@@ -28,13 +28,14 @@
 {% else %}
 <p class="muted">People, apps and managed identities that read a secret's value, read a certificate's private key or used a key, from Key Vault's audit log, most recent first, up to 20 for each item. "None found" means none in the logs Keyring read for this period, not that nothing uses it.</p>
 {% endif %}
+{% if let Some(day) = report.usage.since() %}<p class="notice">{{ crate::routes::access_review::starts(day) }}</p>{% endif %}
 {% for n in report.usage.notes %}<p class="notice notice-warn">{{ n }} Items with no callers found are marked "Not known".</p>{% endfor %}
 <p class="muted small">{% if let Some(c) = report.usage.coverage() %}{{ c }} {% endif %}{{ report.usage.limits() }}</p>
 </section>
 
 <section aria-labelledby="review-access-heading">
 <h2 id="review-access-heading">Who has access to the whole vault</h2>
-<p class="muted">Everything here reaches every item below. Assignments made on a single item are on its row.</p>
+<p class="muted">What is given here reaches every item below that the role or policy covers: one marked "keys only", say, reaches no secret. Assignments made on a single item are on its row.</p>
 {% let prefix = "review-" %}
 {% include "_access.html" %}
 </section>
@@ -59,7 +60,7 @@
       <td class="nowrap">{% call ui::changed(r.changed, r.changed_note, r.stale) %}{% endcall %}</td>
       <td class="small">{% match r.used %}
         {% when crate::routes::access_review::UseCell::NotKnown %}<span class="muted">Not known</span>
-        {% when crate::routes::access_review::UseCell::NoneFound %}<span class="muted">None found</span>
+        {% when crate::routes::access_review::UseCell::NoneFound with { .. } %}<span class="muted">{{ r.used.none_found() }}</span>
         {% when crate::routes::access_review::UseCell::Callers with { callers, more, gaps } %}{% for c in callers %}{% if !loop.first %}<br>{% endif %}{{ c.who }} <span class="muted">({{ c.kind }}, {{ c.reads }}, last {{ c.last }})</span>{% endfor %}{% if *more %}<br><span class="muted">More not listed. <a href="{{ r.open_url }}">Open the item</a> to see its callers.</span>{% endif %}{% if *gaps %}<br><span class="muted">There may be others: some of the log is missing.</span>{% endif %}
       {% endmatch %}</td>
       <td class="small">{% match r.access %}
