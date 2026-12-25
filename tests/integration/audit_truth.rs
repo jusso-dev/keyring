@@ -14,6 +14,7 @@ use support::fault::{Broken, Fault};
 use support::ingestion::{self, MockIngestion};
 
 /// Wait for every event so far to arrive, and return those after `skip`.
+/// `ingest` is this world's own: it is compared with what its sink sent.
 pub(crate) async fn events(
     w: &support::World,
     ingest: &MockIngestion,
@@ -21,7 +22,7 @@ pub(crate) async fn events(
     at_least: usize,
 ) -> Vec<serde_json::Value> {
     let sink = w.state.audit_sink.as_ref().unwrap();
-    for _ in 0..400 {
+    for _ in 0..4_000 {
         let health = sink.health();
         let arrived = ingest.state.rows().len();
         if health.queued == 0 && health.sent as usize == arrived && arrived >= skip + at_least {
@@ -29,7 +30,14 @@ pub(crate) async fn events(
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    ingest.state.rows()[skip..].to_vec()
+    let rows = ingest.state.rows();
+    let sent = sink.health().sent as usize;
+    assert!(
+        sent == rows.len() && rows.len() >= skip + at_least,
+        "sent {sent}, {} arrived, wanted {at_least} after {skip}",
+        rows.len()
+    );
+    rows[skip..].to_vec()
 }
 
 #[tokio::test]

@@ -1040,9 +1040,6 @@ async fn a_revoke_that_fails_says_what_is_left() {
 /// and a word Keyring doesn't know is none of them.
 #[tokio::test]
 async fn what_pim_answers_is_what_is_said_and_logged() {
-    let ingest = support::ingestion::start().await;
-    let identity = support::start_identity().await;
-    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
     let unclear = "Keyring can&#39;t tell if that worked";
     let unknown = keyring::audit::OUTCOME_UNKNOWN;
     for (answer, shared, revoked, outcome, code) in [
@@ -1070,6 +1067,9 @@ async fn what_pim_answers_is_what_is_said_and_logged() {
         ("SomethingNew", unclear, unclear, "failed", unknown),
         ("", unclear, unclear, "failed", unknown),
     ] {
+        let ingest = support::ingestion::start().await;
+        let identity = support::start_identity().await;
+        let sink = crate::audit_sink::sink_settings(&ingest, &identity);
         let World { mut w, .. } = world_with(&sink).await;
         let signed_in = w.cookie.clone();
         for (action, says) in [("share.grant", shared), ("share.revoke", revoked)] {
@@ -1080,7 +1080,9 @@ async fn what_pim_answers_is_what_is_said_and_logged() {
                 w.arm.state.share.lock().unwrap().pim_status = None;
                 share_with(&w, BLAIR, "", &in_days(5)).await;
             }
-            let skip = crate::audit_truth::events(&w, &ingest, 0, 0).await.len();
+            // The share above, and the one made for the revoke.
+            let skip = if revoke { 2 } else { 0 };
+            crate::audit_truth::events(&w, &ingest, 0, skip).await;
             w.arm.state.share.lock().unwrap().pim_status = Some(answer);
             let res = if revoke {
                 w.post(
