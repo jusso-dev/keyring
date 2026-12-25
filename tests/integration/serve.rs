@@ -208,6 +208,9 @@ async fn broken_requests_cost_nothing_and_break_nothing() {
         // Each once as it is, then with bytes changed, lost or cut short.
         if n >= whole.len() {
             for _ in 0..=rng.usize(3) {
+                if sent.len() < 2 {
+                    break;
+                }
                 let at = rng.usize(sent.len().min(400));
                 match rng.usize(4) {
                     0 => sent[at] = rng.next_u64() as u8,
