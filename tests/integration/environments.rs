@@ -799,6 +799,67 @@ async fn an_expiry_before_the_kept_start_date_is_refused() {
     assert_eq!(w.prod.current("db-pass").unwrap().value, "old");
 }
 
+/// Key Vault's own limits, to the last tag and character: what fits is
+/// written, and one more is refused before anything is.
+#[tokio::test]
+async fn the_most_tags_and_the_longest_value_fit() {
+    // The description, owner, notify and reveal limit count as tags too.
+    let names: Vec<String> = (1..=15).map(|i| format!("tag-name-{i}")).collect();
+    let values: Vec<String> = (1..=15).map(|i| format!("tag-value-{i}")).collect();
+    let tags: Vec<String> = (1..=15).map(|i| format!("t{i}")).collect();
+    let most = "v".repeat(25_600);
+    let over = "v".repeat(25_601);
+    for (rows, limit, value, fits, says) in [
+        (15, "", most.as_str(), true, ""),
+        (14, "copy-only", "x1", true, ""),
+        (15, "copy-only", "x1", false, "This has 16."),
+        (0, "", over.as_str(), false, "is over 25600 characters"),
+    ] {
+        let w = multi_world(&[]).await;
+        let mut fields = vec![
+            ("vaults", "kv-payments-dev"),
+            ("name", "full"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", value),
+            ("reveal", limit),
+            ("enabled", "1"),
+        ];
+        for i in 0..rows {
+            fields.push((names[i].as_str(), tags[i].as_str()));
+            fields.push((values[i].as_str(), "x"));
+        }
+        let (status, html) = w.post("/environments/set", &fields).await;
+        let written = w.dev.current("full");
+        if fits {
+            assert_eq!(status, StatusCode::OK, "{rows} tags");
+            let v = written.expect("written");
+            assert_eq!(v.value, value);
+            assert_eq!(v.tags.len(), rows + usize::from(!limit.is_empty()));
+        } else {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains(says), "{rows} tags");
+            assert!(written.is_none());
+        }
+    }
+}
+
+/// The comparison's own links stay with the vaults picked.
+#[tokio::test]
+async fn the_comparison_links_keep_its_vaults() {
+    let w = multi_world(&[]).await;
+    let (_, html) = w
+        .get("/environments?vaults=kv-payments-dev,kv-payments-prod&q=nothing-like-this")
+        .await;
+    for path in ["/environments/set", "/environments"] {
+        assert!(
+            html.contains(&format!(
+                "href=\"{path}?vaults=kv-payments-dev%2Ckv-payments-prod\""
+            )),
+            "{path}"
+        );
+    }
+}
+
 /// A vault whose write got no clear answer is its own outcome, neither
 /// written nor "not written", with a link to check.
 #[tokio::test]

@@ -1030,57 +1030,42 @@ mod tests {
     // treat specially. Seeded, so a failure repeats.
     // -----------------------------------------------------------------
 
-    struct Rng(u64);
+    use crate::test_rng::Rng;
 
-    impl Rng {
-        fn next(&mut self, below: usize) -> usize {
-            // SplitMix64.
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            ((z ^ (z >> 31)) % below as u64) as usize
-        }
+    const PIECES: [&str; 24] = [
+        "\"",
+        "\"\"",
+        "'",
+        ",",
+        "\n",
+        "\r\n",
+        "\r",
+        "\\",
+        "\\n",
+        "=",
+        "#",
+        " #",
+        " ",
+        "\t",
+        "export ",
+        "a",
+        "Z9",
+        "-",
+        "_",
+        "\u{e9}",
+        "\u{1f511}",
+        "\u{feff}",
+        ";",
+        "name,value",
+    ];
 
-        fn text(&mut self, most: usize) -> String {
-            const PIECES: [&str; 24] = [
-                "\"",
-                "\"\"",
-                "'",
-                ",",
-                "\n",
-                "\r\n",
-                "\r",
-                "\\",
-                "\\n",
-                "=",
-                "#",
-                " #",
-                " ",
-                "\t",
-                "export ",
-                "a",
-                "Z9",
-                "-",
-                "_",
-                "\u{e9}",
-                "\u{1f511}",
-                "\u{feff}",
-                ";",
-                "name,value",
-            ];
-            let n = self.next(most + 1);
-            (0..n).map(|_| PIECES[self.next(PIECES.len())]).collect()
+    /// Never blank, and stored as it is: every line break already LF.
+    fn value(r: &mut Rng) -> String {
+        let mut v = r.text(&PIECES, 12);
+        while v.contains("\r\n") {
+            v = v.replace("\r\n", "\n");
         }
-
-        /// Never blank, and stored as it is: every line break already LF.
-        fn value(&mut self) -> String {
-            let mut v = self.text(12);
-            while v.contains("\r\n") {
-                v = v.replace("\r\n", "\n");
-            }
-            if v.is_empty() { "x".into() } else { v }
-        }
+        if v.is_empty() { "x".into() } else { v }
     }
 
     const ROUNDS: u64 = 3_000;
@@ -1090,7 +1075,7 @@ mod tests {
     fn prop_csv_values_come_back_as_written() {
         for seed in 0..ROUNDS {
             let mut r = Rng(seed);
-            let values: Vec<String> = (0..1 + r.next(4)).map(|_| r.value()).collect();
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| value(&mut r)).collect();
             let eol = ["\n", "\r\n"][r.next(2)];
             let mut file = format!("name,value,description{eol}");
             for (i, v) in values.iter().enumerate() {
@@ -1116,7 +1101,7 @@ mod tests {
     fn prop_env_values_come_back_as_written() {
         for seed in 0..ROUNDS {
             let mut r = Rng(seed);
-            let values: Vec<String> = (0..1 + r.next(4)).map(|_| r.value()).collect();
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| value(&mut r)).collect();
             let eol = ["\n", "\r\n"][r.next(2)];
             let mut file = String::new();
             for (i, v) in values.iter().enumerate() {
@@ -1142,9 +1127,13 @@ mod tests {
         for seed in 0..ROUNDS {
             let mut r = Rng(seed);
             let file = if r.next(3) == 0 {
-                format!("name,value\n{}{MARK}{}", r.text(10), r.text(20))
+                format!(
+                    "name,value\n{}{MARK}{}",
+                    r.text(&PIECES, 10),
+                    r.text(&PIECES, 20)
+                )
             } else {
-                format!("{}{MARK}{}", r.text(10), r.text(20))
+                format!("{}{MARK}{}", r.text(&PIECES, 10), r.text(&PIECES, 20))
             };
             let mut bytes = file.into_bytes();
             if r.next(4) == 0 {

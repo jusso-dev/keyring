@@ -264,6 +264,67 @@ pub(crate) mod tests {
         );
     }
 
+    /// A certificate comes from Key Vault or an upload, so any bytes at all
+    /// get an answer or none, never a panic, and one that isn't a
+    /// certificate's key is never said to be.
+    #[test]
+    fn prop_damaged_certificates_and_keys_never_panic() {
+        use crate::test_rng::Rng;
+        let bundle = include_str!("../tests/fixtures/test-bundle.pem");
+        let cert = &pem_blocks(bundle, "CERTIFICATE")[0];
+        let key = &pem_blocks(bundle, "PRIVATE KEY")[0];
+        for seed in 0..4_000 {
+            let r = &mut Rng(seed);
+            let bad = r.damaged(cert);
+            if let Some(s) = summarise(&bad) {
+                let _ = pick_leaf(&[s.clone(), s]);
+            }
+            let _ = key_matches(&bad, key);
+            let bad = r.damaged(key);
+            let _ = key_matches(cert, &bad);
+            let _ = key_matches(&bad, cert);
+        }
+    }
+
+    /// PEM text by its rules, with anything between the blocks, gives back
+    /// every block in order.
+    #[test]
+    fn prop_pem_blocks_come_back_in_order() {
+        use crate::test_rng::Rng;
+        for seed in 0..2_000 {
+            let r = &mut Rng(seed);
+            let blocks: Vec<Vec<u8>> = (0..r.next(4)).map(|_| r.bytes(150)).collect();
+            let mut pem = String::new();
+            for b in &blocks {
+                pem.push_str(&r.text(
+                    &[
+                        "\n",
+                        "Bag Attributes",
+                        " ",
+                        "-----",
+                        "subject=CN = x",
+                        "BEGIN",
+                    ],
+                    4,
+                ));
+                pem.push('\n');
+                let mut one = to_pem("CERTIFICATE", b);
+                if r.next(2) == 0 {
+                    one = one.replace('\n', "\r\n");
+                }
+                pem.push_str(&one);
+                if r.next(3) == 0 {
+                    pem.push_str(&to_pem("PRIVATE KEY", &r.bytes(40)));
+                }
+            }
+            assert_eq!(
+                pem_blocks(&pem, "CERTIFICATE"),
+                blocks,
+                "seed {seed}: {pem}"
+            );
+        }
+    }
+
     #[test]
     fn rejects_garbage() {
         assert!(summarise(b"not a cert").is_none());

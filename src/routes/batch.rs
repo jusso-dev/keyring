@@ -214,6 +214,29 @@ mod tests {
         assert_eq!(unknown, CONCURRENCY);
     }
 
+    /// Cut off while items still wait their turn: those were never sent, so
+    /// they aren't "may have been made".
+    #[tokio::test]
+    async fn items_still_waiting_when_time_runs_out_are_not_sent() {
+        let items: Vec<(String, ())> = (0..6).map(|i| (format!("s{i}"), ())).collect();
+        let results = run_each(
+            items,
+            ItemEvents::for_request(Action::SecretImport, None),
+            Deadlines {
+                start: Duration::from_secs(30),
+                stop: Duration::from_millis(100),
+            },
+            |()| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok::<(), ()>(())
+            },
+        )
+        .await;
+        let count = |want: fn(&Ran<(), ()>) -> bool| results.iter().filter(|r| want(r)).count();
+        assert_eq!(count(|r| matches!(r, Ran::Unknown)), CONCURRENCY);
+        assert_eq!(count(|r| matches!(r, Ran::NotStarted)), 6 - CONCURRENCY);
+    }
+
     #[tokio::test]
     async fn results_come_back_in_order() {
         let items: Vec<(String, usize)> = (0..6).map(|i| (format!("s{i}"), i)).collect();

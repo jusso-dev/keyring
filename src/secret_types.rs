@@ -471,6 +471,7 @@ impl<'de> Visitor<'de> for PairsVisitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_rng::Rng;
 
     fn typed(kind: SecretType, values: &[(&str, &str)]) -> TypedValue {
         TypedValue::check(kind, |n| {
@@ -705,6 +706,169 @@ mod tests {
         // Only for Database.
         let v = typed(SecretType::Login, &[("password", "p")]);
         assert!(v.sql_server().is_none());
+    }
+
+    const PIECES: [&str; 22] = [
+        "\"",
+        "'",
+        "\"\"",
+        "''",
+        "\\",
+        "\\'",
+        ";",
+        "=",
+        " ",
+        "{",
+        "}",
+        "a",
+        "Z9",
+        "Password=",
+        " user=",
+        "\u{e9}",
+        "\u{1f511}",
+        "\u{7f}",
+        "\t",
+        "\u{1}",
+        "%",
+        "\u{2028}",
+    ];
+
+    /// Whatever is typed into the fields is stored, read back the same, and
+    /// counted as Key Vault counts it.
+    #[test]
+    fn prop_typed_values_come_back_as_typed() {
+        for seed in 0..3_000 {
+            let r = &mut Rng(seed);
+            let kind = SecretType::ALL[r.next(SecretType::ALL.len())];
+            let given: Vec<(&str, String)> = kind
+                .fields()
+                .iter()
+                .map(|f| {
+                    let mut v = r.text(&PIECES, 12);
+                    if f.multiline {
+                        v.push_str(["", "\nline two\n"][r.next(2)]);
+                    }
+                    if f.required && v.is_empty() {
+                        v.push('x');
+                    }
+                    (f.name, v)
+                })
+                .collect();
+            let typed = TypedValue::check(kind, |n| {
+                let (_, v) = given.iter().find(|(k, _)| *k == n)?;
+                Some(Secret::new(v.as_str()))
+            })
+            .unwrap_or_else(|p| panic!("seed {seed}: {p:?}"));
+            let raw = typed.encode();
+            // The room each field takes: `{`, then `"name":"value"` with a
+            // comma between, then `}`.
+            let counted: usize = typed
+                .fields()
+                .map(|(f, v)| f.name.len() + encoded_len(v.expose()) + 6)
+                .sum::<usize>()
+                + 1;
+            assert_eq!(counted, value_len(raw.expose()), "seed {seed}");
+            let back = TypedValue::decode(kind, &raw).unwrap();
+            let got: Vec<(&str, &str)> = back.fields().map(|(f, v)| (f.name, v.expose())).collect();
+            let want: Vec<(&str, &str)> = given.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            assert_eq!(got, want, "seed {seed}");
+            assert!(matches!(
+                classify(Some(&kind.content_type())),
+                ContentKind::Typed(t) if t == kind
+            ));
+        }
+    }
+
+    /// Read a SqlClient connection string by Microsoft's rules: a value may
+    /// be in single or double quotes, where the quote itself is doubled.
+    fn read_sql_server(s: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut chars = s.chars().peekable();
+        while chars.peek().is_some() {
+            let key: String = chars.by_ref().take_while(|c| *c != '=').collect();
+            let quote = chars.next().filter(|c| matches!(c, '"' | '\'')).unwrap();
+            let mut value = String::new();
+            loop {
+                match chars.next().expect("a closing quote") {
+                    c if c == quote && chars.peek() == Some(&quote) => {
+                        value.push(quote);
+                        chars.next();
+                    }
+                    c if c == quote => break,
+                    c => value.push(c),
+                }
+            }
+            assert!(matches!(chars.next(), None | Some(';')), "{s}");
+            out.push((key, value));
+        }
+        out
+    }
+
+    /// Read a libpq keyword/value string: single quotes, with `\` taking the
+    /// next character as it is.
+    fn read_postgres(s: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut chars = s.chars().peekable();
+        while chars.peek().is_some() {
+            let key: String = chars.by_ref().take_while(|c| *c != '=').collect();
+            assert_eq!(chars.next(), Some('\''), "{s}");
+            let mut value = String::new();
+            loop {
+                match chars.next().expect("a closing quote") {
+                    '\\' => value.extend(chars.next()),
+                    '\'' => break,
+                    c => value.push(c),
+                }
+            }
+            assert!(matches!(chars.next(), None | Some(' ')), "{s}");
+            out.push((key, value));
+        }
+        out
+    }
+
+    /// Nothing in a value can end it early or add a keyword of its own: a
+    /// driver reads back exactly the four parts.
+    #[test]
+    fn prop_connection_strings_read_back() {
+        for seed in 0..3_000 {
+            let r = &mut Rng(seed);
+            let mut part = || format!("x{}", r.text(&PIECES, 10));
+            let (server, database, user, password) = (part(), part(), part(), part());
+            let v = typed(
+                SecretType::Database,
+                &[
+                    ("server", &server),
+                    ("database", &database),
+                    ("username", &user),
+                    ("password", &password),
+                ],
+            );
+            let parts = [&server, &database, &user, &password];
+            let control = parts.iter().any(|p| p.chars().any(char::is_control));
+            let want = |keys: [&str; 4]| -> Vec<(String, String)> {
+                keys.iter()
+                    .zip(parts)
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect()
+            };
+            match (v.sql_server(), v.postgres()) {
+                (Some(sql), Some(pg)) => {
+                    assert!(!control, "seed {seed}");
+                    assert_eq!(
+                        read_sql_server(sql.expose()),
+                        want(["Server", "Database", "User ID", "Password"]),
+                        "seed {seed}"
+                    );
+                    assert_eq!(
+                        read_postgres(pg.expose()),
+                        want(["host", "dbname", "user", "password"]),
+                        "seed {seed}"
+                    );
+                }
+                (None, None) => assert!(control, "seed {seed}"),
+                _ => panic!("seed {seed}: one string without the other"),
+            }
+        }
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub mod secret;
 pub(crate) mod secret_types;
 pub mod serve;
 pub mod telemetry;
+#[cfg(test)]
+mod test_rng;
 pub mod x509;
 
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -846,6 +846,12 @@ async fn emails_go_to_graph_mail_and_carry_no_value_reason_or_azure_text() {
         assert!(!all.contains(bad), "{bad}");
     }
     assert!(all.contains("db-password") && all.contains(&dmy(7)));
+    let receipt = attempts
+        .iter()
+        .find(|a| a.body["recipients"]["to"][0]["address"] == "alex@example.com")
+        .and_then(|a| a.body["content"]["plainText"].as_str())
+        .unwrap();
+    assert!(receipt.contains("Blair Example"), "{receipt}");
     assert!(all.contains("http://localhost:3000/v/kv-test/secrets/db-password"));
     assert!(acs.state.violations().is_empty());
     // A group gets no email.
@@ -902,6 +908,35 @@ async fn a_pim_share_with_me_shows_its_end_date() {
     let mine = &html[html.find("Shared with me").unwrap()..html.find("Shared by me").unwrap()];
     assert!(mine.contains("api-key") && mine.contains(&dmy(5)), "{mine}");
     assert!(!mine.contains("No end date"), "{mine}");
+}
+
+/// Azure doesn't end a plain share, so one past its date is still access and
+/// is marked. A PIM one is over by then. Other roles aren't shares.
+#[tokio::test]
+async fn a_share_with_me_past_its_date_is_overdue_unless_azure_ends_it() {
+    let World { w, .. } = world().await;
+    let give = |n: u32, secret: &str, role: &str, days: i64| support::share::Assigned {
+        name: format!("dddddddd-0000-0000-0000-00000000000{n}"),
+        scope: format!("{VAULT_ID}/secrets/{secret}"),
+        role: role.into(),
+        principal_id: USER_OID.into(),
+        principal_type: "User".into(),
+        description: Some(format!("Shared by Keyring by {BLAIR} until {}", dmy(days))),
+    };
+    w.arm.state.share.lock().unwrap().assignments = vec![
+        give(1, "late", SECRETS_USER, -3),
+        give(2, "today", SECRETS_USER, 0),
+        give(3, "read-only", support::READER_ROLE, 5),
+    ];
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let mine = &html[html.find("Shared with me").unwrap()..html.find("Shared by me").unwrap()];
+    let row = |secret: &str| {
+        let at = mine.find(&format!(">{secret}</a>")).expect(secret);
+        &mine[at..at + mine[at..].find("</tr>").unwrap()]
+    };
+    assert!(row("late").contains(&dmy(-3)) && row("late").contains("Overdue"));
+    assert!(row("today").contains(&dmy(0)) && !row("today").contains("Overdue"));
+    assert!(!mine.contains("read-only"), "{mine}");
 }
 
 /// A share lasts to the end of its last day, so on that day it's listed.
