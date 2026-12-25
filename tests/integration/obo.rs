@@ -368,6 +368,59 @@ async fn a_401_gets_a_fresh_token_and_retries_once() {
     assert_ne!(seen[0], seen[1], "second try should use a new token");
 }
 
+/// Azure turns down a token (the person's access changed, say) while a page
+/// is reading many vaults with it. One new token does for all of them,
+/// however far apart the refusals come back.
+#[tokio::test]
+async fn many_refused_at_once_share_one_new_token() {
+    let h = harness().await;
+    // Refuses the first token it sees for good, each time a little later.
+    let refused = Arc::new(Mutex::new((String::new(), 0u64)));
+    let app = Router::new().route(
+        "/",
+        get(move |headers: HeaderMap| {
+            let refused = refused.clone();
+            async move {
+                let token = bearer(&headers);
+                let wait = {
+                    let mut r = refused.lock().unwrap();
+                    if r.0.is_empty() {
+                        r.0.clone_from(&token);
+                    }
+                    (r.0 == token).then(|| {
+                        r.1 += 1;
+                        Duration::from_millis(10 * r.1)
+                    })
+                };
+                let Some(wait) = wait else {
+                    return ([("content-type", "application/json")], r#"{"value":7}"#)
+                        .into_response();
+                };
+                tokio::time::sleep(wait).await;
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let (state, session, url) = (h.state.clone(), h.session.clone(), url.clone());
+        tasks.spawn(async move {
+            state
+                .azure
+                .get_json::<Value>(&session, Resource::KeyVault, &url)
+                .await
+        });
+    }
+    for read in tasks.join_all().await {
+        assert_eq!(read.unwrap().value, 7);
+    }
+    let exchanges = h.idp.state.requests_of(OBO_GRANT).len();
+    assert_eq!(exchanges, 2, "the first token, and one to replace it");
+}
+
 #[tokio::test]
 async fn conditional_access_challenge_is_passed_to_the_next_sign_in() {
     let h = harness().await;

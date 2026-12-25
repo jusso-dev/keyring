@@ -291,7 +291,7 @@ impl AzureClient {
                 .map_err(|e| network(resource, &method, url, e))?;
             let status = res.status();
             if status == reqwest::StatusCode::UNAUTHORIZED && !retried {
-                session.azure_tokens.forget(resource);
+                session.azure_tokens.forget(resource, &token);
                 retried = true;
                 continue;
             }

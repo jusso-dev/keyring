@@ -184,9 +184,17 @@ impl TokenCache {
         }
     }
 
-    /// Forget a token, for example after Azure rejected it.
-    pub fn forget(&self, resource: Resource) {
-        crate::lock(&self.tokens).remove(&resource);
+    /// Forget a token Azure turned down. Only that one: when many calls are
+    /// refused at once, the first gets a new token, and the rest find it
+    /// here instead of throwing it away.
+    pub fn forget(&self, resource: Resource, refused: &AccessToken) {
+        let mut tokens = crate::lock(&self.tokens);
+        if tokens
+            .get(&resource)
+            .is_some_and(|t| t.expose() == refused.expose())
+        {
+            tokens.remove(&resource);
+        }
     }
 }
 
