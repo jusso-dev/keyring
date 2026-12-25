@@ -95,7 +95,13 @@ async fn detail_shows_subject_policy_and_versions() {
     assert!(html.contains("CN=keyring.test"));
     assert!(html.contains("www.keyring.test"));
     assert!(html.contains("self-signed"));
-    assert!(html.contains("1 Jan 2036"));
+    // The count beside the date is that date's, not Key Vault's own expiry
+    // attribute's, which the mock sets elsewhere.
+    let left = keyring::dates::relative_days(2_082_758_400, now());
+    assert!(
+        html.contains(&format!("1 Jan 2036, 00:00 UTC ({left})")),
+        "{html}"
+    );
     assert!(html.contains("Renews automatically at 80% of its lifetime"));
     assert!(html.contains("No, it stays in Key Vault"));
     assert!(html.contains(&v1[..8]) && html.contains(&v2[..8]));

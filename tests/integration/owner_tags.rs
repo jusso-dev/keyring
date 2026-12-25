@@ -1007,8 +1007,8 @@ async fn expiry_and_age_pages_show_the_owner() {
             "{path}: {html}"
         );
         assert!(html.contains(
-            "<span class=\"mono\">Payments &#60;p@example.com&#62;</span> <span class=\"muted small\">(not a plain address)</span>"
-        ));
+            "<span class=\"mono\">Payments &#60;p@example.com&#62;</span> <span class=\"muted small\">(not a plain address)</span></p></details>"
+        ), "{path}: the cell opens to all of it: {html}");
         assert!(!html.contains("mailto:Payments"));
         // The tags column has the other tags; notify is in the CSV only.
         assert!(html.contains("env=prod") && !html.contains("sam@example.com"));

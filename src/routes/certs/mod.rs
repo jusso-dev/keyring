@@ -311,15 +311,18 @@ pub(super) struct CertView {
     pub sans: Vec<String>,
     pub valid_from: String,
     pub valid_to: String,
+    /// How far off `valid_to` is, from the certificate as that date is.
+    pub ends: String,
     pub self_signed: bool,
 }
 
 impl CertView {
-    pub(super) fn from_bundle(b: &CertBundle) -> Option<Self> {
+    pub(super) fn from_bundle(b: &CertBundle, now: i64) -> Option<Self> {
         let s = x509::summarise(&b.der()?)?;
         Some(Self {
             valid_from: dates::format_datetime(s.not_before),
             valid_to: dates::format_datetime(s.not_after),
+            ends: dates::relative_days(s.not_after, now),
             subject: s.subject,
             issuer: s.issuer,
             serial: s.serial,
@@ -499,7 +502,7 @@ pub(super) async fn detail(
     Ok(render(&DetailPage {
         row: CertRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now),
         issued: bundle.der().is_some(),
-        cert: CertView::from_bundle(&bundle),
+        cert: CertView::from_bundle(&bundle, now),
         policy: bundle.policy.as_ref().map(PolicyView::from_policy),
         pending,
         pending_note,

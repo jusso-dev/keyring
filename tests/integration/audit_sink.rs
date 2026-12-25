@@ -740,6 +740,17 @@ async fn healthz_audit_is_off_without_the_sink() {
     assert!(w.state.audit_sink.is_none());
 }
 
+/// Long, telling values: a row's session reference is random text, and two
+/// or three letters turn up in one by chance.
+const TWO_SECRETS: &[u8] = b"ONE=imported-value-1\nTWO=imported-value-2\n";
+
+fn assert_no_value(rows: &[Value]) {
+    assert!(
+        !format!("{rows:?}").contains("imported-value"),
+        "a value in the audit rows"
+    );
+}
+
 #[tokio::test]
 async fn an_import_sends_one_row_for_each_secret_it_writes() {
     let ingest = ingestion::start().await;
@@ -748,7 +759,7 @@ async fn an_import_sends_one_row_for_each_secret_it_writes() {
     let res = w
         .post_multipart(
             "/v/kv-test/secrets/-/import",
-            &[support::Part::File("file", ".env", b"ONE=v1\nTWO=v2\n")],
+            &[support::Part::File("file", ".env", TWO_SECRETS)],
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -769,10 +780,7 @@ async fn an_import_sends_one_row_for_each_secret_it_writes() {
         .collect();
     names.sort();
     assert_eq!(names, ["ONE", "TWO"], "{rows:#?}");
-    assert!(
-        !format!("{rows:?}").contains("v1"),
-        "a value in the audit rows"
-    );
+    assert_no_value(&rows);
 }
 
 #[tokio::test]
@@ -785,7 +793,7 @@ async fn an_import_with_a_reason_puts_it_on_each_secrets_row() {
     let res = w
         .post_multipart(
             "/v/kv-test/secrets/-/import",
-            &[support::Part::File("file", ".env", b"ONE=v1\nTWO=v2\n")],
+            &[support::Part::File("file", ".env", TWO_SECRETS)],
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -833,6 +841,7 @@ async fn an_import_with_a_reason_puts_it_on_each_secrets_row() {
     for r in item_rows {
         assert_eq!(r["Reason"], "Moving the app's settings");
     }
+    assert_no_value(&rows);
 }
 
 #[tokio::test]

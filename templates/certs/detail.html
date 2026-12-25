@@ -71,7 +71,7 @@
     <dt>Other names</dt><dd>{% if c.sans.is_empty() %}<span class="muted">None</span>{% else %}{% for s in c.sans %}<span class="tag">{{ s }}</span> {% endfor %}{% endif %}</dd>
     <dt>Issued by</dt><dd class="mono">{{ c.issuer }}{% if c.self_signed %} <span class="muted">(self-signed)</span>{% endif %}</dd>
     <dt>Valid from</dt><dd>{{ c.valid_from }}</dd>
-    <dt>Valid until</dt><dd>{{ c.valid_to }}{% if !row.expires_note.is_empty() %} ({{ row.expires_note }}){% endif %}</dd>
+    <dt>Valid until</dt><dd>{{ c.valid_to }} ({{ c.ends }})</dd>
     <dt>Thumbprint</dt><dd class="mono">{{ ui::or_none(row.thumbprint) }}</dd>
     <dt>Serial number</dt><dd class="mono">{{ c.serial }}</dd>
     <dt>Version</dt><dd class="mono">{{ row.version }}</dd>

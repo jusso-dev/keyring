@@ -228,11 +228,11 @@ async fn expiring_count_and_link_agree() {
 #[tokio::test]
 async fn a_bad_query_string_gets_the_error_page() {
     let w = support::world().await;
-    let (status, html) = w.page("/v/kv-test/secrets?page=abc").await;
+    let (status, html) = w.page("/v/kv-test/secrets?page=not-a-number").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(html.contains("Keyring couldn&#39;t read that"), "{html}");
     assert!(html.contains("<nav"), "the normal page layout");
-    assert!(!html.contains("abc"), "the query isn't echoed");
+    assert!(!html.contains("not-a-number"), "the query isn't echoed");
 }
 
 #[tokio::test]

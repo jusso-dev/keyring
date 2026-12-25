@@ -138,17 +138,17 @@ These show the current Keyring app running against the mock Azure services from 
 
 Start from the home page, then open a vault or move straight to secrets, certificates, keys and reports.
 
-<img src="docs/images/screenshots/home.png" alt="Keyring home page with the selected vault, quick actions and links to secrets, certificates, keys and reports" width="800">
+<img src="docs/images/screenshots/home.png" alt="Keyring home page with a security posture score, counts of vaults, credentials and what expires soon, charts of credential health and posture controls, and a menu of every page" width="800">
 
 ### Secrets
 
 The secrets in a vault. Each one has a status badge (Active, Expired, Expires within 30 days, Disabled, Not active yet or Managed by a certificate) with a label and a shape, so colour isn't the only signal. Values aren't read to draw this list.
 
-<img src="docs/images/screenshots/secrets-list.png" alt="Secrets list for kv-payments-prod showing ten secrets in a table with Active, Expired, Expires within 30 days, Disabled, Not active yet and Managed by a certificate badges, descriptions, owners, when each value changed, and expiry dates or No expiry" width="800">
+<img src="docs/images/screenshots/secrets-list.png" alt="Secrets list for kv-payments-prod showing ten secrets in a table with Active, Expired, Expires within 30 days, Disabled, Not active yet and Managed by a certificate badges, owners, when each value changed, and expiry dates or No expiry" width="800">
 
 A secret's details. The value stays hidden until you choose Show value.
 
-<img src="docs/images/screenshots/secret-detail.png" alt="Details of the secret db-connection-string: an Expires within 30 days badge, buttons to set a new value, edit, view versions, see who used it, delete or disable, a hidden value panel and the current version's dates and tags" width="800">
+<img src="docs/images/screenshots/secret-detail.png" alt="Details of the secret db-connection-string: an Expires within 30 days badge, buttons to set a new value and edit its details, tabs for versions, who used it and access, a hidden value panel, the current version's dates and tags, and the same secret in the dev and test vaults" width="800">
 
 The value after Show value. Keyring hides it again after 30 seconds and tries to clear the clipboard. A note says the read is recorded.
 
@@ -172,9 +172,9 @@ Deleted secrets can be recovered until Key Vault removes them for good on the da
 
 ### Certificates and keys
 
-Certificates in a vault, with when each one expires and its thumbprint.
+Certificates in a vault, with who owns each one and when it expires.
 
-<img src="docs/images/screenshots/certificates-list.png" alt="Certificates list for kv-payments-prod: internal-gateway marked Expires within 30 days and payments-api-tls marked Active, with expiry dates, thumbprints and tags" width="800">
+<img src="docs/images/screenshots/certificates-list.png" alt="Certificates list for kv-payments-prod: internal-gateway marked Expires within 30 days and payments-api-tls marked Active, with owners and expiry dates" width="800">
 
 A certificate's subject, other names, issuer, dates and policy, with downloads for the public part and, when the policy allows it, the private key.
 
@@ -190,14 +190,14 @@ Choose whether Key Vault renews the certificate or emails the vault's contacts, 
 
 Keys in a vault. Keys behind a certificate are marked, and their private parts never leave Key Vault.
 
-<img src="docs/images/screenshots/keys-list.png" alt="Keys list for kv-payments-prod showing five keys, two marked Managed by a certificate and one marked Expires within 30 days, with created and expiry dates" width="800">
+<img src="docs/images/screenshots/keys-list.png" alt="Keys list for kv-payments-prod showing five keys, two marked Managed by a certificate and one marked Expires within 30 days, with owners and expiry dates" width="800">
 
 <details>
 <summary>A key and its rotation policy</summary>
 
 A key's type, what it's allowed to do and its dates, with Rotate now and the rotation policy one click away.
 
-<img src="docs/images/screenshots/key-detail.png" alt="Details of the RSA 2048 key payments-signing, allowed to sign and verify, with buttons to rotate now, change the rotation policy, see who used it, delete or disable" width="800">
+<img src="docs/images/screenshots/key-detail.png" alt="Details of the RSA 2048 key payments-signing, allowed to sign and verify, with its public key and buttons to rotate now, edit details and change the rotation policy" width="800">
 
 The rotation policy: when Key Vault makes a new version, when each version expires and when to raise a near-expiry event.
 
@@ -210,9 +210,9 @@ Everything that expires, across every vault you can see, grouped by how soon. A 
 
 Beside it, **By time since the value changed** (`/expiry/age`) groups the same items by when their current version was made, oldest first, so a secret with no expiry that hasn't changed in three years still shows up. Secrets and keys that belong to a certificate change with it, so only the certificate is listed.
 
-<img src="docs/images/screenshots/expiry.png" alt="Expiry page with a count tile for each of expired, next 7 days, 8 to 30 days, 31 to 90 days, more than 90 days and no expiry set, then a ruled table per group of secrets, certificates and keys from three vaults" width="800">
+<img src="docs/images/screenshots/expiry.png" alt="Expiry page with a count tile for each of expired, next 7 days, 8 to 30 days, 31 to 90 days, more than 90 days and no expiry set, then a table per group of secrets, certificates and keys from every vault" width="800">
 
-<img src="docs/images/screenshots/credential-age.png" alt="Credential-age report grouping secrets, keys and certificates by when their current version was created" width="800">
+<img src="docs/images/screenshots/credential-age.png" alt="Age page with a count for each group, then secrets, keys and certificates grouped by how long since their value changed" width="800">
 
 Vault health lists configuration warnings and unavailable checks across the vaults you can see.
 
@@ -227,7 +227,7 @@ Who read or changed what in a vault, from its diagnostic logs, in plain words.
 
 The vaults you can see across subscriptions, with how each one is set up.
 
-<img src="docs/images/screenshots/vaults.png" alt="Vaults page listing kv-identity-test, kv-payments-prod (marked Current) and kv-platform-dev with subscription, resource group, location, access model, soft delete, purge protection and an Open button" width="800">
+<img src="docs/images/screenshots/vaults.png" alt="Vaults page listing five vaults, kv-payments-prod marked Current, with environment, subscription, owners, soft delete, purge protection, audit logs and an Open button" width="800">
 
 The sign-in page.
 
