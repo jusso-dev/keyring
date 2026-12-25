@@ -17,7 +17,7 @@
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
       {% if !query.vault.is_empty() && vault_names.is_empty() %}<option value="{{ query.vault }}" selected>{{ query.vault }}</option>{% endif %}
-      {% for v in vault_names %}<option value="{{ v }}"{% if query.vault == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in vault_names %}<option value="{{ v }}"{% if query.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select></div>
   <div class="fpill"><label for="type">Type</label><select id="type" name="type">
       {% for (value, label, selected) in self.kind_options() %}<option value="{{ value }}"{% if selected %} selected{% endif %}>{{ label }}</option>{% endfor %}

@@ -44,7 +44,7 @@ use crate::azure::share::{self, Path as SharePath};
 use crate::notify::share::{self as share_notify, Side};
 use crate::notify::{Address, ItemKind, ItemRef, Notification, NotifyType};
 use crate::routes::assets::render;
-use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
 use crate::routes::secrets::reveal::{managed_problem, no_store};
@@ -375,15 +375,49 @@ fn form_again(
     )
 }
 
+/// What was asked of Azure, for the page that says it didn't happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Share,
+    Revoke,
+}
+
 /// The problem page when Azure refused a share or revoke. Never Azure's
 /// message: a 403 names the roles that can share, anything else gives
-/// Azure's checked code.
-fn azure_refused(shell: Shell, err: &AzureError, lead: String, back: &str) -> Halt {
+/// Azure's checked code. When Azure may have done it anyway, says so and
+/// links to `item`, the secret's page, which lists its shares.
+fn azure_refused(
+    shell: Shell,
+    err: &AzureError,
+    asked: Asked,
+    lead: String,
+    back: &str,
+    item: &str,
+) -> Halt {
+    if err.may_have_applied() {
+        return no_store(
+            PageError::new(
+                shell,
+                Problem::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Keyring can't tell if that worked",
+                    "Azure didn't give a clear answer. Check the Shared with list on the secret's page before you try again.",
+                )
+                .with_next(check_now(item)),
+            )
+            .into_response(),
+        )
+        .into();
+    }
+    let heading = match asked {
+        Asked::Share => "Not shared",
+        Asked::Revoke => "Not revoked",
+    };
     let problem = match err {
         AzureError::Status { status: 403, .. } => {
-            Problem::new(StatusCode::FORBIDDEN, "Not shared", lead).with_role_hint(WHO_CAN_SHARE)
+            Problem::new(StatusCode::FORBIDDEN, heading, lead).with_role_hint(WHO_CAN_SHARE)
         }
-        AzureError::Status { status: 409, .. } => Problem::new(
+        AzureError::Status { status: 409, .. } if asked == Asked::Share => Problem::new(
             StatusCode::CONFLICT,
             "Already shared",
             format!("{lead} They already have Key Vault Secrets User on this secret."),
@@ -406,7 +440,7 @@ fn azure_refused(shell: Shell, err: &AzureError, lead: String, back: &str) -> Ha
             } else {
                 why.join(" ")
             };
-            Problem::new(StatusCode::CONFLICT, "Not shared", lead).with_hint(format!(
+            Problem::new(StatusCode::CONFLICT, heading, lead).with_hint(format!(
                 "{why} Keyring doesn't make a plain role assignment instead, because that would have no end date and step round the PIM setting."
             ))
         }
@@ -415,12 +449,12 @@ fn azure_refused(shell: Shell, err: &AzureError, lead: String, back: &str) -> Ha
                 .as_deref()
                 .map(crate::audit::safe_code)
                 .unwrap_or_else(|| format!("http_{status}"));
-            Problem::new(StatusCode::BAD_GATEWAY, "Not shared", lead)
+            Problem::new(StatusCode::BAD_GATEWAY, heading, lead)
                 .with_hint(format!("Azure answered {status} {code}."))
         }
         other => {
             let p = Problem::from_azure(other, Need::ReadSecrets);
-            Problem::new(p.status, "Not shared", format!("{lead} {}", p.message))
+            Problem::new(p.status, heading, format!("{lead} {}", p.message))
         }
     };
     no_store(PageError::new(shell, problem.returning_to(back)).into_response()).into()
@@ -439,13 +473,8 @@ pub(crate) async fn grant(
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
     let back = form_path(&vault, &name);
-    let shell = crate::routes::step_up::require(
-        &state,
-        &session.0,
-        shell,
-        &back,
-        &secret_path(&vault, &name),
-    )?;
+    let item = secret_path(&vault, &name);
+    let shell = crate::routes::step_up::require(&state, &session.0, shell, &back, &item)?;
 
     // The server's own checks, before any change in Azure.
     let Some(me) = session.0.user.subject.oid.clone().filter(|o| is_guid(o)) else {
@@ -546,12 +575,14 @@ pub(crate) async fn grant(
             .await
             {
                 Ok(Ok(_)) => (SharePath::Plain, false),
-                Ok(Err(e)) => return Err(azure_refused(shell, &e, lead, &back)),
-                Err(_) => return Err(timed_out(shell, &back)),
+                Ok(Err(e)) => {
+                    return Err(azure_refused(shell, &e, Asked::Share, lead, &back, &item));
+                }
+                Err(_) => return Err(timed_out(shell, &item)),
             }
         }
-        Ok(Err(e)) => return Err(azure_refused(shell, &e, lead, &back)),
-        Err(_) => return Err(timed_out(shell, &back)),
+        Ok(Err(e)) => return Err(azure_refused(shell, &e, Asked::Share, lead, &back, &item)),
+        Err(_) => return Err(timed_out(shell, &item)),
     };
     crate::audit::note_share(&scope, &to.id, None, None, Some(path.as_str()));
 
@@ -585,12 +616,20 @@ pub(crate) async fn grant(
     Ok(res)
 }
 
-fn timed_out(shell: Shell, back: &str) -> Halt {
+/// The secret's page, whose Shared with list says whether it worked.
+fn check_now(item: &str) -> NextStep {
+    NextStep::Go {
+        url: item.to_owned(),
+        label: "Check it now",
+    }
+}
+
+fn timed_out(shell: Shell, item: &str) -> Halt {
     crate::audit::end(crate::audit::Outcome::Failed, "timeout");
     no_store(
         PageError::new(
             shell,
-            Problem::new(StatusCode::GATEWAY_TIMEOUT, "Azure took too long", "Azure didn't answer in time. Check the Shared with list on the secret's page before you try again.").returning_to(back),
+            Problem::new(StatusCode::GATEWAY_TIMEOUT, "Azure took too long", "Azure didn't answer in time. Check the Shared with list on the secret's page before you try again.").with_next(check_now(item)),
         )
         .into_response(),
     )
@@ -859,13 +898,19 @@ async fn read_shared_with(
             return out;
         }
     };
-    let pim: Vec<share::PimShare> = pim
-        .map(|p| {
-            p.into_iter()
-                .filter(|s| s.scope.eq_ignore_ascii_case(&scope))
-                .collect()
-        })
-        .unwrap_or_default();
+    let pim: Vec<share::PimShare> = match pim {
+        Ok(p) => p
+            .into_iter()
+            .filter(|s| s.scope.eq_ignore_ascii_case(&scope))
+            .collect(),
+        Err(e) => {
+            // A tenant without PIM has no shares through it to miss.
+            if !share::falls_back(&e) {
+                out.note = Some("Keyring couldn't read the shares made through PIM. One listed here may say \"Not through Keyring\", with no end date or Revoke button, though it was. Refresh the page to try again.".into());
+            }
+            Vec::new()
+        }
+    };
     let mut ids: Vec<String> = assigned.iter().map(|a| a.principal_id.clone()).collect();
     ids.extend(
         assigned
@@ -1236,7 +1281,7 @@ pub(crate) async fn revoke(
             );
             Ok(res)
         }
-        Ok(Err(e)) => Err(azure_refused(shell, &e, lead, &back)),
+        Ok(Err(e)) => Err(azure_refused(shell, &e, Asked::Revoke, lead, &back, &back)),
         Err(_) => Err(timed_out(shell, &back)),
     }
 }

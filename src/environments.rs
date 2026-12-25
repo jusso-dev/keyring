@@ -795,7 +795,6 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             rbac: true,
-            soft_delete: true,
             purge_protection: true,
             health: HealthProps::default(),
         }

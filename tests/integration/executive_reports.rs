@@ -181,3 +181,35 @@ async fn continuous_white_label_executive_reports_export_html_csv_and_json() {
         "kv-payments-prod"
     );
 }
+
+/// A vault that couldn't be read is said to be, on the page and in the
+/// download, and nothing found there isn't shown as all clear.
+#[tokio::test]
+async fn vaults_not_read_are_disclosed_and_never_green() {
+    let locked = std::sync::Arc::new(support::keyvault::KvState::default());
+    *locked.fail.lock().unwrap() = Some((403, "Forbidden"));
+    let w = support::world_of_vaults_with(vec![("kv-locked", locked)], &[]).await;
+    let (status, page) = w
+        .page("/reports/executive?submitted=1&charts=1&actions=1")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("1 of 1 vault(s) couldn't be read in full"),
+        "{page}"
+    );
+    assert!(!page.contains("kpi-ok"), "{page}");
+    let res = w
+        .get("/reports/executive/export?submitted=1&charts=1&format=html")
+        .await;
+    let html = support::body_text(res).await;
+    assert!(html.contains("could not be read in full"), "{html}");
+    assert!(!html.contains("in the register below"), "it was left out");
+    // The horizon chart's numbers are there as text too.
+    assert!(html.contains("<li>91-180d: 0</li>"), "{html}");
+    let res = w
+        .get("/reports/executive/export?submitted=1&vaults=1&format=html")
+        .await;
+    let html = support::body_text(res).await;
+    assert!(html.contains("flagged in the register below"), "{html}");
+    assert!(html.contains("<th scope=\"row\">kv-locked</th>"), "{html}");
+}

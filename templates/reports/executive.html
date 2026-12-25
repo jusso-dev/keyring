@@ -103,6 +103,7 @@
     </div>
 
     {% if snap.capped %}<p class="notice notice-warn">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>{% endif %}
+    {% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>{% endif %}
     <div class="kpi-grid kpi-grid-compact">
       <div class="kpi-card kpi-accent">
         <span class="kpi-label">Posture score</span>
@@ -122,7 +123,7 @@
         <div class="kpi-value">{{ snap.total_items }}</div>
         <div class="kpi-sub">{{ snap.secrets_count }} secrets · {{ snap.certs_count }} certs · {{ snap.keys_count }} keys</div>
       </div>
-      <div class="kpi-card {% if snap.expired + snap.expiring_warn > 0 %}kpi-danger{% else %}kpi-ok{% endif %}">
+      <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
         <span class="kpi-label">Expired / &lt;= {{ snap.expiry_warn_days }}d</span>
         <div class="kpi-value">{{ snap.expired + snap.expiring_warn }}</div>
         <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.stale }} stale · {{ snap.no_expiry }} no expiry</div>

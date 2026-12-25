@@ -75,7 +75,7 @@
       <td class="nowrap col-p3">{{ ui::or_none(v.location) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(crate::owner::vault_display(v.tags)) }}</td>
       <td class="nowrap col-p3">{% if v.rbac %}Azure RBAC{% else %}Access policies{% endif %}</td>
-      <td>{% if v.soft_delete %}On{% else %}<span class="badge badge-warn">Off</span>{% endif %}</td>
+      <td>{% match v.health.soft_delete %}{% when Some(true) %}On{% when Some(false) %}<span class="badge badge-warn">Off</span>{% when None %}<span class="muted">Unknown</span>{% endmatch %}</td>
       <td>{% if v.purge_protection %}On{% else %}Off{% endif %}</td>
       <td class="nowrap">{% match audit %}{% when AuditBadge::On %}On{% when AuditBadge::Elsewhere %}On, not in Log Analytics{% when AuditBadge::Off %}<span class="badge badge-warn">Off</span>{% when AuditBadge::Unknown(why) %}<span class="muted">Unknown: {{ why }}</span>{% endmatch %}</td>
       <td>

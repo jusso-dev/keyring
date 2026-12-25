@@ -604,23 +604,17 @@ fn owners(tags: &std::collections::BTreeMap<String, String>) -> Finding {
 
 /// Public network access off, or the firewall denying by default, passes.
 fn network(h: &crate::azure::vaults::HealthProps) -> Finding {
-    if h.is_network_restricted() {
-        return Finding::pass(Kind::Network);
+    match h.network_restricted() {
+        Some(true) => return Finding::pass(Kind::Network),
+        Some(false) => {
+            return Finding::warn(
+                Kind::Network,
+                "Anyone on the internet can reach it, so only sign-in and roles stand in the way: turn public network access off or set the firewall to deny by default",
+            );
+        }
+        None => {}
     }
-    let public_access = h.public_access.as_deref();
-    let default_action = h.default_action.as_deref();
-    let eq = |a: Option<&str>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-    // Azure's defaults: public access is Enabled and the firewall allows
-    // everything when the vault doesn't say otherwise.
-    let public_known = public_access.is_none() || eq(public_access, "Enabled");
-    let action_known = default_action.is_none() || eq(default_action, "Allow");
-    if public_known && action_known {
-        return Finding::warn(
-            Kind::Network,
-            "Anyone on the internet can reach it, so only sign-in and roles stand in the way: turn public network access off or set the firewall to deny by default",
-        );
-    }
-    let shown = [public_access, default_action]
+    let shown = [h.public_access.as_deref(), h.default_action.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -753,7 +747,6 @@ mod tests {
             location: "australiaeast".into(),
             tags: [("keyring-owners".to_owned(), "ops@example.com".to_owned())].into(),
             rbac: true,
-            soft_delete: true,
             purge_protection: true,
             health: HealthProps {
                 soft_delete: Some(true),

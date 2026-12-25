@@ -393,9 +393,11 @@ pub struct VaultRiskRow {
     pub stale: usize,
     pub no_expiry: usize,
     pub rbac: bool,
-    pub soft_delete: bool,
+    /// `None` when Azure didn't say.
+    pub soft_delete: Option<bool>,
     pub purge_protection: bool,
-    pub network_restricted: bool,
+    /// `None` for a setting Keyring doesn't know.
+    pub network_restricted: Option<bool>,
     pub private_endpoint: bool,
     pub has_owners: bool,
     /// Enabled items expiring within the warning window, not yet expired.
@@ -710,9 +712,9 @@ impl OrgSnapshot {
 
         // Vault control pass counts
         let mut pass_rbac = 0usize;
-        let mut pass_soft_delete = 0usize;
+        let (mut pass_soft_delete, mut soft_delete_known) = (0usize, 0usize);
         let mut pass_purge = 0usize;
-        let mut pass_network = 0usize;
+        let (mut pass_network, mut network_known) = (0usize, 0usize);
         let mut pass_pe = 0usize;
         let mut pass_owners = 0usize;
         let mut pass_defender = 0usize;
@@ -734,23 +736,21 @@ impl OrgSnapshot {
             };
             let is_prod = env.is_production();
 
-            let soft_del = v.health.soft_delete.unwrap_or(v.soft_delete);
-            let net_ok = v.health.is_network_restricted();
+            let soft_del = v.health.soft_delete;
+            let network = v.health.network_restricted();
             let pe_ok = v.health.has_approved_private_endpoint();
             let owners_ok = !owner::vault_owners(&v.tags).is_empty();
 
             if v.rbac {
                 pass_rbac += 1;
             }
-            if soft_del {
-                pass_soft_delete += 1;
-            }
+            pass_soft_delete += usize::from(soft_del == Some(true));
+            soft_delete_known += usize::from(soft_del.is_some());
             if v.purge_protection {
                 pass_purge += 1;
             }
-            if net_ok {
-                pass_network += 1;
-            }
+            pass_network += usize::from(network == Some(true));
+            network_known += usize::from(network.is_some());
             if pe_ok {
                 pass_pe += 1;
             }
@@ -809,9 +809,16 @@ impl OrgSnapshot {
                 risk = risk.saturating_add(if is_prod { 6 } else { 3 });
                 issues.push("No purge protection".into());
             }
-            if !net_ok {
-                risk = risk.saturating_add(if is_prod { 5 } else { 2 });
-                issues.push("Public network open".into());
+            match network {
+                Some(true) => {}
+                Some(false) => {
+                    risk = risk.saturating_add(if is_prod { 5 } else { 2 });
+                    issues.push("Public network open".into());
+                }
+                None => issues.push("Network setting unknown".into()),
+            }
+            if soft_del.is_none() {
+                issues.push("Soft delete unknown".into());
             }
             if !v.rbac {
                 risk = risk.saturating_add(3);
@@ -847,7 +854,10 @@ impl OrgSnapshot {
 
             // Something Keyring couldn't read is never shown as a green Low:
             // a higher risk found stays, and otherwise the row says Unknown.
-            let unread = defender_unread.is_some() || read_error.is_some();
+            let unread = defender_unread.is_some()
+                || read_error.is_some()
+                || network.is_none()
+                || soft_del.is_none();
             let (risk_label, risk_badge) = if risk >= 12 {
                 ("High", "badge-error")
             } else if risk >= 5 {
@@ -876,7 +886,7 @@ impl OrgSnapshot {
                 rbac: v.rbac,
                 soft_delete: soft_del,
                 purge_protection: v.purge_protection,
-                network_restricted: net_ok,
+                network_restricted: network,
                 private_endpoint: pe_ok,
                 has_owners: owners_ok,
                 expiring_warn: v_warn,
@@ -904,16 +914,17 @@ impl OrgSnapshot {
 
         let controls = vec![
             control_bar("Azure RBAC enabled", pass_rbac, total_vaults),
-            control_bar("Soft delete enabled", pass_soft_delete, total_vaults),
+            // Vaults Azure didn't give a known setting for aren't counted
+            // either way, here and for the network and Defender.
+            control_bar("Soft delete enabled", pass_soft_delete, soft_delete_known),
             control_bar("Purge protection enabled", pass_purge, total_vaults),
             control_bar(
                 "Network lockdown (deny / private)",
                 pass_network,
-                total_vaults,
+                network_known,
             ),
             control_bar("Approved private endpoint", pass_pe, total_vaults),
             control_bar("Named vault owners", pass_owners, total_vaults),
-            // Vaults whose plan couldn't be read aren't counted either way.
             control_bar("Defender for Key Vault on", pass_defender, defender_known),
             control_bar(
                 "Credentials with valid expiry",
@@ -1204,7 +1215,7 @@ impl OrgSnapshot {
                 href: "/vault-health",
             });
         }
-        let open_net = total_vaults.saturating_sub(pass_network);
+        let open_net = network_known.saturating_sub(pass_network);
         if open_net > 0 {
             actions.push(ActionItem {
                 priority: "Medium",
@@ -1473,6 +1484,7 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     }
 
     let yn = |b: bool| if b { "Pass" } else { "Warn" };
+    let known = |b: Option<bool>| b.map_or("Unknown", yn);
     for v in &snap.vault_rows {
         let ti = v.total_items.to_string();
         let ex = v.expired.to_string();
@@ -1498,9 +1510,9 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
             &st,
             &ne,
             yn(v.rbac),
-            yn(v.soft_delete),
+            known(v.soft_delete),
             yn(v.purge_protection),
-            yn(v.network_restricted),
+            known(v.network_restricted),
             yn(v.private_endpoint),
             yn(v.has_owners),
             &detail,
@@ -1552,7 +1564,6 @@ mod tests {
             location: "australiaeast".into(),
             tags,
             rbac: true,
-            soft_delete: true,
             purge_protection: purge,
             health: HealthProps {
                 soft_delete: Some(true),
@@ -1580,6 +1591,45 @@ mod tests {
             managed: false,
             tags: vec![("owner".into(), "team@example.com".into())],
         }
+    }
+
+    /// What Azure doesn't say, or says in words Keyring doesn't know, is
+    /// neither a pass nor a warning, as on vault health.
+    #[test]
+    fn unknown_settings_are_not_counted_either_way() {
+        let mut odd = make_vault("kv-odd", "prod", true, true, true);
+        odd.health.soft_delete = None;
+        odd.health.public_access = Some("SecuredByPerimeter".into());
+        odd.health.default_action = None;
+        let fine = make_vault("kv-fine", "prod", true, true, true);
+        let snap = OrgSnapshot::build(
+            &[odd, fine],
+            &[],
+            &[],
+            2,
+            Thresholds::default(),
+            &Defender::not_read("Not read"),
+            1_760_000_000,
+        );
+        for label in ["Soft delete enabled", "Network lockdown (deny / private)"] {
+            let c = snap.controls.iter().find(|c| c.label == label).unwrap();
+            assert_eq!((c.passed, c.total), (1, 1), "{label}");
+        }
+        let row = snap.vault_rows.iter().find(|r| r.name == "kv-odd").unwrap();
+        assert_eq!((row.soft_delete, row.network_restricted), (None, None));
+        assert_eq!(row.risk_score, 0, "{}", row.issues_summary);
+        assert_eq!(row.risk_label, "Unknown");
+        assert!(row.issues_summary.contains("Network setting unknown"));
+        assert!(!row.issues_summary.contains("Public network open"));
+        assert!(!snap.actions.iter().any(|a| a.title.contains("etwork")));
+        let opts =
+            ReportOptions::sanitized("", "", "", "", "", "", false, true, true, true, true, "Q4");
+        let csv = to_csv(&snap, &opts, "now");
+        let line = csv
+            .lines()
+            .find(|l| l.starts_with("Vault,kv-odd,"))
+            .unwrap();
+        assert_eq!(line.matches("Unknown").count(), 3, "{line}");
     }
 
     #[test]

@@ -290,6 +290,8 @@ pub(crate) struct ShareArm {
     pub requests: Vec<Requested>,
     /// Answer the next schedule request PUT with this status and code.
     pub pim_fail: Option<(u16, &'static str)>,
+    /// Answer every read of the schedule requests with this status and code.
+    pub list_fail: Option<(u16, &'static str)>,
     /// Status PIM gives an accepted request. `Provisioned` when unset.
     pub pim_status: Option<&'static str>,
     /// Answer the next role assignment PUT with this status and code.
@@ -448,6 +450,9 @@ pub(crate) fn answer(
                 "description": a.description}}))
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
+    }
+    if let Some((status, code)) = s.list_fail {
+        return Some(err(status, code));
     }
     let value: Vec<Value> = s
         .requests

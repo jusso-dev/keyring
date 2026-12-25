@@ -64,7 +64,7 @@ pub(super) async fn choose(
     } else {
         vault_names
             .iter()
-            .filter(|n| *n == vault)
+            .filter(|n| n.eq_ignore_ascii_case(vault))
             .cloned()
             .collect()
     };

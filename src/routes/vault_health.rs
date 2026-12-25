@@ -19,6 +19,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
@@ -45,7 +46,9 @@ pub(super) const MAX_VAULTS: usize = super::every_vault::MAX_VAULTS;
 pub(crate) const MAX_ITEM_CHECKS: usize = 200;
 /// Per-item calls at once within the one vault.
 const ITEM_CONCURRENCY: usize = 6;
-/// Time for the per-item calls, inside the fan-out's limit for the vault.
+/// When the per-item calls stop, from when the vault's read began. Inside
+/// the fan-out's limit for the vault however long its lists took, so slow
+/// calls leave those two checks unknown and never the whole vault.
 const ITEM_DEADLINE: Duration = Duration::from_secs(15);
 
 const ITEMS_OUT_OF_TIME: &str = "Not checked in time";
@@ -69,10 +72,10 @@ fn arm_reason(e: &AzureError) -> String {
     }
 }
 
-/// Run `check` on each name, a few at a time, until [`ITEM_DEADLINE`].
+/// Run `check` on each name, a few at a time, until `deadline`.
 /// Returns how many failed the check, how many couldn't be read, and the
 /// first reason one couldn't.
-async fn per_item<F, Fut>(names: Vec<String>, check: F) -> Count
+async fn per_item<F, Fut>(names: Vec<String>, deadline: Instant, check: F) -> Count
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, AzureError>> + Send + 'static,
@@ -88,7 +91,6 @@ where
             work.await
         });
     }
-    let deadline = tokio::time::Instant::now() + ITEM_DEADLINE;
     let (mut failing, mut unread) = (0, skipped_by_cap);
     let mut why: Option<String> = (skipped_by_cap > 0)
         .then(|| format!("Keyring checks the first {MAX_ITEM_CHECKS} in a vault"));
@@ -132,6 +134,7 @@ async fn read_vault(
     per_item_checks: bool,
     thresholds: Thresholds,
 ) -> (Reads, Option<String>) {
+    let deadline = Instant::now() + ITEM_DEADLINE;
     let (management_url, vault_url, vault_id) = urls;
     let generation = session.list_generation();
     let cached = session.cached_list(&vault);
@@ -235,9 +238,16 @@ async fn read_vault(
                 azure.clone(),
                 session.clone(),
                 vault_url.clone(),
-                cert_names
+                cert_names,
+                deadline,
             ),
-            keys_without_rotation(azure.clone(), session.clone(), vault_url, key_names),
+            keys_without_rotation(
+                azure.clone(),
+                session.clone(),
+                vault_url,
+                key_names,
+                deadline,
+            ),
         )
     } else {
         (Count::Deferred, Count::Deferred)
@@ -263,12 +273,13 @@ async fn certs_not_renewing(
     session: Arc<Session>,
     vault_url: String,
     names: Result<Vec<String>, String>,
+    deadline: Instant,
 ) -> Count {
     let names = match names {
         Ok(n) => n,
         Err(why) => return Count::Failed(why),
     };
-    per_item(names, |name| {
+    per_item(names, deadline, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
         async move {
             let api = CertsApi {
@@ -292,12 +303,13 @@ async fn keys_without_rotation(
     session: Arc<Session>,
     vault_url: String,
     names: Result<Vec<String>, String>,
+    deadline: Instant,
 ) -> Count {
     let names = match names {
         Ok(n) => n,
         Err(why) => return Count::Failed(why),
     };
-    per_item(names, |name| {
+    per_item(names, deadline, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
         async move {
             let api = KeysApi {
@@ -340,7 +352,7 @@ async fn load(
     } else {
         vault_names
             .iter()
-            .filter(|n| **n == filter.vault)
+            .filter(|n| n.eq_ignore_ascii_case(&filter.vault))
             .cloned()
             .collect()
     };
@@ -564,3 +576,47 @@ pub(super) async fn audit_status(
 pub(super) const LIST_AUDIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// All of them. Vaults not read by then show "Not checked".
 pub(super) const LIST_AUDIT_DEADLINE: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lists used up the time: the calls not made are unknown, with
+    /// why, and what did finish still counts.
+    #[tokio::test]
+    async fn per_item_checks_stop_at_the_deadline_they_are_given() {
+        let names = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let check = |name: String| async move {
+            if name != "c0" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok(true)
+        };
+        let soon = Instant::now() + Duration::from_millis(100);
+        match per_item(names(4), soon, check).await {
+            Count::Read {
+                failing,
+                unread,
+                unread_why,
+            } => {
+                assert_eq!((failing, unread), (1, 3));
+                assert_eq!(unread_why, ITEMS_OUT_OF_TIME);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            Instant::now() < soon + Duration::from_millis(150),
+            "stopped"
+        );
+        // With time left, every one is read.
+        let later = Instant::now() + Duration::from_secs(15);
+        assert!(matches!(
+            per_item(names(4), later, check).await,
+            Count::Read {
+                failing: 4,
+                unread: 0,
+                ..
+            }
+        ));
+    }
+}

@@ -122,6 +122,7 @@
   }
   .chart-box h3 { margin: 0 0 12px; font-size: 14px; color: var(--ink); }
   .donut-row { display: flex; align-items: center; gap: 18px; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .legend { list-style: none; margin: 0; padding: 0; flex: 1; font-size: 12px; }
   .legend li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid #edf1f7; }
   .legend li:last-child { border-bottom: 0; }
@@ -232,7 +233,7 @@
     <div class="notice"><strong>Not the whole estate:</strong> Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
     {% endif %}
     {% if snap.skipped_vaults > 0 %}
-    <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout. Unreadable vaults are explicitly flagged in the register below.</div>
+    <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ snap.total_vaults }} vault(s) could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout, so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the register below.{% endif %}</div>
     {% endif %}
 
     <h2>Executive summary</h2>
@@ -254,7 +255,7 @@
         <div class="kpi-num">{{ snap.total_items }}</div>
         <div class="kpi-sub">{{ snap.secrets_count }}S · {{ snap.certs_count }}C · {{ snap.keys_count }}K</div>
       </div>
-      <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% else %}ok{% endif %}">
+      <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
         <div class="kpi-lbl">Expired / &lt;={{ snap.expiry_warn_days }}d</div>
         <div class="kpi-num">{{ snap.expired + snap.expiring_warn }}</div>
         <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.expiring_warn }} soon</div>
@@ -272,7 +273,7 @@
         <div class="kpi-sub">{{ snap.defender.open.high }} high · {{ snap.defender.vaults_off }} unprotected{% if snap.defender.vaults_unknown > 0 %} · {{ snap.defender.vaults_unknown }} unknown plan{% endif %}</div>
       </div>
       {% endif %}
-      <div class="kpi {% if snap.stale + snap.no_expiry > 0 %}warn{% else %}ok{% endif %}">
+      <div class="kpi {% if snap.stale + snap.no_expiry > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
         <div class="kpi-lbl">Stale / No Expiry</div>
         <div class="kpi-num">{{ snap.stale + snap.no_expiry }}</div>
         <div class="kpi-sub">{{ snap.stale }} &gt;{{ snap.stale_after_days }}d · {{ snap.no_expiry }} open</div>
@@ -331,6 +332,11 @@
           <text x="{{ b.label_x }}" y="162" text-anchor="middle" font-size="10.5" fill="#4b5a72">{{ b.short_label }}</text>
           {% endfor %}
         </svg>
+        <ul class="visually-hidden">
+          {% for b in snap.horizon %}
+          <li>{{ b.label }}: {{ b.count }}</li>
+          {% endfor %}
+        </ul>
       </div>
 
       <div class="chart-box">
@@ -369,18 +375,19 @@
     {% if opts.include_environments && !snap.env_groups.is_empty() %}
     <h2>Multi-environment workload groups</h2>
     <table>
+      <caption class="visually-hidden">Multi-environment workload groups</caption>
       <thead>
         <tr>
-          <th>Workload group</th>
-          <th>Vaults (promotion order)</th>
-          <th>Total credentials</th>
-          <th>Expired / &lt;=30d</th>
+          <th scope="col">Workload group</th>
+          <th scope="col">Vaults (promotion order)</th>
+          <th scope="col">Total credentials</th>
+          <th scope="col">Expired / &lt;=30d</th>
         </tr>
       </thead>
       <tbody>
         {% for g in snap.env_groups %}
         <tr>
-          <td><strong>{{ g.name }}</strong></td>
+          <th scope="row">{{ g.name }}</th>
           <td class="mono">{% for vn in g.vaults %}{% if !loop.first %} &rarr; {% endif %}{{ vn }}{% endfor %}</td>
           <td>{{ g.total_items }}</td>
           <td>{{ g.expired_or_soon }}</td>
@@ -393,31 +400,32 @@
     {% if opts.include_vaults && !snap.vault_rows.is_empty() %}
     <h2>Vault security posture &amp; risk register</h2>
     <table>
+      <caption class="visually-hidden">Vault security posture and risk register</caption>
       <thead>
         <tr>
-          <th>Vault</th>
-          <th>Env</th>
-          <th>Risk</th>
-          <th>Items</th>
-          <th>Exp / 30d</th>
-          <th>RBAC</th>
-          <th>Purge</th>
-          <th>Net Lock</th>
-          <th>Owners</th>
-          <th>Findings</th>
+          <th scope="col">Vault</th>
+          <th scope="col">Env</th>
+          <th scope="col">Risk</th>
+          <th scope="col">Items</th>
+          <th scope="col">Exp / 30d</th>
+          <th scope="col">RBAC</th>
+          <th scope="col">Purge</th>
+          <th scope="col">Net Lock</th>
+          <th scope="col">Owners</th>
+          <th scope="col">Findings</th>
         </tr>
       </thead>
       <tbody>
         {% for v in snap.vault_rows %}
         <tr>
-          <td><strong>{{ v.name }}</strong></td>
+          <th scope="row">{{ v.name }}</th>
           <td><span class="badge {% if v.is_prod %}badge-warn{% else %}{% endif %}">{{ v.env_label }}</span></td>
           <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
           <td>{{ v.total_items }}</td>
           <td>{{ v.expired }} / {{ v.expiring_30 }}</td>
           <td>{% if v.rbac %}Pass{% else %}Warn{% endif %}</td>
           <td>{% if v.purge_protection %}Pass{% else %}Warn{% endif %}</td>
-          <td>{% if v.network_restricted %}Pass{% else %}Warn{% endif %}</td>
+          <td>{% match v.network_restricted %}{% when Some(true) %}Pass{% when Some(false) %}Warn{% when None %}Unknown{% endmatch %}</td>
           <td>{% if v.has_owners %}Pass{% else %}Warn{% endif %}</td>
           <td>{{ v.issues_summary }}</td>
         </tr>

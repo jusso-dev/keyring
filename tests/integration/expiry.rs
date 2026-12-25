@@ -126,6 +126,15 @@ async fn filters_by_vault_type_tag_and_group() {
     w.kv.state.add_key_with("k1", "RSA", |_| {});
     let (_, html) = w.page("/expiry?vault=kv-a").await;
     assert_eq!(html.matches(">tagged<").count(), 1);
+    // Azure doesn't tell vault names apart by case, so nor does an address.
+    for path in ["/expiry", "/expiry/age", "/vault-health"] {
+        let (_, html) = w.page(&format!("{path}?vault=KV-A")).await;
+        assert!(!html.contains("one of the vaults you can see"), "{path}");
+        assert!(
+            html.contains("<option value=\"kv-a\" selected>"),
+            "{path}: {html}"
+        );
+    }
     let (_, html) = w.page("/expiry?type=key").await;
     assert!(html.contains(">k1<") && !html.contains(">tagged<"));
     let (_, html) = w.page("/expiry?tag=env%3Dprod").await;

@@ -43,7 +43,6 @@ pub struct Vault {
     pub tags: BTreeMap<String, String>,
     /// `true` for Azure RBAC, `false` for the older access policies.
     pub rbac: bool,
-    pub soft_delete: bool,
     pub purge_protection: bool,
     /// Settings for the health page, as Resource Graph reported them.
     pub health: HealthProps,
@@ -66,15 +65,22 @@ pub struct HealthProps {
 }
 
 impl HealthProps {
-    /// True when public network access is disabled or the firewall defaults to Deny.
-    pub fn is_network_restricted(&self) -> bool {
-        self.public_access
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("Disabled"))
-            || self
-                .default_action
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("Deny"))
+    /// True when public network access is disabled or the firewall defaults
+    /// to Deny, false when anyone on the internet can reach the vault.
+    /// `None` for a setting Keyring doesn't know, such as one Azure added
+    /// later: neither a pass nor a warning.
+    pub fn network_restricted(&self) -> Option<bool> {
+        let is = |v: &Option<String>, want: &str| {
+            v.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(want))
+        };
+        if is(&self.public_access, "Disabled") || is(&self.default_action, "Deny") {
+            return Some(true);
+        }
+        // Azure's defaults: public access is Enabled and the firewall allows
+        // everything when the vault doesn't say otherwise.
+        let open = (self.public_access.is_none() || is(&self.public_access, "Enabled"))
+            && (self.default_action.is_none() || is(&self.default_action, "Allow"));
+        open.then_some(false)
     }
 
     /// True when at least one private endpoint connection is Approved.
@@ -205,7 +211,6 @@ fn map_vaults(rows: Vec<VaultRow>, subs: &HashMap<String, String>) -> Vec<Vault>
             location: r.location,
             tags: stringify_tags(r.tags),
             rbac: r.enable_rbac_authorization.unwrap_or(false),
-            soft_delete: r.enable_soft_delete.unwrap_or(true),
             purge_protection: r.enable_purge_protection.unwrap_or(false),
             health: HealthProps {
                 soft_delete: r.enable_soft_delete,
@@ -418,7 +423,7 @@ mod tests {
         let v = map_vaults(rows, &subs);
         assert_eq!(v[0].name, "Alpha");
         assert_eq!(v[0].subscription_name, "s1", "falls back to the ID");
-        assert!(!v[0].rbac && v[0].soft_delete && !v[0].purge_protection);
+        assert!(!v[0].rbac && !v[0].purge_protection);
         assert_eq!(v[1].subscription_name, "Production");
         assert!(v[1].rbac && v[1].purge_protection);
         assert_eq!(v[1].tags.get("n").map(String::as_str), Some("3"));
@@ -476,7 +481,6 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             rbac: true,
-            soft_delete: true,
             purge_protection: false,
             health: HealthProps::default(),
         }

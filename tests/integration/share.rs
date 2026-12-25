@@ -926,3 +926,73 @@ async fn a_pim_share_removed_in_the_portal_is_no_longer_listed() {
     let made = by_me(w.page(shares).await.1);
     assert!(!made.contains("Blair Example"), "{made}");
 }
+
+/// Azure refusing a revoke leaves the access in place, so the page never
+/// says "Not shared". No clear answer means it may have gone.
+#[tokio::test]
+async fn a_revoke_that_fails_says_what_is_left() {
+    let World { w, .. } = world().await;
+    w.arm.state.share.lock().unwrap().pim_fail = Some((400, "AadPremiumLicenseRequired"));
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let name = w.arm.state.share.lock().unwrap().assignments[0]
+        .name
+        .clone();
+    let path = "/v/kv-test/secrets/db-password/share/revoke";
+    let fields = [
+        ("assignment", name.as_str()),
+        ("confirm_name", "db-password"),
+    ];
+    for (status, code, want, heading) in [
+        (403, "AuthorizationFailed", 403, "<h1>Not revoked</h1>"),
+        (
+            409,
+            "RoleAssignmentUpdateNotPermitted",
+            502,
+            "<h1>Not revoked</h1>",
+        ),
+        (
+            500,
+            "InternalServerError",
+            502,
+            "<h1>Keyring can&#39;t tell if that worked</h1>",
+        ),
+    ] {
+        w.arm.state.share.lock().unwrap().delete_fail = Some((status, code));
+        let res = w.post(path, &fields).await;
+        assert_eq!(res.status().as_u16(), want, "{status}");
+        let html = body_text(res).await;
+        assert!(html.contains(heading), "{status}: {html}");
+        assert!(!html.contains("Not shared") && !html.contains("Already shared"));
+        assert_eq!(
+            html.contains("Nothing changed in Azure"),
+            status != 500,
+            "{status}: {html}"
+        );
+    }
+}
+
+/// PIM's list failing is said, since a share made through it then looks
+/// like someone else's. A tenant without PIM has none to miss.
+#[tokio::test]
+async fn shares_through_pim_that_cannot_be_read_are_said() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(5)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let warning = "couldn&#39;t read the shares made through PIM";
+    let item = "/v/kv-test/secrets/db-password";
+    let (_, html) = w.page(item).await;
+    assert!(!html.contains(warning), "{html}");
+    for (status, code, said) in [
+        (403, "AuthorizationFailed", true),
+        (400, "AadPremiumLicenseRequired", false),
+    ] {
+        w.arm.state.share.lock().unwrap().list_fail = Some((status, code));
+        let (_, html) = w.page(item).await;
+        assert_eq!(html.contains(warning), said, "{code}: {html}");
+    }
+}

@@ -18,7 +18,7 @@
 <form class="filters" method="get" action="/vault-health" role="search">
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault" aria-describedby="vault-help">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
-      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select><span class="fpill-hint" id="vault-help">one vault adds renewal and rotation</span></div>
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Check</button>
