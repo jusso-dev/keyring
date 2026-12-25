@@ -3,7 +3,6 @@
 use crate::support;
 
 use axum::http::StatusCode;
-use support::keyvault::BASE_TIME;
 
 const DAY: i64 = 86_400;
 
@@ -164,7 +163,6 @@ async fn detail_shows_current_version_without_value() {
     assert!(html.contains("The value is hidden"));
     assert!(!html.contains("first-value") && !html.contains("second-value"));
     assert!(w.kv.state.value_reads().is_empty());
-    let _ = BASE_TIME;
 }
 
 #[tokio::test]

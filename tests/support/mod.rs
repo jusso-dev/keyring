@@ -896,7 +896,8 @@ async fn pim_answer(
             let mut v = json!({"properties": {
             "scope": scope, "roleDefinitionId": m.pim.eligible_role_id.clone().unwrap_or_else(|| role_id(g)), "principalId": USER_OID, "principalType": "User",
             "status": "Provisioned", "roleEligibilityScheduleId": sched, "memberType": "Direct",
-            "endDateTime": "2027-09-10T00:31:41.477Z"}});
+            // With a fraction of a second, as Azure sends it.
+            "endDateTime": rfc3339_utc(now_unix() + 250 * 86_400).replace('Z', ".477Z")}});
             if let Some(start) = &m.pim.eligible_start {
                 v["properties"]["startDateTime"] = json!(start);
             }

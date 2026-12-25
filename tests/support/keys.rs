@@ -61,7 +61,7 @@ impl Default for StoredKey {
 pub(crate) fn default_rotation_policy() -> Value {
     json!({
         "lifetimeActions": [{"trigger": {"timeBeforeExpiry": "P30D"}, "action": {"type": "Notify"}}],
-        "attributes": {"created": 1_790_000_000, "updated": 1_790_000_000}
+        "attributes": {"created": super::keyvault::base_time(), "updated": super::keyvault::base_time()}
     })
 }
 
@@ -411,8 +411,8 @@ async fn delete(
         name,
         DeletedKey {
             key: k,
-            deleted: 1_790_000_000,
-            purge: 1_790_000_000 + 90 * 86_400,
+            deleted: super::now_unix() - 10 * 86_400,
+            purge: super::now_unix() + 80 * 86_400,
         },
     );
     json_response(StatusCode::OK, json!({}))
@@ -508,8 +508,8 @@ impl KvState {
             crv: None,
             ops: vec!["sign".into(), "verify".into()],
             enabled: true,
-            created: super::keyvault::BASE_TIME,
-            updated: super::keyvault::BASE_TIME,
+            created: super::keyvault::base_time(),
+            updated: super::keyvault::base_time(),
             exp: None,
             nbf: None,
             tags: BTreeMap::new(),

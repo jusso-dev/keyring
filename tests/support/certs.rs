@@ -697,8 +697,8 @@ async fn delete(
         name,
         DeletedCert {
             cert: c,
-            deleted: 1_790_000_000,
-            purge: 1_790_000_000 + 90 * 86_400,
+            deleted: super::now_unix() - 10 * 86_400,
+            purge: super::now_unix() + 80 * 86_400,
         },
     );
     json_response(StatusCode::OK, json!({}))

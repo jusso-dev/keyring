@@ -99,7 +99,13 @@ pub(crate) struct KvState {
     seq: Mutex<i64>,
 }
 
-pub(crate) const BASE_TIME: i64 = 1_790_000_000;
+/// When the mock vaults' items were first made: 95 days ago, whenever the
+/// tests run. A fixed date would make all of them stale one day, and their
+/// certificates expired.
+pub(crate) fn base_time() -> i64 {
+    static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| super::now_unix() - 95 * 86_400)
+}
 
 impl KvState {
     pub(crate) fn retention(&self) -> (&'static str, u32) {
@@ -133,7 +139,7 @@ impl KvState {
     pub(crate) fn tick(&self) -> i64 {
         let mut s = self.seq.lock().unwrap();
         *s += 1;
-        BASE_TIME + *s * 60
+        base_time() + *s * 60
     }
 
     /// Key Vault versions look random. Spread the counter's bits so the
