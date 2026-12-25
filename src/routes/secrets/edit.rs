@@ -364,7 +364,7 @@ pub(crate) async fn new_form(
 
 /// Is there a soft-deleted secret with this name?
 async fn is_soft_deleted(api: &SecretsApi<'_>, name: &str) -> bool {
-    api.get_deleted(name).await.is_ok()
+    api.soft_delete().get(name).await.is_ok()
 }
 
 pub(crate) async fn create(

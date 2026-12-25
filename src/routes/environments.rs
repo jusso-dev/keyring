@@ -1135,7 +1135,7 @@ async fn write_one(
         }
     } else {
         crate::audit::set_action(Action::SecretCreate);
-        if api.get_deleted(name).await.is_ok() {
+        if api.soft_delete().get(name).await.is_ok() {
             return block(
                 EnvWriteStatus::BlockedDeleted,
                 Refusal::InvalidRequest,

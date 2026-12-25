@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
-use crate::azure::secrets::{Attributes, Timestamp};
+use crate::azure::secrets::Attributes;
+use crate::azure::soft_delete::SoftDelete;
 use crate::azure::{AzureClient, AzureError, Resource};
 
 pub use crate::azure::paging::API_VERSION;
@@ -260,24 +261,6 @@ impl IssuerItem {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeletedCertItem {
-    pub id: String,
-    #[serde(default)]
-    pub deleted_date: Option<Timestamp>,
-    #[serde(default)]
-    pub scheduled_purge_date: Option<Timestamp>,
-    #[serde(default)]
-    pub attributes: Attributes,
-}
-
-impl DeletedCertItem {
-    pub fn name(&self) -> &str {
-        id_part(&self.id, "certificates", 0)
-    }
-}
-
 pub struct CertsApi<'a> {
     pub azure: &'a AzureClient,
     pub session: &'a Session,
@@ -440,26 +423,9 @@ impl CertsApi<'_> {
             .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.client().delete("certificates", name).await
-    }
-
-    pub async fn list_deleted(&self) -> Result<Vec<DeletedCertItem>, AzureError> {
-        self.client()
-            .list_sorted("/deletedcertificates", DeletedCertItem::name)
-            .await
-    }
-
-    pub async fn get_deleted(&self, name: &str) -> Result<DeletedCertItem, AzureError> {
-        self.client().get_deleted("deletedcertificates", name).await
-    }
-
-    pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.client().recover("deletedcertificates", name).await
-    }
-
-    pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.client().purge("deletedcertificates", name).await
+    /// Delete, and what can happen after it.
+    pub fn soft_delete(&self) -> SoftDelete<'_> {
+        SoftDelete::new(self.azure, self.session, &self.vault_url, "certificates")
     }
 }
 

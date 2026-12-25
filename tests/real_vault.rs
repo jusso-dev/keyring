@@ -302,13 +302,14 @@ async fn clean_one(h: &Harness, pace: Pace, item: Item) {
                 "secret",
                 &n,
                 pace,
-                api.delete(&n).await,
+                api.soft_delete().delete(&n).await,
                 async || {
-                    api.get_deleted(&n)
+                    api.soft_delete()
+                        .get(&n)
                         .await
                         .map(|d| d.attributes.recovery_level)
                 },
-                async || api.purge(&n).await,
+                async || api.soft_delete().purge(&n).await,
             )
             .await;
         }
@@ -318,13 +319,14 @@ async fn clean_one(h: &Harness, pace: Pace, item: Item) {
                 "key",
                 &n,
                 pace,
-                api.delete(&n).await,
+                api.soft_delete().delete(&n).await,
                 async || {
-                    api.get_deleted(&n)
+                    api.soft_delete()
+                        .get(&n)
                         .await
                         .map(|d| d.attributes.recovery_level)
                 },
-                async || api.purge(&n).await,
+                async || api.soft_delete().purge(&n).await,
             )
             .await;
         }
@@ -334,13 +336,14 @@ async fn clean_one(h: &Harness, pace: Pace, item: Item) {
                 "certificate",
                 &n,
                 pace,
-                api.delete(&n).await,
+                api.soft_delete().delete(&n).await,
                 async || {
-                    api.get_deleted(&n)
+                    api.soft_delete()
+                        .get(&n)
                         .await
                         .map(|d| d.attributes.recovery_level)
                 },
-                async || api.purge(&n).await,
+                async || api.soft_delete().purge(&n).await,
             )
             .await;
         }
@@ -591,13 +594,16 @@ async fn recover_then_read(t: &Target) -> Recover {
     let name = t.secret_name();
     let api = t.h.secrets();
     ok("set secret", api.set(&name, &simple_secret()).await);
-    ok("delete secret", api.delete(&name).await);
+    ok("delete secret", api.soft_delete().delete(&name).await);
     // A delete takes a moment to show as deleted, and recover needs that.
-    let (shown, _) = retry(t.pace, &[404], async || api.get_deleted(&name).await).await;
+    let (shown, _) = retry(t.pace, &[404], async || api.soft_delete().get(&name).await).await;
     ok("wait for the deleted secret to show", shown);
     // Key Vault can refuse a recover for a moment after the delete shows,
     // with 409 while the delete is still settling. Try again on that.
-    let (recovered, _) = retry(t.pace, &[409], async || api.recover(&name).await).await;
+    let (recovered, _) = retry(t.pace, &[409], async || {
+        api.soft_delete().recover(&name).await
+    })
+    .await;
     if let Err(e) = &recovered {
         eprintln!("recover then read: recover refused: {e}");
     }
@@ -658,8 +664,8 @@ async fn conflict_for_a_soft_deleted_name(t: &Target) -> Conflict {
     let name = t.secret_name();
     let api = t.h.secrets();
     ok("set secret", api.set(&name, &simple_secret()).await);
-    ok("delete secret", api.delete(&name).await);
-    let (shown, _) = retry(t.pace, &[404], async || api.get_deleted(&name).await).await;
+    ok("delete secret", api.soft_delete().delete(&name).await);
+    let (shown, _) = retry(t.pace, &[404], async || api.soft_delete().get(&name).await).await;
     ok("wait for the deleted secret to show", shown);
     conflict_of(
         "set a soft-deleted name",
@@ -1016,8 +1022,8 @@ async fn import_onto_a_soft_deleted_name(t: &Target) -> Conflict {
     t.cleanup.track(Item::Cert(name.clone()));
     let api = t.h.certs();
     ok("import", api.import(&name, &pfx_import(PLAIN_PFX)).await);
-    ok("delete certificate", api.delete(&name).await);
-    let (shown, _) = retry(t.pace, &[404], async || api.get_deleted(&name).await).await;
+    ok("delete certificate", api.soft_delete().delete(&name).await);
+    let (shown, _) = retry(t.pace, &[404], async || api.soft_delete().get(&name).await).await;
     ok("wait for the deleted certificate to show", shown);
     conflict_of(
         "import onto a soft-deleted name",

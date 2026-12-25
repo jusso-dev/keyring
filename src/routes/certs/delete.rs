@@ -1,55 +1,21 @@
-//! Delete, deleted list, recover and purge for certificates. The handlers
-//! are in [`crate::routes::lifecycle::handlers`]; this is the certificates
-//! part.
+//! What certificates add to delete, recover and purge
+//! ([`crate::routes::lifecycle::handlers`]).
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::AzureError;
 use crate::routes::error::{Halt, Need};
-use crate::routes::lifecycle::handlers::{DeletedPages, Lifecycle, Stage};
-use crate::routes::lifecycle::{self, DeletedRow, Kind, Recovery};
+use crate::routes::lifecycle::handlers::{Lifecycle, Stage};
+use crate::routes::lifecycle::{Kind, Recovery};
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::azure_problem;
 
 use super::api;
 
-fn recovery_of(a: &crate::azure::secrets::Attributes) -> Recovery {
-    Recovery::new(a.recovery_level.as_deref(), a.recoverable_days)
-}
-
-/// Certificates, for the shared lifecycle handlers.
 pub(crate) struct Certificates;
 
 impl Lifecycle for Certificates {
     const KIND: Kind = Kind::Certificate;
     const MANAGE: Need = Need::ManageCertificates;
-
-    async fn delete(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        api(state, session, vault).delete(name).await
-    }
-
-    async fn recover(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        api(state, session, vault).recover(name).await
-    }
-
-    async fn purge(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        api(state, session, vault).purge(name).await
-    }
 
     /// Make sure there's something to delete before asking for the name.
     /// On submit Key Vault's own answer is enough.
@@ -68,70 +34,9 @@ impl Lifecycle for Certificates {
                 shell,
                 &e,
                 Need::ReadCertificates,
-                &Kind::Certificate.item_url(vault, name),
+                &Self::KIND.item_url(vault, name),
             ));
         }
         Ok((shell, Recovery::default()))
-    }
-
-    /// Refuse early when the deleted certificate says the vault has purge
-    /// protection.
-    async fn check_purge(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-        shell: Shell,
-    ) -> Result<Shell, Halt> {
-        let item = api(state, session, vault)
-            .get_deleted(name)
-            .await
-            .map_err(|err| {
-                azure_problem(
-                    shell.clone(),
-                    &err,
-                    Need::ManageCertificates,
-                    &Kind::Certificate.deleted_list_url(vault),
-                )
-            })?;
-        lifecycle::purge_not_protected(
-            shell,
-            Kind::Certificate,
-            vault,
-            name,
-            recovery_of(&item.attributes),
-        )
-    }
-}
-
-impl DeletedPages for Certificates {
-    async fn list_deleted(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        now: i64,
-    ) -> Result<Vec<DeletedRow>, AzureError> {
-        let items = api(state, session, vault).list_deleted().await?;
-        Ok(items
-            .iter()
-            .map(|d| {
-                DeletedRow::new(d.name(), d.deleted_date, d.scheduled_purge_date, now)
-                    .with_recovery(&d.attributes)
-            })
-            .collect())
-    }
-
-    async fn get_deleted(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-        now: i64,
-    ) -> Result<DeletedRow, AzureError> {
-        let d = api(state, session, vault).get_deleted(name).await?;
-        Ok(
-            DeletedRow::new(d.name(), d.deleted_date, d.scheduled_purge_date, now)
-                .with_recovery(&d.attributes),
-        )
     }
 }

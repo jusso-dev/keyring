@@ -273,7 +273,8 @@ struct Existing {
 }
 
 async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
-    let (live_res, deleted_res) = tokio::join!(api.list(), api.list_deleted());
+    let deleted = api.soft_delete();
+    let (live_res, deleted_res) = tokio::join!(api.list(), deleted.list());
     let live = live_res?
         .into_iter()
         .map(|s| (s.name().to_ascii_lowercase(), s.managed.unwrap_or_default()))
@@ -282,7 +283,7 @@ async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
     // it's refused, say so on the preview, and a blocked name is reported
     // when the import is tried.
     let deleted = match deleted_res {
-        Ok(d) => Some(d.iter().map(|s| s.name().to_ascii_lowercase()).collect()),
+        Ok(d) => Some(d.iter().map(|s| s.name.to_ascii_lowercase()).collect()),
         Err(e) => {
             tracing::warn!(error = %e, "couldn't list deleted secrets for an import preview");
             None
@@ -700,7 +701,7 @@ pub(crate) async fn confirm(
                 };
                 if is_managed(&current) || head_stamp(&current) != row.expected {
                     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-                    if current.is_empty() && api.get_deleted(&row.name).await.is_ok() {
+                    if current.is_empty() && api.soft_delete().get(&row.name).await.is_ok() {
                         return Err(AzureError::Status {
                             status: 409,
                             code: None,

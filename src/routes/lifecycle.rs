@@ -14,6 +14,8 @@ use axum::response::{IntoResponse, Response};
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
+use crate::azure::secrets::Attributes;
+use crate::azure::soft_delete::DeletedItem;
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::confirm::{self, ConfirmForm, ConfirmView};
@@ -217,7 +219,11 @@ impl Recovery {
     /// <https://learn.microsoft.com/rest/api/keyvault/secrets/get-secret/get-secret#deletionrecoverylevel>.
     /// An unknown level is treated as purgeable, and Key Vault has the final
     /// say.
-    pub(crate) fn new(level: Option<&str>, days: Option<u32>) -> Self {
+    pub(crate) fn of(a: &Attributes) -> Self {
+        Self::new(a.recovery_level.as_deref(), a.recoverable_days)
+    }
+
+    fn new(level: Option<&str>, days: Option<u32>) -> Self {
         Self {
             // 0 means soft delete is off, which Key Vault no longer allows.
             // Don't promise a figure we can't trust.
@@ -361,7 +367,7 @@ pub(crate) fn purge_allowed(state: &AppState, shell: Shell, kind: Kind) -> Resul
 }
 
 /// The page for a purge the vault won't allow.
-pub(crate) fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Problem {
+fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Problem {
     Problem::new(
         StatusCode::FORBIDDEN,
         "This vault has purge protection",
@@ -371,22 +377,6 @@ pub(crate) fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Pr
         ),
     )
     .returning_to(&kind.deleted_url(vault, name))
-}
-
-/// Refuse a purge early when the deleted item says the vault has purge
-/// protection.
-pub(crate) fn purge_not_protected(
-    shell: Shell,
-    kind: Kind,
-    vault: &str,
-    name: &str,
-    recovery: Recovery,
-) -> Result<Shell, Halt> {
-    if recovery.purge_protected {
-        Err(PageError::new(shell, purge_protected_problem(kind, vault, name)).into())
-    } else {
-        Ok(shell)
-    }
 }
 
 /// Whether a failed purge was refused because of purge protection. Key
@@ -437,32 +427,21 @@ pub(crate) struct DeletedRow {
 }
 
 impl DeletedRow {
-    pub(crate) fn new(name: &str, deleted: Option<i64>, purge: Option<i64>, now: i64) -> Self {
+    pub(crate) fn of(item: &DeletedItem, now: i64) -> Self {
+        let purge = item.scheduled_purge_date;
         Self {
-            name: name.to_owned(),
-            deleted: deleted.map(dates::format_datetime).unwrap_or_default(),
+            name: item.name.clone(),
+            deleted: item
+                .deleted_date
+                .map(dates::format_datetime)
+                .unwrap_or_default(),
             purge: purge.map(dates::format_date).unwrap_or_default(),
             purge_note: purge
                 .map(|p| dates::relative_days(p, now))
                 .unwrap_or_default(),
-            content_type: String::new(),
-            recovery: Recovery::default(),
+            content_type: item.content_type.clone().unwrap_or_default(),
+            recovery: Recovery::of(&item.attributes),
         }
-    }
-
-    /// Take the retention and purge protection from the deleted item's
-    /// attributes.
-    pub(crate) fn with_recovery(mut self, attributes: &crate::azure::secrets::Attributes) -> Self {
-        self.recovery = Recovery::new(
-            attributes.recovery_level.as_deref(),
-            attributes.recoverable_days,
-        );
-        self
-    }
-
-    pub(crate) fn with_content_type(mut self, content_type: Option<&str>) -> Self {
-        self.content_type = content_type.unwrap_or_default().to_owned();
-        self
     }
 }
 

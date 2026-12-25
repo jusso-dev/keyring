@@ -82,10 +82,18 @@ impl VaultClient<'_> {
         path: &str,
         name: impl Fn(&T) -> &str,
     ) -> Result<Vec<T>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url(path));
-        let mut items: Vec<T> = self.collect(first).await?;
+        let mut items: Vec<T> = self.list_all(path).await?;
         items.sort_by(|a, b| cmp_ascii_ci(name(a), name(b)));
         Ok(items)
+    }
+
+    /// Every page of a list, in Key Vault's order.
+    pub(crate) async fn list_all<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Vec<T>, AzureError> {
+        self.collect(format!("{}&maxresults={MAX_RESULTS}", self.url(path)))
+            .await
     }
 
     pub(crate) async fn versions<T: DeserializeOwned>(
@@ -108,38 +116,14 @@ impl VaultClient<'_> {
             .await
     }
 
-    pub(crate) async fn get_deleted<T: DeserializeOwned>(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<T, AzureError> {
-        self.get(&format!("/{deleted_collection}/{name}")).await
+    pub(crate) async fn recover(&self, collection: &str, name: &str) -> Result<(), AzureError> {
+        let path = format!("/deleted{collection}/{name}/recover");
+        self.call(Method::POST, &path, false).await
     }
 
-    pub(crate) async fn recover(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        self.call(
-            Method::POST,
-            &format!("/{deleted_collection}/{name}/recover"),
-            false,
-        )
-        .await
-    }
-
-    pub(crate) async fn purge(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        self.call(
-            Method::DELETE,
-            &format!("/{deleted_collection}/{name}"),
-            true,
-        )
-        .await
+    pub(crate) async fn purge(&self, collection: &str, name: &str) -> Result<(), AzureError> {
+        let path = format!("/deleted{collection}/{name}");
+        self.call(Method::DELETE, &path, true).await
     }
 }
 

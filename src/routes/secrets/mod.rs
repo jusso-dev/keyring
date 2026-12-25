@@ -446,11 +446,7 @@ pub(super) async fn detail(
         created: a.created.map(dates::format_datetime).unwrap_or_default(),
         updated: a.updated.map(dates::format_datetime).unwrap_or_default(),
         not_before: a.not_before.map(dates::format_datetime).unwrap_or_default(),
-        recovery: crate::routes::lifecycle::Recovery::new(
-            a.recovery_level.as_deref(),
-            a.recoverable_days,
-        )
-        .sentence(Kind::Secret),
+        recovery: crate::routes::lifecycle::Recovery::of(a).sentence(Kind::Secret),
         rotation: crate::rotation::Rotation::from_tags(&row.tags),
         row,
         shell,

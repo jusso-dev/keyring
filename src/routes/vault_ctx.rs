@@ -174,6 +174,23 @@ pub(crate) async fn cert_write_guard(
     write_guard(state, shell, vault, name).await
 }
 
+/// Claim an item of any kind for one change.
+pub(crate) async fn item_guard(
+    state: &crate::AppState,
+    session: &CurrentSession,
+    shell: &Shell,
+    kind: crate::routes::lifecycle::Kind,
+    vault: &str,
+    name: &str,
+) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
+    match kind {
+        crate::routes::lifecycle::Kind::Certificate => {
+            cert_write_guard(state, &session.0, shell, vault, name).await
+        }
+        _ => write_guard(state, shell, vault, name).await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

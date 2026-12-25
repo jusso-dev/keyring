@@ -318,6 +318,39 @@ async fn issuer_list_refused_offers_self_only() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
+/// While Key Vault makes a certificate, nothing else may change it. Once it
+/// is made anyone can, although nobody has opened its page in between to
+/// see that it was: each change looks for itself.
+#[tokio::test]
+async fn a_certificate_can_be_changed_as_soon_as_it_is_made() {
+    for form in ["delete", "details", "enabled", "renewal"] {
+        let w = support::world().await;
+        let extra = &w.kv.state.cert_extra;
+        *extra.hold_self_signed.lock().unwrap() = true;
+        let made = w
+            .post(
+                "/v/kv-test/certificates/-/new",
+                &create_fields("web", "Self"),
+            )
+            .await;
+        assert_eq!(made.status(), StatusCode::SEE_OTHER);
+        let path = format!("/v/kv-test/certificates/web/{form}");
+        let fields = crate::hardening::form_that_works(&w, &path, false).await;
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let res = w.post(&path, &fields).await;
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{form}");
+
+        *extra.hold_self_signed.lock().unwrap() = false;
+        // The certificate it is made into has a version of its own, so a
+        // form that carries one is opened again. That page doesn't let go of
+        // the claim: only the certificate's own page looks at the request.
+        let fields = crate::hardening::form_that_works(&w, &path, false).await;
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let res = w.post(&path, &fields).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{form}");
+    }
+}
+
 #[tokio::test]
 async fn pending_request_can_be_cancelled() {
     let w = support::world().await;

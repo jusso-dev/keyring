@@ -453,7 +453,7 @@ async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) 
         Ok(v) if is_managed(&v) => AtTarget::Managed,
         Ok(v) if !v.is_empty() => AtTarget::Exists(v),
         Ok(_) | Err(AzureError::Status { status: 404, .. }) => {
-            match target.get_deleted(&t.name).await {
+            match target.soft_delete().get(&t.name).await {
                 Ok(_) => AtTarget::Deleted,
                 Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
                 Err(_) => AtTarget::Unknown,

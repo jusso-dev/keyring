@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
+use crate::azure::soft_delete::SoftDelete;
 use crate::azure::{AzureClient, AzureError};
 use crate::secret::Secret;
 
@@ -155,29 +156,6 @@ impl From<BundleWire> for SecretBundle {
             value: Secret::new(w.value),
             item: w.item,
         }
-    }
-}
-
-/// A soft-deleted secret.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeletedSecretItem {
-    pub id: String,
-    #[serde(default)]
-    pub recovery_id: Option<String>,
-    #[serde(default)]
-    pub deleted_date: Option<Timestamp>,
-    #[serde(default)]
-    pub scheduled_purge_date: Option<Timestamp>,
-    #[serde(default)]
-    pub attributes: Attributes,
-    #[serde(default)]
-    pub content_type: Option<String>,
-}
-
-impl DeletedSecretItem {
-    pub fn name(&self) -> &str {
-        id_part(&self.id, "secrets", 0)
     }
 }
 
@@ -386,26 +364,9 @@ impl SecretsApi<'_> {
             .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.client().delete("secrets", name).await
-    }
-
-    pub async fn list_deleted(&self) -> Result<Vec<DeletedSecretItem>, AzureError> {
-        self.client()
-            .list_sorted("/deletedsecrets", DeletedSecretItem::name)
-            .await
-    }
-
-    pub async fn get_deleted(&self, name: &str) -> Result<DeletedSecretItem, AzureError> {
-        self.client().get_deleted("deletedsecrets", name).await
-    }
-
-    pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.client().recover("deletedsecrets", name).await
-    }
-
-    pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.client().purge("deletedsecrets", name).await
+    /// Delete, and what can happen after it.
+    pub fn soft_delete(&self) -> SoftDelete<'_> {
+        SoftDelete::new(self.azure, self.session, &self.vault_url, "secrets")
     }
 }
 

@@ -40,6 +40,7 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `token.rs` | The `TokenBroker`: refresh and OBO exchange per resource (Key Vault, Management, Log Analytics, Graph), cached per session, one in flight at a time |
 | `client.rs` | The REST client: attaches the token, a fresh `x-ms-client-request-id`, retries once on 401, maps errors to status and code |
 | `secrets.rs`, `certs.rs`, `keys.rs`, `paging.rs` | Key Vault REST API 7.5. `nextLink` followed only on the same vault |
+| `soft_delete.rs` | Delete, the deleted list, recover and purge, the same for all three kinds |
 | `vaults.rs` | Resource Graph vault and subscription queries, and one vault's tags (`vault_tags`) for activity emails |
 | `defender.rs` | Resource Graph queries for Defender for Key Vault's plan and alerts (`securityresources`) |
 | `audit.rs`, `audit_across.rs`, `audit_keyring.rs`, `used_by.rs` | Diagnostic settings through ARM, then Log Analytics queries. Filters reach KQL only as escaped `let` literals |
