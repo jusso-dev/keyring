@@ -205,7 +205,10 @@ async fn vaults_not_read_are_disclosed_and_never_green() {
     assert!(html.contains("could not be read in full"), "{html}");
     assert!(!html.contains("in the register below"), "it was left out");
     // The horizon chart's numbers are there as text too.
-    assert!(html.contains("<li>91 to 180 days: 0</li>"), "{html}");
+    assert!(
+        html.contains("<li>91 to 180 days: \u{2265}0</li>"),
+        "{html}"
+    );
     let res = w
         .get("/reports/executive/export?submitted=1&vaults=1&format=html")
         .await;

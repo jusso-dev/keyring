@@ -154,6 +154,18 @@ struct ExpiryPage {
     tag_options: Vec<String>,
 }
 
+impl ExpiryPage {
+    /// Goes before every count: a vault that couldn't be read in full, or
+    /// wasn't asked, may hold more.
+    fn least(&self) -> &'static str {
+        if self.skipped.is_empty() && !self.capped {
+            ""
+        } else {
+            "\u{2265}"
+        }
+    }
+}
+
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,

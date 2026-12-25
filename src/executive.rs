@@ -672,16 +672,24 @@ impl OrgSnapshot {
         self.total_vaults > 0 && self.read_vaults == 0 && self.total_items == 0
     }
 
+    /// Goes before every count of secrets, certificates and keys, as some may
+    /// be missing.
+    pub(crate) fn least(&self) -> &'static str {
+        if self.skipped_vaults > 0 {
+            "\u{2265}"
+        } else {
+            ""
+        }
+    }
+
     /// A headline count of secrets, certificates or keys: at least `n` when
     /// a vault couldn't be read in full, and no number when none could.
     pub(crate) fn tally(&self, n: impl std::borrow::Borrow<usize>) -> String {
         let n = *n.borrow();
         if self.items_unread() {
             "Not read".to_owned()
-        } else if self.skipped_vaults > 0 {
-            format!("\u{2265}{n}")
         } else {
-            n.to_string()
+            format!("{}{n}", self.least())
         }
     }
 
@@ -920,7 +928,7 @@ impl OrgSnapshot {
             }
             if v_exp30 > 0 {
                 risk = risk.saturating_add((v_exp30 as u32).saturating_mul(3));
-                issues.push(format!("{v_exp30} expiring <=30d"));
+                issues.push(format!("{v_exp30} within 30 days"));
             }
             if !v.purge_protection {
                 risk = risk.saturating_add(if is_prod { 6 } else { 3 });

@@ -70,6 +70,7 @@ mod shell;
 mod smoke;
 mod step_up;
 mod tag_rows;
+mod unread;
 mod untouched_forms;
 mod used_by;
 mod vault_health;

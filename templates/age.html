@@ -44,7 +44,7 @@
 <ul class="group-summary">
   {% for b in bands %}
   {% if b.count > 0 || b.band.slug() != "unknown" %}
-  <li>{% if b.count > 0 %}<a href="{% if b.rows.is_empty() %}{{ b.url }}{% else %}#band-{{ b.band.slug() }}{% endif %}"><span class="badge {{ b.band.css() }}">{{ b.count }}</span> {{ b.band.label() }}</a>{% else %}<span class="badge badge-muted">0</span> {{ b.band.label() }}{% endif %}</li>
+  <li>{% if b.count > 0 %}<a href="{% if b.rows.is_empty() %}{{ b.url }}{% else %}#band-{{ b.band.slug() }}{% endif %}"><span class="badge {{ b.band.css() }}">{{ self.least() }}{{ b.count }}</span> {{ b.band.label() }}</a>{% else %}<span class="badge badge-muted">{{ self.least() }}0</span> {{ b.band.label() }}{% endif %}</li>
   {% endif %}
   {% endfor %}
 </ul>
@@ -61,7 +61,7 @@
 {% for b in bands %}
 {% if !b.rows.is_empty() %}
 <section aria-labelledby="band-{{ b.band.slug() }}">
-  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ b.count }})</span></h2>
+  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }})</span></h2>
   {% call ui::table_wrap("band-{}-caption"|format(b.band.slug())) %}
   <table class="ledger one-line">
     <caption class="visually-hidden" id="band-{{ b.band.slug() }}-caption">Value changed {{ b.band.label()|lower }} ago</caption>
@@ -81,7 +81,7 @@
   </table>
   {% endcall %}
   {% if let Some(pager) = b.pager %}{% include "_pager.html" %}{% elif b.count > b.rows.len() %}
-  <p class="pager"><span>The first {{ b.rows.len() }} of {{ b.count }}.</span> <a href="{{ b.url }}">Show all<span class="visually-hidden">: {{ b.band.label() }}</span></a></p>
+  <p class="pager"><span>The first {{ b.rows.len() }} of {{ self.least() }}{{ b.count }}.</span> <a href="{{ b.url }}">Show all<span class="visually-hidden">: {{ b.band.label() }}</span></a></p>
   {%- endif %}
 </section>
 {% endif %}

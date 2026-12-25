@@ -61,19 +61,19 @@
     <a class="kpi-card kpi-accent" href="/search">
       <div class="kpi-top"><span class="kpi-label">Managed credentials</span></div>
       <div class="kpi-value">{{ s.tally(s.total_items) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ crate::text::count(s.secrets_count, "secret") }} · {{ crate::text::count(s.certs_count, "cert") }} · {{ crate::text::count(s.keys_count, "key") }}{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ crate::text::count(s.secrets_count, "secret") }} · {{ s.least() }}{{ crate::text::count(s.certs_count, "cert") }} · {{ s.least() }}{{ crate::text::count(s.keys_count, "key") }}{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.expired > 0 || s.expiring_warn > 0 %}kpi-danger{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry">
       <div class="kpi-top"><span class="kpi-label">Expired or within {{ s.expiry_warn_days }} days</span></div>
       <div class="kpi-value">{{ s.tally(s.expired + s.expiring_warn) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.expired }} expired · {{ s.least() }}{{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.neglected > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
       <div class="kpi-top"><span class="kpi-label">Stale or no expiry</span></div>
       <div class="kpi-value">{{ s.tally(s.neglected) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.least() }}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.least() }}{{ s.no_expiry }} no expiry{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.defender.open.high > 0 %}kpi-danger{% elif s.defender.open.total() > 0 || s.defender.vaults_off > 0 %}kpi-warn{% elif s.defender.alerts_error.is_some() || s.defender.vaults_unknown > 0 %}kpi-accent{% else %}kpi-ok{% endif %}" href="/defender">
@@ -106,7 +106,7 @@
           <circle class="donut-seg {{ sl.css_class }}" cx="60" cy="60" r="48" fill="none" stroke-width="14" stroke-dasharray="{{ sl.dash_array }}" stroke-dashoffset="{{ sl.dash_offset }}" transform="rotate(-90 60 60)"/>
           {% endif %}
           {% endfor %}
-          <text x="60" y="57" text-anchor="middle" class="donut-center-n">{{ s.total_items }}</text>
+          <text x="60" y="57" text-anchor="middle" class="donut-center-n">{{ s.least() }}{{ s.total_items }}</text>
           <text x="60" y="72" text-anchor="middle" class="donut-center-lbl">credentials</text>
         </svg>
         <ul class="donut-legend">
@@ -114,7 +114,7 @@
           <li>
             <span class="legend-swatch {{ sl.css_class }}" aria-hidden="true"></span>
             <span class="legend-name">{{ sl.label }}</span>
-            <span class="legend-val"><strong>{{ sl.count }}</strong> <span class="muted">({{ sl.pct }}%)</span></span>
+            <span class="legend-val"><strong>{{ s.least() }}{{ sl.count }}</strong> <span class="muted">({{ sl.pct }}%)</span></span>
           </li>
           {% endfor %}
         </ul>
@@ -150,14 +150,14 @@
       <svg class="horizon-svg" viewBox="0 0 420 172" aria-hidden="true" focusable="false">
         <line class="chart-axis" x1="12" y1="144" x2="408" y2="144" stroke-width="1"/>
         {% for b in s.horizon %}
-        <text class="chart-num" x="{{ b.label_x }}" y="{{ b.count_y }}" text-anchor="middle">{{ b.count }}</text>
+        <text class="chart-num" x="{{ b.label_x }}" y="{{ b.count_y }}" text-anchor="middle">{{ s.least() }}{{ b.count }}</text>
         <rect class="{{ b.css_class }}" x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}" rx="4"/>
         <text class="chart-lbl" x="{{ b.label_x }}" y="162" text-anchor="middle">{{ b.short_label }}</text>
         {% endfor %}
       </svg>
       <div class="horizon-links">
         {% for b in s.horizon %}
-        <a href="{{ b.href }}">{{ b.label }}: <strong>{{ b.count }}</strong></a>
+        <a href="{{ b.href }}">{{ b.label }}: <strong>{{ s.least() }}{{ b.count }}</strong></a>
         {% endfor %}
       </div>
     </article>

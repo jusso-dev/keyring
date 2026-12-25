@@ -43,7 +43,7 @@
 <nav aria-label="Expiry groups">
 <ul class="group-summary">
   {% for g in groups %}
-  <li>{% if g.count > 0 %}<a href="{% if g.rows.is_empty() %}{{ g.url }}{% else %}#group-{{ g.group.slug() }}{% endif %}"><span class="badge {{ g.group.css() }}">{{ g.count }}</span> {{ g.group.label() }}</a>{% else %}<span class="badge badge-muted">0</span> {{ g.group.label() }}{% endif %}</li>
+  <li>{% if g.count > 0 %}<a href="{% if g.rows.is_empty() %}{{ g.url }}{% else %}#group-{{ g.group.slug() }}{% endif %}"><span class="badge {{ g.group.css() }}">{{ self.least() }}{{ g.count }}</span> {{ g.group.label() }}</a>{% else %}<span class="badge badge-muted">{{ self.least() }}0</span> {{ g.group.label() }}{% endif %}</li>
   {% endfor %}
 </ul>
 {% if let Some(url) = all_url %}<p><a href="{{ url }}">Show every group</a></p>{% endif %}
@@ -82,7 +82,7 @@
 {% for g in groups %}
 {% if !g.rows.is_empty() %}
 <section aria-labelledby="group-{{ g.group.slug() }}">
-  <h2 id="group-{{ g.group.slug() }}">{{ g.group.label() }} <span class="muted">({{ g.count }})</span></h2>
+  <h2 id="group-{{ g.group.slug() }}">{{ g.group.label() }} <span class="muted">({{ self.least() }}{{ g.count }})</span></h2>
   {% call ui::table_wrap("group-{}-caption"|format(g.group.slug())) %}
   <table class="ledger one-line">
     <caption class="visually-hidden" id="group-{{ g.group.slug() }}-caption">{{ g.group.label() }}</caption>
@@ -102,7 +102,7 @@
   </table>
   {% endcall %}
   {% if let Some(pager) = g.pager %}{% include "_pager.html" %}{% elif g.count > g.rows.len() %}
-  <p class="pager"><span>The first {{ g.rows.len() }} of {{ g.count }}.</span> <a href="{{ g.url }}">Show all<span class="visually-hidden">: {{ g.group.label() }}</span></a></p>
+  <p class="pager"><span>The first {{ g.rows.len() }} of {{ self.least() }}{{ g.count }}.</span> <a href="{{ g.url }}">Show all<span class="visually-hidden">: {{ g.group.label() }}</span></a></p>
   {%- endif %}
 </section>
 {% endif %}

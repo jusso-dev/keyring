@@ -107,6 +107,18 @@ struct AgePage {
     tag_options: Vec<String>,
 }
 
+impl AgePage {
+    /// Goes before every count: a vault that couldn't be read in full, or
+    /// wasn't asked, may hold more.
+    fn least(&self) -> &'static str {
+        if self.skipped.is_empty() && !self.capped {
+            ""
+        } else {
+            "\u{2265}"
+        }
+    }
+}
+
 /// The vaults' items that match, oldest value first.
 fn filtered(loaded: &mut Loaded, filter: &AgeFilter, now: i64) -> Vec<Item> {
     let mut items: Vec<Item> = std::mem::take(&mut loaded.items)
