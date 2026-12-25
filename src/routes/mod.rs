@@ -166,9 +166,15 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/secrets/{name}/enabled",
-            audited(Action::SecretEnabledSet, secrets::edit::toggle),
+            audited(
+                Action::SecretEnabledSet,
+                details::set_enabled::<details::Secrets>,
+            ),
         )
-        .route("/secrets/{name}/disable", get(secrets::edit::disable_form))
+        .route(
+            "/secrets/{name}/disable",
+            get(details::disable_form::<details::Secrets>),
+        )
         .route("/secrets/{name}/versions", get(secrets::versions::list))
         .route(
             "/secrets/{name}/rollback",
@@ -269,9 +275,15 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/certificates/{name}/enabled",
-            audited(Action::CertificateEnabledSet, certs::toggle),
+            audited(
+                Action::CertificateEnabledSet,
+                details::set_enabled::<details::Certificates>,
+            ),
         )
-        .route("/certificates/{name}/disable", get(certs::disable_form))
+        .route(
+            "/certificates/{name}/disable",
+            get(details::disable_form::<details::Certificates>),
+        )
         .route(
             "/certificates/{name}/renewal",
             get(certs::renewal::form)
@@ -332,9 +344,12 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/keys/{name}/enabled",
-            audited(Action::KeyEnabledSet, keys::toggle),
+            audited(Action::KeyEnabledSet, details::set_enabled::<details::Keys>),
         )
-        .route("/keys/{name}/disable", get(keys::disable_form))
+        .route(
+            "/keys/{name}/disable",
+            get(details::disable_form::<details::Keys>),
+        )
         .route(
             "/keys/{name}/rotate",
             get(keys::edit::rotate_form).merge(audited(Action::KeyRotate, keys::edit::rotate)),

@@ -16,7 +16,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::forms::{FieldErrors, ToggleForm};
+use crate::routes::forms::FieldErrors;
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::form::{self, SecretForm};
 use crate::routes::secrets::reveal::no_store;
@@ -464,7 +464,7 @@ pub(crate) async fn create(
 
 /// The current version's properties, refusing a certificate's backing
 /// secret. `vault` and `name` are already checked.
-async fn fetch(
+pub(crate) async fn fetch(
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
@@ -770,62 +770,4 @@ async fn update_current(
             let path = vault_path(vault, &format!("/secrets/{name}"));
             write_problem(shell, &err, Need::ManageSecrets, &path, &path)
         })
-}
-
-/// Ask before disabling. Reads the secret first, so a missing or managed
-/// secret gets the same page as the detail view would give.
-pub(crate) async fn disable_form(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let (fetched, used_by) = tokio::join!(
-        fetch(&state, &session, shell, &vault, &name),
-        used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
-    );
-    let (shell, item) = fetched?;
-    Ok(crate::routes::lifecycle::disable_page(
-        shell,
-        &vault,
-        Kind::Secret,
-        item.name(),
-        used_by,
-    ))
-}
-
-pub(crate) async fn toggle(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<ToggleForm>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(enable) = f.enable() else {
-        return Err(PageError::new(shell, Problem::not_found()).into());
-    };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
-    // Only `enabled` is sent. Key Vault keeps everything else.
-    let body = UpdateSecret {
-        content_type: None,
-        attributes: crate::azure::secrets::UpdateAttributes {
-            enabled: Some(enable),
-            ..Default::default()
-        },
-        tags: None,
-    };
-    update_current(guard, &state, &session, shell, &vault, &item, &body).await?;
-    let name = item.name();
-    let done = if enable { "Enabled" } else { "Disabled" };
-    Ok(saved(
-        &state,
-        &vault_path(&vault, &format!("/secrets/{name}")),
-        format!("{done} {name}."),
-    ))
 }

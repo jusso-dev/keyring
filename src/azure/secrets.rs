@@ -357,7 +357,7 @@ impl SecretsApi<'_> {
         &self,
         name: &str,
         version: &str,
-        body: &UpdateSecret,
+        body: &impl Serialize,
     ) -> Result<SecretItem, AzureError> {
         self.client()
             .send(Method::PATCH, &format!("/secrets/{name}/{version}"), body)

@@ -7,7 +7,6 @@ pub(super) mod renewal;
 pub(super) mod upload;
 
 use askama::Template;
-use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -18,17 +17,14 @@ use crate::azure::certs::{CertBundle, CertItem, CertsApi, Operation, Policy};
 use crate::azure::secrets::now_ts;
 use crate::dates;
 use crate::routes::assets::render;
-use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
-use crate::routes::forms::ToggleForm;
+use crate::routes::error::{Halt, Need, PageResult};
 use crate::routes::hints::Action;
 use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
 use crate::routes::keys::section_note;
-use crate::routes::lifecycle::{Kind, redirect_with};
+use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
-use crate::routes::vault_ctx::{
-    self, azure_problem, check_csrf, checked_name, vault_path, write_problem,
-};
+use crate::routes::vault_ctx::{self, azure_problem, checked_name, vault_path};
 use crate::x509;
 
 /// Name checks for a new certificate.
@@ -495,76 +491,6 @@ pub(super) async fn detail(
         hints,
     })
     .into_response())
-}
-
-/// Enable or disable the current version, like the secrets page does.
-/// Ask before disabling. Reads the certificate first, so a missing one
-/// gets the not-found page rather than a confirmation.
-pub(super) async fn disable_form(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let path = vault_path(&vault, &format!("/certificates/{name}"));
-    let certs = api(&state, &session, &vault);
-    let (got, used_by) = tokio::join!(
-        certs.get_cert(&name, None),
-        crate::routes::used_by::for_item(&state, &session, &vault, Kind::Certificate, &name),
-    );
-    if let Err(e) = got {
-        return Err(azure_problem(shell, &e, Need::ReadCertificates, &path));
-    }
-    Ok(crate::routes::lifecycle::disable_page(
-        shell,
-        &vault,
-        Kind::Certificate,
-        &name,
-        used_by,
-    ))
-}
-
-pub(super) async fn toggle(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<ToggleForm>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(enable) = f.enable() else {
-        return Err(PageError::new(shell, Problem::not_found()).into());
-    };
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
-    let certs = api(&state, &session, &vault);
-    let path = vault_path(&vault, &format!("/certificates/{name}"));
-    let bundle = match certs.get_cert(&name, None).await {
-        Ok(b) => b,
-        Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
-    };
-    let body = crate::azure::secrets::UpdateProperties::enabled(enable);
-    match guard
-        .write(certs.update(&name, bundle.version(), &body))
-        .await
-    {
-        Ok(_) => {
-            let done = if enable { "Enabled" } else { "Disabled" };
-            Ok(redirect_with(&state, &path, format!("{done} {name}.")))
-        }
-        Err(e) => Err(write_problem(
-            shell,
-            &e,
-            Need::ManageCertificates,
-            &path,
-            &path,
-        )),
-    }
 }
 
 #[cfg(test)]

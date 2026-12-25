@@ -1,5 +1,6 @@
 //! "Edit details" for a certificate or a key: its description and tags.
-//! Secrets have their own, fuller form (`secrets::edit`).
+//! Secrets have their own, fuller form (`secrets::edit`). Turning the
+//! current version on or off is here too, for all three.
 //!
 //! Read, merge, write. The current version is read as the person, the form
 //! is checked against it, and only `tags` is sent back, with
@@ -31,7 +32,7 @@ use crate::azure::secrets::{Attributes, UpdateProperties};
 use crate::description;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, ToggleForm};
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
@@ -219,7 +220,7 @@ fn changed_problem(shell: Shell, vault: &str, kind: Kind, name: &str) -> Halt {
     .into()
 }
 
-/// One kind of item: how to read its current version and write its tags.
+/// One kind of item: how to read its current version and change it.
 pub(crate) trait Editable: Send + Sync + 'static {
     const KIND: Kind;
     const READ: Need;
@@ -232,26 +233,59 @@ pub(crate) trait Editable: Send + Sync + 'static {
         name: &str,
         shell: Shell,
     ) -> impl Future<Output = Result<(Current, Shell), Halt>> + Send;
-    /// `PATCH` the version with `tags` and nothing else.
+    /// `PATCH` the version with `body` and nothing else.
     fn write(
         state: &AppState,
         session: &CurrentSession,
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> impl Future<Output = Result<(), AzureError>> + Send;
 }
 
-fn only_tags(tags: BTreeMap<String, String>) -> UpdateProperties {
-    UpdateProperties {
-        tags: Some(tags),
-        ..UpdateProperties::default()
-    }
-}
-
+pub(crate) struct Secrets;
 pub(crate) struct Certificates;
 pub(crate) struct Keys;
+
+impl Editable for Secrets {
+    const KIND: Kind = Kind::Secret;
+    const READ: Need = Need::ReadSecrets;
+    const WRITE: Need = Need::ManageSecrets;
+
+    async fn current(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        shell: Shell,
+    ) -> Result<(Current, Shell), Halt> {
+        // A certificate's backing secret is refused.
+        let (shell, item) = super::secrets::edit::fetch(state, session, shell, vault, name).await?;
+        Ok((
+            Current {
+                version: item.version().to_owned(),
+                attributes: item.attributes,
+                tags: item.tags.unwrap_or_default(),
+            },
+            shell,
+        ))
+    }
+
+    async fn write(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        version: &str,
+        body: &UpdateProperties,
+    ) -> Result<(), AzureError> {
+        super::secrets::api(state, session, vault)
+            .update(name, version, body)
+            .await
+            .map(|_| ())
+    }
+}
 
 impl Editable for Certificates {
     const KIND: Kind = Kind::Certificate;
@@ -289,10 +323,10 @@ impl Editable for Certificates {
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> Result<(), AzureError> {
         certs_api(state, session, vault)
-            .update(name, version, &only_tags(tags))
+            .update(name, version, body)
             .await
             .map(|_| ())
     }
@@ -328,10 +362,10 @@ impl Editable for Keys {
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> Result<(), AzureError> {
         keys_api(state, session, vault)
-            .update(name, version, &only_tags(tags))
+            .update(name, version, body)
             .await
             .map(|_| ())
     }
@@ -363,6 +397,57 @@ fn place<E: Editable>(
     let (vault, shell) = vault_ctx::path_vault(session, shell, E::KIND.section(), vault)?;
     let (name, shell) = checked_name(name, shell)?;
     Ok((vault, name, shell))
+}
+
+/// Ask before disabling. Reads the item first, so a missing one, or one
+/// that belongs to a certificate, gets its own page.
+pub(crate) async fn disable_form<E: Editable>(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    shell: Shell,
+    Path((vault, name)): Path<(String, String)>,
+) -> PageResult {
+    let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
+    let (current, used_by) = tokio::join!(
+        E::current(&state, &session, &vault, &name, shell),
+        super::used_by::for_item(&state, &session, &vault, E::KIND, &name),
+    );
+    let (_, shell) = current?;
+    Ok(super::lifecycle::disable_page(
+        shell,
+        &vault,
+        E::KIND,
+        &name,
+        used_by,
+    ))
+}
+
+/// Enable or disable the current version. Only `enabled` is sent, and Key
+/// Vault keeps everything else.
+pub(crate) async fn set_enabled<E: Editable>(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    shell: Shell,
+    Path((vault, name)): Path<(String, String)>,
+    Form(f): Form<ToggleForm>,
+) -> PageResult {
+    let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
+    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let Some(enable) = f.enable() else {
+        return Err(PageError::new(shell, Problem::not_found()).into());
+    };
+    let guard = vault_ctx::item_guard(&state, &session, &shell, E::KIND, &vault, &name).await?;
+    let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
+    let body = UpdateProperties::enabled(enable);
+    let write = E::write(&state, &session, &vault, &name, &current.version, &body);
+    let item = E::KIND.item_url(&vault, &name);
+    match guard.write(write).await {
+        Ok(()) => {
+            let done = if enable { "Enabled" } else { "Disabled" };
+            Ok(redirect_with(&state, &item, format!("{done} {name}.")))
+        }
+        Err(e) => Err(write_problem(shell, &e, E::WRITE, &item, &item)),
+    }
 }
 
 pub(crate) async fn form<E: Editable>(
@@ -464,17 +549,12 @@ pub(crate) async fn save<E: Editable>(
             suggest,
         ));
     }
-    match guard
-        .write(E::write(
-            &state,
-            &session,
-            &vault,
-            &name,
-            &current.version,
-            tags,
-        ))
-        .await
-    {
+    let body = UpdateProperties {
+        tags: Some(tags),
+        ..UpdateProperties::default()
+    };
+    let write = E::write(&state, &session, &vault, &name, &current.version, &body);
+    match guard.write(write).await {
         Ok(()) => Ok(redirect_with(
             &state,
             &item,
