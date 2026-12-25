@@ -90,7 +90,7 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 15. Select **Send request**.
 
-    You see **Sent to the vault's owners**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." You see the same page whatever happened to the email.
+    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." You see the same page whatever happened to the email.
 
 16. Wait for an owner to grant the role in Azure. Keyring doesn't tell you when they do: try again later, or check **My access**.
 

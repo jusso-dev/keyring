@@ -172,6 +172,40 @@ async fn a_larger_role_that_covers_it_is_offered_when_the_named_one_isnt_there()
     }
 }
 
+/// Among larger roles that would do: the one that reaches least, then the
+/// one that doesn't read secret values as well.
+#[tokio::test]
+async fn of_the_larger_roles_the_nearest_is_offered_then_the_least() {
+    let sub = "/subscriptions/sub-a";
+    let id = |role: &str| ROLES.iter().find(|(r, _)| *r == role).unwrap().1;
+    let (user, secrets, certs, keys) = (
+        "Key Vault Certificate User",
+        "Key Vault Secrets Officer",
+        "Key Vault Certificates Officer",
+        "Key Vault Crypto Officer",
+    );
+    let w = world().await;
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    for (list, eligible, offered) in [
+        ("secrets", [(sub, user), (RG, secrets)], secrets),
+        ("secrets", [(RG, secrets), (RG, user)], user),
+        ("certificates", [(RG, user), (RG, certs)], certs),
+        ("certificates", [(RG, user), (sub, certs)], user),
+        ("keys", [(RG, user), (RG, keys)], keys),
+        ("keys", [(sub, keys), (sub, secrets)], keys),
+    ] {
+        w.arm.state.authz.lock().unwrap().pim.eligible = eligible
+            .iter()
+            .map(|(scope, role)| ((*scope).into(), id(role).into(), SCHEDULE.into()))
+            .collect();
+        let (_, html) = w.page(&format!("/v/kv-test/{list}")).await;
+        assert!(
+            html.contains(&format!(">Activate {offered}</a>")),
+            "{list} {eligible:?}: {html}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn without_eligibility_the_403_page_is_unchanged() {
     let w = world().await;
@@ -1316,18 +1350,25 @@ async fn a_role_asked_for_already_is_waiting_not_refused() {
         (400, "PendingRoleAssignmentRequest"),
         (409, "RoleAssignmentRequestExists"),
     ] {
-        let w = eligible(pim_rules("PT8H", true, false, true)).await;
-        reply(
-            &w,
-            status,
-            serde_json::json!({"error": {"code": code, "message": "x"}}),
-        );
-        let res = w.post(FORM, &form_fields(&[])).await;
-        assert_eq!(res.status(), StatusCode::OK, "{code}");
-        let html = body_text(res).await;
-        assert!(html.contains("You&#39;ve asked for this already"), "{html}");
-        assert!(html.contains("is waiting for approval"), "{html}");
-        assert!(!html.contains("refused"), "{html}");
+        for approval in [true, false] {
+            let w = eligible(pim_rules("PT8H", true, false, approval)).await;
+            reply(
+                &w,
+                status,
+                serde_json::json!({"error": {"code": code, "message": "x"}}),
+            );
+            let res = w.post(FORM, &form_fields(&[])).await;
+            assert_eq!(res.status(), StatusCode::OK, "{code}");
+            let html = body_text(res).await;
+            assert!(html.contains("You&#39;ve asked for this already"), "{html}");
+            assert_eq!(html.contains("is waiting for approval"), approval, "{html}");
+            assert_eq!(
+                html.contains("PIM is still working on"),
+                !approval,
+                "{html}"
+            );
+            assert!(!html.contains("refused"), "{html}");
+        }
     }
 }
 

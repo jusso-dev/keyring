@@ -489,6 +489,15 @@ pub fn rejection_message(err: &AzureError) -> Option<String> {
 /// currently in a deleted but recoverable state". Other conflicts, such as
 /// an item that is still being deleted or recovered, use other wording.
 /// <https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview>
+/// A 409 because a deleted item of that name is still kept.
+pub(crate) fn is_deleted_name(err: &AzureError) -> bool {
+    matches!(
+        err,
+        AzureError::Status { code: Some(code), message, .. }
+            if is_deleted_but_recoverable(code, message.as_deref())
+    )
+}
+
 fn is_deleted_but_recoverable(code: &str, message: Option<&str>) -> bool {
     code.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
         || (code.eq_ignore_ascii_case("Conflict")

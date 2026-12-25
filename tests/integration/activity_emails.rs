@@ -418,6 +418,51 @@ async fn a_bulk_change_names_what_may_have_changed() {
     assert!(t.contains("- one (may have changed)\n"), "{t}");
 }
 
+/// Keyring's own time limit ends a request that Key Vault never answers. The
+/// delete went through all the same, so the owners hear that it may have, and
+/// the page doesn't say to try again.
+#[tokio::test]
+async fn a_delete_cut_off_by_the_time_limit_is_in_doubt() {
+    use support::fault::{Broken, Fault};
+    for path in [
+        "/v/kv-test/secrets/db-password/delete",
+        "/v/kv-test/secrets/-/deleted/old-one/purge",
+    ] {
+        let (mut w, acs) = world_with("destructive", &[("KEYRING_ALLOW_PURGE", "true")]).await;
+        owners(&w, "lead@example.com");
+        w.kv.state.put("db-password", "v");
+        w.kv.state.put("old-one", "v");
+        w.kv.state.soft_delete("old-one");
+        w.state.request_limit = std::time::Duration::from_millis(1500);
+        w.app = keyring::app(w.state.clone());
+        let name = path.split('/').rev().nth(1).unwrap();
+
+        // Only read so far: nothing was sent, and nobody is told.
+        *w.kv.state.fault.lock().unwrap() = Some(Fault::every_request(Broken::Hang));
+        let res = w.post(path, &[("confirm_name", name)]).await;
+        assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+        let html = support::body_text(res).await;
+        assert!(html.contains("That took too long"), "{path}: {html}");
+
+        *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::Hang));
+        let res = w.post(path, &[("confirm_name", name)]).await;
+        assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+        let html = support::body_text(res).await;
+        assert!(
+            html.contains("may or may not have been made"),
+            "{path}: {html}"
+        );
+        assert!(!html.contains("Try again,"), "{path}: {html}");
+        let m = mails(&acs, 1).await;
+        assert_eq!(m.len(), 1, "{path}");
+        let t = text(&m[0]);
+        assert!(
+            t.contains("can't tell whether this went through"),
+            "{path}: {t}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_bulk_change_is_one_email_with_up_to_50_names() {
     let (w, acs) = world_with("destructive", &[]).await;

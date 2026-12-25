@@ -258,7 +258,8 @@ impl Operation {
 pub enum Cancelled {
     /// Stopped and removed. An issuer may still go through with it: Key
     /// Vault can only ask, and won't be given the certificate.
-    Stopped { by_issuer: bool },
+    /// `confirmed`: Key Vault said that it removed the request too.
+    Stopped { by_issuer: bool, confirmed: bool },
     /// It had failed or been cancelled already, and is removed.
     Cleared,
     /// The certificate was issued: there was nothing to cancel.
@@ -272,7 +273,14 @@ impl Cancelled {
     /// claim on the certificate can go. One that has gone may have been
     /// replaced.
     pub(crate) fn settled(self) -> bool {
-        self != Self::Gone
+        !matches!(
+            self,
+            Self::Gone
+                | Self::Stopped {
+                    confirmed: false,
+                    ..
+                }
+        )
     }
 }
 
@@ -394,15 +402,17 @@ impl CertsApi<'_> {
             Ok(op) => {
                 let done = Cancelled::Stopped {
                     by_issuer: !op.is_self_signed(),
+                    confirmed: true,
                 };
                 (op, done)
             }
             Err(AzureError::Status { status: 404, .. }) => return Ok(Cancelled::Gone),
-            Err(e @ AzureError::Status { status: 400, .. }) => match self.pending(name).await? {
-                None => return Ok(Cancelled::Gone),
-                Some(op) if op.completed() => return Ok(Cancelled::Issued),
-                Some(op) if op.terminal() => (op, Cancelled::Cleared),
-                Some(_) => return Err(e),
+            // Key Vault changed nothing, whatever becomes of asking why.
+            Err(e @ AzureError::Status { status: 400, .. }) => match self.pending(name).await {
+                Ok(None) => return Ok(Cancelled::Gone),
+                Ok(Some(op)) if op.completed() => return Ok(Cancelled::Issued),
+                Ok(Some(op)) if op.terminal() => (op, Cancelled::Cleared),
+                Ok(Some(_)) | Err(_) => return Err(e),
             },
             Err(e) => return Err(e),
         };
@@ -423,7 +433,14 @@ impl CertsApi<'_> {
             .await
         {
             Ok(_) => Ok(done),
-            Err(AzureError::Status { status: 404, .. }) => Ok(Cancelled::Gone),
+            Err(AzureError::Status { status: 404, .. }) => Ok(match done {
+                // It went between the two calls, and may have been replaced.
+                Cancelled::Stopped { by_issuer, .. } => Cancelled::Stopped {
+                    by_issuer,
+                    confirmed: false,
+                },
+                other => other,
+            }),
             Err(err) => Err(err),
         }
     }

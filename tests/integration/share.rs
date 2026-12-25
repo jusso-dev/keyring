@@ -1030,6 +1030,8 @@ async fn everyone_ive_shared_with_is_named() {
             description: Some(format!("Shared by Keyring by {USER_OID} until {}", dmy(9))),
         })
         .collect();
+    // Names of groups need a consent of their own, which many never give.
+    *graph.state.groups_fail.lock().unwrap() = Some((403, "Authorization_RequestDenied"));
     let (_, html) = w.page("/v/kv-test/my-access/shares").await;
     for n in 0..40 {
         assert!(html.contains(&format!("Person {n:02}")), "{n}: {html}");
@@ -1132,10 +1134,18 @@ async fn revoking_a_share_too_soon_says_they_can_still_read_it() {
     );
     assert!(html.contains("disable the secret"), "{html}");
 
-    w.arm.state.share.lock().unwrap().pim_fail = Some((400, "PendingRoleAssignmentRequest"));
-    let res = share_with(&w, TEAM, "", &in_days(5)).await;
-    assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert!(body_text(res).await.contains("Already asked for"));
+    // Nobody has access yet, whichever way PIM says so.
+    for answer in [
+        (400, "PendingRoleAssignmentRequest"),
+        (409, "RoleAssignmentRequestExists"),
+    ] {
+        w.arm.state.share.lock().unwrap().pim_fail = Some(answer);
+        let res = share_with(&w, TEAM, "", &in_days(5)).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let html = body_text(res).await;
+        assert!(html.contains("Already asked for"), "{html}");
+        assert!(!html.contains("already have"), "{html}");
+    }
 }
 
 /// PIM takes a request and answers with a word. Done, waiting for someone,

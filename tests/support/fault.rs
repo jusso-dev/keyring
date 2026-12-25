@@ -29,6 +29,9 @@ pub(crate) enum Broken {
     WrongTypes,
     /// The request is carried out, and the answer is cut off half way.
     CutShort,
+    /// The request is carried out, and never answered. Not in [`Self::ALL`]:
+    /// it takes a time limit to end.
+    Hang,
 }
 
 impl Broken {
@@ -51,7 +54,7 @@ impl Broken {
 
     /// The service did what was asked, whatever it answered.
     pub(crate) fn carried_out(self) -> bool {
-        self == Broken::CutShort
+        matches!(self, Broken::CutShort | Broken::Hang)
     }
 }
 
@@ -128,6 +131,10 @@ pub(crate) async fn answer(fault: &Mutex<Option<Fault>>, req: Request, next: Nex
             .to_string(),
             "application/json",
         ),
+        Broken::Hang => {
+            next.run(req).await;
+            std::future::pending().await
+        }
         Broken::CutShort => {
             use http_body_util::BodyExt;
             let (parts, body) = next.run(req).await.into_parts();

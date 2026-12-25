@@ -151,6 +151,33 @@ pub struct Request<'a> {
     pub vault_id: Option<&'a str>,
     /// `APP_BASE_URL`.
     pub base_url: &'a str,
+    /// Why whoever gets it does.
+    pub sent_to: SentTo,
+}
+
+/// Who an access request goes to, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentTo {
+    /// The people the vault's `keyring-owners` tag names.
+    Owners,
+    /// The admins: the tag names nobody Keyring may email.
+    AdminsNoOwner,
+    /// The admins: the tag couldn't be read, so it may name someone.
+    AdminsNotRead,
+}
+
+impl SentTo {
+    fn why(self) -> &'static str {
+        match self {
+            Self::Owners => "You get this because the vault's keyring-owners tag names you.",
+            Self::AdminsNoOwner => {
+                "You get this because you are one of Keyring's admins, and the vault's keyring-owners tag names nobody that Keyring may email."
+            }
+            Self::AdminsNotRead => {
+                "You get this because you are one of Keyring's admins, and Keyring couldn't read the vault's keyring-owners tag as this person. It may name an owner: check with them before you grant anything."
+            }
+        }
+    }
 }
 
 /// Said in place of a reason or ticket that isn't quoted.
@@ -159,7 +186,8 @@ const WITHHELD: &str = "Given, but not shown here because it holds something a m
 /// Build the access request notice for the vault's owners (or admins).
 pub fn notice(r: &Request<'_>) -> super::Notice {
     let mut n = super::Notice::plain("Someone asked for access to a vault")
-        .line("A person was refused by Key Vault in Keyring and asked for the role below. You get this because the vault's keyring-owners tag names you, or, when it names nobody, because you are one of Keyring's admins.")
+        .line("A person was refused by Key Vault in Keyring and asked for the role below.")
+        .line(r.sent_to.why())
         .line("Keyring can't grant access itself and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope below or the smallest scope that will do. If it isn't, there is nothing to do.")
         .fact("Asked by", clean_line(r.requester, 254))
         .fact("Role", r.role)
@@ -419,6 +447,7 @@ mod tests {
                 "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test",
             ),
             base_url: "https://keyring.example.com",
+            sent_to: SentTo::Owners,
         }
     }
 

@@ -349,6 +349,36 @@ pub struct ControlBar {
     pub bar_width: u32,
     pub css_class: &'static str,
     pub hex: &'static str,
+    /// With a `total` of 0: it couldn't be read, not that there are none.
+    #[serde(skip)]
+    unread: bool,
+}
+
+impl ControlBar {
+    pub(crate) fn shown(&self) -> String {
+        match (self.total, self.unread) {
+            (0, true) => "Not read".to_owned(),
+            (0, false) => "None to check".to_owned(),
+            _ => format!("{}/{} ({}%)", self.passed, self.total, self.pct),
+        }
+    }
+
+    /// Of secrets, certificates and keys: with every vault read, none to
+    /// check is an answer.
+    fn of_items(mut self, skipped_vaults: usize) -> Self {
+        self.unread = skipped_vaults > 0;
+        self
+    }
+}
+
+/// `shown`, a count found in some vaults, `unread` of which couldn't be read
+/// in full: at least that, or nothing when it is none.
+fn at_least(shown: String, none: bool, unread: usize) -> String {
+    match (unread, none) {
+        (0, _) => shown,
+        (_, true) => "None read".to_owned(),
+        _ => format!("\u{2265}{shown}"),
+    }
 }
 
 /// One bucket in the expiry horizon vertical SVG bar chart.
@@ -378,6 +408,19 @@ pub struct EnvDistribution {
     pub keys: usize,
     pub total_items: usize,
     pub bar_width: u32,
+    /// Vaults that couldn't be read in full.
+    #[serde(skip)]
+    unread: usize,
+}
+
+impl EnvDistribution {
+    pub(crate) fn shown(&self) -> String {
+        let shown = format!(
+            "{} ({}S \u{b7} {}C \u{b7} {}K)",
+            self.total_items, self.secrets, self.certs, self.keys
+        );
+        at_least(shown, self.total_items == 0, self.unread)
+    }
 }
 
 /// Per-vault risk & posture summary row for the Home leaderboard & exec report.
@@ -417,11 +460,8 @@ pub struct VaultRiskRow {
 
 impl VaultRiskRow {
     fn counted(&self, shown: String) -> String {
-        match self.read_error {
-            None => shown,
-            Some(_) if self.total_items == 0 => "Not read".to_owned(),
-            Some(_) => format!("\u{2265}{shown}"),
-        }
+        let unread = usize::from(self.read_error.is_some());
+        at_least(shown, self.total_items == 0, unread)
     }
 
     /// How many secrets, certificates and keys: at least that many when some
@@ -494,9 +534,28 @@ pub struct EnvGroupSummary {
     pub vaults: Vec<String>,
     pub total_items: usize,
     pub expired_or_soon: usize,
+    /// Vaults that couldn't be read in full.
+    #[serde(skip)]
+    unread: usize,
 }
 
 impl EnvGroupSummary {
+    pub(crate) fn items(&self) -> String {
+        at_least(
+            self.total_items.to_string(),
+            self.total_items == 0,
+            self.unread,
+        )
+    }
+
+    pub(crate) fn expiring(&self) -> String {
+        at_least(
+            self.expired_or_soon.to_string(),
+            self.total_items == 0,
+            self.unread,
+        )
+    }
+
     /// The Environments page for this group.
     pub fn url(&self) -> String {
         let enc = crate::auth::return_to::encode;
@@ -603,6 +662,7 @@ fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
         bar_width,
         css_class,
         hex,
+        unread: true,
     }
 }
 
@@ -779,7 +839,7 @@ impl OrgSnapshot {
         let mut vaults_alerts_unread = 0usize;
 
         type EnvBucketKey = (u8, String, bool);
-        type EnvBucketCounts = (usize, usize, usize, usize);
+        type EnvBucketCounts = (usize, usize, usize, usize, usize);
         let mut env_buckets: BTreeMap<EnvBucketKey, EnvBucketCounts> = BTreeMap::new();
         let mut vault_rows = Vec::with_capacity(vaults.len());
 
@@ -845,11 +905,12 @@ impl OrgSnapshot {
 
             let entry = env_buckets
                 .entry((env.rank(), env_name.clone(), is_prod))
-                .or_insert((0, 0, 0, 0));
+                .or_insert((0, 0, 0, 0, 0));
             entry.0 += 1;
             entry.1 += v_sec;
             entry.2 += v_cert;
             entry.3 += v_key;
+            entry.4 += usize::from(skipped_map.contains_key(v.name.as_str()));
 
             let mut issues = Vec::new();
             let mut risk: u32 = 0;
@@ -986,12 +1047,14 @@ impl OrgSnapshot {
                 "Credentials with valid expiry",
                 enabled_with_valid_expiry,
                 enabled_items,
-            ),
+            )
+            .of_items(skipped_vaults),
             control_bar(
                 &format!("Rotated within {stale_after_days} days"),
                 enabled_fresh,
                 enabled_items,
-            ),
+            )
+            .of_items(skipped_vaults),
         ];
 
         // Posture score: average of applicable control percentages.
@@ -1148,7 +1211,7 @@ impl OrgSnapshot {
             .max(1);
         let env_distribution: Vec<EnvDistribution> = env_buckets
             .into_iter()
-            .map(|((_, label, is_prod), (vc, sc, cc, kc))| {
+            .map(|((_, label, is_prod), (vc, sc, cc, kc, unread))| {
                 let tot = sc + cc + kc;
                 let bar_width = if tot == 0 {
                     4
@@ -1166,6 +1229,7 @@ impl OrgSnapshot {
                     keys: kc,
                     total_items: tot,
                     bar_width,
+                    unread,
                 }
             })
             .collect();
@@ -1176,6 +1240,11 @@ impl OrgSnapshot {
             .map(|g| {
                 let mut g_items = 0usize;
                 let mut g_urgent = 0usize;
+                let names_unread = g
+                    .vaults
+                    .iter()
+                    .filter(|ev| skipped_map.contains_key(ev.vault.name.as_str()))
+                    .count();
                 let names: Vec<String> = g.vaults.iter().map(|ev| ev.vault.name.clone()).collect();
                 for vn in &names {
                     if let Some(vc) = by_vault.get(vn.as_str()) {
@@ -1188,6 +1257,7 @@ impl OrgSnapshot {
                     vaults: names,
                     total_items: g_items,
                     expired_or_soon: g_urgent,
+                    unread: names_unread,
                 }
             })
             .collect();
@@ -1478,7 +1548,11 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
             count(d.vaults_alerts_unread, "vault"),
             count(d.open.total(), "open alert"),
             if d.open.total() == 0 {
-                "none on the vaults read".to_owned()
+                if d.nothing_read() {
+                    "no vault's were read".to_owned()
+                } else {
+                    "none on the vaults read".to_owned()
+                }
             } else {
                 d.open.breakdown()
             },
@@ -1975,6 +2049,7 @@ mod tests {
             vaults: Vec::new(),
             total_items: 0,
             expired_or_soon: 0,
+            unread: 0,
         };
         assert_eq!(g.url(), "/environments?group=R%26D");
     }

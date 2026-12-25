@@ -275,14 +275,58 @@ async fn headline_figures_claim_no_more_than_was_read() {
             );
             assert_eq!(shown.contains("0 expired"), !none, "{what} {page}: {shown}");
             // The vault's own row.
-            assert_eq!(html.contains("<td>Not read</td>"), none, "{what} {page}");
+            assert_eq!(html.contains("<td>None read</td>"), none, "{what} {page}");
         }
         let (_, report) = w.page("/reports/executive/export").await;
         let says = match what {
             "read" => "this estate holds <strong>3</strong>",
             "in part" => "this estate holds at least <strong>2</strong>",
-            _ => "what this estate holds could not be read for this report.",
+            _ => "what this estate holds could not be read in full for this report.",
         };
         assert!(report.contains(says), "{what}: {report}");
     }
+}
+
+/// The same rule in the charts, the workload groups and the CSV. With every
+/// vault read, having nothing to check is an answer, not a gap.
+#[tokio::test]
+async fn charts_and_groups_say_what_wasnt_read() {
+    let state = || std::sync::Arc::new(support::keyvault::KvState::default());
+    let (dev, prod) = (state(), state());
+    dev.put_with("off", "x", |v| v.enabled = false);
+    let vaults = vec![("kv-pay-dev", dev.clone()), ("kv-pay-prod", prod.clone())];
+    let w = support::world_of_vaults_with(vaults, &[]).await;
+    let report = "/reports/executive/export?submitted=1&charts=1&envs=1";
+    for page in ["/", report] {
+        let (_, html) = w.page(page).await;
+        assert!(html.contains("None to check"), "{page}: {html}");
+        assert!(html.contains("1 (1S · 0C · 0K)"), "{page}: {html}");
+        assert!(
+            !html.contains("None read") && !html.contains("\u{2265}1"),
+            "{page}"
+        );
+    }
+    let (_, html) = w.page(report).await;
+    assert!(html.contains("<td>1</td>"), "{html}");
+
+    // The next session reads them again: one refuses altogether, one in part.
+    let (dev, prod) = (state(), state());
+    dev.put("one", "x");
+    *dev.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    *dev.fail_path.lock().unwrap() = Some("/keys".into());
+    *prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let vaults = vec![("kv-pay-dev", dev), ("kv-pay-prod", prod)];
+    let w = support::world_of_vaults_with(vaults, &[]).await;
+    w.arm.state.vaults.lock().unwrap()[0]["tags"]["env"] = "dev".into();
+    for page in ["/", report] {
+        let (_, html) = w.page(page).await;
+        assert!(html.contains("\u{2265}1 (1S · 0C · 0K)"), "{page}: {html}");
+        assert!(html.contains("None read"), "{page}: {html}");
+        assert!(!html.contains("None to check"), "{page}: {html}");
+    }
+    let (_, html) = w.page(report).await;
+    assert!(html.contains("<td>\u{2265}1</td>"), "{html}");
+    assert!(html.contains("<td>\u{2265}0</td>"), "expiring: {html}");
+    let (_, csv) = w.page("/reports/executive/export?format=csv").await;
+    assert!(csv.contains("no vault's were read"), "{csv}");
 }

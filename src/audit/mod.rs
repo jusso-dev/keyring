@@ -849,6 +849,18 @@ pub fn note_outcome_unknown() {
     note(|d| d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned())));
 }
 
+/// Whether [`note_outcome_unknown`] was the last thing said of this request.
+pub fn is_outcome_unknown() -> bool {
+    CTX.try_with(|d| {
+        let d = lock(d);
+        d.outcome.is_none()
+            && d.azure
+                .as_ref()
+                .is_some_and(|(_, why)| why == OUTCOME_UNKNOWN)
+    })
+    .unwrap_or(false)
+}
+
 /// The reason code of a request that ended before Keyring could answer it.
 /// Anything it had sent may have been done.
 pub const CANCELLED: &str = "cancelled";

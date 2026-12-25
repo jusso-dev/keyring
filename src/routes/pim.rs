@@ -75,10 +75,11 @@ pub(crate) fn role_for(need: Need) -> Option<&'static str> {
     })
 }
 
-/// The needs whose roles also cover `need`, the least that does first. By
-/// the roles' data actions: Secrets Officer has `secrets/*`, Certificate
-/// User reads certificates, keys and secret values, and each Officer reads
-/// what it manages.
+/// The needs whose roles also cover `need`, its own first. By the roles' data
+/// actions: Secrets Officer has `secrets/*`, Certificate User reads
+/// certificates, keys and every secret value, and each Officer reads what it
+/// manages and nothing else. So for certificates and keys the Officer comes
+/// before Certificate User, and for secrets the one that only reads does.
 fn covered_by(need: Need) -> &'static [Need] {
     match need {
         Need::ReadSecrets => &[
@@ -88,10 +89,10 @@ fn covered_by(need: Need) -> &'static [Need] {
         ],
         Need::ReadCertificates => &[
             Need::ReadCertificates,
-            Need::ExportCertificate,
             Need::ManageCertificates,
+            Need::ExportCertificate,
         ],
-        Need::ReadKeys => &[Need::ReadKeys, Need::ExportCertificate, Need::ManageKeys],
+        Need::ReadKeys => &[Need::ReadKeys, Need::ManageKeys, Need::ExportCertificate],
         Need::ManageSecrets => &[Need::ManageSecrets],
         Need::ExportCertificate => &[Need::ExportCertificate],
         Need::ManageCertificates => &[Need::ManageCertificates],
@@ -174,8 +175,9 @@ pub(super) async fn offer_layer(
     page.into_response()
 }
 
-/// The person's eligibility at or above `vault` for the least role that
-/// covers `need`, if any, and what that role is for. Any failure is `None`.
+/// The person's eligibility at or above `vault` for the role `need` names or,
+/// without one, for another that covers it: the one nearest the vault, then
+/// the least. With it comes what that role is for. Any failure is `None`.
 async fn eligible_here(
     state: &AppState,
     session: &CurrentSession,
@@ -192,9 +194,13 @@ async fn eligible_here(
     .await
     .map_err(|e| tracing::info!(error = %e, "PIM eligibility lookup failed"))
     .ok()?;
-    covered_by(need).iter().find_map(|can| {
-        let found = pick(all.clone(), &vault_id, role_for(*can)?)?;
-        Some((*can, found))
+    let found = |can: &Need| Some((*can, pick(all.clone(), &vault_id, role_for(*can)?)?));
+    let (own, others) = covered_by(need).split_first()?;
+    found(own).or_else(|| {
+        others
+            .iter()
+            .filter_map(found)
+            .min_by_key(|(_, e)| nearness(Origin::of(&e.scope, &vault_id)))
     })
 }
 
@@ -746,6 +752,8 @@ struct ResultPage {
     minutes: String,
     /// The role was already on: this request changed nothing.
     already_on: bool,
+    /// An earlier request for it hasn't finished, and nobody has to approve.
+    unfinished: bool,
     approvers: Vec<(String, String)>,
     back: String,
     portal: &'static str,
@@ -859,6 +867,7 @@ pub(super) async fn activate(
         code,
         minutes: minutes_words(checked.minutes),
         already_on: false,
+        unfinished: false,
         approvers: ready
             .policy
             .as_ref()
@@ -933,11 +942,13 @@ pub(super) async fn activate(
                     Ok(render(&page).into_response())
                 }
                 e if pim::already_asked(e) => {
-                    let page = result(
+                    let approval = ready.policy.as_ref().is_none_or(|p| p.approval);
+                    let mut page = result(
                         Outcome::Waiting,
                         "You've asked for this already",
                         String::new(),
                     );
+                    page.unfinished = !approval;
                     Ok(render(&page).into_response())
                 }
                 AzureError::Status {

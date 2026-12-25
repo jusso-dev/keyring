@@ -425,15 +425,15 @@ fn azure_refused(
         AzureError::Status { status: 403, .. } => {
             Problem::new(StatusCode::FORBIDDEN, heading, lead).with_role_hint(WHO_CAN_SHARE)
         }
-        AzureError::Status { status: 409, .. } if asked == Asked::Share => Problem::new(
-            StatusCode::CONFLICT,
-            "Already shared",
-            format!("{lead} They already have Key Vault Secrets User on this secret."),
-        ),
         e if asked == Asked::Share && crate::azure::pim::already_asked(e) => Problem::new(
             StatusCode::CONFLICT,
             "Already asked for",
             format!("{lead} PIM already has a request to give them this, which hasn't finished. Someone may have to approve it."),
+        ),
+        AzureError::Status { status: 409, .. } if asked == Asked::Share => Problem::new(
+            StatusCode::CONFLICT,
+            "Already shared",
+            format!("{lead} They already have Key Vault Secrets User on this secret."),
         ),
         e if asked == Asked::Revoke && crate::azure::pim::too_soon_to_end(e) => Problem::new(
             StatusCode::CONFLICT,

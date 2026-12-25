@@ -12,7 +12,8 @@
   <p class="muted">Key Vault can take a few minutes to see it. If it still says no, wait a minute and try again.</p>
   <p><a class="button" href="{{ back }}">Try again</a> <a href="{{ shell.vault_prefix() }}/my-access">My access</a></p>
   {% elif is_waiting() %}
-  <p>Your request for <strong>{{ role_name }}</strong> on {{ scope }} is waiting for approval. PIM turns it on once it's approved.</p>
+  {% if unfinished %}<p>PIM is still working on your earlier request for <strong>{{ role_name }}</strong> on {{ scope }}. My access shows the role once it's on.</p>
+  {% else %}<p>Your request for <strong>{{ role_name }}</strong> on {{ scope }} is waiting for approval. PIM turns it on once it's approved.</p>{% endif %}
   {% if !approvers.is_empty() %}<p>Approvers: {% for (d, t) in approvers %}{{ d }}{% if !t.is_empty() %} ({{ t }}){% endif %}{% if !loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
   <p class="muted">Keyring doesn't keep the request. My access reads it back from Azure, and you can follow it in PIM in the Azure portal.</p>
   <p><a class="button" href="{{ shell.vault_prefix() }}/my-access">My access</a> <a href="{{ portal }}">Open PIM in the Azure portal</a></p>

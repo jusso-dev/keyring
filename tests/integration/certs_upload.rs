@@ -584,8 +584,26 @@ async fn import_409_for_a_request_in_progress_leads_to_it() {
         html.contains("href=\"/v/kv-test/certificates/web-tls\">See the certificate</a>"),
         "{html}"
     );
-    // Once it has ended the upload goes through.
+    // A 409 with no request behind it isn't put down to one.
     ask("cancelled");
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::POST,
+        "/import".into(),
+        409,
+        "Conflict",
+    ));
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Key Vault won&#39;t take the name web-tls now"),
+        "{html}"
+    );
+    assert!(!html.contains("hasn&#39;t finished"), "{html}");
+    w.kv.state.fail_each.lock().unwrap().clear();
+    // Once it has ended the upload goes through.
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
     let id = hidden_value(&html, "upload_id").unwrap();
     let res = w.post(confirm, &[("upload_id", &id)]).await;

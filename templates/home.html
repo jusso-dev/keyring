@@ -61,19 +61,19 @@
     <a class="kpi-card kpi-accent" href="/search">
       <div class="kpi-top"><span class="kpi-label">Managed credentials</span></div>
       <div class="kpi-value">{{ s.tally(s.total_items) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ crate::text::count(s.secrets_count, "secret") }} · {{ crate::text::count(s.certs_count, "cert") }} · {{ crate::text::count(s.keys_count, "key") }}{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ crate::text::count(s.secrets_count, "secret") }} · {{ crate::text::count(s.certs_count, "cert") }} · {{ crate::text::count(s.keys_count, "key") }}{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.expired > 0 || s.expiring_warn > 0 %}kpi-danger{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry">
       <div class="kpi-top"><span class="kpi-label">Expired or within {{ s.expiry_warn_days }} days</span></div>
       <div class="kpi-value">{{ s.tally(s.expired + s.expiring_warn) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.neglected > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
       <div class="kpi-top"><span class="kpi-label">Stale or no expiry</span></div>
       <div class="kpi-value">{{ s.tally(s.neglected) }}</div>
-      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry{% endif %}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read in full{% else %}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.defender.open.high > 0 %}kpi-danger{% elif s.defender.open.total() > 0 || s.defender.vaults_off > 0 %}kpi-warn{% elif s.defender.alerts_error.is_some() || s.defender.vaults_unknown > 0 %}kpi-accent{% else %}kpi-ok{% endif %}" href="/defender">
@@ -131,7 +131,7 @@
         <li>
           <div class="hbar-meta">
             <span>{{ c.label }}</span>
-            <span class="mono">{% if c.total == 0 %}Not read{% else %}{{ c.passed }}/{{ c.total }} ({{ c.pct }}%){% endif %}</span>
+            <span class="mono">{{ c.shown() }}</span>
           </div>
           <svg class="hbar-svg" viewBox="0 0 220 8" width="220" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
             <rect class="bar-track" x="0" y="0" width="220" height="8" rx="4"/>
@@ -172,7 +172,7 @@
         <li>
           <div class="hbar-meta">
             <span><span class="badge {% if e.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ e.label }}</span> <span class="muted small">{{ crate::text::count(e.vaults, "vault") }}</span></span>
-            <span class="mono">{{ e.total_items }} ({{ e.secrets }}S · {{ e.certs }}C · {{ e.keys }}K)</span>
+            <span class="mono">{{ e.shown() }}</span>
           </div>
           <svg class="hbar-svg" viewBox="0 0 220 8" width="220" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
             <rect class="bar-track" x="0" y="0" width="220" height="8" rx="4"/>

@@ -402,6 +402,19 @@ async fn pending_request_can_be_cancelled() {
     );
 }
 
+/// The page a post answers with, or the one it sends them to with its message.
+async fn said_after(w: &support::World, res: axum::response::Response) -> String {
+    let Some(flash) = support::flash_cookie(&res) else {
+        return body_text(res).await;
+    };
+    let req = Request::builder()
+        .uri(location(&res))
+        .header("cookie", format!("{}; {flash}", w.cookie))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    body_text(w.app.clone().oneshot(req).await.unwrap()).await
+}
+
 /// Key Vault only takes a request to cancel for one still in progress. One
 /// that failed can be cleared away, and one that was issued meanwhile, or
 /// has gone, isn't said to be cancelled.
@@ -450,18 +463,7 @@ async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
             .post("/v/kv-test/certificates/pub-tls/pending/cancel", &[])
             .await;
         assert_eq!(res.status().as_u16(), status, "{became:?}");
-        let said = match support::flash_cookie(&res) {
-            Some(f) => {
-                let cookie = format!("{}; {f}", w.cookie);
-                let req = Request::builder()
-                    .uri(location(&res))
-                    .header("cookie", cookie)
-                    .body(axum::body::Body::empty())
-                    .unwrap();
-                body_text(w.app.clone().oneshot(req).await.unwrap()).await
-            }
-            None => body_text(res).await,
-        };
+        let said = said_after(&w, res).await;
         assert!(said.contains(says), "{became:?}: {said}");
         // Key Vault can't take back what it asked the issuer for.
         assert_eq!(
@@ -476,6 +478,57 @@ async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
             cleared,
             "{became:?}"
         );
+    }
+}
+
+/// Two calls make a cancel, and either can go wrong after the other.
+#[tokio::test]
+async fn a_cancel_that_goes_wrong_half_way_says_what_is_known() {
+    use axum::http::Method;
+    let pending = "/certificates/pub-tls/pending";
+    let cancel = "/v/kv-test/certificates/pub-tls/pending/cancel";
+    for (fails, status, says) in [
+        // Refused, and no telling why: nothing was changed.
+        (
+            vec![
+                (Method::PATCH, 400, "BadParameter"),
+                (Method::GET, 500, "InternalError"),
+            ],
+            502,
+            "That didn&#39;t work",
+        ),
+        // Cancelled, and gone before it could be removed.
+        (
+            vec![(Method::DELETE, 404, "PendingCertificateNotFound")],
+            303,
+            "Cancelled the request for pub-tls",
+        ),
+        // Cancelled, and no answer to removing it.
+        (
+            vec![(Method::DELETE, 500, "InternalError")],
+            502,
+            "Keyring can&#39;t tell if that worked",
+        ),
+    ] {
+        let w = support::world().await;
+        w.kv.state.add_cert("pub-tls", true, "x");
+        w.kv.state
+            .certs
+            .lock()
+            .unwrap()
+            .get_mut("pub-tls")
+            .unwrap()
+            .pending =
+            Some(serde_json::json!({"status": "inProgress", "issuer": {"name": "DigiCert-OV"}}));
+        *w.kv.state.fail_each.lock().unwrap() = fails
+            .iter()
+            .map(|(m, st, code)| (m.clone(), pending.to_owned(), *st, *code))
+            .collect();
+        let res = w.post(cancel, &[]).await;
+        assert_eq!(res.status().as_u16(), status, "{fails:?}");
+        let said = said_after(&w, res).await;
+        assert!(said.contains(says), "{fails:?}: {said}");
+        assert!(!said.contains("Nothing to cancel"), "{fails:?}: {said}");
     }
 }
 

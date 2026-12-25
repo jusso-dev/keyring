@@ -22,7 +22,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash;
 use crate::routes::forms::{CsrfForm, FieldErrors};
-use crate::routes::lifecycle::{Kind, NotFree, redirect_with};
+use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
@@ -30,7 +30,7 @@ use crate::routes::vault_ctx::{
     azure_problem, check_csrf, checked_name, vault_path, write_problem,
 };
 
-use super::{api, current_vault, new_name_problem};
+use super::{api, current_vault, new_name_problem, not_free};
 
 /// Key Vault's limit on `days_before_expiry`: from 1 to 27 times the
 /// validity in months. From the REST reference for "Create Certificate",
@@ -540,7 +540,8 @@ pub(crate) async fn create(
             ))
         }
         Err(e @ AzureError::Status { status: 409, .. }) => {
-            let errors = FieldErrors::one("name", NotFree::of(&e).says(Kind::Certificate, &name));
+            let why = not_free(&certs, &name, &e).await;
+            let errors = FieldErrors::one("name", why.says(Kind::Certificate, &name));
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
@@ -601,10 +602,14 @@ pub(crate) async fn cancel_pending(
     {
         Ok(became) => {
             let said = match became {
-                Cancelled::Stopped { by_issuer: true } => format!(
+                Cancelled::Stopped {
+                    by_issuer: true, ..
+                } => format!(
                     "Cancelled the request for {name}. The issuer may still issue it, but it won't come to this vault. If you pay for each one, check with the issuer."
                 ),
-                Cancelled::Stopped { by_issuer: false } => {
+                Cancelled::Stopped {
+                    by_issuer: false, ..
+                } => {
                     format!("Cancelled the request for {name}.")
                 }
                 Cancelled::Cleared => {

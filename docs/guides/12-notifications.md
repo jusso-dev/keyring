@@ -52,7 +52,7 @@ Subject: `[Keyring] Access request`.
 
 Sent when someone selects **Send request** on the **Request access** page (walkthrough 10). Heading: "Someone asked for access to a vault".
 
-Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read in time, the Keyring admins. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
+Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read as that person, the Keyring admins, and the email says which: a tag that couldn't be read may name an owner to ask first. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
 
 What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to open the vault's Access control in the Azure portal and one to see who has access in Keyring.
 

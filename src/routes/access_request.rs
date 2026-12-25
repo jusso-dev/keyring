@@ -30,7 +30,7 @@ use crate::audit::{Outcome as AuditOutcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::azure::authz::is_guid;
-use crate::notify::access::{self, Request};
+use crate::notify::access::{self, Request, SentTo};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, PageError, PageResult, Problem};
@@ -445,10 +445,10 @@ pub(super) async fn send(
         .into_iter()
         .filter(|a| notifier.allows(a))
         .collect();
-    let to = if owners.is_empty() {
-        notifier.admins().to_vec()
-    } else {
-        owners
+    let (to, sent_to) = match (owners.is_empty(), &seen) {
+        (false, _) => (owners, SentTo::Owners),
+        (true, Some(_)) => (notifier.admins().to_vec(), SentTo::AdminsNoOwner),
+        (true, None) => (notifier.admins().to_vec(), SentTo::AdminsNotRead),
     };
     let upn = session.0.user.username.clone().unwrap_or_default();
     let scope = vault_id.as_ref().map(|id| match &n.item {
@@ -472,6 +472,7 @@ pub(super) async fn send(
         when: &when,
         vault_id: vault_id.as_deref(),
         base_url: &state.config.base_url,
+        sent_to,
     });
     // The requester's copy is its own email, so it never shows who the
     // owners or admins are.

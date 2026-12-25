@@ -39,7 +39,7 @@ use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path, write_prob
 use crate::secret::Secret;
 use crate::x509;
 
-use super::{api, current_vault, new_name_problem};
+use super::{api, current_vault, new_name_problem, not_free};
 
 /// Largest file we accept. Real certificate files are a few KB; chains a
 /// little more.
@@ -798,7 +798,7 @@ pub(crate) async fn confirm(
         }
         // An existing live certificate doesn't give 409 on import.
         Err(e @ AzureError::Status { status: 409, .. }) => {
-            let why = NotFree::of(&e);
+            let why = not_free(&api(&state, &session, &vault), &name, &e).await;
             let problem = Problem::new(
                 StatusCode::CONFLICT,
                 "Nothing was uploaded",
@@ -808,7 +808,7 @@ pub(crate) async fn confirm(
             Err(PageError::new(
                 shell,
                 match why {
-                    NotFree::Busy => problem
+                    NotFree::Requested => problem
                         .leading_to(
                             &Kind::Certificate.item_url(&vault, &name),
                             "See the certificate",

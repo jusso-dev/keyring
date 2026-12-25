@@ -544,18 +544,22 @@ pub(crate) enum NotFree {
     Deleted,
     Recovering,
     Deleting,
-    /// Anything else. For a certificate, Microsoft says a request in
-    /// progress for the same name.
+    /// A certificate request for the name is still in progress.
+    Requested,
+    /// Anything else, such as a secret or key a new certificate would need
+    /// the name of.
     Busy,
 }
 
 impl NotFree {
     pub(crate) fn of(err: &AzureError) -> Self {
+        if crate::routes::error::is_deleted_name(err) {
+            return Self::Deleted;
+        }
         let AzureError::Status { code: Some(c), .. } = err else {
             return Self::Busy;
         };
         match c.to_ascii_lowercase().as_str() {
-            "objectisdeletedbutrecoverable" => Self::Deleted,
             "objectisbeingrecovered" => Self::Recovering,
             "objectisbeingdeleted" => Self::Deleting,
             _ => Self::Busy,
@@ -574,8 +578,11 @@ impl NotFree {
             Self::Deleting => format!(
                 "A {noun} called {name} is being deleted. Wait a minute and try again, or pick another name."
             ),
-            Self::Busy if kind == Kind::Certificate => format!(
+            Self::Requested => format!(
                 "A request for {name} hasn't finished, and Key Vault takes nothing else for that name until it has. Wait for it, or cancel it on the certificate's page."
+            ),
+            Self::Busy if kind == Kind::Certificate => format!(
+                "Key Vault won't take the name {name} now. A certificate needs a secret and a key of the same name, so one of those may have it already, or it may be changing. Pick another name, or try again in a moment."
             ),
             Self::Busy => format!(
                 "Key Vault is busy with a {noun} called {name}. Wait a moment and try again, or pick another name."
@@ -645,8 +652,14 @@ mod tests {
             let said = why.says(Kind::Key, "k");
             assert!(said.contains(says), "{said}");
         }
+        let old = AzureError::Status {
+            status: 409,
+            code: Some("Conflict".into()),
+            message: Some("Secret x is currently in a deleted but recoverable state".into()),
+        };
+        assert_eq!(NotFree::of(&old), NotFree::Deleted, "no inner code");
         assert!(
-            NotFree::Busy
+            NotFree::Requested
                 .says(Kind::Certificate, "c")
                 .starts_with("A request for c hasn't finished")
         );

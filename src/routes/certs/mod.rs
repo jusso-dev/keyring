@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
+use crate::azure::AzureError;
 use crate::azure::certs::{CertBundle, CertItem, CertsApi, Operation, Policy};
 use crate::azure::secrets::now_ts;
 use crate::dates;
@@ -21,7 +22,7 @@ use crate::routes::error::{Halt, Need, PageResult};
 use crate::routes::hints::Action;
 use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
 use crate::routes::keys::section_note;
-use crate::routes::lifecycle::Kind;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, azure_problem, checked_name, vault_path};
@@ -30,6 +31,18 @@ use crate::x509;
 /// Name checks for a new certificate.
 pub(super) fn new_name_problem(name: &str) -> Option<String> {
     crate::routes::forms::name_problem(Kind::Certificate, name)
+}
+
+/// Why Key Vault answered 409 to a certificate of this name. What it says
+/// can't tell a request in progress from a name in use, so that is looked up.
+pub(super) async fn not_free(certs: &CertsApi<'_>, name: &str, err: &AzureError) -> NotFree {
+    match NotFree::of(err) {
+        NotFree::Busy => match certs.pending(name).await {
+            Ok(Some(op)) if !op.terminal() => NotFree::Requested,
+            _ => NotFree::Busy,
+        },
+        why => why,
+    }
 }
 
 const DAY: i64 = 86_400;

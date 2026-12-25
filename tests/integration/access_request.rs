@@ -192,11 +192,7 @@ async fn sent_to_the_owners_with_a_copy() {
     let res = r.w.post(FORM, &fields(&[])).await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
-    assert!(
-        html.contains("Sent to the vault&#39;s owners")
-            || html.contains("Sent to the vault's owners"),
-        "{html}"
-    );
+    assert!(html.contains("<h1>Your request was sent</h1>"), "{html}");
     assert!(!html.contains("owner@example.com"));
     let mail = until_mail(&r, 2).await;
     assert_eq!(
@@ -226,6 +222,7 @@ async fn sent_to_the_owners_with_a_copy() {
     ] {
         assert!(text.contains(want), "{want}:\n{text}");
     }
+    assert!(text.contains("because the vault's keyring-owners tag names you."));
     assert!(!text.contains("VALUE-1"));
 }
 
@@ -394,6 +391,10 @@ async fn a_newcomer_azure_lists_no_vault_for_can_ask() {
             assert_eq!(status, StatusCode::OK, "{answer:?}");
             let mail = until_mail(&r, 2).await;
             assert_eq!(recipients(&mail[0]), ["ops@example.com"], "{answer:?}");
+            // It does name one, which nobody could read.
+            let text = mail[0]["content"]["plainText"].as_str().unwrap();
+            assert!(text.contains("It may name an owner"), "{text}");
+            assert!(!text.contains("names nobody"), "{text}");
             assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
         } else {
             assert_eq!(status, StatusCode::NOT_FOUND, "{answer:?}");

@@ -429,8 +429,9 @@ pub async fn principal_by_id(
 }
 
 /// Display names for object IDs, people and groups. IDs Graph doesn't
-/// return, and any past the first 120, are left out. A lookup that fails
-/// leaves its names out and is the last: the page shows object IDs instead.
+/// return, and any past the first 120, are left out. Names that can't be read
+/// are left out too, and a lookup that gets neither people nor groups is the
+/// last: the page shows object IDs instead.
 pub async fn names(
     azure: &AzureClient,
     session: &Session,
@@ -444,9 +445,9 @@ pub async fn names(
         .collect();
     let mut found = Vec::new();
     for some in ids.chunks(MAX_IDS_PER_LOOKUP).take(MAX_LOOKUPS) {
-        let (named, all_read) = names_of(azure, session, graph_url, some).await;
+        let (named, answered) = names_of(azure, session, graph_url, some).await;
         found.extend(named);
-        if !all_read {
+        if !answered {
             break;
         }
     }
@@ -454,7 +455,8 @@ pub async fn names(
 }
 
 /// The names of up to [`MAX_IDS_PER_LOOKUP`] checked IDs, with one call for
-/// people and one for groups, and whether Graph answered both.
+/// people and one for groups, and whether Graph answered either: groups need
+/// a consent of their own.
 async fn names_of(
     azure: &AzureClient,
     session: &Session,
@@ -476,7 +478,7 @@ async fn names_of(
         azure.get_json::<Page<UserRow>>(session, Resource::Graph, &users),
         azure.get_json::<Page<GroupRow>>(session, Resource::Graph, &groups),
     );
-    let all_read = u.is_ok() && g.is_ok();
+    let answered = u.is_ok() || g.is_ok();
     let mut out: Vec<Principal> = u
         .map(|p| p.value.into_iter().filter_map(UserRow::checked).collect())
         .unwrap_or_default();
@@ -490,7 +492,7 @@ async fn names_of(
         .unwrap_or_default(),
     );
     out.retain(|p| ids.contains(&p.id));
-    (out, all_read)
+    (out, answered)
 }
 
 #[cfg(test)]
