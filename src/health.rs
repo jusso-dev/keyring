@@ -12,8 +12,6 @@ use crate::defender::{PlanState, VaultDefender};
 use crate::expiry::Item;
 use crate::text::them;
 
-const DAY: i64 = 86_400;
-
 /// The result of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -270,7 +268,7 @@ pub(crate) struct Lifecycle {
 impl Lifecycle {
     /// Count `items` as of `now`.
     pub(crate) fn of(items: &[Item], t: Thresholds, partly: Option<String>, now: i64) -> Self {
-        let warn = i64::from(t.expiry_warn_days) * DAY;
+        let warn = i64::from(t.expiry_warn_days);
         let mut out = Self {
             expired: 0,
             expiring: 0,
@@ -281,7 +279,7 @@ impl Lifecycle {
         for i in items.iter().filter(|i| i.enabled && !i.managed) {
             match i.expires {
                 Some(e) if e <= now => out.expired += 1,
-                Some(e) if e - now <= warn => out.expiring += 1,
+                Some(e) if crate::dates::within_days(e, now, warn) => out.expiring += 1,
                 _ => {}
             }
             if crate::age::is_stale(i.created, t.stale_after_days, now) {
@@ -763,6 +761,8 @@ pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
     use crate::azure::vaults::HealthProps;
     use crate::defender::SeverityCounts;
     use crate::expiry::ItemType;

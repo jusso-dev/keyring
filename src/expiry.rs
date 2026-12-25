@@ -3,8 +3,6 @@
 
 use crate::dates;
 
-const DAY: i64 = 86_400;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Group {
     Expired,
@@ -29,9 +27,9 @@ impl Group {
         match expires {
             None => Self::NoExpiry,
             Some(e) if e <= now => Self::Expired,
-            Some(e) if e - now <= 7 * DAY => Self::Within7,
-            Some(e) if e - now <= 30 * DAY => Self::Within30,
-            Some(e) if e - now <= 90 * DAY => Self::Within90,
+            Some(e) if dates::within_days(e, now, 7) => Self::Within7,
+            Some(e) if dates::within_days(e, now, 30) => Self::Within30,
+            Some(e) if dates::within_days(e, now, 90) => Self::Within90,
             Some(_) => Self::Later,
         }
     }
@@ -238,6 +236,8 @@ pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
 mod tests {
     use super::*;
 
+    const DAY: i64 = 86_400;
+
     const NOW: i64 = 1_800_000_000;
 
     fn item(name: &str, exp: Option<i64>) -> Item {
@@ -261,12 +261,21 @@ mod tests {
         assert_eq!(Group::of(Some(NOW), NOW), Group::Expired);
         assert_eq!(Group::of(Some(NOW - 1), NOW), Group::Expired);
         assert_eq!(Group::of(Some(NOW + 1), NOW), Group::Within7);
-        assert_eq!(Group::of(Some(NOW + 7 * DAY), NOW), Group::Within7);
-        assert_eq!(Group::of(Some(NOW + 7 * DAY + 1), NOW), Group::Within30);
-        assert_eq!(Group::of(Some(NOW + 30 * DAY), NOW), Group::Within30);
-        assert_eq!(Group::of(Some(NOW + 30 * DAY + 1), NOW), Group::Within90);
-        assert_eq!(Group::of(Some(NOW + 90 * DAY), NOW), Group::Within90);
-        assert_eq!(Group::of(Some(NOW + 90 * DAY + 1), NOW), Group::Later);
+        // "In 7 days" lasts all day, and so does its group.
+        for (days, group, next) in [
+            (7, Group::Within7, Group::Within30),
+            (30, Group::Within30, Group::Within90),
+            (90, Group::Within90, Group::Later),
+        ] {
+            for (exp, want) in [
+                (NOW + days * DAY, group),
+                (NOW + (days + 1) * DAY - 1, group),
+                (NOW + (days + 1) * DAY, next),
+            ] {
+                let says = dates::relative_days(exp, NOW);
+                assert_eq!(Group::of(Some(exp), NOW), want, "{says}");
+            }
+        }
     }
 
     #[test]

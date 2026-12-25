@@ -154,9 +154,20 @@ fn parse_log_time(raw: &str) -> Option<LogTime> {
     })
 }
 
+/// Whole days from `now` to `ts`, rounded towards now.
+fn whole_days(ts: i64, now: i64) -> i64 {
+    ts.saturating_sub(now) / 86_400
+}
+
+/// Is `ts` no more than `days` days off? Counted as [`relative_days`] says
+/// it, so what a page calls "in 30 days" is within 30 days on that page.
+pub fn within_days(ts: i64, now: i64, days: i64) -> bool {
+    whole_days(ts, now) <= days
+}
+
 /// "in 3 days", "today", "5 days ago". Whole days, rounded towards now.
 pub fn relative_days(ts: i64, now: i64) -> String {
-    let days = ts.saturating_sub(now) / 86_400;
+    let days = whole_days(ts, now);
     match days {
         0 => "today".into(),
         1 => "in 1 day".into(),

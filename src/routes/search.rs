@@ -27,8 +27,6 @@ pub const MAX_QUERY_CHARS: usize = 100;
 /// Most results shown. A broad search past this is asked to narrow.
 pub const MAX_RESULTS: usize = 500;
 
-const DAY: i64 = 86_400;
-
 #[derive(Debug, Default, Deserialize, Clone)]
 pub(super) struct SearchQuery {
     #[serde(default)]
@@ -58,17 +56,14 @@ pub(super) struct Status {
 
 impl Status {
     pub(super) fn of(i: &Item, now: i64) -> Self {
-        let left = i.expires.map(|e| e - now);
-        let expired = left.is_some_and(|d| d <= 0);
-        let within30 = !expired && left.is_some_and(|d| d <= 30 * DAY);
+        let expired = i.expires.is_some_and(|e| e <= now);
+        let within = |days| !expired && i.expires.is_some_and(|e| dates::within_days(e, now, days));
+        let within30 = within(30);
         Self {
             enabled: i.enabled,
             expired,
             within30,
-            within90: i.kind == ItemType::Certificate
-                && !expired
-                && !within30
-                && left.is_some_and(|d| d <= 90 * DAY),
+            within90: i.kind == ItemType::Certificate && !within30 && within(90),
             not_yet: i.not_before.is_some_and(|n| n > now),
             managed: i.managed,
         }
@@ -323,6 +318,8 @@ pub(super) async fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
 
     const NOW: i64 = 1_800_000_000;
 

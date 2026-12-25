@@ -81,7 +81,7 @@ fn fill(kv: &KvState, rng: &mut Rng) {
     let when = |rng: &mut Rng| {
         let ends = (rng.usize(4) > 0).then(|| {
             let days = [-400, -3, 0, 3, 7, 12, 30, 45, 90, 91, 200][rng.usize(11)];
-            now + days * DAY + [-90, 90, 4000][rng.usize(3)]
+            now + days * DAY + [-90, 90, 50_000][rng.usize(3)]
         });
         let made = now - [1, 60, 89, 91, 179, 181, 364, 366, 900][rng.usize(9)] * DAY;
         (ends, made)
@@ -126,6 +126,26 @@ fn fill(kv: &KvState, rng: &mut Rng) {
                 v.nbf = starts;
             });
         }
+    }
+}
+
+/// Every "(in 7 days)" in a group's rows is in the group's own range, such
+/// as "8 to 30 days". `text` is its count and its name.
+fn in_its_group(section: &str, text: &str) {
+    let limits: Vec<usize> = text
+        .split(' ')
+        .skip(1)
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (from, to) = match (limits.as_slice(), text) {
+        ([from, to], _) => (*from, *to),
+        ([to], t) if t.contains("Next") => (0, *to),
+        ([from], t) if t.contains("More than") => (from + 1, usize::MAX),
+        _ => return,
+    };
+    for note in section.split("(in ").skip(1) {
+        let days = number(note);
+        assert!((from..=to).contains(&days), "in {days} days under {text}");
     }
 }
 
@@ -192,6 +212,7 @@ async fn every_count_is_what_its_link_shows() {
                         let section = between(&html, &format!("<h2 id=\"{id}\""), "</section>");
                         let head = words(between(section, "<span class=\"muted\">(", "</h2>"));
                         assert_eq!(number(&head[1..]), n, "seed {seed} {path}: {head}");
+                        in_its_group(section, &text);
                         body_rows(section)
                     } else {
                         body_rows(&w.page(&href).await.1)

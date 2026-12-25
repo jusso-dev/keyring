@@ -45,16 +45,14 @@ pub(super) async fn not_free(certs: &CertsApi<'_>, name: &str, err: &AzureError)
     }
 }
 
-const DAY: i64 = 86_400;
-
 /// How close a certificate is to expiring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CertExpiry {
     None,
     Ok,
-    /// Under 90 days.
+    /// Within 90 days.
     Within90,
-    /// Under 30 days.
+    /// Within 30 days.
     Within30,
     Expired,
 }
@@ -63,8 +61,8 @@ pub(super) fn cert_expiry(expires: Option<i64>, now: i64) -> CertExpiry {
     match expires {
         None => CertExpiry::None,
         Some(e) if e <= now => CertExpiry::Expired,
-        Some(e) if e - now <= 30 * DAY => CertExpiry::Within30,
-        Some(e) if e - now <= 90 * DAY => CertExpiry::Within90,
+        Some(e) if dates::within_days(e, now, 30) => CertExpiry::Within30,
+        Some(e) if dates::within_days(e, now, 90) => CertExpiry::Within90,
         Some(_) => CertExpiry::Ok,
     }
 }
@@ -530,6 +528,8 @@ pub(super) async fn detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
 
     #[test]
     fn expiry_bands() {

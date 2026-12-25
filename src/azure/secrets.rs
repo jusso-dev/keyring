@@ -4,7 +4,7 @@
 //! person asks. Nothing here logs or caches a value.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ pub fn now_ts() -> Timestamp {
 }
 
 /// How soon counts as "expiring soon".
-pub const EXPIRING_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const EXPIRING_SOON_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,18 +72,24 @@ pub enum ExpiryState {
     Expired,
 }
 
+impl ExpiryState {
+    pub fn of(expires: Option<Timestamp>, now: Timestamp) -> Self {
+        match expires {
+            None => Self::None,
+            Some(exp) if exp <= now => Self::Expired,
+            Some(exp) if crate::dates::within_days(exp, now, EXPIRING_SOON_DAYS) => Self::Soon,
+            Some(_) => Self::Ok,
+        }
+    }
+}
+
 impl Attributes {
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }
 
     pub fn expiry_state(&self, now: Timestamp) -> ExpiryState {
-        match self.expires {
-            None => ExpiryState::None,
-            Some(exp) if exp <= now => ExpiryState::Expired,
-            Some(exp) if exp - now <= EXPIRING_SOON.as_secs() as Timestamp => ExpiryState::Soon,
-            Some(_) => ExpiryState::Ok,
-        }
+        ExpiryState::of(self.expires, now)
     }
 
     pub fn not_yet_valid(&self, now: Timestamp) -> bool {
@@ -563,9 +569,11 @@ mod tests {
         assert_eq!(a(Some(now)).expiry_state(now), ExpiryState::Expired);
         assert_eq!(a(Some(now + 1)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(now + 86_400)).expiry_state(now), ExpiryState::Soon);
-        let soon = now + EXPIRING_SOON.as_secs() as i64;
+        // Any time of the day that a page says is "in 30 days".
+        let soon = now + EXPIRING_SOON_DAYS * 86_400;
         assert_eq!(a(Some(soon)).expiry_state(now), ExpiryState::Soon);
-        assert_eq!(a(Some(soon + 1)).expiry_state(now), ExpiryState::Ok);
+        assert_eq!(a(Some(soon + 86_399)).expiry_state(now), ExpiryState::Soon);
+        assert_eq!(a(Some(soon + 86_400)).expiry_state(now), ExpiryState::Ok);
         assert_eq!(
             a(Some(now + 90 * 86_400)).expiry_state(now),
             ExpiryState::Ok

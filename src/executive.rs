@@ -734,7 +734,6 @@ impl OrgSnapshot {
     ) -> Self {
         let stale_after_days = thresholds.stale_after_days;
         let expiry_warn_days = thresholds.expiry_warn_days;
-        let warn_secs = i64::from(expiry_warn_days) * DAY;
         let in_snapshot: BTreeSet<String> =
             vaults.iter().map(|v| v.name.to_ascii_lowercase()).collect();
         let skipped_map: BTreeMap<&str, &str> = skipped
@@ -830,7 +829,7 @@ impl OrgSnapshot {
 
             if item
                 .expires
-                .is_some_and(|e| e > now && e - now <= warn_secs)
+                .is_some_and(|e| e > now && dates::within_days(e, now, expiry_warn_days.into()))
             {
                 expiring_warn += 1;
                 vc.expiring_warn += 1;
@@ -844,16 +843,16 @@ impl OrgSnapshot {
                     expired += 1;
                     vc.expired += 1;
                 }
-                Some(exp) if exp - now <= 30 * DAY => {
+                Some(exp) if dates::within_days(exp, now, 30) => {
                     expiring_30 += 1;
                     vc.expiring_30 += 1;
                     enabled_with_valid_expiry += 1;
                 }
-                Some(exp) if exp - now <= 90 * DAY => {
+                Some(exp) if dates::within_days(exp, now, 90) => {
                     expiring_90 += 1;
                     enabled_with_valid_expiry += 1;
                 }
-                Some(exp) if exp - now <= 180 * DAY => {
+                Some(exp) if dates::within_days(exp, now, 180) => {
                     expiring_180 += 1;
                     enabled_with_valid_expiry += 1;
                     active_healthy += 1;

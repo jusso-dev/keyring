@@ -492,15 +492,6 @@ fn type_shown(content_type: &str) -> String {
     }
 }
 
-fn expiry_state(expires: Option<i64>, now: i64) -> ExpiryState {
-    match expires {
-        None => ExpiryState::None,
-        Some(e) if e <= now => ExpiryState::Expired,
-        Some(e) if e - now <= 30 * 86_400 => ExpiryState::Soon,
-        Some(_) => ExpiryState::Ok,
-    }
-}
-
 fn limit_label(l: Limit) -> &'static str {
     match l {
         Limit::Open => "none",
@@ -581,7 +572,7 @@ impl Matrix {
                         let tag_map: BTreeMap<String, String> = item.tags.iter().cloned().collect();
                         let owners = OfItem::of(&tag_map);
                         let limit = reveal_limit::of(&tag_map);
-                        let exp = expiry_state(item.expires, now);
+                        let exp = ExpiryState::of(item.expires, now);
                         let stale = age::stale_badge(item.created, false, stale_after_days, now);
                         let description = item.description().to_owned();
                         let cell = PresentCell {
