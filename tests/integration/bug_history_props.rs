@@ -38,10 +38,10 @@ use keyring::x509;
 // Deterministic zero-dep property testing harness (SplitMix64 + shrinking)
 // ---------------------------------------------------------------------------
 
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn from_env(default_seed: u64) -> Self {
+    pub(crate) fn from_env(default_seed: u64) -> Self {
         let seed = std::env::var("PROPTEST_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -49,7 +49,7 @@ impl Rng {
         Self(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -57,7 +57,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn usize(&mut self, bound: usize) -> usize {
+    pub(crate) fn usize(&mut self, bound: usize) -> usize {
         if bound == 0 {
             0
         } else {
@@ -65,15 +65,15 @@ impl Rng {
         }
     }
 
-    fn i64(&mut self) -> i64 {
+    pub(crate) fn i64(&mut self) -> i64 {
         self.next_u64() as i64
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.usize(items.len())]
     }
 
-    fn utf8_string(&mut self, max_chars: usize) -> String {
+    pub(crate) fn utf8_string(&mut self, max_chars: usize) -> String {
         const INTERESTING: &[char] = &[
             'a', 'Z', '0', '9', '-', '_', '.', '/', '\\', '?', '#', '&', '=', '+', '@', ':', ';',
             ' ', '\t', '\r', '\n', '\0', '\x1f', '\x7f', '\u{00a0}', 'é', 'ü', 'İ', '日', '🔑',
@@ -99,13 +99,13 @@ impl Rng {
         s
     }
 
-    fn ascii_alnum(&mut self, min: usize, max: usize) -> String {
+    pub(crate) fn ascii_alnum(&mut self, min: usize, max: usize) -> String {
         const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let len = min + self.usize(max - min + 1);
         (0..len).map(|_| *self.pick(CHARS) as char).collect()
     }
 
-    fn guid(&mut self) -> String {
+    pub(crate) fn guid(&mut self) -> String {
         format!(
             "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
             self.next_u64() as u32,
@@ -117,7 +117,7 @@ impl Rng {
     }
 }
 
-fn cases() -> usize {
+pub(crate) fn cases() -> usize {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|s| s.parse().ok())

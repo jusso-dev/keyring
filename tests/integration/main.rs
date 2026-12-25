@@ -48,6 +48,7 @@ mod pins;
 mod reason;
 mod reveal_limits;
 mod rotation_tags;
+mod route_sweep;
 mod search;
 mod secret_types;
 mod secrets_copy;

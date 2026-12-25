@@ -58,7 +58,7 @@ const MUTATING: &[&str] = &[
     "/auth/sign-out",
 ];
 
-async fn seeded() -> support::World {
+pub(crate) async fn seeded() -> support::World {
     // Sharing on, so its POST routes are checked here too.
     let w =
         support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await;
@@ -86,7 +86,7 @@ async fn seeded() -> support::World {
 }
 
 /// A form body that would succeed if the checks weren't there.
-fn fields_for(path: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn fields_for(path: &str) -> Vec<(&'static str, String)> {
     let name = path
         .split('/')
         .filter(|p| !p.is_empty())
