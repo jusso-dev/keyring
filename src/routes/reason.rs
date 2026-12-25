@@ -296,11 +296,8 @@ fn ask(
         fields: if carry { carried } else { Vec::new() },
         carry,
         errors,
-        reason: crate::reason::clean_reason(&field("reason")).unwrap_or_default(),
-        ticket: field("ticket")
-            .chars()
-            .take(crate::reason::MAX_TICKET_CHARS)
-            .collect(),
+        reason: crate::reason::typed(&field("reason"), crate::reason::MAX_REASON_CHARS),
+        ticket: crate::reason::typed(&field("ticket"), crate::reason::MAX_TICKET_CHARS),
     };
     no_store((status, render(&page)).into_response())
 }

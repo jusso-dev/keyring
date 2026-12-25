@@ -374,6 +374,165 @@ async fn request_refused() {
     );
 }
 
+/// PIM's own rules, when it checks something the form's copy of them didn't:
+/// each puts the person back on the form, on the field to change.
+#[tokio::test]
+async fn each_rule_pim_names_lands_on_its_field() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    for (rule, field, text) in [
+        ("ExpirationRule", "minutes", "Pick a shorter time."),
+        ("JustificationRule", "justification", "PIM wants a reason"),
+        (
+            "TicketingRule",
+            "ticket_number",
+            "PIM wants a ticket number",
+        ),
+        ("MfaRule", "minutes", "multifactor authentication"),
+    ] {
+        reply(
+            &w,
+            400,
+            serde_json::json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed",
+            "message": format!("The following policy rules failed: [\"{rule}\"]")}}),
+        );
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{rule}");
+        let html = body_text(res).await;
+        assert!(html.contains(text), "{rule}");
+        assert!(html.contains(&format!("id=\"{field}-error\"")), "{rule}");
+        assert!(!html.contains(rule), "never Azure's message");
+        assert!(html.contains("Fixing INC-42"), "what was typed is kept");
+    }
+    // One that isn't the form's to fix ends on the result page.
+    reply(
+        &w,
+        400,
+        serde_json::json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed",
+        "message": "The following policy rules failed: [\"EligibilityRule\"]"}}),
+    );
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(body_text(res).await.contains("Nothing was turned on"));
+}
+
+/// What the form itself refuses, before anything is sent to PIM.
+#[tokio::test]
+async fn the_form_checks_the_reason_and_the_ticket() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let long = "x".repeat(65);
+    for (extra, field, text) in [
+        (
+            vec![("justification", "")],
+            "justification",
+            "Say why you need the role",
+        ),
+        (vec![("justification", "abc")], "justification", "5 to 200"),
+        (
+            vec![("ticket_system", "ServiceNow")],
+            "ticket_number",
+            "Give the ticket number as well as the system.",
+        ),
+        (
+            vec![("ticket_system", long.as_str()), ("ticket_number", "1")],
+            "ticket_system",
+            "Use up to 64 characters",
+        ),
+        (
+            vec![("ticket_number", long.as_str())],
+            "ticket_number",
+            "Use up to 64 characters",
+        ),
+    ] {
+        let res = w
+            .post(
+                FORM,
+                &form_fields(&[&[("minutes", "120")], &extra[..]].concat()),
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{extra:?}");
+        let html = body_text(res).await;
+        assert!(html.contains(text), "{extra:?}");
+        assert!(html.contains(&format!("id=\"{field}-error\"")), "{extra:?}");
+        assert_eq!(
+            html.matches("<p class=\"field-error\"").count(),
+            1,
+            "{extra:?}: only the one field"
+        );
+        assert!(
+            html.contains("<option value=\"120\" selected>"),
+            "the time picked is kept"
+        );
+        assert_eq!(html.matches(" selected>").count(), 1);
+    }
+    assert!(puts(&w).is_empty());
+    // PIM that doesn't ask for a reason gets none.
+    let w = eligible(pim_rules("PT8H", false, false, false)).await;
+    let res = w.post(FORM, &form_fields(&[("justification", "")])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("is on for the vault&#39;s whole resource group for 1 hour."),
+        "{html}"
+    );
+    assert!(!html.contains("already on"));
+}
+
+/// A server error or a dropped connection after the request was sent says
+/// nothing about whether PIM acted on it.
+#[tokio::test]
+async fn no_clear_answer_from_pim_is_not_called_a_failure() {
+    let mut w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let error = serde_json::json!({"error": {"code": "InternalServerError", "message": "private"}});
+    reply(&w, 500, error.clone());
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Keyring can&#39;t tell if the role was turned on"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"/v/kv-test/my-access\">Open My access</a>"));
+    assert!(!html.contains("private"));
+
+    w.arm.state.authz.lock().unwrap().pim.active = vec![(
+        VAULT.into(),
+        SECRETS_USER.into(),
+        "Activated".into(),
+        Some(support::rfc3339_utc(support::now_unix() + 3600)),
+    )];
+    let off = [("role", SECRETS_USER), ("scope", VAULT)];
+    let res = w.post("/v/kv-test/my-access/deactivate", &off).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Keyring can&#39;t tell if the role was turned off"),
+        "{html}"
+    );
+    // A refusal is a refusal, and says so on My access.
+    let signed_in = w.cookie.clone();
+    for (status, body, says) in [
+        (
+            403,
+            serde_json::json!({"error": {"code": "AuthorizationFailed", "message": "private"}}),
+            "Azure gave the code AuthorizationFailed.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "Denied"}}),
+            "It answered Denied.",
+        ),
+    ] {
+        reply(&w, status, body);
+        let res = w.post("/v/kv-test/my-access/deactivate", &off).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let flash = support::flash_cookie(&res).expect("a message");
+        w.cookie = format!("{signed_in}; {flash}");
+        let (_, html) = w.page("/v/kv-test/my-access").await;
+        assert!(html.contains("PIM didn&#39;t turn the role off."), "{html}");
+        assert!(html.contains(says), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn duration_above_the_maximum_is_refused_on_the_server() {
     let w = eligible(pim_rules("PT7H", true, false, false)).await;

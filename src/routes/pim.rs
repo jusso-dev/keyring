@@ -841,19 +841,7 @@ pub(super) async fn activate(
     match sent {
         Err(_) => {
             crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(PageError::new(
-                shell,
-                Problem::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "Azure took too long",
-                    "PIM didn't answer in time. The request may still have gone through: check My access before trying again.",
-                )
-                .with_next(NextStep::Go {
-                    url: vault_path(&vault, "/my-access"),
-                    label: "Open My access",
-                }),
-            )
-            .into())
+            Err(in_doubt(&session.0, shell, &vault, true))
         }
         Ok(Ok(status)) => {
             session.0.forget_permissions();
@@ -933,6 +921,7 @@ pub(super) async fn activate(
                     )),
                 )
                     .into_response()),
+                e if e.may_have_applied() => Err(in_doubt(&session.0, shell, &vault, true)),
                 _ => Err(PageError::new(
                     shell,
                     Problem::from_azure(&err, Need::ReadSecrets).returning_to(&here),
@@ -962,6 +951,31 @@ fn end_with_azure(err: &AzureError) {
         _ => (AuditOutcome::Failed, "network".to_owned()),
     };
     crate::audit::end(outcome, &crate::audit::safe_code(&code));
+}
+
+/// A request to turn a role on (or off) was sent, and PIM gave no clear
+/// answer: too late, a server error, or a connection that dropped. It may
+/// have gone through, so the page sends the person to My access, which asks
+/// PIM, and what Keyring remembers of their access is dropped.
+fn in_doubt(session: &Session, shell: Shell, vault: &str, on: bool) -> Halt {
+    session.forget_permissions();
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::BAD_GATEWAY,
+            if on {
+                "Keyring can't tell if the role was turned on"
+            } else {
+                "Keyring can't tell if the role was turned off"
+            },
+            "PIM didn't give a clear answer, so the request may or may not have gone through. Check My access before you try again.",
+        )
+        .with_next(NextStep::Go {
+            url: vault_path(vault, "/my-access"),
+            label: "Open My access",
+        }),
+    )
+    .into()
 }
 
 /// PIM wants a stronger sign-in. Keep the checked challenge in the
@@ -1487,11 +1501,15 @@ pub(super) async fn deactivate(
         }
         Ok(Err(e)) => {
             end_with_azure(&e);
-            Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &mine))
+            Err(if e.may_have_applied() {
+                in_doubt(&session.0, shell, &vault, false)
+            } else {
+                vault_ctx::azure_problem(shell, &e, Need::ListVaults, &mine)
+            })
         }
         Err(_) => {
             crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(PageError::new(shell, Problem::new(StatusCode::GATEWAY_TIMEOUT, "Azure took too long", "PIM didn't answer in time. The role may still have been turned off: check My access.")).into())
+            Err(in_doubt(&session.0, shell, &vault, false))
         }
     }
 }
@@ -1538,6 +1556,42 @@ mod tests {
         assert_eq!(near(&[mg, "/subscriptions/s1"]), "/subscriptions/s1");
         assert_eq!(near(&["/subscriptions/s1", mg, VAULT]), VAULT);
         assert_eq!(near(&[mg]), mg);
+    }
+
+    /// Every kind of scope, nearest first: any two are picked between by
+    /// kind alone, and each is named for what it reaches.
+    #[test]
+    fn nearer_scopes_win_and_each_is_named() {
+        let r = "4633458b-17de-408a-b874-0445c86b69e6";
+        let item = format!("{VAULT}/secrets/db");
+        let order = [
+            (VAULT, "the vault kv"),
+            (
+                "/subscriptions/s1/resourceGroups/rg",
+                "the vault's whole resource group",
+            ),
+            ("/subscriptions/s1", "the vault's whole subscription"),
+            (item.as_str(), "one item in this vault"),
+            (
+                "/providers/Microsoft.Management/managementGroups/m",
+                "a whole management group",
+            ),
+            ("/", "the whole tenant"),
+        ];
+        for (i, (near, words)) in order.iter().enumerate() {
+            assert_eq!(scope_words(Origin::of(near, VAULT), "kv"), *words);
+            for (far, _) in &order[i + 1..] {
+                assert!(
+                    nearness(Origin::of(near, VAULT)) < nearness(Origin::of(far, VAULT)),
+                    "{near} before {far}"
+                );
+            }
+        }
+        // An item's eligibility doesn't reach the vault, so it's never
+        // offered for it.
+        assert!(pick(vec![el(&item, r)], VAULT, r).is_none());
+        assert!(nearness(Origin::Above) > nearness(Origin::Root));
+        assert_eq!(scope_words(Origin::Above, "kv"), "a scope above the vault");
     }
 
     #[test]
@@ -1616,6 +1670,7 @@ mod tests {
 
     #[test]
     fn words() {
+        assert_eq!(minutes_words(1), "1 minute");
         assert_eq!(minutes_words(30), "30 minutes");
         assert_eq!(minutes_words(60), "1 hour");
         assert_eq!(minutes_words(150), "2 hours 30 minutes");

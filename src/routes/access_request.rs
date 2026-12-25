@@ -260,12 +260,8 @@ fn form_page(
         item: n.item.as_ref().map(|(k, name)| (k.as_str(), name.clone())),
         whole_vault,
         back,
-        reason: crate::reason::clean_reason(reason).unwrap_or_default(),
-        ticket: ticket
-            .chars()
-            .filter(|c| !crate::reason::is_unsafe(*c))
-            .take(crate::reason::MAX_TICKET_CHARS)
-            .collect(),
+        reason: crate::reason::typed(reason, crate::reason::MAX_REASON_CHARS),
+        ticket: crate::reason::typed(ticket, crate::reason::MAX_TICKET_CHARS),
         errors,
     };
     (status, render(&page)).into_response()

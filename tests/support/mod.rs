@@ -2358,3 +2358,12 @@ impl LogCapture {
         events.remove(0)
     }
 }
+
+/// The one-time message a redirect sets, as a cookie to send back.
+pub(crate) fn flash_cookie(res: &axum::http::Response<axum::body::Body>) -> Option<String> {
+    res.headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .find(|c| c.starts_with("keyring_flash="))
+}

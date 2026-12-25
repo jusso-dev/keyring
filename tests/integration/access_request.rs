@@ -269,6 +269,124 @@ async fn the_allow_list_holds_every_recipient() {
     assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
 }
 
+/// A bad reason or ticket goes back to the form with everything kept,
+/// including the item it was opened for when "The whole vault" is picked.
+/// Nothing is sent, and the one request an hour isn't used up.
+#[tokio::test]
+async fn a_bad_reason_or_ticket_goes_back_to_the_form() {
+    for (pattern, ticket_error) in [
+        (None, "Use up to 64 characters with no spaces."),
+        (
+            Some("CHG-[0-9]+"),
+            "Leave the ticket empty, or give one that matches CHG-[0-9]+.",
+        ),
+    ] {
+        let extra: Vec<(&'static str, &str)> = pattern
+            .iter()
+            .flat_map(|p| {
+                [
+                    ("KEYRING_REQUIRE_REASON", "reveal"),
+                    ("KEYRING_REASON_TICKET_PATTERN", *p),
+                ]
+            })
+            .collect();
+        let r = rig_with("access-requests", Some("owner@example.com"), &extra).await;
+        for scope in ["item", "vault"] {
+            let res =
+                r.w.post(
+                    FORM,
+                    &fields(&[("scope", scope), ("reason", "why"), ("ticket", "two words")]),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let html = body_text(res).await;
+            assert!(
+                html.contains("Give a reason of 5 to 200 characters."),
+                "{html}"
+            );
+            assert!(html.contains(ticket_error), "{html}");
+            assert!(html.contains(">why</textarea>"), "{html}");
+            assert!(html.contains("value=\"two words\""), "{html}");
+            assert!(html.contains("Only the secret db-password"), "{scope}");
+            assert!(
+                html.contains(&format!("value=\"{scope}\" checked")),
+                "{scope} still picked"
+            );
+        }
+        // Only what's wrong is marked.
+        let res = r.w.post(FORM, &fields(&[("reason", "why")])).await;
+        let html = body_text(res).await;
+        assert!(html.contains("id=\"reason-error\"") && !html.contains("id=\"ticket-error\""));
+        assert!(r.acs.state.attempts().is_empty());
+        assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+        until_mail(&r, 2).await;
+    }
+}
+
+/// What no form of Keyring's posts is refused as not found, before any
+/// email: another role, a scope or kind of item it doesn't know, an item
+/// with no name.
+#[tokio::test]
+async fn posts_the_form_never_makes_send_nothing() {
+    let r = rig(Some("owner@example.com")).await;
+    for bad in [
+        &[("role", support::OWNER_ROLE)][..],
+        &[("role", "not-a-guid")],
+        &[("scope", "subscription")],
+        &[("scope", "")],
+        &[("kind", "vault")],
+        &[("name", "../x")],
+        &[("kind", ""), ("name", "")],
+    ] {
+        let res = r.w.post(FORM, &fields(bad)).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{bad:?}");
+    }
+    // Each kind of item is asked for by name, and the vault alone needs none.
+    for (role, extra) in [
+        (support::CERT_OFFICER, &[("kind", "certificate")][..]),
+        ("14b46e9e-c2b7-41b4-b07b-48a6ebf60603", &[("kind", "key")]),
+        (
+            SECRETS_USER,
+            &[("scope", "vault"), ("kind", ""), ("name", "")],
+        ),
+    ] {
+        let post = [&[("role", role)], extra].concat();
+        assert_eq!(
+            r.w.post(FORM, &fields(&post)).await.status(),
+            StatusCode::OK,
+            "{extra:?}"
+        );
+    }
+    let mail = until_mail(&r, 6).await;
+    for want in [
+        "Scope: certificate db-password",
+        "Scope: key db-password",
+        "Scope: The whole vault",
+    ] {
+        assert!(
+            mail.iter()
+                .any(|m| m["content"]["plainText"].as_str().unwrap().contains(want)),
+            "{want}"
+        );
+    }
+}
+
+/// A vault the person can't see is not found, and asking again once they
+/// can isn't held against them.
+#[tokio::test]
+async fn a_vault_out_of_sight_does_not_use_up_the_request() {
+    let r = rig(Some("owner@example.com")).await;
+    let row = std::mem::take(&mut *r.w.arm.state.vaults.lock().unwrap());
+    assert_eq!(
+        r.w.post(FORM, &fields(&[])).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(r.acs.state.attempts().is_empty());
+    *r.w.arm.state.vaults.lock().unwrap() = row;
+    assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+    until_mail(&r, 2).await;
+}
+
 #[tokio::test]
 async fn one_request_per_person_vault_and_role_an_hour() {
     let r = rig(Some("owner@example.com")).await;

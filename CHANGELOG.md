@@ -27,6 +27,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ### Fixed
 - Event Grid deliveries were lost when Keyring couldn't fetch Entra's signing keys, such as just after a restart: it answered 401, which Event Grid doesn't retry. It now answers 503.
 - On shutdown, audit events waiting out Keyring's own retry backoff were dropped without a last try or a log line.
+- Turning a PIM role on or off that ended in a server error or a dropped connection was reported as a plain failure, although PIM may have done it. The page now says so and links to My access.
+- A reason that was too short was wiped from the form that asked for a better one.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.

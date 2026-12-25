@@ -510,14 +510,6 @@ fn patches(w: &support::World) -> usize {
     w.kv.state.cert_extra.policy_patches.lock().unwrap().len()
 }
 
-fn flash_cookie(res: &axum::http::Response<axum::body::Body>) -> Option<String> {
-    res.headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
-        .find(|c| c.starts_with("keyring_flash="))
-}
-
 #[tokio::test]
 async fn renewal_form_is_prefilled_from_the_policy() {
     let w = support::world().await;
@@ -567,7 +559,7 @@ async fn renewal_can_be_changed_to_email() {
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&res), "/v/kv-test/certificates/web-tls");
-    let flash = flash_cookie(&res).unwrap();
+    let flash = support::flash_cookie(&res).unwrap();
     let after = policy_of(&w, "web-tls");
     assert_eq!(
         after["lifetime_actions"][0]["action"]["action_type"],
@@ -661,7 +653,7 @@ async fn renewal_kept_by_key_vault_is_not_reported_as_saved() {
     // Key Vault answered 200 but kept the old action: no redirect, no
     // "Saved" message, and the form says nothing changed.
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(flash_cookie(&res).is_none());
+    assert!(support::flash_cookie(&res).is_none());
     let html = String::from_utf8(
         http_body_util::BodyExt::collect(res.into_body())
             .await
