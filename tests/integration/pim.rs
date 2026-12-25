@@ -354,6 +354,8 @@ async fn approval_needed() {
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
     assert!(html.contains("Waiting for approval"), "{html}");
+    assert!(html.contains("is waiting for approval. PIM turns it on"));
+    assert!(!html.contains("PIM is still working on"), "{html}");
     assert!(html.contains("kv-approvers (Group)"));
     assert!(html.contains("portal.azure.com"));
     // My access reads it back from ARM: nothing kept by Keyring.

@@ -1008,6 +1008,20 @@ async fn a_pim_share_azure_hasnt_set_up_yet_is_on_the_secrets_page() {
     }
 }
 
+/// Not set up by Azure yet, and listed to the end of its last day.
+#[tokio::test]
+async fn a_pim_share_is_on_the_secrets_page_on_its_last_day() {
+    let World { w, .. } = world().await;
+    share_with(&w, BLAIR, "", &in_days(5)).await;
+    w.arm.state.share.lock().unwrap().assignments.clear();
+    for (day, listed) in [(0, true), (-1, false)] {
+        w.arm.state.share.lock().unwrap().requests[0].body["properties"]["justification"] =
+            format!("Shared by Keyring by {USER_OID} until {}", dmy(day)).into();
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        assert_eq!(html.contains("Blair Example"), listed, "{day}: {html}");
+    }
+}
+
 /// Anyone who can assign roles can write Keyring's words on an assignment.
 /// Azure's own record of who made it decides.
 #[tokio::test]

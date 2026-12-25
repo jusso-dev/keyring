@@ -237,3 +237,25 @@ async fn a_vault_that_isnt_listed_opens_by_its_name() {
         }
     }
 }
+
+/// The names come from a query of their own. Without one the ID stands in, in
+/// the filter as in the list.
+#[tokio::test]
+async fn a_subscription_without_a_name_is_offered_by_its_id() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![
+        support::vault_row("kv-named", "sub-a", true),
+        support::vault_row("kv-other", "sub-b", true),
+    ];
+    *w.arm.state.subscriptions.lock().unwrap() = vec![
+        json!({"id": "/subscriptions/sub-a", "subscriptionId": "sub-a", "name": "Production"}),
+    ];
+    let (_, html) = w.page("/vaults").await;
+    for (id, shown) in [("sub-a", "Production"), ("sub-b", "sub-b")] {
+        let option = html
+            .split("<option value=\"")
+            .find(|o| o.starts_with(&format!("{id}\"")))
+            .unwrap_or_else(|| panic!("{id}: {html}"));
+        assert!(option.contains(&format!(">{shown}</option>")), "{option}");
+    }
+}

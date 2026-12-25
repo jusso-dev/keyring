@@ -1953,6 +1953,8 @@ mod tests {
         // Alerts read but no plan rows: every vault is unknown, and the
         // CSV's count is ">=0", never a plain 0.
         let no_plans = Defender::from_rows(Ok(vec![]), Ok(vec![]));
+        let none = OrgSnapshot::build(&[], &[], &[], 0, t, &no_plans, now);
+        assert!(!none.defender.nothing_read(), "no vault to read it for");
         let partial = OrgSnapshot::build(&vaults, &items, &[], vaults.len(), t, &no_plans, now);
         assert_eq!(partial.defender.vaults_alerts_unread, 2);
         let opts = ReportOptions::sanitized(

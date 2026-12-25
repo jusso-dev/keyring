@@ -960,6 +960,17 @@ mod tests {
         assert_eq!(f.status, Status::Unknown);
         assert!(f.deferred);
         assert!(f.detail.contains("pick this vault"));
+        // Not something to look at in this vault: what warns is, and what
+        // couldn't be read, and neither what passes nor what was put off.
+        r.secrets_without_expiry = Count::Failed("No".into());
+        let row = Row::new(&vault(), &r);
+        for f in &row.findings {
+            let listed = row.issues().iter().any(|i| i.kind == f.kind);
+            let wanted = !f.deferred && f.status != Status::Pass;
+            assert_eq!(listed, wanted, "{:?} {:?}", f.kind, f.status);
+        }
+        assert!(row.findings.iter().any(|f| f.status == Status::Pass));
+        assert!(row.issues().iter().any(|f| f.status == Status::Unknown));
     }
 
     #[test]
