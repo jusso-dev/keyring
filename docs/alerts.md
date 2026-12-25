@@ -91,7 +91,7 @@ Keyring never reads the vault for this, and its managed identity has no vault ac
 
 - Email on in Keyring ([deploy.md, Email](deploy.md#email)) with `expiry` in `KEYRING_NOTIFY_TYPES`. Without it, `/hooks/eventgrid` answers 404.
 - Keyring reachable from Event Grid over HTTPS at a public address. Keyring's own templates never allow that ([deploy.md, Network access](deploy.md#network-access)), so they refuse `expiry` in `notifyTypes`; use the action group route above. This route is only for a Keyring you deploy yourself behind a front end that lets Event Grid through, and it adds threat T39 in [threat-model.md](threat-model.md).
-- `KEYRING_EVENTGRID_SUBSCRIPTIONS` holding the vault's subscription ID (see [Which subscriptions may send](#which-subscriptions-may-send)). The host templates set it to Keyring's own subscription; a vault in another subscription needs its ID added.
+- `KEYRING_EVENTGRID_SUBSCRIPTIONS` holding the vault's subscription ID (see [Which subscriptions may send](#which-subscriptions-may-send)). The host templates refuse `expiry`, so nothing sets it for you: add the ID of every subscription a watched vault is in.
 - The one-off Entra steps below, done once per tenant.
 
 ### One-off Entra steps
@@ -179,7 +179,7 @@ The subscription's validation handshake is answered only with a valid token, and
 
 Set `KEYRING_EVENTGRID_SUBSCRIPTIONS` to the subscription IDs, separated by commas, whose Key Vaults send expiry events to Keyring. Without it, a Key Vault in any subscription in any tenant can send events through a subscription made by someone holding the role above, and Keyring warns about that at start. An empty value is the same as unset. With it, an event from a vault in another subscription refuses the whole delivery with 400 and `subscription_not_allowed`, and nothing from its `topic` is logged or emailed.
 
-The host templates (`infra/app-service` and `infra/container-apps`) set it from `eventGridSubscriptions`, which defaults to the subscription Keyring is deployed in, when `expiry` is in `notifyTypes`. A vault in another subscription needs that subscription's ID added. At most 50 IDs; an entry that isn't a GUID, an empty entry (such as a trailing comma) or more than 50 stops Keyring at start, naming the setting.
+The host templates refuse `expiry` in `notifyTypes`, so set it yourself on the Keyring you host. At most 50 IDs; an entry that isn't a GUID, an empty entry (such as a trailing comma) or more than 50 stops Keyring at start, naming the setting.
 
 ### Who gets the email
 

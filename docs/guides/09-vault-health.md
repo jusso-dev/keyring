@@ -31,7 +31,7 @@ Nothing. Only settings, names and dates are read, never values.
    | **Network access** | Public network access is off, or limited to chosen networks |
    | **Private endpoint** | The vault has an approved private endpoint |
    | **Secret expiry** | Secrets have expiry dates |
-   | **Certificate renewal** | Certificates renew or email before they expire |
+   | **Certificate renewal** | Every enabled certificate is set to renew by itself |
    | **Key rotation** | Keys have a rotation policy |
    | **Owners** | The vault has a `keyring-owners` tag with at least one address |
    | **Expiring soon** | No enabled secret, certificate or key has expired or expires within 30 days (whoever runs Keyring can change the number of days) |

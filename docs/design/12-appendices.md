@@ -2,7 +2,7 @@
 
 ## Appendix A: Settings
 
-Every environment variable Keyring reads, from `src/config.rs`. A test in `tests/docs.rs` fails if a `KEYRING_*` setting the code reads is missing from this table. Every setting is checked at start: a value Keyring can't use stops it starting with a message naming the setting. Settings marked *Test only* make Keyring log a warning at start when set; leave them unset in real deployments.
+Every environment variable Keyring reads, from `src/config.rs`. A test in `tests/integration/docs.rs` fails if a `KEYRING_*` setting the code reads is missing from this table. Every setting is checked at start: a value Keyring can't use stops it starting with a message naming the setting. Settings marked *Test only* make Keyring log a warning at start when set; leave them unset in real deployments.
 
 ::: compact
 | Setting | Default | Meaning |
@@ -36,7 +36,7 @@ Every environment variable Keyring reads, from `src/config.rs`. A test in `tests
 | `KEYRING_AUDIT_INGESTION_ENDPOINT` | None | Audit sink: `https://<rule>.<region>.ingest.monitor.azure.com`. Needs the managed identity and `KEYRING_AUDIT_DCR_ID` |
 | `KEYRING_AUDIT_DCR_ID` | None | The rule's immutable ID, `dcr-` and 32 hex digits |
 | `KEYRING_AUDIT_STREAM` | `Custom-KeyringAudit_CL` | The rule's stream |
-| `KEYRING_AUDIT_REQUIRED` | Off | `true` refuses reveals and private key downloads while the sink is degraded |
+| `KEYRING_AUDIT_REQUIRED` | Off | `true` refuses reveals, private key downloads, copies to another vault, shares and revokes while the sink is degraded |
 | `KEYRING_AUDIT_WORKSPACE_ID` | None | Workspace ARM ID holding `KeyringAudit_CL`, for the Keyring activity view (read as the person) |
 | `KEYRING_NOTIFY_ACS_ENDPOINT` | None (email off) | `https://<resource>[.<geography>].communication.azure.com`. Needs the managed identity and `KEYRING_NOTIFY_SENDER`. Every other `KEYRING_NOTIFY_*` setting is refused without it |
 | `KEYRING_NOTIFY_SENDER` | None | `DoNotReply@<verified domain>`, one plain address |
@@ -63,7 +63,7 @@ The HTTP client also reads `SSL_CERT_FILE`, `SSL_CERT_DIR`, `HTTPS_PROXY`, `HTTP
 
 ## Appendix B: Audit actions and reason codes
 
-From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/docs.rs` already checks that `docs/deploy.md` lists each one.
+From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/docs.rs` already checks that `docs/deploy.md` lists each one.
 
 ::: compact
 | Area | Actions |
@@ -144,22 +144,22 @@ Direct dependencies, from `Cargo.toml` and `Cargo.lock`. `deny.toml` allows only
 | `axum` | 0.8.9 | MIT | Web framework |
 | `base64` | 0.23.1 | MIT OR Apache-2.0 | Encoding |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | Gzip for the audit sink (pure Rust backend) |
-| `hyper`, `hyper-util` | 1.12.0, 0.1.21 | MIT | HTTP server |
-| `regex` | 1.13.1 | MIT OR Apache-2.0 | Ticket patterns and character classes (linear time) |
+| `hyper`, `hyper-util` | 1.13.1, 0.1.22 | MIT | HTTP server |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | Ticket patterns and character classes (linear time) |
 | `reqwest` | 0.13.5 | MIT OR Apache-2.0 | Outbound HTTP |
 | `ring` | 0.17.14 | Apache-2.0 AND ISC | Crypto for rustls, AES-GCM, HKDF, HMAC, random, RS256 token signatures |
-| `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | TLS |
-| `serde`, `serde_json` | 1.0.229, 1.0.154 | MIT OR Apache-2.0 | JSON |
-| `tokio` | 1.54.1 | MIT | Async runtime |
+| `rustls` | 0.23.49 | Apache-2.0 OR ISC OR MIT | TLS |
+| `serde`, `serde_json` | 1.0.230, 1.0.157 | MIT OR Apache-2.0 | JSON |
+| `tokio` | 1.54.2 | MIT | Async runtime |
 | `tower`, `tower-http` | 0.5.3, 0.7.1 | MIT | Middleware, panic catching |
-| `tracing`, `tracing-subscriber` | 0.1.44, 0.3.23 | MIT | Logging |
-| `x509-cert` | 0.3.0 | Apache-2.0 OR MIT | Certificate parsing |
-| `zeroize` | 1.9.1 | Apache-2.0 OR MIT | Clearing secrets from memory |
+| `tracing`, `tracing-subscriber` | 0.1.45, 0.3.24 | MIT | Logging |
+| `x509-cert` | 0.3.2 | Apache-2.0 OR MIT | Certificate parsing |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT | Clearing secrets from memory |
 | `url` | 2.5.9 | MIT OR Apache-2.0 | URL parsing and form encoding |
 | `http-body-util` | dev only | MIT | Tests |
 :::
 
-`Cargo.lock` holds 185 packages including build and test dependencies, every one under the allow-list. No advisories are accepted. CI produces a CycloneDX SBOM for the crates and one for the image.
+`Cargo.lock` holds 184 packages including Keyring itself and build and test dependencies, every one under the allow-list. No advisories are accepted. CI produces a CycloneDX SBOM for the crates and one for the image.
 
 ## Appendix E: Azure resource names
 

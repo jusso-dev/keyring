@@ -694,7 +694,7 @@ async fn apply_inner(
     let source_path = vault_path(&vault, &format!("/secrets/{name}"));
 
     // The target, from the form: well-formed, and a vault the person can
-    // see, read as them. Checked before any Key Vault call.
+    // see, read as them. Checked before the value is read.
     let to_vault = f.to_vault.trim();
     let to_name = f.to_name.trim();
     if !is_valid_vault_name(to_vault) || !is_valid_object_name(to_name) {

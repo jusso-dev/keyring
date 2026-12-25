@@ -329,7 +329,7 @@ they are names to open.
     assignment's Role and Comes from), so a long role name never forces
     the table to scroll sideways.
   - No `title` tooltips: they can't be reached by touch or keyboard.
-  - `tests/one_line_rows.rs` checks the main lists and both audit views
+  - `tests/integration/one_line_rows.rs` checks the main lists and both audit views
     carry these classes on those columns.
 - **Columns fit at 1440px with no sideways scroll.** The secrets list shows
   Name, Status, Description, Owner, Content type, Value changed and

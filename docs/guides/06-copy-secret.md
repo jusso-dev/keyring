@@ -63,7 +63,7 @@ A copy writes two Keyring audit events:
 - `secret.copy.read`, on the source vault and name, with the version read. It is `success` once the value was read, even if the write then failed.
 - `secret.copy.write`, on the target vault and name, with the new version, or `denied` or `failed` with Key Vault's code.
 
-A refusal before the read (form token, step-up, reason, audit unavailable, a target you can't see, a deleted target name) is a `secret.copy.read` event only, and nothing reached Key Vault. Key Vault's log shows `SecretGet` on the source and `SecretSet` on the target, both as you.
+A refusal before the read (form token, step-up, reason, audit unavailable, a target you can't see, a deleted target name) is a `secret.copy.read` event only, and no value was read. Key Vault's log shows `SecretGet` on the source and `SecretSet` on the target, both as you.
 
 ## Troubleshooting
 

@@ -61,7 +61,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 9. On a vault's audit page, select **Keyring activity** (shown only when your Keyring is set up with its own audit table).
 
-   "What people did in this vault through Keyring, from Keyring's own audit table, including what Keyring refused before Key Vault was asked." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring** or **Failed**, with a reason code; **Why** shows the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result.
+   "What people did in this vault through Keyring, from Keyring's own audit table, including what Keyring refused before Key Vault was asked." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring** or **Failed**; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result.
 
 ### Read an audit row and check it against Key Vault's log
 

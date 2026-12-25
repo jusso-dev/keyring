@@ -50,9 +50,9 @@ This walkthrough covers everything you do with one secret: create it (a plain va
    | --- | --- |
    | Password | **Value** |
    | Login | **URL**, **Username**, **Password**, **Notes** |
-   | Database | **Server**, **Database**, **Username**, **Password**, **Notes** |
+   | Database | **Server**, **Database**, **Username**, **Password** |
    | API key | **Key**, **Endpoint**, **Notes** |
-   | SSH private key | **Username**, **Host**, **Private key**, **Passphrase**, **Notes** |
+   | SSH private key | **Username**, **Host**, **Private key**, **Passphrase** |
 
 7. Type the value, or select **Generate a value** (or the generate link beside a typed field) to open the generator in a new tab (see the next section).
 

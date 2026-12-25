@@ -96,6 +96,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Secret values in non-ASCII text were refused below Key Vault's real limit. Key Vault allows 25,600 characters counted in UTF-16 code units, not 25 KB of UTF-8, and the create, edit, import, multi-environment and typed-secret checks now count the same way (#170).
 
 ### Added
+- The documentation was checked claim by claim against the code, and about 40 statements corrected: what step-up, reasons and required audit cover, the managed identity's storage role, parameters said not to exist, refusal codes, and what has been confirmed on a real tenant. A test now fails when a document names a source, test or template file that isn't there.
 - `design.md`'s colour and contrast tables, stale since the console redesign, match the stylesheet, and a test works them out again from it.
 - **Threat model** (`docs/threat-model.md`, README "Threat model"): a diagram of trust boundaries and where each threat is stopped, drawn by `tools/docs/build-threat-model.py`, and all 39 STRIDE threats with what stops them and what is left.
 - **OpenSSF Scorecard workflow** (`.github/workflows/scorecard.yml`) with pinned action SHAs, minimal token permissions, SARIF upload to GitHub Code Scanning and a public Scorecard badge in `README.md`.

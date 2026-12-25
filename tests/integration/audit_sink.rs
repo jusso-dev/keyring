@@ -2,7 +2,7 @@
 //! sent to Log Analytics through the Logs Ingestion API with Keyring's
 //! managed identity, each row naming the person who acted.
 //!
-//! Not Key Vault's audit log (`tests/audit.rs`), and not the events
+//! Not Key Vault's audit log (`tests/integration/audit.rs`), and not the events
 //! themselves (`tests/audit_events.rs`).
 //!
 //! Every test checks the mock ingestion endpoint saw no request with any

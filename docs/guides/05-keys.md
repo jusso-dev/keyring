@@ -20,7 +20,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 1. Select **Keys**.
 
-   "Keys never leave Key Vault. Keyring only shows their public parts." The list shows each key's status, description, owner, when it was created, when it expires and its tags.
+   "Keys never leave Key Vault. Keyring only shows their public parts." The list shows each key's status, description, owner, when it was created and when it expires. Open a key to see its tags.
 
    ![The keys list.](../images/screenshots/keys-list.png)
 

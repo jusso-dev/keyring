@@ -10,7 +10,7 @@
 | A4 | One Keyring instance, or several with sticky sessions | Sessions are lost between copies |
 | A5 | The deployment is in the Azure public cloud and one Entra tenant | Not supported (section 1.2) |
 | A6 | Entra and Key Vault behave as Microsoft's REST reference says | Found differences are recorded on the checklist and the mocks changed to match |
-| A7 | The list calls return the current version's `created` (age view) | The age view would need a versions call per secret; unconfirmed on a real vault |
+| A7 | The list calls return the current version's `created` (age view) | The age view would need a versions call per secret. Confirmed on a real vault on 22-11-2026 |
 
 ## Constraints
 
@@ -69,11 +69,11 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 ## Confirmed and not yet confirmed on a real tenant
 
 ::: unconfirmed
-**Confirmed.** The Key Vault REST calls for secrets, certificates and keys, against real vaults on 11-11-2026 (by hand), 12-11-2026 and 13-11-2026 (`tests/real_vault.rs`), with five differences found and fixed. A browser run of Keyring against a real tenant on 17-11-2026.
+**Confirmed.** The Key Vault REST calls for secrets, certificates and keys, against real vaults on 11-11-2026 (by hand), 12-11-2026 and 13-11-2026 (`tests/real_vault.rs`), with five differences found and fixed. A browser run of Keyring against a real tenant on 17-11-2026. Email from an Azure-managed domain with the two-action role (shares, watched reads, deletes, bulk changes, access requests and expiry), and the Event Grid webhook's validation and delivery, on 18-11-2026. That a certificate's tags reach its backing secret, and that list calls give the current version's `created`, on 22-11-2026.
 
-**Built and tested against mocks only.** Sign-in and on-behalf-of in a production deployment; RBAC role behaviour; PIM activation and its ACRS challenge; Conditional Access step-up; the Bicep deployments; the Sentinel parser, rules and workbook; the audit sink (Logs Ingestion API, `Direct` rule, table, role); email through ACS (api-version 2025-09-01, repeatability, the two-action role, domains); the Event Grid webhook (token claims, `aud` form, `topic`, dead-lettering, the delivery header, the subscription allow-list).
+**Built and tested against mocks only.** Sign-in and on-behalf-of in a production deployment; RBAC role behaviour; PIM activation and its ACRS challenge; Conditional Access step-up; the Bicep deployments; the Sentinel parser, rules and workbook; the audit sink (Logs Ingestion API, `Direct` rule, table, role); email from a custom domain, and its repeatability on a retry; the rest of the Event Grid webhook (token claims, `topic`, dead-lettering, the delivery header, the subscription allow-list).
 
-**Added in version 1.1, all mocks only.** Request access and its emails; activity emails (watched reads, deletes and bulk changes, role use) and the vault owners read; reveal limits (including whether Key Vault copies a certificate's tags to its backing secret); the access review query; secret sharing: PIM `AdminAssign` with an end date at a secret's scope, the plain fallback and its exact error code, Revoke, Graph search with and without consent, guests, and the share emails.
+**Added in version 1.1, mocks only.** The role use and health emails; reveal limits in the browser; the access review query; secret sharing: PIM `AdminAssign` with an end date at a secret's scope, the plain fallback and its exact error code, Revoke, Graph search with and without consent, and guests.
 :::
 
 `docs/real-vault-checklist.md` holds a row for each, and its Record of runs is the place to record a result.

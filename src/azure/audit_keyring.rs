@@ -22,7 +22,7 @@ use crate::azure::{AzureClient, AzureError};
 pub const TABLE: &str = "KeyringAudit_CL";
 
 /// The columns the query reads, all from `crate::audit::sink::COLUMNS`
-/// (`tests/audit_keyring.rs` checks).
+/// (`tests/integration/audit_keyring.rs` checks).
 pub const COLUMNS_READ: [&str; 11] = [
     "TimeGenerated",
     "Action",

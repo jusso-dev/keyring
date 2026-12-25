@@ -9,7 +9,6 @@ const ARCHITECTURE: &str = include_str!("../../docs/architecture.md");
 const DEPLOY: &str = include_str!("../../docs/deploy.md");
 const TROUBLESHOOTING: &str = include_str!("../../docs/troubleshooting.md");
 const CHECKLIST: &str = include_str!("../../docs/real-vault-checklist.md");
-const THREAT_MODEL: &str = include_str!("../../docs/threat-model.md");
 
 fn minutes(d: Duration) -> u64 {
     d.as_secs() / 60
@@ -178,24 +177,67 @@ fn the_real_vault_checklist_is_linked_and_covers_each_area() {
     }
 }
 
-/// Relative links between the docs point at files that exist. The CI step
-/// "Docs point at real source files" covers `src/` paths in backticks.
+/// Every Markdown file of the product, with its path from the repository's
+/// root. The changelog is history, so it isn't one.
+fn every_doc() -> Vec<(String, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found: Vec<_> = ["README.md", "SECURITY.md", "design.md"]
+        .map(std::path::PathBuf::from)
+        .into();
+    let mut dirs: Vec<_> = ["docs", "infra", "Solutions", "tests/fixtures"]
+        .map(std::path::PathBuf::from)
+        .into();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(root.join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let path = dir.join(entry.file_name());
+            // Terraform's downloads, if it has been run here.
+            if entry.file_type().unwrap().is_dir() && !path.ends_with(".terraform") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "md") {
+                found.push(path);
+            }
+        }
+    }
+    assert!(found.len() > 40, "found only {} docs", found.len());
+    found
+        .into_iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(root.join(&p)).unwrap();
+            (p.to_string_lossy().replace('\\', "/"), text)
+        })
+        .collect()
+}
+
+/// Source, test, template and script files the docs name are there: a file
+/// that moves takes its mentions with it. The security document's proofs
+/// are only worth reading if the tests they name can be found.
+#[test]
+fn files_the_docs_name_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = regex::Regex::new(
+        r"(?:^|[^\w/.-])((?:src|tests|templates|static)/[\w/.-]*\w\.(?:rs|html|js|mjs|css|ts|json|kql|txt))\b",
+    )
+    .unwrap();
+    let mut missing = Vec::new();
+    for (name, text) in every_doc() {
+        for (i, line) in text.lines().enumerate() {
+            for m in path.captures_iter(line) {
+                if !root.join(&m[1]).exists() {
+                    missing.push(format!("{name}:{} names {}", i + 1, &m[1]));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+/// Relative links between the docs point at files that exist.
 #[test]
 fn relative_doc_links_point_at_files_that_exist() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let docs = [
-        ("README.md", README, root.to_path_buf()),
-        ("docs/architecture.md", ARCHITECTURE, root.join("docs")),
-        ("docs/deploy.md", DEPLOY, root.join("docs")),
-        (
-            "docs/troubleshooting.md",
-            TROUBLESHOOTING,
-            root.join("docs"),
-        ),
-        ("docs/real-vault-checklist.md", CHECKLIST, root.join("docs")),
-        ("docs/threat-model.md", THREAT_MODEL, root.join("docs")),
-    ];
-    for (name, text, base) in docs {
+    for (name, text) in every_doc() {
+        let base = root.join(&name).parent().unwrap().to_path_buf();
         for (start, _) in text.match_indices("](") {
             let rest = &text[start + 2..];
             let Some(end) = rest.find(')') else { continue };

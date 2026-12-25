@@ -15,7 +15,7 @@
 //
 // Each rule runs its query as its own system-assigned identity, which needs
 // Log Analytics Reader on the workspace (see docs/alerts.md). The column and
-// operation names match src/azure/audit.rs; tests/alert_queries.rs checks.
+// operation names match src/azure/audit.rs; tests/integration/alert_queries.rs checks.
 //
 // Off by default: deploy it per vault only if you want it. Remove it by
 // deleting the resources it made (see docs/alerts.md).

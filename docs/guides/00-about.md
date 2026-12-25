@@ -37,7 +37,7 @@ Keyring adds a few checks of its own. These depend on how your Keyring is set up
 
 - typing an item's name before a delete or a permanent delete
 - a reason, and maybe a ticket, before a value is shown or anything is changed (`KEYRING_REQUIRE_REASON`)
-- confirming it's you with a fresh or stronger sign-in before a value is shown, a private key is downloaded, a secret is rolled back or copied, or anything is purged (step-up)
+- confirming it's you with a fresh or stronger sign-in before a value is shown, a private key is downloaded, a secret is rolled back, copied or shared, a role is turned on, a reveal limit is loosened, or anything is purged (step-up)
 - a password policy for passwords you type (`KEYRING_PASSWORD_POLICY`)
 - an owner on every item (`KEYRING_REQUIRE_OWNER`)
 - no permanent deletes unless they are turned on (`KEYRING_ALLOW_PURGE`)

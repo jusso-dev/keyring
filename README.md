@@ -33,7 +33,7 @@ Each line links to where it is described in full.
 
 These are Keyring controls. Key Vault doesn't know about them, and the Azure CLI and portal aren't limited by them. A Conditional Access policy on Key Vault itself is what applies everywhere.
 
-- **Step-up**: ask for a Conditional Access authentication context, or a recent sign-in, before a reveal, private key download, rollback, copy to another vault or purge ([Step-up](docs/deploy.md#step-up-before-sensitive-actions)).
+- **Step-up**: ask for a Conditional Access authentication context, or a recent sign-in, before a reveal, private key download, rollback, copy to another vault, purge, share, role activation or loosened reveal limit ([Step-up](docs/deploy.md#step-up-before-sensitive-actions)).
 - **Reasons**: ask for a reason, and a ticket reference if you like, before a value is shown or before every change. It goes on the audit event ([Reasons](docs/deploy.md#a-reason-before-a-value-is-shown)).
 - **Password policy** for values people type or import ([Password policy](#password-policy)).
 - **Owner rule**: refuse to save an item without an owner ([Owners](#owners)).
@@ -121,7 +121,7 @@ Keyring is for people. Apps, services and pipelines should read Key Vault direct
 
 - [Documentation site](https://jusso-dev.github.io/keyring/): these docs as a website.
 - [Enterprise comparison and migration guide](docs/comparison/01-enterprise-comparison.md): comparing Keyring + Azure Key Vault against Delinea Secret Server, CyberArk, HashiCorp Vault, 1Password/Bitwarden, Infisical/Doppler and the Azure portal, with a five-phase migration playbook.
-- [Security architecture and controls](docs/security/01-security.md): trust boundaries, controls C1 to C29 with source and test proofs, STRIDE threat summary and ISM / Essential Eight / NIST SP 800-53 mapping.
+- [Security architecture and controls](docs/security/01-security.md): trust boundaries, controls C1 to C28 with source and test proofs, STRIDE threat summary and ISM / Essential Eight / NIST SP 800-53 mapping.
 - [Threat model](docs/threat-model.md): trust boundaries, a diagram of where each threat is stopped, and all 39 STRIDE threats with what is left.
 - [Design document](docs/design-overview.md): the formal solution design overview and chapter sources in `docs/design/`.
 - [Deployment guide](docs/deploy.md): step-by-step Azure deployment, hardening, monitoring and upgrades.
@@ -132,7 +132,7 @@ Keyring is for people. Apps, services and pipelines should read Key Vault direct
 
 ## Screenshots
 
-These show the current Keyring app running against the mock Azure services from the test suite. Screenshots refreshed on 17 November 2026; every vault, name and value is made up. The interface uses native system fonts, so text follows the operating system you use.
+These show the current Keyring app running against the mock Azure services from the test suite. Screenshots refreshed on 21 November 2026; every vault, name and value is made up. The interface uses native system fonts, so text follows the operating system you use.
 
 ### Home
 
@@ -144,7 +144,7 @@ Start from the home page, then open a vault or move straight to secrets, certifi
 
 The secrets in a vault. Each one has a status badge (Active, Expired, Expires within 30 days, Disabled, Not active yet or Managed by a certificate) with a label and a shape, so colour isn't the only signal. Values aren't read to draw this list.
 
-<img src="docs/images/screenshots/secrets-list.png" alt="Secrets list for kv-payments-prod showing nine secrets in a table with Active, Expired, Expires within 30 days, Disabled, Not active yet and Managed by a certificate badges, content types, updated dates, expiry dates or No expiry, and tags" width="800">
+<img src="docs/images/screenshots/secrets-list.png" alt="Secrets list for kv-payments-prod showing ten secrets in a table with Active, Expired, Expires within 30 days, Disabled, Not active yet and Managed by a certificate badges, descriptions, owners, when each value changed, and expiry dates or No expiry" width="800">
 
 A secret's details. The value stays hidden until you choose Show value.
 
@@ -333,8 +333,8 @@ Browser ──OIDC──> Keyring ──on-behalf-of──> Entra ID ──token
 Exactly who makes each call:
 
 - **As you (on-behalf-of):** everything that reads or changes Key Vault, Resource Graph, ARM or Log Analytics data on your behalf. With sharing on, also Microsoft Graph, to find people and groups by name, and the share's role assignment itself.
-- **As Keyring's managed identity:** proving to Entra that it is the Keyring app, in place of a client secret (the federated credential, [step 2](#2-choose-how-keyring-proves-it-is-this-app)), writing rows to the audit sink (Keyring's own audit events, sent to a Log Analytics table, [docs/deploy.md](docs/deploy.md#audit-sink)), and sending email through Azure Communication Services ([Email](docs/deploy.md#email)). Nothing else, and never a client secret or a second identity for these.
-- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. No role on any vault, and no read access to any workspace.
+- **As Keyring's managed identity:** proving to Entra that it is the Keyring app, in place of a client secret (the federated credential, [step 2](#2-choose-how-keyring-proves-it-is-this-app)), writing rows to the audit sink (Keyring's own audit events, sent to a Log Analytics table, [docs/deploy.md](docs/deploy.md#audit-sink)), sending email through Azure Communication Services ([Email](docs/deploy.md#email)), and, with more than one copy, holding write claims in one storage container ([Concurrent writes](docs/deploy.md#concurrent-writes)). Nothing else, and never a client secret or a second identity for these.
+- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. With `KEYRING_WRITE_LOCK_ACCOUNT` set, Storage Blob Data Contributor on the `keyring-write-locks` container. No role on any vault, and no read access to any workspace.
 
 That's why Keyring uses OIDC and not SAML. A SAML assertion can't be exchanged for a downstream token.
 
@@ -509,7 +509,7 @@ Set these as environment variables. Don't commit them. Keyring checks every sett
 | `ENTRA_API_SCOPE` | `api://<client ID>/access_as_user` | The scope Keyring asks for at sign-in (step 3) |
 | `APP_BASE_URL` | Required | Public URL of this app, used for redirects and to check that form posts come from Keyring. Must be `https://` except for `http://localhost`. Scheme, host and port only: Keyring must be at the root of its host, not under a path like `/keyring` |
 | `SESSION_SECRET` | Required | At least 32 random characters, used to encrypt short-lived cookies. Generate one with `openssl rand -base64 48`. Keyring won't start if it's shorter, still the `replace-me` placeholder, or an unresolved Key Vault reference. See [Rotating secrets](docs/deploy.md#rotating-secrets) |
-| `KEYRING_MANAGED_IDENTITY_CLIENT_ID` | Unset | The client ID (a GUID) of Keyring's one user-assigned managed identity, used for Keyring's own calls only: the federated credential (step 2, option B), the audit sink and email. Without `ENTRA_CLIENT_SECRET`, it replaces the secret. With it, the secret signs Keyring in to Entra and the identity is only for the audit sink and email. Needs `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which App Service and Container Apps set for you (or `KEYRING_MANAGED_IDENTITY_MODE=imds` on an Azure VM). Keyring won't start if they're missing, or if `IDENTITY_ENDPOINT` isn't a plain `http://` address on `localhost`, `127.0.0.1` or `169.254.0.0/16` |
+| `KEYRING_MANAGED_IDENTITY_CLIENT_ID` | Unset | The client ID (a GUID) of Keyring's one user-assigned managed identity, used for Keyring's own calls only: the federated credential (step 2, option B), the audit sink, email and shared write claims. Without `ENTRA_CLIENT_SECRET`, it replaces the secret. With it, the secret signs Keyring in to Entra and the identity is only for the others. Needs `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which App Service and Container Apps set for you (or `KEYRING_MANAGED_IDENTITY_MODE=imds` on an Azure VM). Keyring won't start if they're missing, or if `IDENTITY_ENDPOINT` isn't a plain `http://` address on `localhost`, `127.0.0.1` or `169.254.0.0/16` |
 | `KEYRING_WRITE_LOCK_ACCOUNT` | Unset | Azure Storage account for shared write claims. Required across overlapping Keyring writers. Grant the managed identity Storage Blob Data Contributor on the private `keyring-write-locks` container. |
 | `KEYRING_MANAGED_IDENTITY_MODE` | `platform` | How Keyring calls the local managed identity token service: `platform` (default, for App Service and Container Apps using `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`) or `imds` (for Azure VMs and VMSS using Azure IMDS at `http://169.254.169.254/metadata/identity/oauth2/token` with `Metadata: true`). Needs `KEYRING_MANAGED_IDENTITY_CLIENT_ID` |
 | `KEYRING_FEDERATED_IDENTITY_CLIENT_ID` | Unset | Deprecated: the old name for `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, still read for one release with a warning at start. Setting it with `ENTRA_CLIENT_SECRET` stops Keyring starting, as before. Setting both names to different identities stops Keyring starting |
@@ -521,9 +521,9 @@ Each of these is a Keyring control. Key Vault doesn't know about it, and the Azu
 
 | Variable | Default | What it's for |
 | --- | --- | --- |
-| `KEYRING_STEP_UP_AUTH_CONTEXT` | Unset | A Conditional Access authentication context ID, `c1` to `c99`. Before a reveal, private key download, rollback, copy to another vault or purge, Keyring checks the sign-in met it and, if not, asks Entra for it. See [Step-up](docs/deploy.md#step-up-before-sensitive-actions) |
+| `KEYRING_STEP_UP_AUTH_CONTEXT` | Unset | A Conditional Access authentication context ID, `c1` to `c99`. Before a reveal, private key download, rollback, copy to another vault, purge, sharing or revoking a share, turning on a PIM role, or loosening a reveal limit, Keyring checks the sign-in met it and, if not, asks Entra for it. See [Step-up](docs/deploy.md#step-up-before-sensitive-actions) |
 | `KEYRING_STEP_UP_MAX_AGE` | Unset | Minutes, 1 to 720, since the person last signed in for those same actions to go ahead. Older, and Keyring asks for a fresh sign-in. For tenants without Conditional Access |
-| `KEYRING_REQUIRE_REASON` | `off` | `off`, `reveal` or `all`. With `reveal`, Keyring asks for a reason (5 to 200 characters) before it shows or copies a secret value or downloads a private key; with `all`, before every change too. The reason goes on the audit event. See [Reasons](docs/deploy.md#a-reason-before-a-value-is-shown) |
+| `KEYRING_REQUIRE_REASON` | `off` | `off`, `reveal` or `all`. With `reveal`, Keyring asks for a reason (5 to 200 characters) before it shows, copies or shares a secret, downloads a private key or loosens a reveal limit; with `all`, before every change too. The reason goes on the audit event. See [Reasons](docs/deploy.md#a-reason-before-a-value-is-shown) |
 | `KEYRING_REASON_TICKET_PATTERN` | Unset | A regular expression a ticket reference must match as a whole, such as `(INC\|CHG)[0-9]{7}`. Shape only: no ticket system is called. Needs `KEYRING_REQUIRE_REASON` |
 | `KEYRING_PASSWORD_POLICY` | Unset (no policy) | Rules for a password typed into a Password secret or a Login's password field, on create and on Set a new value, and for each imported value, such as `min=14,upper,lower,digit,symbol,max-repeat=3,common`. Each part is off unless listed: `min=N` (fewest characters, 1 to 256), `upper`, `lower`, `digit`, `symbol`, `max-repeat=N` (most of one character in a row, 1 to 64) and `common` (not on Keyring's built-in list of common passwords). An unknown or repeated part, or a number out of range, stops Keyring starting. See [Password policy](#password-policy) |
 | `KEYRING_REQUIRE_OWNER` | `false` | `true` to refuse creating or editing a secret, certificate or key without an `owner` tag, on every form that shows the Owner field, and to skip import rows without one. See [Owners](#owners) |

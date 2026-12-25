@@ -5,7 +5,7 @@
 // case in cases.json, then the rule's .kql file, and run. The row count
 // must match the case's `rows`. The `let` of KeyringAudit_CL below stands in
 // for the table, so nothing is written to the workspace.
-// tests/sentinel.rs checks these columns against src/audit/sink.rs.
+// tests/integration/sentinel.rs checks these columns against src/audit/sink.rs.
 let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, ReasonCode:string,
     ActorObjectId:string, ActorUpn:string, ClientIp:string, UserAgent:string,
     Vault:string, ItemKind:string, ItemName:string, KvRequestId:string,

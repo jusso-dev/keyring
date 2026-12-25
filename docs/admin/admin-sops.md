@@ -334,12 +334,7 @@ Not yet confirmed on a real tenant: every Sentinel step. See the "Sentinel:" row
 
    **Set `notifyAllowedDomains` before you turn `watched-reads` on.** Anyone who can write an item's tags can put any address in `notify`, then read the item to send that address mail. With allowed domains set, Keyring emails only those domains, and only then does a watched-read email show the address the reader came from.
 
-   To send watched-read emails to the item's `owner` as well, set `KEYRING_NOTIFY_OWNER_ON_READ=true`. The host templates have no parameter for it, and a setting added by hand is removed by the next deployment, so set it again after each redeploy:
-
-   ```sh
-   az webapp config appsettings set -g <resource group> -n <name> --settings KEYRING_NOTIFY_OWNER_ON_READ=true
-   az containerapp update -g <resource group> -n <name> --set-env-vars KEYRING_NOTIFY_OWNER_ON_READ=true
-   ```
+   To send watched-read emails to the item's `owner` as well, set `notifyOwnerOnRead` to `true` in the parameters and redeploy. Don't add `KEYRING_NOTIFY_OWNER_ON_READ` by hand: the next deployment removes it.
 
 4. Make sure each onboarded vault has its `keyring-owners` tag (SOP 1, step 5). Without it, access requests, deletes, bulk changes and role use go to the admins.
 
@@ -353,7 +348,7 @@ Not yet confirmed on a real tenant: every Sentinel step. See the "Sentinel:" row
 - With `access-requests` on: as a test person with no role on a test vault, open a secret there, select **Request access** and **Send request**. The vault's owners get `[Keyring] Access request` and the test person gets their own copy.
 - With `watched-reads` on: put a test address in a test secret's **Notify**, reveal it, and the address gets `[Keyring] Watched item read`.
 
-Not yet confirmed on a real tenant: every email step. See the "Email", "The two-action role is enough to send" and "Activity email:" rows in the checklist's "Deployment" section, and its "Access requests" section.
+Confirmed on a real tenant on 18-11-2026: email from an Azure-managed domain, with the two-action role. Not yet confirmed: a custom domain, and the health and role use emails. See the "Email", "The two-action role is enough to send" and "Activity email:" rows in the checklist's "Deployment" section, and its "Access requests" section.
 
 ---
 
@@ -390,10 +385,10 @@ Not yet confirmed on a real tenant: every email step. See the "Email", "The two-
 
 4. Remove your own app role assignment, as alerts.md shows. Event Grid's stays.
 
-5. Check `KEYRING_EVENTGRID_SUBSCRIPTIONS`, the list of Azure subscriptions whose vaults may send events to Keyring. The host templates set it from `eventGridSubscriptions`, which defaults to the subscription Keyring is deployed in, when `expiry` is in `notifyTypes`. If the vault is in another subscription, add that subscription's ID and redeploy Keyring (SOP 12, step 3):
+5. Check `KEYRING_EVENTGRID_SUBSCRIPTIONS`, the list of Azure subscriptions whose vaults may send events to Keyring. Keyring's own templates refuse `expiry`, so set it yourself on the Keyring you host, with the ID of every subscription a watched vault is in:
 
    ```
-   eventGridSubscriptions = '<Keyring subscription id>,<vault subscription id>'
+   KEYRING_EVENTGRID_SUBSCRIPTIONS=<vault subscription id>,<another vault's subscription id>
    ```
 
    IDs are separated by commas, at most 50. An entry that isn't a GUID, an empty entry (such as a trailing comma) or more than 50 stops Keyring at start, naming the setting. An empty value is the same as unset: Keyring then accepts a vault in any subscription and warns at start. Don't leave it empty.
@@ -407,7 +402,7 @@ Not yet confirmed on a real tenant: every email step. See the "Email", "The two-
 - Set a test secret's expiry a few minutes ahead in a test vault: one email per event arrives, subject `[Keyring] Expiry: secret <name> in <vault>`, and audit shows `notify.webhook` with `queued` and a `notify.sent`.
 - Keyring's start-up log has no warning that `KEYRING_EVENTGRID_SUBSCRIPTIONS` is unset.
 
-Not yet confirmed on a real tenant: every webhook step. See "Event Grid delivers with Entra auth", "The claims Event Grid's token carries", "An expiry email arrives", "Which `aud` form arrives", "The `topic` a Key Vault event carries" and "A vault in an unlisted subscription is refused" in the checklist's "Deployment" section.
+Confirmed on a real tenant on 18-11-2026: the validation handshake and delivery. Not yet confirmed: the claims in Event Grid's token, the custom topic and the unlisted subscription. See "Event Grid delivers with Entra auth", "The claims Event Grid's token carries", "An expiry email arrives", "Which `aud` form arrives", "The `topic` a Key Vault event carries" and "A vault in an unlisted subscription is refused" in the checklist's "Deployment" section.
 
 ---
 
@@ -623,14 +618,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 2. Select **Grant admin consent for** your tenant. `GroupMember.Read.All` needs admin consent. Keyring calls Graph as the signed-in person, so they find only who they could find themselves. Without consent, the picker says so and people can't be picked.
 
-3. Set `KEYRING_SHARING=true`, and `KEYRING_SHARE_MAX_DAYS` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes` and redeploy (SOP 12, step 3). The host templates have no parameter for the two sharing settings, and a setting added by hand is removed by the next deployment, so set them again after each redeploy:
-
-   ```sh
-   az webapp config appsettings set -g <resource group> -n <name> \
-     --settings KEYRING_SHARING=true KEYRING_SHARE_MAX_DAYS=<days>
-   az containerapp update -g <resource group> -n <name> \
-     --set-env-vars KEYRING_SHARING=true KEYRING_SHARE_MAX_DAYS=<days>
-   ```
+3. Set `sharing` to `true`, and `shareMaxDays` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes`. Then redeploy (SOP 12, step 3). A setting added by hand is removed by the next deployment.
 
    A `KEYRING_SHARE_MAX_DAYS` outside 1 to 365 stops Keyring at start.
 

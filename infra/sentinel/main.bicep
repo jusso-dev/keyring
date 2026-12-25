@@ -15,7 +15,7 @@
 //
 // Keyring stores nothing and runs nothing for this: Sentinel runs the rules
 // as itself. The query text lives in the .kql files next to this one, which
-// tests/sentinel.rs checks against `COLUMNS` in src/audit/sink.rs.
+// tests/integration/sentinel.rs checks against `COLUMNS` in src/audit/sink.rs.
 //
 // Deploy into the workspace's resource group, after Sentinel is turned on
 // for the workspace. Needs Microsoft Sentinel Contributor and Log Analytics

@@ -5,7 +5,7 @@ Where to find each list. Each one is kept in one place, next to the code or the 
 | What | Where |
 | --- | --- |
 | Every environment variable Keyring reads | README, [Configuration](https://github.com/jusso-dev/keyring#configuration) |
-| Every setting, with its Bicep parameter | The [design document](design-overview.md), Appendix A |
+| Every setting | The [design document](design-overview.md), Appendix A. Its Bicep parameter is in [deploy.md](deploy.md#3-deploy) |
 | Bicep parameters for App Service and Container Apps | [Deploy, Parameters](deploy.md#parameters) |
 | Audit event fields, actions and reason codes | [Deploy, Audit event fields](deploy.md#audit-event-fields) |
 | Keyring's audit table in Log Analytics | [Microsoft Sentinel](sentinel.md) and [Deploy, Audit sink](deploy.md#audit-sink) |

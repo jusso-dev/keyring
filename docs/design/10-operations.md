@@ -57,7 +57,7 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 
 | Stream | Azure table | What it adds for the SOC | Recommended retention |
 |---|---|---|---|
-| **A. Keyring Audit Events** | `KeyringAudit_CL` | Browser `ClientIp`, `UserAgent`, `SessionRef`, `Reason`, `Ticket`, pre-Azure refusals (`csrf`, `step_up_required`, `password_policy`, `reveal_limit`, `duplicate_value`), `secret.multi_env_set` and per-vault outcomes | 180–365 days interactive (Analytics tier), 2–7 years archive |
+| **A. Keyring Audit Events** | `KeyringAudit_CL` | Browser `ClientIp`, `UserAgent`, `SessionRef`, `Reason`, `Ticket`, pre-Azure refusals (`csrf`, `step_up_required`, `password_policy`, `reveal_limited`, `invalid_request` for a duplicate value), `secret.multi_env_set` and per-vault outcomes | 180–365 days interactive (Analytics tier), 2–7 years archive |
 | **B. Key Vault Audit Logs** | `AZKVAuditLogs` (preferred) or `AzureDiagnostics` | Ground-truth data-plane log covering Keyring, Azure Portal, CLI, SDKs and workload identities to detect Keyring bypass | 180-365 days interactive, 2-7 years archive |
 | **C. Entra ID Sign-In & PIM Logs** | `SigninLogs`, `AuditLogs` | MFA method, Conditional Access `acrs` step-up grant/deny, device compliance, risk level and PIM elevation approval chain | 90–180 days interactive |
 | **D. Keyring Runtime & Health** | `ContainerAppConsoleLogs` / `AppServiceConsoleLogs` + `/healthz/audit` | HTTP request timings/status codes (no query strings), fallback JSON audit lines, sink queue drops and 503 health probe alerts | 30–90 days interactive |

@@ -55,7 +55,7 @@ No row holds a secret value, a token or Azure's error message.
 | `hunting/*.kql` | Hunting queries, saved in the workspace under "Hunting Queries" |
 | `workbook.json` | The workbook |
 
-A test (`tests/sentinel.rs`) fails if any of these reads a column that isn't in `COLUMNS`, compares `Action`, `Outcome` or `ReasonCode` with a value Keyring never writes, turns a rule on by default, or has a rule without a sample-row case.
+A test (`tests/integration/sentinel.rs`) fails if any of these reads a column that isn't in `COLUMNS`, compares `Action`, `Outcome` or `ReasonCode` with a value Keyring never writes, turns a rule on by default, or has a rule without a sample-row case.
 
 ## Roles
 

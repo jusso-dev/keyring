@@ -94,7 +94,7 @@ Who gets it: the vault's owners, or the admins, as for deletes. A role turned on
 
 The person who acted isn't emailed about their own action, unless they are the only address. Each of these emails is sent only when the action succeeded: a refused or failed action sends nothing.
 
-Not yet confirmed on a real tenant: the access request and activity emails. See the "Access requests" section and the "Activity email:" rows in the "Deployment" section of [real-vault-checklist.md](../real-vault-checklist.md).
+Confirmed on a real tenant on 18-11-2026: the access request, watched read, delete, bulk change and share emails. Not yet confirmed: the role use and health emails. See the "Access requests" section and the "Activity email:" rows in the "Deployment" section of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ## What Keyring checks
 

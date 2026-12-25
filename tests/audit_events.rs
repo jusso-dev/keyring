@@ -1,7 +1,7 @@
-//! Keyring's own audit events (`src/audit.rs`): every audited route writes
+//! Keyring's own audit events (`src/audit/mod.rs`): every audited route writes
 //! exactly one, for every outcome, and the JSON field names are pinned.
 //!
-//! Not Key Vault's audit log, which `tests/audit.rs` covers.
+//! Not Key Vault's audit log, which `tests/integration/audit.rs` covers.
 //!
 //! One test in its own binary, like `no_secrets_in_logs`: `tracing` caches
 //! whether a line is wanted, and tests running alongside without a
@@ -63,7 +63,7 @@ const EXEMPT: &[(&str, &str)] = &[
 /// tests.
 const SELF_AUDITED: &[(&str, &str)] = &[(
     "/hooks/eventgrid",
-    "notify.webhook, one per request that reaches the token check (bounded for bad tokens), written by the handler (no session, no form token); tests/eventgrid_webhook.rs and tests/no_secrets_in_logs.rs",
+    "notify.webhook, one per request that reaches the token check (bounded for bad tokens), written by the handler (no session, no form token); tests/integration/eventgrid_webhook.rs and tests/no_secrets_in_logs.rs",
 )];
 
 /// One route in `src/routes/mod.rs` that takes a POST.

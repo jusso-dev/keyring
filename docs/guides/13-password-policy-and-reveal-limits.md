@@ -83,7 +83,7 @@ Know what it does and doesn't do before you rely on it:
 
 Old versions follow the stricter of their own limit and the current version's. Rollback, **Set a new value**, import, certificate upload and copy to another vault carry the stricter limit onto the new version, so no Keyring step drops it by accident.
 
-Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried by rollback and import, copy only in a real browser, and whether a certificate's tag reaches its backing secret. See the "Reveal limit" and "Copy only in a real browser" rows of [real-vault-checklist.md](../real-vault-checklist.md), and "Does a certificate's tag reach its backing secret".
+Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried by rollback and import, and copy only in a real browser. See the "Reveal limit" and "Copy only in a real browser" rows of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ## What Keyring checks
 

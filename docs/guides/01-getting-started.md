@@ -35,11 +35,11 @@ Everyone who uses Keyring.
 
 3. Look at the home page, headed **Keyring**.
 
-   It says "Everything you do here happens as you. If you can't do it in the Azure portal, you can't do it here." If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that is one link per section.
+   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are links to the main pages.
 
    ![The home page.](../images/screenshots/home.png)
 
-4. Use the menu on the left. It has the same sections: **Vaults**, **Environments**, **Secrets**, **Certificates**, **Keys**, **Expiry**, **Vault health**, **Generator**, **Audit**, **Access** and **My access**.
+4. Use the menu on the left. It has four groups. **Vault**: **Secrets**, **Certificates** and **Keys**. **Across vaults**: **Vaults**, **Environments**, **Expiry**, **Vault health**, **Defender alerts** and **Search**. **Governance**: **Audit**, **Access**, **My access** and **Executive reports**. **Tools**: **Generator**.
 
    Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Environments, Expiry, Vault health and search cover every vault you can see.
 

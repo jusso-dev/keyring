@@ -103,7 +103,7 @@ Keyring enforces its core rules in automated tests so regressions fail CI immedi
 
 ### 4.1 Adding a POST route and audit action
 
-1. Add the variant to `Action` in `src/audit/mod.rs`, add it to `Action::ALL`, and classify it in `as_str()`, `label()`, and `holds_secret_material()` (all exhaustive matches checked by the compiler).
+1. Add one line to `define_actions!` in `src/audit/mod.rs` (the variant, its dotted name and its label), and classify it in `holds_secret_material()`, which the compiler insists on. A test then asks for its event type in `infra/sentinel/parsers/vimAuditEventKeyring.kql`.
 2. Wire the route in `src/routes/mod.rs` with `audited(Action::..., handler)`.
 3. If the route is not nested under `/v/{vault}`, update `Target::from_route` in `src/routes/reason.rs` so the reason gate places the request.
 4. Document the dotted action name in `docs/deploy.md` (under **Audit event fields**) and `docs/design/12-appendices.md` (Appendix B).
@@ -172,7 +172,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 - `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
-- `.github/workflows/release.yml` builds signed multi-arch / `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
+- `.github/workflows/release.yml` builds signed `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 
 ---
 
