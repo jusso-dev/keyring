@@ -212,6 +212,83 @@ async fn purge_when_enabled() {
     );
 }
 
+/// Deleting a certificate deletes the secret and key behind it, and Key Vault
+/// lists those as deleted too. They can't be recovered or destroyed on their
+/// own, so their pages lead to the certificate.
+#[tokio::test]
+async fn a_deleted_certificates_secret_and_key_lead_to_it() {
+    let w = support::world_with(&[("KEYRING_ALLOW_PURGE", "true")]).await;
+    let kv = &w.kv.state;
+    kv.add_cert("web-tls", false, "x");
+    kv.put("plain", "v");
+    kv.soft_delete("plain");
+    kv.add_key_with("signer", "RSA", |_| {});
+    for (kind, name) in [("keys", "signer"), ("certificates", "web-tls")] {
+        let at = format!("/v/kv-test/{kind}/{name}/delete");
+        let res = w.post(&at, &[("confirm_name", name)]).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{at}");
+    }
+    let certificate = "/v/kv-test/certificates/-/deleted/web-tls";
+    for (kind, noun, other) in [("secrets", "secret", "plain"), ("keys", "key", "signer")] {
+        let list = format!("/v/kv-test/{kind}/-/deleted");
+        let (status, html) = w.page(&list).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html.matches("Managed by a certificate").count(), 1);
+        assert!(html.contains(&format!("action=\"{list}/{other}/recover\"")));
+        assert!(!html.contains(&format!("{list}/web-tls/recover")));
+
+        let (status, html) = w.page(&format!("{list}/web-tls")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(&format!("This {noun} belongs to the certificate")));
+        assert!(html.contains(&format!("href=\"{certificate}\"")));
+        assert!(!html.contains("<button type=\"submit\">Recover"));
+        assert!(!html.contains("/web-tls/purge"));
+
+        let (status, html) = w.page(&format!("{list}/web-tls/purge")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(html.contains(&format!("href=\"{certificate}\"")));
+        for change in ["recover", "purge"] {
+            let at = format!("{list}/web-tls/{change}");
+            let res = w.post(&at, &[("confirm_name", "web-tls")]).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{at}");
+            let html = support::body_text(res).await;
+            assert!(html.contains(&format!("This {noun} belongs to a certificate")));
+            assert!(html.contains("Open the deleted certificate"));
+        }
+    }
+    let asked = kv.log.lock().unwrap().clone();
+    for kind in ["secrets", "keys"] {
+        let item = format!("/kv-test/deleted{kind}/web-tls");
+        assert!(!asked.contains(&format!("DELETE {item}")));
+        assert!(!asked.contains(&format!("POST {item}/recover")));
+    }
+
+    let res = w.post(&format!("{certificate}/recover"), &[]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    for kind in ["certificates", "secrets", "keys"] {
+        let (status, _) = w.page(&format!("/v/kv-test/{kind}/web-tls")).await;
+        assert_eq!(status, StatusCode::OK, "{kind}");
+    }
+}
+
+/// Someone who may recover but not look still can: Key Vault decides.
+#[tokio::test]
+async fn a_recover_goes_ahead_when_the_deleted_item_cant_be_read() {
+    let w = support::world().await;
+    w.kv.state.put("plain", "v");
+    w.kv.state.soft_delete("plain");
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::GET,
+        "/deletedsecrets/plain$".into(),
+        403,
+        "Forbidden",
+    ));
+    let res = w
+        .post("/v/kv-test/secrets/-/deleted/plain/recover", &[])
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
 #[tokio::test]
 async fn forged_tokens_refused() {
     let mut w = support::world().await;

@@ -391,6 +391,32 @@ fn is_purge_protection_error(err: &AzureError) -> bool {
     )
 }
 
+/// The page for a deleted secret or key that belongs to a certificate. Key
+/// Vault deleted it with the certificate, and brings it back or destroys it
+/// the same way.
+fn deleted_with_certificate(shell: Shell, kind: Kind, vault: &str, name: &str) -> Halt {
+    crate::audit::refuse(crate::audit::Refusal::ManagedItem);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            match kind {
+                Kind::Key => "This key belongs to a certificate",
+                _ => "This secret belongs to a certificate",
+            },
+            format!(
+                "It was deleted with the certificate {name}. Recover or permanently delete the certificate, and Key Vault does the same to this {}.",
+                kind.noun()
+            ),
+        )
+        .leading_to(
+            &Kind::Certificate.deleted_url(vault, name),
+            "Open the deleted certificate",
+        ),
+    )
+    .into()
+}
+
 /// Turn a failed purge into a page, naming purge protection when that's
 /// the reason.
 pub(crate) fn purge_problem(
@@ -424,6 +450,8 @@ pub(crate) struct DeletedRow {
     pub content_type: String,
     /// What the vault allows, from the deleted item's own attributes.
     pub recovery: Recovery,
+    /// The secret or key behind a certificate.
+    pub managed: bool,
 }
 
 impl DeletedRow {
@@ -441,6 +469,7 @@ impl DeletedRow {
                 .unwrap_or_default(),
             content_type: item.content_type.clone().unwrap_or_default(),
             recovery: Recovery::of(&item.attributes),
+            managed: item.managed,
         }
     }
 }

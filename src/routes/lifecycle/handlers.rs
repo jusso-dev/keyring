@@ -68,7 +68,7 @@ fn calls<'a, L: Lifecycle>(
 }
 
 /// Refuse a purge, on the form and on submit, when the deleted item says the
-/// vault has purge protection.
+/// vault has purge protection or that it belongs to a certificate.
 async fn check_purge<L: Lifecycle>(
     calls: &SoftDelete<'_>,
     vault: &str,
@@ -76,6 +76,9 @@ async fn check_purge<L: Lifecycle>(
     shell: Shell,
 ) -> Result<Shell, Halt> {
     match calls.get(name).await {
+        Ok(item) if item.managed => {
+            Err(super::deleted_with_certificate(shell, L::KIND, vault, name))
+        }
         Ok(item) if Recovery::of(&item.attributes).purge_protected => {
             Err(PageError::new(shell, super::purge_protected_problem(L::KIND, vault, name)).into())
         }
@@ -245,6 +248,16 @@ pub(crate) async fn recover<L: Lifecycle>(
         vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
     let url = state.config.vault_url(&vault);
     let calls = calls::<L>(&state, &session, &url);
+    // A certificate's own secret or key only comes back with it. When the
+    // read fails, Key Vault has the final say.
+    if calls.get(&name).await.is_ok_and(|item| item.managed) {
+        return Err(super::deleted_with_certificate(
+            shell,
+            L::KIND,
+            &vault,
+            &name,
+        ));
+    }
     match guard.write(calls.recover(&name)).await {
         Ok(()) => Ok(super::recovered(&state, L::KIND, &vault, &name)),
         Err(e) => Err(write_problem(

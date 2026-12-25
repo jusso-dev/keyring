@@ -28,6 +28,9 @@ pub struct DeletedItem {
     pub attributes: Attributes,
     /// Only a secret has one.
     pub content_type: Option<String>,
+    /// The secret or key behind a certificate. It was deleted with the
+    /// certificate, and only comes back with it.
+    pub managed: bool,
 }
 
 /// As Key Vault sends it.
@@ -52,6 +55,8 @@ struct Raw {
     attributes: Attributes,
     #[serde(default)]
     content_type: Option<String>,
+    #[serde(default)]
+    managed: Option<bool>,
 }
 
 /// Only the `kid` of a deleted key's JWK is kept.
@@ -130,6 +135,7 @@ fn named(raw: Raw, collection: &str) -> Result<DeletedItem, AzureError> {
         scheduled_purge_date: raw.scheduled_purge_date,
         attributes: raw.attributes,
         content_type: raw.content_type,
+        managed: raw.managed.unwrap_or(false),
     })
 }
 
@@ -192,10 +198,12 @@ mod tests {
             json!({
                 "id": "https://v.vault.azure.net/secrets/s",
                 "deletedDate": 5, "scheduledPurgeDate": 9, "contentType": "text/plain",
+                "managed": true,
                 "attributes": {"recoveryLevel": "CustomizedRecoverable+Purgeable", "recoverableDays": 7}
             }),
         )
         .unwrap();
+        assert!(d.managed);
         assert_eq!((d.deleted_date, d.scheduled_purge_date), (Some(5), Some(9)));
         assert_eq!(d.content_type.as_deref(), Some("text/plain"));
         assert_eq!(d.attributes.recoverable_days, Some(7));

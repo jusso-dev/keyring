@@ -163,6 +163,12 @@ fn pending_conflict(s: &KvState, name: &str) -> Option<Response> {
 }
 
 /// A 400 with Key Vault's own message, which Keyring now shows.
+/// A certificate needs a secret and a key of its own name, so it can't have
+/// the name of one that is already there.
+fn name_conflict(s: &KvState, name: &str) -> Option<Response> {
+    s.plain_item_has(name).then(|| err(409, "Conflict"))
+}
+
 fn bad_request(message: &str) -> Response {
     json_response(
         StatusCode::BAD_REQUEST,
@@ -555,6 +561,9 @@ async fn import(
     if let Some(busy) = pending_conflict(&s, &name) {
         return busy;
     }
+    if let Some(taken) = name_conflict(&s, &name) {
+        return taken;
+    }
     if let Some(refused) = super::keyvault::tag_problem(&body) {
         return refused;
     }
@@ -645,6 +654,9 @@ async fn create(
     if let Some(busy) = pending_conflict(&s, &name) {
         return busy;
     }
+    if let Some(taken) = name_conflict(&s, &name) {
+        return taken;
+    }
     s.creates.lock().unwrap().push(ImportRecord {
         name: name.clone(),
         body: body.clone(),
@@ -686,6 +698,19 @@ async fn create(
     json_response(StatusCode::ACCEPTED, op)
 }
 
+/// Take `name` out, if it is there and belongs to a certificate.
+fn take_managed<T>(
+    items: &mut BTreeMap<String, T>,
+    name: &str,
+    managed: impl Fn(&T) -> bool,
+) -> Option<T> {
+    if items.get(name).is_some_and(managed) {
+        items.remove(name)
+    } else {
+        None
+    }
+}
+
 async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
@@ -693,12 +718,35 @@ async fn delete(
     let Some(c) = s.certs.lock().unwrap().remove(&name) else {
         return err(404, "CertificateNotFound");
     };
+    let (deleted, purge) = (
+        super::now_unix() - 10 * 86_400,
+        super::now_unix() + 80 * 86_400,
+    );
+    // The key and secret behind it go too, and a deleted item says when it
+    // is one of those (REST reference, Secrets, Get Deleted Secrets:
+    // `managed`).
+    if let Some(secret) = take_managed(&mut s.secrets.lock().unwrap(), &name, |x| x.managed) {
+        let gone = super::keyvault::Deleted {
+            secret,
+            deleted,
+            purge,
+        };
+        s.deleted.lock().unwrap().insert(name.clone(), gone);
+    }
+    if let Some(key) = take_managed(&mut s.keys.lock().unwrap(), &name, |x| x.managed) {
+        let gone = super::keys::DeletedKey {
+            key,
+            deleted,
+            purge,
+        };
+        s.deleted_keys.lock().unwrap().insert(name.clone(), gone);
+    }
     s.deleted_certs.lock().unwrap().insert(
         name,
         DeletedCert {
             cert: c,
-            deleted: super::now_unix() - 10 * 86_400,
-            purge: super::now_unix() + 80 * 86_400,
+            deleted,
+            purge,
         },
     );
     json_response(StatusCode::OK, json!({}))
@@ -754,6 +802,16 @@ async fn recover(
     let Some(d) = s.deleted_certs.lock().unwrap().remove(&name) else {
         return err(404, "CertificateNotFound");
     };
+    let secret = take_managed(&mut s.deleted.lock().unwrap(), &name, |d| d.secret.managed);
+    if let Some(d) = secret {
+        s.secrets.lock().unwrap().insert(name.clone(), d.secret);
+    }
+    let key = take_managed(&mut s.deleted_keys.lock().unwrap(), &name, |d| {
+        d.key.managed
+    });
+    if let Some(d) = key {
+        s.keys.lock().unwrap().insert(name.clone(), d.key);
+    }
     s.certs.lock().unwrap().insert(name, d.cert);
     json_response(StatusCode::OK, json!({}))
 }
@@ -769,6 +827,10 @@ async fn purge(
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
         );
     }
+    take_managed(&mut s.deleted.lock().unwrap(), &name, |d| d.secret.managed);
+    take_managed(&mut s.deleted_keys.lock().unwrap(), &name, |d| {
+        d.key.managed
+    });
     match s.deleted_certs.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "CertificateNotFound"),

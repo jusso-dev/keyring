@@ -315,6 +315,7 @@ Keyring calls the Key Vault secrets REST API (version 7.5) directly as the user.
 - Rotate now and the rotation policy use Key Vault's own rotation API. The policy form rotates either a number of days after each version is made or a number of days before it expires, with an expiry and a near-expiry event. Durations Key Vault already holds (for example `P18M`) are sent back unchanged if the field wasn't changed. A policy with parts the form can't show, such as a time in hours, is listed on the page, and saving needs "Replace the whole policy" ticked. Key Vault's default policy (one Notify 30 days before expiry, no expiry) is shown as no policy set.
 - **Enable and disable** set `attributes.enabled` on the current version.
 - **Managed keys**, the ones Key Vault made for a certificate (`managed: true`), are refused on the server for delete, rotate, rotation policy and enable or disable, with a page that sends you to the certificate.
+- **Deleted with their certificate.** Deleting a certificate deletes the secret and key behind it, and Key Vault lists those as deleted too, still `managed: true`. Their pages have no Recover or Permanently delete, lead to the deleted certificate, and a post to either is refused. Recover reads the deleted item first to know; if that read fails, Key Vault decides.
 
 ## Audit
 

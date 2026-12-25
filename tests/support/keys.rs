@@ -434,7 +434,7 @@ fn deleted_item(b: &str, name: &str, d: &DeletedKey, retention: (&str, u32)) -> 
     let mut attributes = d.key.versions.last().map_or_else(|| json!({}), attrs);
     attributes["recoveryLevel"] = json!(retention.0);
     attributes["recoverableDays"] = json!(retention.1);
-    json!({"kid": format!("{b}/keys/{name}"), "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
+    json!({"kid": format!("{b}/keys/{name}"), "managed": d.key.managed, "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
 }
 
 async fn list_deleted(
@@ -478,6 +478,9 @@ async fn recover(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.key_deleted_with_cert(&name) {
+        return super::keyvault::managed_problem("Key", "recover");
+    }
     let Some(d) = s.deleted_keys.lock().unwrap().remove(&name) else {
         return err(404, "KeyNotFound");
     };
@@ -496,6 +499,9 @@ async fn purge(
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
         );
     }
+    if s.key_deleted_with_cert(&name) {
+        return super::keyvault::managed_problem("Key", "purge");
+    }
     match s.deleted_keys.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "KeyNotFound"),
@@ -503,6 +509,11 @@ async fn purge(
 }
 
 impl KvState {
+    fn key_deleted_with_cert(&self, name: &str) -> bool {
+        let deleted = self.deleted_keys.lock().unwrap();
+        deleted.get(name).is_some_and(|d| d.key.managed)
+    }
+
     /// The key Key Vault makes behind each certificate version, with the
     /// same name and version, marked `managed: true` (REST reference, Keys,
     /// Get Key: "managed: True if the key's lifetime is managed by key

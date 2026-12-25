@@ -370,6 +370,45 @@ async fn oversized_upload_with_a_forged_token_reaches_nothing() {
     assert!(w.kv.state.log.lock().unwrap().is_empty());
 }
 
+/// A certificate needs a secret and a key of its own name, so it can't take
+/// the name of one that is there, or that is deleted and still kept.
+#[tokio::test]
+async fn a_name_a_plain_secret_or_key_has_isnt_free_for_a_certificate() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.put("a-secret", "v");
+    kv.put("old-secret", "v");
+    kv.soft_delete("old-secret");
+    kv.add_key_with("a-key", "RSA", |_| {});
+    for name in ["a-secret", "old-secret", "a-key"] {
+        let why = "one of those may have it already";
+        let (status, html) = preview(&w, PLAIN, "web.pfx", &[Part::Text("name", name)]).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        let id = hidden_value(&html, "upload_id").unwrap();
+        let confirm = "/v/kv-test/certificates/-/upload/confirm";
+        let res = w.post(confirm, &[("upload_id", &id)]).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{name}");
+        let html = support::body_text(res).await;
+        assert!(html.contains("Nothing was uploaded"), "{name}");
+        assert!(html.contains(why), "{name}");
+
+        let fields = [
+            ("name", name),
+            ("common_name", "app.example.com"),
+            ("validity_months", "12"),
+            ("issuer", "Self"),
+            ("key", "RSA-2048"),
+            ("format", "pfx"),
+            ("renewal", "auto"),
+            ("renew_days", "30"),
+        ];
+        let res = w.post("/v/kv-test/certificates/-/new", &fields).await;
+        assert_ne!(res.status(), StatusCode::SEE_OTHER, "{name}");
+        assert!(support::body_text(res).await.contains(why), "{name}");
+    }
+    assert!(kv.certs.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn uploading_onto_an_existing_name_says_so() {
     let w = support::world().await;

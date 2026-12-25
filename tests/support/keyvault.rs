@@ -1076,10 +1076,41 @@ async fn get_deleted(
     }
 }
 
+impl KvState {
+    /// Whether a deleted secret is the one behind a certificate.
+    fn deleted_with_cert(&self, name: &str) -> bool {
+        let deleted = self.deleted.lock().unwrap();
+        deleted.get(name).is_some_and(|d| d.secret.managed)
+    }
+
+    /// Whether a secret or key that no certificate made, deleted or not, has
+    /// the name.
+    pub(crate) fn plain_item_has(&self, name: &str) -> bool {
+        let is = |managed: Option<bool>| managed == Some(false);
+        is(self.secrets.lock().unwrap().get(name).map(|s| s.managed))
+            || is(self
+                .deleted
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|d| d.secret.managed))
+            || is(self.keys.lock().unwrap().get(name).map(|k| k.managed))
+            || is(self
+                .deleted_keys
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|d| d.key.managed))
+    }
+}
+
 async fn recover(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.deleted_with_cert(&name) {
+        return managed_problem("Secret", "recover");
+    }
     let Some(d) = s.deleted.lock().unwrap().remove(&name) else {
         return err(404, "SecretNotFound");
     };
@@ -1104,6 +1135,9 @@ async fn purge(
             StatusCode::FORBIDDEN,
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault. Key Vault service will automatically purge it after the retention period has passed."}}),
         );
+    }
+    if s.deleted_with_cert(&name) {
+        return managed_problem("Secret", "purge");
     }
     match s.deleted.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),

@@ -19,15 +19,17 @@
   <tbody>
     {% for row in rows %}
     <tr>
-      <th scope="row" class="item-name">{{ row.name }}</th>
+      <th scope="row" class="item-name">{{ row.name }}{% if row.managed %} <span class="badge badge-muted">Managed by a certificate</span>{% endif %}</th>
       <td class="nowrap">{{ ui::or_none(row.deleted) }}</td>
       <td>{% if row.purge.is_empty() %}<span class="muted">None</span>{% else %}{{ row.purge }} <span class="muted">({{ row.purge_note }})</span>{% endif %}</td>
       <td>
         <div class="row-actions">
+        {% if !row.managed %}
         <form method="post" action="{{ kind.deleted_url(vault, row.name) }}/recover">
           <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
           <button type="submit" class="button-small"{{ ui::needs_attrs(needs, "recover") }}>Recover<span class="visually-hidden"> {{ row.name }}</span></button>
         </form>
+        {% endif %}
         <a href="{{ kind.deleted_url(vault, row.name) }}">Details<span class="visually-hidden"> for {{ row.name }}</span></a>
         </div>
       </td>
