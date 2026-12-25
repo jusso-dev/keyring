@@ -451,7 +451,7 @@ fn azure_refused(
             Problem::new(
                 StatusCode::CONFLICT,
                 "Already shared",
-                format!("{lead} They already have Key Vault Secrets User on this secret. To change the end date, revoke it and share it again. If it was revoked a moment ago, Azure can take a few minutes to finish: wait, then share it again."),
+                format!("{lead} They already have Key Vault Secrets User on this secret. To change the end date of a share made in Keyring, revoke it and share it again. A role given outside Keyring has to be removed in Azure first. If it was revoked a moment ago, Azure can take a few minutes to finish: wait, then share it again."),
             )
         }
         e if asked == Asked::Revoke && crate::azure::pim::too_soon_to_end(e) => Problem::new(

@@ -293,6 +293,7 @@ async fn unreadable_vault_shows_not_read_instead_of_missing() {
         html.contains("tile-label\">In sync where read</span>"),
         "{html}"
     );
+    assert!(html.contains(">In sync where read</option>"), "{html}");
     assert!(!html.contains("badge-ok\">In sync"), "{html}");
     let (_, csv) = w.get("/environments.csv").await;
     assert!(csv.contains("api-token,In sync where read,"), "{csv}");

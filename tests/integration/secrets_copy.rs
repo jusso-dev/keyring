@@ -663,6 +663,36 @@ async fn a_reveal_limit_alone_doesnt_replace_the_targets_tags() {
     assert_eq!(t.target.current("db-password").unwrap().tags, want);
 }
 
+/// The limit is one tag more than a full target can take. Unticking Tags is
+/// no help when the source has none of its own.
+#[tokio::test]
+async fn a_full_target_says_which_side_has_the_tag_too_many() {
+    for (own, advice) in [
+        (false, "Remove a tag from it there first."),
+        (true, "Untick Tags or remove a tag first."),
+    ] {
+        let t = two(&[]).await;
+        let many = |n: usize| (0..n).map(|i| (format!("t{i}"), "x".to_owned()));
+        t.source.put_with("db-password", VALUE, |v| {
+            v.tags = many(if own { 15 } else { 0 }).collect();
+            if !own {
+                v.tags.insert("keyring-reveal".into(), "copy-only".into());
+            }
+        });
+        t.target.put_with("db-password", "old", |v| {
+            v.tags = many(if own { 1 } else { 15 }).collect();
+            if own {
+                v.tags.insert("keyring-reveal".into(), "copy-only".into());
+            }
+        });
+        let html = body_text(t.w.get(REVIEW).await).await;
+        let (status, html) = confirm_reviewed(&t, &html).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains(advice), "{own}: {html}");
+        assert_eq!(t.target.version_count("db-password"), 1);
+    }
+}
+
 /// When the review can't look at the target there is nothing to agree to,
 /// and a post without a stamp never lands on an existing secret.
 #[tokio::test]

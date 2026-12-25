@@ -323,12 +323,17 @@ impl MatrixPage {
 
     fn parity_options(&self) -> [(&'static str, &'static str, bool); 5] {
         let p = self.query.parity.as_str();
+        let in_sync = if self.all_read() {
+            "In sync"
+        } else {
+            "In sync where read"
+        };
         [
             ("", "All", p.is_empty()),
             ("missing", "Missing in an environment", p == "missing"),
             ("attention", "Needs attention", p == "attention"),
             ("drift", "Metadata differs", p == "drift"),
-            ("complete", "In sync", p == "complete"),
+            ("complete", in_sync, p == "complete"),
         ]
     }
 

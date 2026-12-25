@@ -239,7 +239,7 @@ fn tags_to_bring(item: &SecretItem) -> usize {
 }
 
 /// Said when a copy would have no owner while the policy is on.
-const OWNER_MISSING: &str = "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one. Give the source an owner with Edit details and bring its tags, then copy it. Nothing was copied.";
+const OWNER_MISSING: &str = "Keyring is set to need an owner on every secret it writes, and this copy doesn't bring one. Give the source an owner with Edit details and bring its tags, then copy it. Nothing was copied.";
 
 /// Said when a date the copy brings doesn't fit one the target keeps.
 const DATES_CLASH: &str = "The start date would be on or after the expiry date, counting the one the secret there already has. Untick Start and expiry dates, or change the dates first.";
@@ -929,6 +929,12 @@ async fn apply_inner(
             ));
         }
     }
+    // With none of the source's own tags in it, the target is what's full.
+    let what_to_do = if Bring::from_form(&f).tags && tags_to_bring(&source) > 0 {
+        "Untick Tags or remove a tag first."
+    } else {
+        "Remove a tag from it there first."
+    };
     if body
         .tags
         .as_ref()
@@ -942,7 +948,7 @@ async fn apply_inner(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Not copied",
                 format!(
-                    "Carrying the reveal limit onto {} in {} would pass Key Vault's {} tags. Untick Tags or remove a tag first. Nothing was copied.",
+                    "Carrying the reveal limit onto {} in {} would pass Key Vault's {} tags. {what_to_do} Nothing was copied.",
                     target.name,
                     target.vault,
                     crate::routes::secrets::form::MAX_TAGS

@@ -48,7 +48,7 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 | Key Vault gives no clear answer to the write | "Keyring can't tell if it was copied". Select **Check it now** to see the target's versions before you copy again |
 | Someone changed the target after you reviewed the copy | "The target changed since you checked it". Nothing was copied: review it again |
 | Keyring couldn't check the target | "Keyring couldn't check whether" the name "exists in" the vault. You can't copy until it can: check you can read secrets there, then try again |
-| Your Keyring needs an owner and the copy wouldn't have one | "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one". Give the source an owner with **Edit details**, or tick **Tags** |
+| Your Keyring needs an owner and the copy doesn't bring one, whether or not the target has its own | "Keyring is set to need an owner on every secret it writes, and this copy doesn't bring one". Give the source an owner with **Edit details**, or tick **Tags** |
 | The source belongs to a certificate | No **Copy to another vault** button. Certificates' backing secrets can't be copied |
 | The expiry date has passed | "It doesn't bring the expiry date, which has passed." |
 | Reason, step-up and audit checks | As for **Show value** (see [02 Secrets](02-secrets.md)) |

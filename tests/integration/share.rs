@@ -1441,12 +1441,14 @@ async fn shares_come_and_go_and_both_pages_say_so() {
         let said = format!("step {step}: {secret} and {name}, {has}");
         if r.usize(3) > 0 || !has {
             let days = 1 + r.usize(29) as i64;
+            // Together, in case midnight comes between them.
+            let (until, shown_until) = (in_days(days), dmy(days));
             let pim = r.usize(2) == 0;
             if !pim {
                 let code = Some((400, "AadPremiumLicenseRequired"));
                 w.arm.state.share.lock().unwrap().pim_fail = code;
             }
-            let fields = [("principal", id), ("who", ""), ("until", &in_days(days))];
+            let fields = [("principal", id), ("who", ""), ("until", &*until)];
             let res = w.post(&form, &fields).await;
             let status = res.status();
             let html = body_text(res).await;
@@ -1459,7 +1461,7 @@ async fn shares_come_and_go_and_both_pages_say_so() {
                 assert!(html.contains("already have"), "{said}: {html}");
                 did[2] += 1;
             } else {
-                model.insert((secret, name), (dmy(days), pim));
+                model.insert((secret, name), (shown_until, pim));
                 did[0] += 1;
             }
             w.arm.state.share.lock().unwrap().pim_fail = None;

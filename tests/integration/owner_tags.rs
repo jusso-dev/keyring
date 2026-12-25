@@ -665,7 +665,7 @@ async fn require_owner_on_import_bulk_and_copy() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text(body_text(res).await).contains("this copy wouldn't have one"));
+    assert!(text(body_text(res).await).contains("this copy doesn't bring one"));
     assert!(target.current("ownerless").is_none());
     assert!(
         w.kv.state
