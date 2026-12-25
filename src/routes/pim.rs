@@ -935,6 +935,7 @@ pub(super) async fn activate(
                 AzureError::Status { code, .. }
                     if code.as_deref() == Some("RoleAssignmentExists") =>
                 {
+                    session.0.forget_permissions();
                     // The request set no end time, so the page names none.
                     let mut page = result(Outcome::Done, "This role is already on", String::new());
                     page.minutes = String::new();
@@ -1130,6 +1131,9 @@ pub(super) async fn my_access(
     Path(vault): Path<String>,
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::MyAccess, &vault)?;
+    // What is on may have changed outside Keyring since the buttons last asked:
+    // someone approved a request, or a role ended.
+    session.0.forget_permissions();
     let read = read_mine(&state, &session, &vault);
     let page = match tokio::time::timeout(LOOKUP_TIMEOUT * 2, read).await {
         Ok(Ok(Some(m))) => m,
@@ -1321,9 +1325,11 @@ async fn read_mine(
     for e in eligible.iter().filter(|e| is_kv(&e.role)) {
         let state = match e.span.when(now) {
             When::Now => {
-                let on = on_now.iter().any(|a| {
-                    a.activated && a.role == e.role && a.scope.eq_ignore_ascii_case(&e.scope)
-                });
+                // However it came to be on: PIM won't turn on a role that
+                // an admin has given outright at the same scope either.
+                let on = on_now
+                    .iter()
+                    .any(|a| a.role == e.role && a.scope.eq_ignore_ascii_case(&e.scope));
                 let waiting = pending
                     .iter()
                     .any(|p| p.role == e.role && p.scope.eq_ignore_ascii_case(&e.scope));

@@ -55,6 +55,7 @@ mod pressed_twice;
 mod proxy;
 mod reason;
 mod reveal_limits;
+mod roles_day;
 mod rotation_tags;
 mod route_sweep;
 mod search;

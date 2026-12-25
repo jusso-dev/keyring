@@ -410,17 +410,26 @@ impl ActivityWatch {
         {
             to.insert(0, o.clone());
         }
-        let to = without_actor(to, ev.actor_upn.as_deref());
+        // The sender writes to nobody outside the allowed domains. So they
+        // aren't somebody else to tell in place of the reader, and don't use
+        // up one of the hour's emails. It still gets them, to count.
+        let (to, outside): (Vec<_>, Vec<_>) = to.into_iter().partition(|a| self.notifier.allows(a));
+        let mut to = without_actor(to, ev.actor_upn.as_deref());
+        let mut last = false;
+        if !to.is_empty() {
+            let Some(l) = self.allow_read(&item) else {
+                tracing::info!(
+                    notify_type = NotifyType::WatchedReads.as_str(),
+                    "notify: watched item read too often this hour; not emailed again"
+                );
+                return;
+            };
+            last = l;
+        }
+        to.extend(outside);
         if to.is_empty() {
             return;
         }
-        let Some(last) = self.allow_read(&item) else {
-            tracing::info!(
-                notify_type = NotifyType::WatchedReads.as_str(),
-                "notify: watched item read too often this hour; not emailed again"
-            );
-            return;
-        };
         let mut n = self
             // A `notify` address is chosen by whoever can write the item's
             // tags. It is told where a reader came from only when the

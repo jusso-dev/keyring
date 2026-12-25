@@ -800,6 +800,173 @@ pub(crate) struct PimMock {
     pub requests: Vec<(String, serde_json::Value)>,
     /// Paths of every PIM read.
     pub reads: Vec<String>,
+    /// A PIM that keeps what it is asked. In place of `active`, `pending`
+    /// and `reply` when set.
+    pub live: Option<LivePim>,
+}
+
+/// What a PIM that keeps state has: roles on, coming or over, and every
+/// request made.
+#[derive(Clone, Default)]
+pub(crate) struct LivePim {
+    pub on: Vec<LiveRole>,
+    pub requests: Vec<LiveRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveRole {
+    pub scope: String,
+    pub role: String,
+    /// Turned on by the person, not given by an admin.
+    pub activated: bool,
+    /// Unix seconds.
+    pub from: i64,
+    pub until: Option<i64>,
+}
+
+impl LiveRole {
+    pub(crate) fn is_on(&self, now: i64) -> bool {
+        self.from <= now && self.until.is_none_or(|t| t > now)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveRequest {
+    pub scope: String,
+    pub role: String,
+    pub kind: String,
+    pub status: String,
+    pub minutes: i64,
+}
+
+impl PimMock {
+    /// What PIM does with a request, in the order it is written down in
+    /// "Common errors returned by Azure Privileged Identity Management API":
+    /// <https://learn.microsoft.com/rest/api/authorization/includes/privileged-role-common-errors>
+    fn take_request(&mut self, path: &str, body: &serde_json::Value) -> Response {
+        let refuse = |code: &str, message: String| {
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"code": code, "message": message}}),
+            )
+        };
+        let p = &body["properties"];
+        let scope = path
+            .split("/providers/Microsoft.Authorization/")
+            .next()
+            .unwrap();
+        let role = p["roleDefinitionId"].as_str().unwrap();
+        let role = role.rsplit('/').next().unwrap();
+        assert_eq!(p["principalId"], USER_OID);
+        let live = self.live.as_mut().unwrap();
+        let now = now_unix();
+        let is = |s: &str, r: &str| s.eq_ignore_ascii_case(scope) && r == role;
+        let kind = p["requestType"].as_str().unwrap();
+        let answer = |live: &mut LivePim, status: &str, minutes: i64| {
+            live.requests.push(LiveRequest {
+                scope: scope.into(),
+                role: role.into(),
+                kind: kind.into(),
+                status: status.into(),
+                minutes,
+            });
+            json_response(
+                StatusCode::CREATED,
+                json!({"properties": {"status": status, "requestType": kind}}),
+            )
+        };
+        let on = live
+            .on
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| is(&a.scope, &a.role) && a.is_on(now))
+            .max_by_key(|(_, a)| a.activated)
+            .map(|(at, _)| at);
+        if kind == "SelfDeactivate" {
+            return match on {
+                Some(at) if live.on[at].activated => {
+                    if now - live.on[at].from < 5 * 60 {
+                        return refuse("ActiveDurationTooShort", "x".into());
+                    }
+                    live.on.remove(at);
+                    answer(live, "Revoked", 0)
+                }
+                _ => refuse("RoleAssignmentDoesNotExist", "x".into()),
+            };
+        }
+        assert_eq!(kind, "SelfActivate");
+        let schedule = &p["linkedRoleEligibilityScheduleId"];
+        let mut broken = Vec::new();
+        if !self
+            .eligible
+            .iter()
+            .any(|(s, g, id)| is(s, g) && schedule == id)
+        {
+            broken.push("EligibilityRule");
+        }
+        let rule = |id: &str| {
+            let rules = self.policies.get(role).and_then(|r| r.as_array());
+            rules
+                .and_then(|r| r.iter().find(|r| r["id"] == id))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let minutes = |v: &serde_json::Value| {
+            let v = v.as_str().unwrap().strip_prefix("PT").unwrap();
+            let (h, m) = v.split_once('H').unwrap_or(("0", v));
+            let m = m.trim_end_matches('M');
+            h.parse::<i64>().unwrap() * 60 + if m.is_empty() { 0 } else { m.parse().unwrap() }
+        };
+        let asked = minutes(&p["scheduleInfo"]["expiration"]["duration"]);
+        if asked > minutes(&rule("Expiration_EndUser_Assignment")["maximumDuration"]) {
+            broken.push("ExpirationRule");
+        }
+        let wants = rule("Enablement_EndUser_Assignment")["enabledRules"].to_string();
+        if wants.contains("Justification") && p["justification"].as_str().is_none() {
+            broken.push("JustificationRule");
+        }
+        if wants.contains("Ticketing") && p["ticketInfo"]["ticketNumber"].as_str().is_none() {
+            broken.push("TicketingRule");
+        }
+        if !broken.is_empty() {
+            return refuse(
+                "RoleAssignmentRequestPolicyValidationFailed",
+                format!("The following policy rules failed: {}", json!(broken)),
+            );
+        }
+        if on.is_some() {
+            return refuse(
+                "RoleAssignmentExists",
+                "The Role assignment already exists.".into(),
+            );
+        }
+        if live
+            .requests
+            .iter()
+            .any(|r| is(&r.scope, &r.role) && r.status == "PendingApproval")
+        {
+            return refuse("PendingRoleAssignmentRequest", "x".into());
+        }
+        let approval = rule("Approval_EndUser_Assignment");
+        if approval["setting"]["isApprovalRequired"] == true {
+            return answer(live, "PendingApproval", asked);
+        }
+        live.turn_on(scope, role, asked);
+        answer(live, "Provisioned", asked)
+    }
+}
+
+impl LivePim {
+    pub(crate) fn turn_on(&mut self, scope: &str, role: &str, minutes: i64) {
+        let from = now_unix();
+        self.on.push(LiveRole {
+            scope: scope.into(),
+            role: role.into(),
+            activated: true,
+            from,
+            until: Some(from + minutes * 60),
+        });
+    }
 }
 
 /// One PIM end-user rule set: maximum, and which of justification,
@@ -864,6 +1031,9 @@ async fn pim_answer(
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let mut m = s.authz.lock().unwrap();
         m.pim.requests.push((path.to_owned(), body.clone()));
+        if m.pim.live.is_some() {
+            return Some(m.pim.take_request(path, &body));
+        }
         return Some(match m.pim.reply.clone() {
             Some((status, reply)) => json_response(StatusCode::from_u16(status).unwrap(), reply),
             None => json_response(
@@ -907,6 +1077,20 @@ async fn pim_answer(
     }
     if path.ends_with(ACTIVE) {
         assert!(query.contains("asTarget()"), "{query}");
+        if let Some(live) = &m.pim.live {
+            let value: Vec<_> = live
+                .on
+                .iter()
+                .map(|a| {
+                    json!({"properties": {
+                        "scope": a.scope, "roleDefinitionId": role_id(&a.role), "principalId": USER_OID,
+                        "assignmentType": if a.activated { "Activated" } else { "Assigned" },
+                        "status": "Provisioned", "startDateTime": rfc3339_utc(a.from),
+                        "endDateTime": a.until.map(rfc3339_utc)}})
+                })
+                .collect();
+            return Some(json_response(StatusCode::OK, json!({"value": value})));
+        }
         let value: Vec<_> = m.pim.active.iter().enumerate().map(|(i, (scope, g, kind, end))| {
             let mut v = json!({"properties": {
             "scope": scope, "roleDefinitionId": role_id(g), "principalId": USER_OID, "assignmentType": kind,
@@ -922,6 +1106,17 @@ async fn pim_answer(
         assert!(query.contains("asRequestor()"), "{query}");
         if let Some(status) = m.pim.pending_status {
             return Some(err(status, "AuthorizationFailed"));
+        }
+        if let Some(live) = &m.pim.live {
+            let value: Vec<_> = live
+                .requests
+                .iter()
+                .map(|r| {
+                    json!({"properties": {"scope": r.scope, "roleDefinitionId": role_id(&r.role),
+                           "requestType": r.kind, "status": r.status}})
+                })
+                .collect();
+            return Some(json_response(StatusCode::OK, json!({"value": value})));
         }
         let value: Vec<_> = m.pim.pending.iter().map(|(scope, g, status)| json!({"properties": {
             "scope": scope, "roleDefinitionId": role_id(g), "requestType": "SelfActivate", "status": status}})).collect();
@@ -2271,6 +2466,21 @@ impl World {
             .body(axum::body::Body::empty())
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
+    }
+
+    /// The page an answer leads to, with the message it left for it. The
+    /// answer's own page when it isn't a redirect.
+    pub(crate) async fn landed(&self, res: axum::http::Response<axum::body::Body>) -> String {
+        use tower::ServiceExt;
+        if res.status() != axum::http::StatusCode::SEE_OTHER {
+            return body_text(res).await;
+        }
+        let flash = flash_cookie(&res).unwrap_or_default();
+        let req = axum::http::Request::get(location(&res))
+            .header("cookie", format!("{}; {flash}", self.cookie))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        body_text(self.app.clone().oneshot(req).await.unwrap()).await
     }
 
     /// POST a form. `csrf` is added automatically.

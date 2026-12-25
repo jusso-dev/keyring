@@ -55,6 +55,9 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- A watched read told nobody when the item's `notify` tag named the reader and somebody outside `KEYRING_NOTIFY_ALLOWED_DOMAINS`, and used up one of the item's four emails an hour. Addresses that Keyring may not write to don't count for either.
+- After somebody approved a role, **My access** said that it was on while **Show value** and the other buttons stayed greyed out for up to five minutes. Opening My access, or being told that a role is already on, makes Keyring ask Azure again.
+- **My access** offered **Activate** for an eligible role that an admin has also given outright at the same scope, which PIM can only refuse. It says **On now**.
 - Uploading a `.pem` in which one certificate's last line is cut short lost the private key after it: the check said that the key belongs to the certificate, and Key Vault then refused the file.
 - **Deleted secrets** and **Deleted keys** offered **Recover** and **Permanently delete** on the secret and key behind a deleted certificate, which only come back, or go, with the certificate. They are marked **Managed by a certificate** and lead to it.
 - Two Sentinel rules compared names to the letter, though Key Vault's are the same in any case: the one for probing could count a vault twice, and the one for reads with no event could match nothing.

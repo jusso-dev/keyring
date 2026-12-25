@@ -6,14 +6,6 @@ use axum::http::StatusCode;
 use support::{body_text, location};
 
 /// The flash cookie a redirect set, as `name=value`.
-fn flash_cookie(res: &axum::http::Response<axum::body::Body>) -> Option<String> {
-    res.headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
-        .find(|c| c.starts_with("keyring_flash="))
-}
-
 #[tokio::test]
 async fn delete_needs_the_name_typed() {
     let w = support::world().await;
@@ -120,7 +112,7 @@ async fn recover_flash_says_it_can_take_a_few_seconds() {
     let res = w
         .post("/v/kv-test/secrets/-/deleted/db-password/recover", &[])
         .await;
-    let flash = flash_cookie(&res).unwrap();
+    let flash = support::flash_cookie(&res).unwrap();
     w.cookie = format!("{}; {flash}", w.cookie);
     let (_, html) = w.page("/v/kv-test/secrets/-/deleted").await;
     assert!(html.contains("Recovering db-password"), "{html}");

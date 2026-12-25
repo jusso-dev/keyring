@@ -2,9 +2,8 @@
 
 use crate::support;
 
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use support::{body_text, location};
-use tower::ServiceExt;
 
 fn create_fields<'a>(name: &'a str, issuer: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
@@ -479,19 +478,6 @@ async fn pending_request_can_be_cancelled() {
     );
 }
 
-/// The page a post answers with, or the one it sends them to with its message.
-async fn said_after(w: &support::World, res: axum::response::Response) -> String {
-    let Some(flash) = support::flash_cookie(&res) else {
-        return body_text(res).await;
-    };
-    let req = Request::builder()
-        .uri(location(&res))
-        .header("cookie", format!("{}; {flash}", w.cookie))
-        .body(axum::body::Body::empty())
-        .unwrap();
-    body_text(w.app.clone().oneshot(req).await.unwrap()).await
-}
-
 /// Key Vault only takes a request to cancel for one still in progress. One
 /// that failed can be cleared away, and one that was issued meanwhile, or
 /// has gone, isn't said to be cancelled.
@@ -540,7 +526,7 @@ async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
             .post("/v/kv-test/certificates/pub-tls/pending/cancel", &[])
             .await;
         assert_eq!(res.status().as_u16(), status, "{became:?}");
-        let said = said_after(&w, res).await;
+        let said = w.landed(res).await;
         assert!(said.contains(says), "{became:?}: {said}");
         // Key Vault can't take back what it asked the issuer for.
         assert_eq!(
@@ -603,7 +589,7 @@ async fn a_cancel_that_goes_wrong_half_way_says_what_is_known() {
             .collect();
         let res = w.post(cancel, &[]).await;
         assert_eq!(res.status().as_u16(), status, "{fails:?}");
-        let said = said_after(&w, res).await;
+        let said = w.landed(res).await;
         assert!(said.contains(says), "{fails:?}: {said}");
         assert!(!said.contains("Nothing to cancel"), "{fails:?}: {said}");
     }

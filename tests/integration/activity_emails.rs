@@ -622,3 +622,168 @@ async fn owners_outside_the_allow_list_fall_back_to_the_admins() {
     assert_eq!(m.len(), 1);
     assert_eq!(to(&m[0]), ["ops@example.com"]);
 }
+
+/// One address as the model has it: who it reaches, and whether Keyring may
+/// write to it at all.
+fn mailbox(a: &str) -> Option<String> {
+    let a = a.trim().to_ascii_lowercase();
+    let (local, domain) = a.split_once('@')?;
+    (domain == "example.com").then(|| format!("{}@{domain}", local.split('+').next().unwrap()))
+}
+
+/// Hours of random reveals, rollbacks, deletes, purges and bulk changes, with
+/// watchers and owners coming and going. Every email that should be sent is,
+/// to the people it should reach, and no other.
+#[tokio::test]
+async fn a_random_day_tells_the_right_people_and_nobody_else() {
+    use crate::bug_history_props::Rng;
+    const ME: &str = "alex@example.com";
+    let r = &mut Rng::from_env(11);
+    let owner_too = r.usize(2) == 0;
+    let (w, acs) = world_with(
+        "watched-reads,destructive",
+        &[
+            ("KEYRING_ALLOW_PURGE", "true"),
+            ("KEYRING_NOTIFY_ALLOWED_DOMAINS", "example.com"),
+            ("KEYRING_NOTIFY_RATE_PER_HOUR", "1000"),
+            (
+                "KEYRING_NOTIFY_OWNER_ON_READ",
+                if owner_too { "true" } else { "false" },
+            ),
+        ],
+    )
+    .await;
+    let kv = w.kv.state.clone();
+    let people = [
+        "sam@example.com",
+        "Kim@Example.com",
+        ME,
+        "Alex+watch@example.com",
+        "lead@example.com",
+        "someone@elsewhere.test",
+        "not an address",
+    ];
+    // Everyone in `named` that may be written to, once each, without the
+    // person who did it unless there is nobody else.
+    let told = |named: &[&str]| -> std::collections::BTreeSet<String> {
+        let all: std::collections::BTreeSet<_> = named.iter().filter_map(|a| mailbox(a)).collect();
+        let others: std::collections::BTreeSet<_> =
+            all.iter().filter(|a| *a != ME).cloned().collect();
+        if others.is_empty() { all } else { others }
+    };
+    let mut want: Vec<(String, String, String)> = Vec::new();
+    let mut reads = std::collections::HashMap::<String, usize>::new();
+    let mut vault_owners: Vec<&str> = Vec::new();
+    for step in 0..140 {
+        let name = ["one", "two", "three"][r.usize(3)];
+        let base = "/v/kv-test/secrets";
+        let live = kv.secrets.lock().unwrap().contains_key(name);
+        let gone = kv.deleted.lock().unwrap().contains_key(name);
+        let mut expect = |to: std::collections::BTreeSet<String>, what: &str, item: &str| {
+            want.extend(
+                to.into_iter()
+                    .map(|a| (a, what.to_owned(), item.to_owned())),
+            );
+        };
+        let owners_or_admins = |vault_owners: &[&str]| {
+            let to = told(vault_owners);
+            if to.is_empty() {
+                told(&["ops@example.com"])
+            } else {
+                to
+            }
+        };
+        match r.usize(10) {
+            0 if !live && !gone => {
+                kv.put(name, "v0");
+            }
+            0 => {
+                vault_owners = (0..r.usize(3)).map(|_| *r.pick(&people)).collect();
+                owners(&w, &vault_owners.join("; "));
+            }
+            1..=3 if live => {
+                let owner = *r.pick(&people);
+                let notify: Vec<&str> = (0..r.usize(4)).map(|_| *r.pick(&people)).collect();
+                kv.put(name, &format!("v{step}"));
+                tag(&w, name, "owner", owner);
+                if !notify.is_empty() {
+                    tag(&w, name, "notify", &notify.join(", "));
+                }
+            }
+            4..=6 if live => {
+                let tags = kv.current(name).unwrap().tags;
+                let empty = String::new();
+                let mut named: Vec<&str> =
+                    tags.get("notify").unwrap_or(&empty).split(',').collect();
+                if owner_too {
+                    named.push(tags.get("owner").unwrap_or(&empty));
+                }
+                let first = kv.secrets.lock().unwrap()[name].versions[0].version.clone();
+                let back = kv.version_count(name) > 1 && r.usize(3) == 0;
+                let (what, res) = if back {
+                    let form = [("version", first.as_str())];
+                    let to = format!("{base}/{name}/rollback");
+                    let what = "rolled a secret back to an earlier version";
+                    (what, w.post(&to, &form).await)
+                } else {
+                    let to = format!("{base}/{name}/reveal");
+                    ("revealed a secret's value", w.post(&to, &[]).await)
+                };
+                let done = res.status().is_success() || res.status().is_redirection();
+                assert!(done, "{step}: {what}: {}", res.status());
+                let to = told(&named);
+                let n = reads.entry(name.into()).or_default();
+                if !to.is_empty() && *n < 4 {
+                    *n += 1;
+                    expect(to, what, name);
+                }
+            }
+            7 if live => {
+                let form = [("confirm_name", name)];
+                let res = w.post(&format!("{base}/{name}/delete"), &form).await;
+                assert_eq!(res.status(), StatusCode::SEE_OTHER, "{step}");
+                expect(owners_or_admins(&vault_owners), "deleted a secret", name);
+            }
+            7 | 8 if gone => {
+                let form = [("confirm_name", name)];
+                let res = w
+                    .post(&format!("{base}/-/deleted/{name}/purge"), &form)
+                    .await;
+                assert_eq!(res.status(), StatusCode::SEE_OTHER, "{step}");
+                let what = "purged (permanently deleted) a secret";
+                expect(owners_or_admins(&vault_owners), what, name);
+            }
+            _ => {}
+        }
+        // The owners are read after the answer. Let that end, so that the
+        // next step's owners aren't the ones it finds.
+        w.state.activity.as_ref().unwrap().shutdown().await;
+    }
+    let sent = || -> Vec<(String, String, String)> {
+        let bodies = acs.state.attempts().into_iter().map(|a| a.body);
+        bodies
+            .flat_map(|m| {
+                let t = text(&m);
+                let fact = |k: &str| {
+                    let (_, v) = t.split_once(k).unwrap();
+                    v.lines().next().unwrap().trim().to_owned()
+                };
+                let (what, item) = (fact("What: "), fact("Item: secret "));
+                let to = to(&m).into_iter();
+                to.map(|a| (mailbox(&a).unwrap(), what.clone(), item.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let start = std::time::Instant::now();
+    while sent().len() < want.len() && start.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut got = sent();
+    got.sort();
+    want.sort();
+    assert!(want.len() > 5, "{want:?}");
+    assert_eq!(got, want);
+    assert!(acs.state.violations().is_empty());
+}
