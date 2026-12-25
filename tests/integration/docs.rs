@@ -755,3 +755,36 @@ fn readme_has_no_hype_words() {
         "README shouldn't use em dashes"
     );
 }
+
+/// The README says to load `.env` into the shell. A line the shell can't read
+/// ends the file there, and every setting after it is off without a word.
+#[test]
+fn the_example_settings_load_in_a_shell() {
+    let example = std::fs::read_to_string(".env.example").unwrap();
+    let set: Vec<String> = example
+        .lines()
+        .map(|l| l.strip_prefix("# ").unwrap_or(l))
+        .filter(|l| {
+            l.split_once('=').is_some_and(|(k, _)| {
+                k.contains('_') && k.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    assert!(set.len() > 30, "{set:?}");
+    let last = set.last().unwrap().split_once('=').unwrap();
+    let script = format!(
+        "{}\nprintf '%s %s' \"$KEYRING_REASON_TICKET_PATTERN\" \"${}\"",
+        set.join("\n"),
+        last.0
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("(INC|CHG)[0-9]{{7}} {}", last.1)
+    );
+}

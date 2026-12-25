@@ -50,6 +50,25 @@ run "defaults_plan" {
   command = plan
 }
 
+run "the_size_follows_the_security_type" {
+  command = plan
+  variables {
+    security_type = "ConfidentialVM"
+  }
+  assert {
+    condition     = azurerm_linux_virtual_machine.this.size == "Standard_DC2as_v5"
+    error_message = "A confidential VM needs a confidential size."
+  }
+}
+
+run "a_confidential_size_cannot_run_trusted_launch" {
+  command = plan
+  variables {
+    vm_size = "Standard_DC2as_v5"
+  }
+  expect_failures = [var.vm_size]
+}
+
 run "only_the_proxy_reaches_keyring" {
   command = plan
   variables {

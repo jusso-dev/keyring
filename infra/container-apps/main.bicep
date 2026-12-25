@@ -147,6 +147,9 @@ param staleAfterDays int = 0
 @maxValue(365)
 param expiryWarnDays int = 0
 
+@description('Custom domains bound to the app, such as [{ name: \'keyring.example.com\', bindingType: \'SniEnabled\', certificateId: \'<resource ID of the certificate in the environment>\' }]. Bind the domain first (portal or az containerapp hostname bind), then list it here: a deployment replaces the whole ingress, so a domain left out of it is taken off.')
+param customDomains array = []
+
 @description('Replicas. Sessions live in memory, so keep this at 1 unless you add session affinity (enabled below for more than 1).')
 @minValue(1)
 @maxValue(10)
@@ -185,7 +188,7 @@ param notifyDataLocation string = 'Australia'
 @description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
 param notifyDomainVerified bool = true
 
-@description('Which notices to send, separated by commas: expiry, access-requests, watched-reads, destructive, role-use, health. Empty sends none.')
+@description('Which notices to send, separated by commas: access-requests, watched-reads, destructive, role-use, shares, health. Empty sends none. Expiry notices go through infra/alerts instead.')
 param notifyTypes string = ''
 
 @description('Addresses, separated by commas, for health and fallback notices.')
@@ -424,6 +427,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!configOnly) {
           ipAddressRange: range
           action: 'Allow'
         }]
+        customDomains: empty(customDomains) ? null : customDomains
         stickySessions: {
           affinity: replicas > 1 ? 'sticky' : 'none'
         }

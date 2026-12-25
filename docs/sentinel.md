@@ -19,7 +19,7 @@ Before enabling Sentinel rules in production, confirm these six baseline setting
 3. **True client IPs**: set `KEYRING_TRUSTED_PROXY_HOPS` to match your reverse proxy / Front Door / Application Gateway hop count so `reveal-new-ip` and `app-attack` see real browser IPs.
 4. **Reason & ticket enrichment**: set `KEYRING_REQUIRE_REASON=reveal` (or `all`) and `KEYRING_REASON_TICKET_PATTERN` so every sensitive audit row carries change/incident context.
 5. **Diagnostic settings on every vault**: verify all production Key Vaults send `AuditEvent` to Log Analytics (`AZKVAuditLogs` preferred) using Keyring's **Vault health** view.
-6. **Health probe monitoring**: point an Azure Monitor availability test at `/healthz/audit` and `/healthz/notify` (both return HTTP 503 when degraded) and enable `health` in `KEYRING_NOTIFY_TYPES`.
+6. **Health probe monitoring**: probe `/healthz/audit` and `/healthz/notify` from inside your network (both return HTTP 503 when degraded; Azure Monitor's availability tests come from the internet and can't reach them) and enable `health` in `KEYRING_NOTIFY_TYPES`.
 
 ## What is in the table
 
@@ -84,7 +84,7 @@ az deployment group create -g <workspace resource group> \
   -f infra/sentinel/main.bicep -p infra/sentinel/main.bicepparam
 ```
 
-With only `workspaceName` set (or the example file as it is), it adds the parsers, the hunting queries and the workbook, and six rules, all turned off. Nothing raises an alert or an incident until you turn a rule on, either with its parameter or in Sentinel's **Analytics** blade.
+With only `workspaceName` set, it adds the parsers, the hunting queries and the workbook, and six rules, all turned off. With `keyringOutboundIps` set too, as in the example file, there are eight: two compare Keyring's events with Key Vault's log, and need to know which calls are Keyring's. Nothing raises an alert or an incident until you turn a rule on, either with its parameter or in Sentinel's **Analytics** blade.
 
 To remove it, delete the rules (named by a GUID; their display names start with "Keyring:"), the saved searches `vimAuditEventKeyring`, `ASimAuditEventKeyring` and `keyring-*`, and the "Keyring audit" workbook.
 

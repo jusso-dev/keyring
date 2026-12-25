@@ -178,7 +178,7 @@ param notifyDataLocation string = 'Australia'
 @description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
 param notifyDomainVerified bool = true
 
-@description('Which notices to send, separated by commas: expiry, access-requests, watched-reads, destructive, role-use, health. Empty sends none.')
+@description('Which notices to send, separated by commas: access-requests, watched-reads, destructive, role-use, shares, health. Empty sends none. Expiry notices go through infra/alerts instead.')
 param notifyTypes string = ''
 
 @description('Addresses, separated by commas, for health and fallback notices.')

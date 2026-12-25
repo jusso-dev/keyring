@@ -54,6 +54,9 @@ Keyring still calls each vault as the signed-in person. The network only decides
    | `api.loganalytics.io` | Audit view queries |
    | `<vault>.vault.azure.net` | Vaults that are reached publicly, not through a private endpoint |
    | `<rule>.<region>.ingest.monitor.azure.com` | The audit sink, if it's on: Keyring's own audit events, written as its managed identity |
+   | `graph.microsoft.com` | Sharing, if it's on: finding people and groups to share with |
+   | `<name>.<geography>.communication.azure.com` | Email, if it's on |
+   | `<account>.blob.core.windows.net` | Shared write claims, if `writeLockAccount` is set. Without it nothing can be changed |
    | Your container registry, for example `<name>.azurecr.io` and `<name>.<region>.data.azurecr.io` | So the platform can pull the image on start and restart. Without it a restart fails |
 
    If you use an outbound proxy rather than routing, see the README, "Behind a proxy".
@@ -70,7 +73,7 @@ If the vault has a firewall that allows some public addresses but not Keyring's,
 
 ## Checking it works
 
-From inside Keyring's network (for example the App Service console or a VM in the same VNet):
+From a VM in the same VNet, as Keyring's own image has no shell:
 
 ```sh
 nslookup kv-app-prod.vault.azure.net

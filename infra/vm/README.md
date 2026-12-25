@@ -1,6 +1,6 @@
 # Keyring on Azure Virtual Machines (Trusted Launch & Confidential VM)
 
-This directory packages Keyring for organisations that require VM-based hosting (Azure Compute Gallery golden images, VNet-only air-gapped estates, Azure Marketplace VM offers, or **Azure Confidential VMs** with AMD SEV-SNP encrypted memory to protect in-memory OBO sessions from host-level inspection).
+This directory packages Keyring for organisations that require VM-based hosting (Azure Compute Gallery golden images, VNet-only air-gapped estates, Azure Marketplace VM offers). It can also deploy an **Azure Confidential VM**, whose AMD SEV-SNP encrypted memory protects in-memory OBO sessions from host-level inspection, from an image of your own (see [Confidential VMs](#confidential-vms)).
 
 ## Contents
 
@@ -27,11 +27,11 @@ Keyring then calls `http://169.254.169.254/metadata/identity/oauth2/token` (`api
 
 ## Building an Azure Compute Gallery Image with Packer
 
-1. Extract the static `linux/amd64` `keyring` binary from a verified release image (or compile with `cargo build --release --target x86_64-unknown-linux-musl`):
+1. Extract the static `linux/amd64` `keyring` binary from a verified release image into `packer/`. Use a release later than 1.0.0: that one can't use a VM's managed identity. Until there is one, compile it from `main` with `cargo build --release --target x86_64-unknown-linux-musl`, and set `keyring_binary_path` to where it is in step 3.
 
    ```sh
    cid=$(docker create --platform linux/amd64 ghcr.io/jusso-dev/keyring@sha256:<digest>)
-   docker cp "$cid:/keyring" ./keyring-linux-amd64
+   docker cp "$cid:/keyring" infra/vm/packer/keyring-linux-amd64
    docker rm "$cid"
    ```
 
@@ -43,14 +43,17 @@ Keyring then calls `http://169.254.169.254/metadata/identity/oauth2/token` (`api
      --gallery-image-definition keyring \
      --publisher Keyring --offer keyring --sku azure-linux-3-gen2 \
      --os-type Linux --os-state Generalized --hyper-v-generation V2 \
-     --features SecurityType=TrustedLaunchAndConfidentialVmSupported
+     --features SecurityType=TrustedLaunch
    ```
+
+   The template builds on a Trusted Launch VM and captures it, and Azure takes that only into a `TrustedLaunch` definition.
 
 3. Build and publish the image version:
 
    ```sh
    cd infra/vm/packer
    cp keyring.pkrvars.hcl.example keyring.pkrvars.hcl
+   # Edit keyring.pkrvars.hcl: the subscription, gallery, regions and binary.
    packer init .
    packer validate -var-file=keyring.pkrvars.hcl .
    packer build -var-file=keyring.pkrvars.hcl .
@@ -58,11 +61,36 @@ Keyring then calls `http://169.254.169.254/metadata/identity/oauth2/token` (`api
 
 4. Deploy the VM via Bicep (`infra/vm/main.bicep`) or Terraform (`infra/terraform/stacks/vm/`), passing the gallery image version ID (`galleryImageId` or `gallery_image_id`: without it the VM is a stock Azure Linux with no Keyring on it), and put a TLS-terminating Azure Application Gateway or Front Door Private Link in front of port `3000`.
 
+## First run
+
+The deployment makes the config vault, so Keyring's secrets go in after it, and the VM waits for them: `keyring.service` stops in `fetch-config-secrets.sh` until they are there.
+
+1. Give yourself Key Vault Secrets Officer on the new config vault, and set `session-secret` (and `entra-client-secret`, without the federated credential): [deploy.md, step 4](../../docs/deploy.md#4-set-the-secrets).
+2. With the managed identity, add the federated credential for it to the app registration: README step 2, option B. The deployment prints the identity's `identityPrincipalId`.
+3. Restart the VM, which starts Keyring again with them:
+
+   ```sh
+   az vm restart -g <rg> -n <name>-vm
+   ```
+
+4. Point the gateway at the `privateIpAddress` the deployment printed, port 3000, with `/healthz` as its probe.
+
+There is no way in over SSH unless you add a rule for it: the network security group lets only the proxy reach the VM. To read the service's log:
+
+```sh
+az vm run-command invoke -g <rg> -n <name>-vm --command-id RunShellScript \
+  --scripts "journalctl -u keyring --no-pager | tail -50"
+```
+
+## Confidential VMs
+
+`securityType` (`security_type`) `ConfidentialVM` needs a size from the DC or EC families, which is the default with it, and those sizes can't run Trusted Launch. It also needs an image of your own: Microsoft [doesn't list Azure Linux](https://learn.microsoft.com/azure/confidential-computing/confidential-vm-overview#os-support) among the systems confidential VMs support, and both the stock image and the Packer template here are Azure Linux. Build one on a listed system with the binary, `systemd/keyring.service` and `scripts/fetch-config-secrets.sh`, in a definition with `SecurityType=ConfidentialVM`. This hasn't been tried yet.
+
 ## Changing a setting or the image
 
 Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. The VM holds nothing worth keeping (sessions are in memory, secrets are in the config vault), so replace it:
 
-- **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
+- **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>-vm`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
 - **Terraform:** `terraform apply` replaces the VM itself.
 
 Everyone is signed out, and Keyring is down until the new VM answers `/healthz`. Then check the gateway in front of it: the new network interface may have another private address.

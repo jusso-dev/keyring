@@ -381,7 +381,7 @@ For a real deployment, add `https://<your-host>/auth/callback` and `https://<you
 
 ### 2. Choose how Keyring proves it is this app
 
-Keyring sends this proof to Entra when you sign in, when it refreshes your token and for the on-behalf-of exchange. Pick one option. Setting both stops Keyring starting.
+Keyring sends this proof to Entra when you sign in, when it refreshes your token and for the on-behalf-of exchange. Pick one option. With both set, the client secret signs Keyring in and the identity is only for the audit sink, email and shared write claims.
 
 #### Option A: client secret (local use)
 

@@ -52,7 +52,7 @@ Architecture and threat details are in [docs/architecture.md](../architecture.md
 
 ## 2. Toolchain and local checks
 
-Install Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the exact Rust channel (`1.99` / `1.100`) and edition `2024`.
+Install Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the exact Rust release, and `Cargo.toml` the edition (`2024`).
 
 Run every check CI runs before opening a pull request:
 
@@ -60,6 +60,7 @@ Run every check CI runs before opening a pull request:
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+npm ci --ignore-scripts   # for the two oracle checks only
 node --test tests/js/*.test.mjs
 npm run lint:oracles
 npm run test:oracles
@@ -151,8 +152,15 @@ Validate every Bicep template and parameter file locally with the Azure CLI:
 
 ```sh
 cd infra
-for f in app-service/main.bicep container-apps/main.bicep alerts/main.bicep alerts/access.bicep sentinel/main.bicep modules/*.bicep; do
+for f in */*.bicep; do
   az bicep build --file "$f" --stdout > /dev/null
+done
+# Each example, next to its template as the docs say to copy it.
+for f in */*.example.bicepparam; do
+  copy="${f%.example.bicepparam}.bicepparam"
+  [ -e "$copy" ] && { echo "$copy is yours: not checked"; continue; }
+  cp "$f" "$copy" && az bicep build-params --file "$copy" --stdout > /dev/null
+  rm "$copy"
 done
 ```
 

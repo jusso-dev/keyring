@@ -5,6 +5,7 @@ data "azurerm_resource_group" "this" {
 }
 
 locals {
+  vm_size          = var.vm_size != "" ? var.vm_size : var.security_type == "ConfidentialVM" ? "Standard_DC2as_v5" : "Standard_D2as_v5"
   location         = var.location != "" ? var.location : data.azurerm_resource_group.this.location
   tenant_id        = var.tenant_id != "" ? var.tenant_id : data.azurerm_client_config.current.tenant_id
   use_audit_sink   = var.audit_workspace_id != ""
@@ -189,7 +190,7 @@ resource "azurerm_linux_virtual_machine" "this" {
   name                            = "${var.name}-vm"
   location                        = local.location
   resource_group_name             = data.azurerm_resource_group.this.name
-  size                            = var.vm_size
+  size                            = local.vm_size
   zone                            = var.availability_zone != "" ? var.availability_zone : null
   admin_username                  = var.admin_username
   disable_password_authentication = true

@@ -20,7 +20,7 @@ Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `az
 
 ## Quick start (Container Apps)
 
-AzureRM 5 leaves Azure resource provider registration to the subscription administrator by default. If an existing deployment relies on AzureRM 4 automatically registering providers, set `ARM_RESOURCE_PROVIDER_REGISTRATIONS=legacy` before running Terraform.
+AzureRM 5 leaves Azure resource provider registration to the subscription administrator by default. If an existing deployment relies on AzureRM 4 automatically registering providers, set `ARM_RESOURCE_PROVIDER_REGISTRATIONS=legacy` before running Terraform. On a new subscription, register what the stack needs (`az provider register -n <name>`): `Microsoft.KeyVault`, `Microsoft.ManagedIdentity`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, then `Microsoft.App`, `Microsoft.Web` or `Microsoft.Compute` and `Microsoft.Network` for the host, and `Microsoft.Communication` for email.
 
 ```sh
 cd infra/terraform/stacks/container-apps
@@ -31,12 +31,18 @@ terraform init
 # First pass: create the config vault and managed identity
 terraform apply -var="config_only=true"
 
+# Let yourself set its secrets: the vault uses Azure RBAC. Then wait a few minutes.
+az role assignment create --role "Key Vault Secrets Officer" --assignee <your sign-in name> \
+  --scope $(az keyvault show -n <config_vault_name> --query id -o tsv)
+
 # Set session-secret in the config vault (and add the federated credential in Entra)
 az keyvault secret set --vault-name <config_vault_name> --name session-secret --value "$(openssl rand -base64 48)"
 
 # Second pass: deploy the Container App
 terraform apply
 ```
+
+Two defaults differ from the Bicep templates for App Service and Container Apps: `use_federated_credential` is `true`, so there is no client secret unless you turn it off, and `log_format` is `json`.
 
 ## Things that replace a resource
 
@@ -46,17 +52,22 @@ terraform apply
 
 ## Optional: automate the Entra ID app registration
 
-Call `modules/entra-app` from your identity/platform Terraform workspace:
+Call `modules/entra-app` from your identity/platform Terraform workspace. Release 1.0.0 doesn't have these modules, so pin a later release or a commit:
 
 ```hcl
+data "azurerm_client_config" "current" {}
+
 module "keyring_entra_app" {
-  source = "git::https://github.com/jusso-dev/keyring.git//infra/terraform/modules/entra-app?ref=v1.0.0"
+  source = "git::https://github.com/jusso-dev/keyring.git//infra/terraform/modules/entra-app?ref=<commit or release>"
 
   display_name                  = "Keyring"
   tenant_id                     = data.azurerm_client_config.current.tenant_id
   app_base_urls                 = ["https://keyring.example.com"]
   enable_sharing                = false
-  managed_identity_principal_id = module.keyring.identity_principal_id
+  # The stack's identity_principal_id output, once it has been applied. It
+  # decides whether the federated credential is made, so Terraform must know it
+  # when it plans: a reference to a stack not applied yet is refused.
+  managed_identity_principal_id = "<identity_principal_id>"
 }
 ```
 

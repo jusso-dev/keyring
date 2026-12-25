@@ -63,14 +63,19 @@ variable "gallery_image_id" {
 
 variable "vm_size" {
   type        = string
-  default     = "Standard_DC2as_v5"
-  description = "VM SKU (Standard_DC2as_v5 supports both TrustedLaunch and ConfidentialVM)."
+  default     = ""
+  description = "VM size. Azure runs TrustedLaunch only on ordinary sizes and ConfidentialVM only on the DC and EC families. Empty uses Standard_D2as_v5 or, with ConfidentialVM, Standard_DC2as_v5."
+
+  validation {
+    condition     = var.vm_size == "" || can(regex("(?i)^Standard_[DE]C", var.vm_size)) == (var.security_type == "ConfidentialVM")
+    error_message = "ConfidentialVM needs a DC or EC size (such as Standard_DC2as_v5), and TrustedLaunch any other (such as Standard_D2as_v5)."
+  }
 }
 
 variable "security_type" {
   type        = string
   default     = "TrustedLaunch"
-  description = "TrustedLaunch or ConfidentialVM (AMD SEV-SNP encrypted memory)."
+  description = "TrustedLaunch or ConfidentialVM (AMD SEV-SNP encrypted memory). Microsoft doesn't list Azure Linux among the systems confidential VMs support, so ConfidentialVM needs a gallery_image_id of your own on one it does."
 
   validation {
     condition     = contains(["TrustedLaunch", "ConfidentialVM"], var.security_type)

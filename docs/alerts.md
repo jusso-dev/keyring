@@ -209,7 +209,7 @@ Each request that reaches the token check writes one `notify.webhook` audit even
 
 - **Every delivery is refused with `token_audience`.** If Keyring's app registration issues v2 access tokens (`requestedAccessTokenVersion` 2 in its manifest), `aud` is the client ID GUID, not `api://<client ID>`, so the default audience refuses every delivery. Set `KEYRING_EVENTGRID_AUDIENCE` to the client ID, or leave the registration on v1 tokens. The real-tenant checklist has a row to note which form arrives.
 - **Deliveries refused with `bad_topic`.** The subscription isn't on the vault's own Key Vault system topic. Make it with `infra/alerts/main.bicep`, which uses the vault's system topic.
-- **Deliveries refused with `subscription_not_allowed`.** The vault is in a subscription that isn't in `KEYRING_EVENTGRID_SUBSCRIPTIONS`. Add that subscription's ID to the setting (or to the host template's `eventGridSubscriptions`) and restart Keyring. Event Grid doesn't retry a 400, so events refused before the change are in the dead-letter container, if you set one.
+- **Deliveries refused with `subscription_not_allowed`.** The vault is in a subscription that isn't in `KEYRING_EVENTGRID_SUBSCRIPTIONS`. Add that subscription's ID to the setting and restart Keyring. Event Grid doesn't retry a 400, so events refused before the change are in the dead-letter container, if you set one.
 - **`recipient_rate_limited` with 503.** Every recipient had `KEYRING_NOTIFY_RATE_PER_HOUR` emails in the last hour. Event Grid retries; raise the setting if many items expire together.
 
 ### Set it up

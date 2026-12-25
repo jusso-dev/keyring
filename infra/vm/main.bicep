@@ -46,10 +46,10 @@ param allowedProxySourcePrefix string
 @description('Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2, which has no Keyring on it: the VM starts, but nothing answers until you install it yourself.')
 param galleryImageId string = ''
 
-@description('VM SKU. Standard_DC2as_v5 supports both TrustedLaunch and ConfidentialVM (AMD SEV-SNP).')
-param vmSize string = 'Standard_DC2as_v5'
+@description('VM size. Azure runs TrustedLaunch only on ordinary sizes and ConfidentialVM only on the DC and EC families, so the default follows securityType.')
+param vmSize string = securityType == 'ConfidentialVM' ? 'Standard_DC2as_v5' : 'Standard_D2as_v5'
 
-@description('VM security posture: TrustedLaunch (Secure Boot + vTPM) or ConfidentialVM (AMD SEV-SNP encrypted memory, protecting in-memory OBO sessions from host inspection).')
+@description('VM security posture: TrustedLaunch (Secure Boot + vTPM) or ConfidentialVM (AMD SEV-SNP encrypted memory, protecting in-memory OBO sessions from host inspection). Microsoft doesn\'t list Azure Linux among the systems confidential VMs support, so ConfidentialVM needs a galleryImageId of your own on one it does.')
 @allowed([
   'TrustedLaunch'
   'ConfidentialVM'
@@ -229,6 +229,8 @@ var identityName = '${name}-id'
 var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', identityName)
 var useAuditSink = !empty(auditWorkspaceId)
 var proxyCheck = contains(allowedProxySourcePrefix, '/') && !contains(allowedProxySourcePrefix, ':') && !contains(allowedProxySourcePrefix, ',') && parseCidr(allowedProxySourcePrefix).cidr >= 16 ? 'ok' : fail('allowedProxySourcePrefix must be your reverse proxy\'s own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork.')
+var confidentialSize = startsWith(toLower(vmSize), 'standard_dc') || startsWith(toLower(vmSize), 'standard_ec')
+var sizeCheck = confidentialSize == (securityType == 'ConfidentialVM') ? 'ok' : fail('vmSize ${vmSize} can\'t run securityType ${securityType}. ConfidentialVM needs a DC or EC size (such as Standard_DC2as_v5), and TrustedLaunch any other (such as Standard_D2as_v5).')
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var useNotify = !empty(notifyDomain)
 var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains) && notifyRatePerHour == 0 && notifyBurstThreshold == 0 && !notifyAuditRecipients && !notifyOwnerOnRead) ? 'ok' : fail('The other notify settings need notifyDomain.')
@@ -354,7 +356,7 @@ var envLines = concat(
 var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-03-01' = {
-  name: '${name}-nsg${proxyCheck == 'ok' ? '' : '-invalid'}'
+  name: '${name}-nsg${proxyCheck == 'ok' && sizeCheck == 'ok' ? '' : '-invalid'}'
   location: location
   tags: tags
   properties: {
@@ -516,6 +518,6 @@ output privateIpAddress string = nic.properties.ipConfigurations[0].properties.p
 output configVaultName string = config.outputs.vaultName
 output identityClientId string = config.outputs.identityClientId
 output identityPrincipalId string = config.outputs.identityPrincipalId
-output checks string = '${proxyCheck} ${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
+output checks string = '${proxyCheck} ${sizeCheck} ${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
 output auditRuleId string = useAuditSink ? audit!.outputs.ruleImmutableId : ''
 output notifyEndpoint string = useNotify ? notify!.outputs.endpoint : ''

@@ -50,7 +50,7 @@ gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> --repo jus
 
 There is no `latest` tag. If the package is public, Azure Container Apps and App Service can pull it without registry credentials. If you use a private registry, copy the image into it by digest, then run the check above against the original.
 
-**Private Azure Container Registry:** the app pulls with its managed identity. Set `useManagedIdentityForRegistry = true` (App Service) or `registryServer = '<name>.azurecr.io'` (Container Apps), and give the identity `AcrPull` on the registry. The identity exists after the config-only deploy in step 3, so grant AcrPull between the two runs:
+**Private Azure Container Registry:** the app pulls with its managed identity. Set `useManagedIdentityForRegistry = true` (App Service) or `registryServer = '<name>.azurecr.io'` (Container Apps), and give the identity `AcrPull` on the registry. The identity exists after the config-only deploy in step 3, so on Container Apps grant AcrPull between the two runs. On App Service, which has one run, deploy, grant it, then restart the app:
 
 ```sh
 az role assignment create --role AcrPull \
@@ -146,6 +146,9 @@ App Service (`infra/app-service/main.bicep`):
 | --- | --- | --- |
 | `name` | Short name used in resource names | Required |
 | `image` | Image by digest | Required |
+| `useFederatedCredential` | Sign in with the managed identity in place of a client secret (README step 2, option B). Add the federated credential to the app registration first. Container Apps has it too | `false` |
+| `replicas`, `writeLockAccount` | Copies to run, and the existing storage account for shared write claims that more than one needs. See **Concurrent writes** below | `1`, empty |
+| `zoneRedundant` | Spread the plan over availability zones. Needs a Premium v2 or v3 plan and at least 2 `replicas` (3 in some regions) | `false` |
 | `useManagedIdentityForRegistry` | Pull from a private ACR with the app's identity | `false` |
 | `clientId` | App registration's client ID | Required |
 | `appBaseUrl` | Public URL, matching the redirect URI | Required |
@@ -199,10 +202,12 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `registryServer` | Private ACR login server, pulled with the app's identity | None (public image) |
 | `configOnly` | Deploy only the config vault and identity (first of two runs) | `false` |
 | `infrastructureSubnetId` | Put the environment in your VNet. Needed for `internal` and for private vaults | None |
+| `customDomains` | Your domain names and their certificates, once they are bound (see [step 5](#5-point-your-address-at-it)): `[{ name, bindingType: 'SniEnabled', certificateId }]` | None |
+| `keepClientSecretEntry` | Keep the old client secret's entry for one deployment while moving to the managed identity (see [Moving an existing deployment](#moving-an-existing-deployment-to-the-managed-identity)) | `false` |
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired`, `clientSecretExpires` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
 
@@ -228,7 +233,10 @@ Run these from a shell that doesn't save history, or clear it afterwards. If you
 
 App Service: restart so it reads the secrets. If you're using the managed identity, first add the federated credential (README step 2, option B), then run the App Service deployment from step 3 again with `useFederatedCredential` set to `true`. A restart alone keeps the old settings, which still point at an `entra-client-secret` you never set, so Keyring wouldn't start.
 
+App Service keeps what it last read from the vault for up to 24 hours, a restart included, so ask it to look again first:
+
 ```sh
+az rest --method post --url "$(az webapp show -g <rg> -n <name> --query id -o tsv)/config/configreferences/appsettings/refresh?api-version=2022-03-01"
 az webapp restart -g <rg> -n <name>
 ```
 
@@ -236,9 +244,9 @@ Container Apps: go on to the second deployment run in step 3.
 
 ## 5. Point your address at it
 
-Add a custom domain and certificate for `appBaseUrl` (**Custom domains** in either service), or use the default host name the deployment printed. If you change `appBaseUrl`, run step 3 again and add `https://<that host>/auth/callback` and `https://<that host>/auth/signed-out` as redirect URIs in the app registration. They must match exactly.
+Add a custom domain and certificate for `appBaseUrl` (**Custom domains** in either service), or use the default host name the deployment printed. On Container Apps, then set the template's `customDomains` to the same name and certificate: a deployment replaces the whole ingress, so without it the next one takes the domain off. If you change `appBaseUrl`, run step 3 again and add `https://<that host>/auth/callback` and `https://<that host>/auth/signed-out` as redirect URIs in the app registration. They must match exactly.
 
-If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address the browser uses, not the one the proxy calls. Keyring ignores `X-Forwarded-*` headers (see the README, "Behind a proxy").
+If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address the browser uses, not the one the proxy calls: Keyring takes its own address from the setting, never from a header. Set `trustedProxyHops` to `2` as well, so audit events have the browser's address and not the gateway's (see [Client address](#client-address)).
 
 ## 6. Check it
 
@@ -340,7 +348,7 @@ Three things are easy to mix up:
 - **The audit sink**: the same events, also sent to `KeyringAudit_CL`. Optional.
 - **Key Vault's audit log**: what Key Vault writes for every call it receives, which Keyring's audit pages read as you.
 
-**Turning it on with the templates.** Set `auditWorkspaceId` to a workspace's resource ID: the one the Container Apps template makes, or an existing Sentinel workspace in any resource group or subscription you can deploy to. `infra/modules/audit-sink.bicep` then makes, in that workspace's resource group:
+**Turning it on with the templates.** Set `auditWorkspaceId` to the resource ID of a workspace that exists: a Sentinel workspace in any resource group or subscription you can deploy to, or the one the Container Apps template makes. For that one, deploy without `auditWorkspaceId` first, then set it and deploy again. `infra/modules/audit-sink.bicep` then makes, in that workspace's resource group:
 
 - the `KeyringAudit_CL` table, kept for `auditRetentionInDays` (default 365)
 - a data collection rule of kind `Direct`, so no separate data collection endpoint is needed, with a stream for the table and a transform that sets `TimeGenerated` from the event's `time`
@@ -354,7 +362,7 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_AUDIT_INGESTION_ENDPOINT
 
 **Sending.** One background task sends a batch every 5 seconds, or as soon as 500 events are waiting, gzipped and under the API's 1 MB a call. A 429 or 5xx is retried with backoff, honouring `Retry-After`. A 401 or 403 (the identity lost its role) gets a fresh token and is retried. So does a web page in place of an answer, even with a 200: a proxy that blocks the endpoint hasn't kept the events. Any other refusal drops that batch and counts it. Up to 10,000 events wait in memory; past that the oldest is dropped and counted, or the new one when the oldest is a reveal, copy, share or download that `KEYRING_AUDIT_REQUIRED` let through on the promise of its event. Events with nobody signed in are dropped from 9,000, so a flood of them can't push out the rest. On shutdown (SIGTERM), Keyring sends what is left for up to 10 seconds, straight away even if it was waiting to retry, unless Azure's own `Retry-After` hasn't passed; anything it couldn't send is counted and logged. Every event is also on standard output, so nothing is lost from the console log while the sink is down. Only status codes and counts are logged, never a row or token.
 
-**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Point an availability test or alert at it. `/healthz` stays a liveness check and doesn't change.
+**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Probe it from inside your network: the templates never let Azure Monitor's availability tests in, as those come from the internet. Or alert on Keyring's logs and turn on the [health emails](#health-notices). `/healthz` stays a liveness check and doesn't change.
 
 **Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals, private key downloads, copies to another vault, and sharing or revoking a share while the sink is degraded, with a page that says auditing is unavailable. Revoke in Azure if you can't wait. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
 
@@ -694,16 +702,30 @@ With a client secret, Entra client secrets expire. When one does, nobody can sig
      --value '<new value>' --expires '<expiry, for example 2027-05-01T00:00:00Z>'
    ```
 
-3. Restart so the app reads it: `az webapp restart -g <rg> -n <name>` (App Service) or `az containerapp revision restart -g <rg> -n <name> --revision <active revision>` (Container Apps). Everyone is signed out.
-4. Check you can sign in, then delete the old secret in the app registration.
+3. Have Keyring read it, as in [Making Keyring read a changed secret](#making-keyring-read-a-changed-secret). Everyone is signed out.
+4. Check you can sign in. Leave the old secret in the app registration for a day before you delete it, unless it was exposed: signing in works with either, so it doesn't show which one Keyring has. If you delete it and sign-in stops, Keyring still had the old one: do step 3 again.
 
 Giving the config vault's `entra-client-secret` an expiry date means it shows on Keyring's own expiry dashboard, and in [expiry alerts](alerts.md) if you set them up for the config vault.
 
 Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`), through the templates' `clientSecretExpires` (Terraform `client_secret_expires`) so the next deployment keeps it, and with email and `health` on, the admins get email at 30, 14, 7 and 1 days before it and once it has passed. Keyring can't read the date from Entra, so update the setting each time you rotate. See [Health notices](#health-notices).
 
+### Making Keyring read a changed secret
+
+A restart isn't enough everywhere, because the platform reads the config vault, not Keyring:
+
+- **App Service** keeps the values for up to 24 hours. Ask it to read them again, then restart:
+
+  ```sh
+  az rest --method post --url "$(az webapp show -g <rg> -n <name> --query id -o tsv)/config/configreferences/appsettings/refresh?api-version=2022-03-01"
+  az webapp restart -g <rg> -n <name>
+  ```
+
+- **Container Apps** looks for a new version within 30 minutes and restarts Keyring itself when it finds one. Wait for that. A restart by hand before then can still have the old value.
+- **Azure VM** reads them each time the service starts: `az vm restart -g <rg> -n <name>-vm`.
+
 ### SESSION_SECRET
 
-`SESSION_SECRET` only protects short-lived cookies (sign-in in progress and one-off messages). Sessions themselves are in memory. To change it, set a new value and restart:
+`SESSION_SECRET` only protects short-lived cookies (sign-in in progress and one-off messages). Sessions themselves are in memory. To change it, set a new value and have Keyring read it ([above](#making-keyring-read-a-changed-secret)):
 
 ```sh
 az keyvault secret set --vault-name <configVaultName> --name session-secret --value "$(openssl rand -base64 48)"

@@ -1,6 +1,7 @@
 # Packer template: build a hardened Azure Linux 3.0 (Gen2) VM image for
 # Keyring and publish it to an Azure Compute Gallery (ready for direct VM
-# deployments, VMSS, Confidential VMs or Azure Marketplace VM offers).
+# deployments, VMSS or Azure Marketplace VM offers). Not for Confidential
+# VMs: Microsoft doesn't list Azure Linux among the systems they support.
 #
 # Prerequisites:
 #   - Packer >= 1.11 with the azure plugin (`packer init .`)
@@ -8,8 +9,8 @@
 #     attested ghcr.io/jusso-dev/keyring@sha256:... image or `cargo build
 #     --release --target x86_64-unknown-linux-musl`)
 #   - An existing Azure Compute Gallery and Gen2 image definition
-#     (HyperVGeneration = V2, SecurityType = TrustedLaunchSupported or
-#     ConfidentialVMSupported)
+#     (HyperVGeneration = V2, SecurityType = TrustedLaunch, as the image is
+#     captured from a Trusted Launch VM)
 #
 # Usage:
 #   cp keyring.pkrvars.hcl.example keyring.pkrvars.hcl
@@ -74,13 +75,13 @@ variable "keyring_binary_path" {
 variable "security_type" {
   type        = string
   default     = "TrustedLaunch"
-  description = "TrustedLaunch or ConfidentialVM (must match the gallery image definition)."
+  description = "Security type of the build VM. Must match the gallery image definition's."
 }
 
 variable "vm_size" {
   type        = string
-  default     = "Standard_DC2as_v5"
-  description = "Build VM size (DCas_v5 supports both TrustedLaunch and ConfidentialVM)."
+  default     = "Standard_D2as_v5"
+  description = "Build VM size. The DC and EC families can't run TrustedLaunch."
 }
 
 source "azure-arm" "keyring" {
