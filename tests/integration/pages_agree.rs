@@ -191,6 +191,8 @@ async fn every_count_is_what_its_link_shows() {
                 assert_eq!(body_rows(&html), total, "seed {seed} {path}");
                 for (href, text) in links(meta) {
                     let (_, html) = w.page(&href).await;
+                    // It is a filter, so there is a way back out of it.
+                    assert!(html.contains(">Clear</a>"), "{href}: {html}");
                     assert_eq!(
                         body_rows(&html),
                         number(&text),

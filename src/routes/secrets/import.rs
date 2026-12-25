@@ -2,7 +2,7 @@
 //!
 //! Like a certificate upload: the file is read into memory and shown as a
 //! preview of names (never values). The secrets wait in the server-side
-//! session, as [`Secret`]s that are zeroised when dropped, until the person
+//! session, as [`Secret`](crate::secret::Secret)s that are zeroised when dropped, until the person
 //! imports them, starts again, or 10 minutes pass. On import each one is
 //! written as the person, four at a time, and a results page shows what
 //! happened to each. There is deliberately no export.
@@ -545,7 +545,7 @@ pub(crate) struct ConfirmForm {
     import_id: String,
 }
 
-/// Write each row with `write`, [`CONCURRENCY`] at a time, and say how each
+/// Write each row with `write`, [`batch::CONCURRENCY`] at a time, and say how each
 /// went, in the same order. A row whose write began writes one `secret.import`
 /// event (`cancelled` if Keyring stopped waiting for it). A row that never
 /// reached Key Vault, because no write could start before `start`, writes no

@@ -500,7 +500,8 @@ const CSV_HEADER: &str =
     "Time (UTC),Severity,Status,Alert,Alert type,Vault,Subscription,Tactic,Entity,Portal link\r\n";
 const CSV_COLUMNS: usize = 10;
 
-/// CSV of alerts. Every text field goes through [`csv_field`].
+/// CSV of alerts. Every text field goes through
+/// [`CsvWriter::field`](crate::csv::CsvWriter::field).
 pub fn to_csv(alerts: &[Alert], subscription_names: &HashMap<String, String>) -> String {
     let mut w = crate::expiry::CsvWriter::with_header(CSV_HEADER, alerts.len() * 160);
     for a in alerts {

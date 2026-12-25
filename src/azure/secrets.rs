@@ -1,6 +1,6 @@
 //! Key Vault secrets REST API, called as the signed-in user.
 //!
-//! Secret values are only fetched by [`get_value`], and only when the
+//! Secret values are only fetched by [`SecretsApi::get_value`], and only when the
 //! person asks. Nothing here logs or caches a value.
 
 use std::collections::BTreeMap;

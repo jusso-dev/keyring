@@ -174,7 +174,7 @@ fn content_octets<'a>(t: &Tlv<'a>) -> Option<&'a [u8]> {
     (octets.tag == OCTET_STRING).then_some(octets.value)
 }
 
-/// CertBag ::= SEQUENCE { certId OID, certValue [0] EXPLICIT OCTET STRING }
+/// `CertBag ::= SEQUENCE { certId OID, certValue [0] EXPLICIT OCTET STRING }`
 fn cert_from_bag(value: &Tlv<'_>) -> Option<Vec<u8>> {
     if value.tag != CONTEXT_0 {
         return None;
