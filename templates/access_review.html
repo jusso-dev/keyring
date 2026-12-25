@@ -30,7 +30,8 @@
 {% endif %}
 {% if let Some(day) = report.usage.since() %}<p class="notice">{{ crate::routes::access_review::starts(day) }}</p>{% endif %}
 {% for n in report.usage.notes %}<p class="notice notice-warn">{{ n }} Items with no callers found are marked "Not known".</p>{% endfor %}
-<p class="muted small">{% if let Some(c) = report.usage.coverage() %}{{ c }} {% endif %}{{ report.usage.limits() }}</p>
+{% if let Some(c) = report.usage.coverage() %}<p class="muted small">{{ c }}</p>{% endif %}
+<details class="about"><summary>What this can't show</summary><p>{{ report.usage.limits() }}</p></details>
 </section>
 
 <section aria-labelledby="review-access-heading">
