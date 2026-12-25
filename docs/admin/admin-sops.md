@@ -423,7 +423,7 @@ Confirmed on a real tenant on 18-11-2026: the validation handshake and delivery.
 
 **Steps.**
 
-1. In the Entra admin centre, **Protection > Conditional Access > Authentication contexts**, select **New authentication context**, name it (such as "Read secret values"), tick **Publish to apps**, and note its ID (`c1` to `c99`).
+1. In the Entra admin centre, **Entra ID > Conditional Access > Authentication contexts**, select **New authentication context**, name it (such as "Read secret values"), tick **Publish to apps**, and note its ID (`c1` to `c99`).
 
 2. Make a Conditional Access policy targeting that context, with the grant you want (for example phishing-resistant MFA). Start it in **Report-only**.
 

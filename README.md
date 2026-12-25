@@ -370,9 +370,9 @@ Keyring needs one app registration in your tenant. It acts as both the app peopl
 
 ### 1. Register the app
 
-1. In the [Entra admin centre](https://entra.microsoft.com), go to **Identity > Applications > App registrations > New registration**.
+1. In the [Entra admin centre](https://entra.microsoft.com), go to **Entra ID > App registrations > New registration**.
 2. **Name**: anything, for example `Keyring`.
-3. **Supported account types**: *Accounts in this organisational directory only* (single tenant).
+3. **Supported account types**: *Single tenant only*, the one with your tenant's name.
 4. **Redirect URI**: platform **Web**, value `http://localhost:3000/auth/callback` for local use.
 5. Select **Register**. From the overview page, note the **Application (client) ID** and **Directory (tenant) ID**.
 6. Go to **Authentication** and add a second **Web** redirect URI, `http://localhost:3000/auth/signed-out`. Sign-out sends people to Entra, and Entra only sends them back to an address registered here.

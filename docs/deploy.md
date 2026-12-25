@@ -573,13 +573,13 @@ A bad value (`c0`, `c100`, `15m`) stops Keyring at start rather than turning the
 
 ### Create the authentication context
 
-1. In the Entra admin centre, go to **Protection > Conditional Access > Authentication contexts** and select **New authentication context**.
+1. In the Entra admin centre, go to **Entra ID > Conditional Access > Authentication contexts** and select **New authentication context**.
 2. Give it a name people will understand, such as "Read secret values", and a description. Tick **Publish to apps**.
 3. Note its ID (`c1` to `c99`). That is the value for `stepUpAuthContext`.
 
 ### Create a Conditional Access policy for it
 
-1. Go to **Protection > Conditional Access > Policies** and select **New policy**.
+1. Go to **Entra ID > Conditional Access > Policies** and select **New policy**.
 2. **Users**: the people who use Keyring, or a pilot group first.
 3. **Target resources**: choose **Authentication context** and pick the one you made.
 4. **Grant**: what a sensitive action needs, for example **Require authentication strength** (phishing-resistant MFA) or **Require device to be marked as compliant**.
