@@ -121,3 +121,61 @@ run "backslashes_reach_keyring" {
     error_message = "systemd drops a single backslash from an EnvironmentFile value."
   }
 }
+
+run "a_short_name_is_refused" {
+  command = plan
+  variables {
+    name = "kr"
+  }
+  expect_failures = [var.name]
+}
+
+run "a_long_name_is_refused" {
+  command = plan
+  variables {
+    name = "keyring-for-everyone"
+  }
+  expect_failures = [var.name]
+}
+
+run "the_proxy_range_is_not_ipv6" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "2001:db8::/32"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "the_proxy_range_is_not_every_address" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "0.0.0.0/0"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "a_plain_size_cannot_be_confidential" {
+  command = plan
+  variables {
+    security_type = "ConfidentialVM"
+    vm_size       = "Standard_D2as_v5"
+  }
+  expect_failures = [var.vm_size]
+}
+
+run "the_security_type_is_one_of_two_words" {
+  command = plan
+  variables {
+    security_type = "Standard"
+  }
+  expect_failures = [var.security_type]
+}
+
+run "expiry_email_is_not_sent_from_here" {
+  command = plan
+  variables {
+    notify_domain = "AzureManaged"
+    notify_types  = "health, Expiry"
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
+}

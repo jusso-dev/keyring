@@ -95,3 +95,152 @@ run "docker_hub_image" {
     error_message = "An image with no registry is on Docker Hub."
   }
 }
+
+run "a_short_name_is_refused" {
+  command = plan
+  variables {
+    name = "kr"
+  }
+  expect_failures = [var.name]
+}
+
+run "a_long_name_is_refused" {
+  command = plan
+  variables {
+    name = "keyring-for-everyone"
+  }
+  expect_failures = [var.name]
+}
+
+run "never_open_to_the_whole_internet" {
+  command = plan
+  variables {
+    allowed_ip_ranges = []
+  }
+  expect_failures = [azurerm_linux_web_app.this]
+}
+
+run "only_the_ranges_get_in" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["203.0.113.0/24", "10.1.0.0/16"]
+  }
+  assert {
+    condition     = azurerm_linux_web_app.this.public_network_access_enabled && azurerm_linux_web_app.this.site_config[0].ip_restriction_default_action == "Deny" && azurerm_linux_web_app.this.site_config[0].scm_ip_restriction_default_action == "Deny" && azurerm_linux_web_app.this.site_config[0].scm_use_main_ip_restriction
+    error_message = "Anything but the ranges must be refused, at the deployment site too."
+  }
+  assert {
+    condition     = join(" ", [for i in azurerm_linux_web_app.this.site_config[0].ip_restriction : i.ip_address if i.action == "Allow"]) == "203.0.113.0/24 10.1.0.0/16" && length(azurerm_linux_web_app.this.site_config[0].ip_restriction) == 2
+    error_message = "The ranges are the only rules."
+  }
+}
+
+run "a_private_app_has_no_public_address" {
+  command = plan
+  variables {
+    allowed_ip_ranges                  = []
+    inbound_private_endpoint_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
+  }
+  assert {
+    condition     = !azurerm_linux_web_app.this.public_network_access_enabled && length(azurerm_private_endpoint.inbound) == 1
+    error_message = "Private means the private endpoint and nothing else."
+  }
+}
+
+run "a_private_config_vault_needs_a_way_in" {
+  command = plan
+  variables {
+    config_vault_private_endpoint_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
+  }
+  expect_failures = [azurerm_linux_web_app.this]
+}
+
+run "the_whole_internet_is_not_a_trusted_range" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "0.0.0.0/0"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "a_range_wider_than_16_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "10.0.0.0/15"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "two_ranges_in_one_entry_are_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "203.0.113.0/24,0.0.0.0/1"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "an_ipv6_range_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "2001:db8::/32"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "a_service_tag_is_not_a_range" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "AzureCloud"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "an_address_with_no_width_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "203.0.113.7"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "two_replicas_need_a_shared_lock" {
+  command = plan
+  variables {
+    replicas = 2
+  }
+  expect_failures = [azurerm_linux_web_app.this]
+}
+
+run "no_replicas_is_refused" {
+  command = plan
+  variables {
+    replicas = 0
+  }
+  expect_failures = [var.replicas]
+}
+
+run "eleven_replicas_are_refused" {
+  command = plan
+  variables {
+    replicas           = 11
+    write_lock_account = "keyringlocks"
+  }
+  expect_failures = [var.replicas]
+}
+
+run "the_lock_account_is_a_storage_account_name" {
+  command = plan
+  variables {
+    write_lock_account = "Keyring-Locks"
+  }
+  expect_failures = [var.write_lock_account]
+}
+
+run "expiry_email_is_not_sent_from_here" {
+  command = plan
+  variables {
+    notify_domain = "AzureManaged"
+    notify_types  = "health, Expiry"
+  }
+  expect_failures = [azurerm_linux_web_app.this]
+}
