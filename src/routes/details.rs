@@ -436,7 +436,9 @@ pub(crate) async fn set_enabled<E: Editable>(
     let Some(enable) = f.enable() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
-    let guard = vault_ctx::item_guard(&state, &session, &shell, E::KIND, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, E::KIND, &vault, &name)
+            .await?;
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
     let body = UpdateProperties::enabled(enable);
     let write = E::write(&state, &session, &vault, &name, &current.version, &body);
@@ -485,7 +487,7 @@ pub(crate) async fn save<E: Editable>(
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let guard =
-        crate::routes::vault_ctx::item_guard(&state, &session, &shell, E::KIND, &vault, &name)
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, E::KIND, &vault, &name)
             .await?;
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
     if f.version != current.version || f.updated != current.updated() {

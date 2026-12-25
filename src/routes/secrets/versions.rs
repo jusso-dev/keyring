@@ -17,6 +17,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
+use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::{
     SecretRow, api, azure_problem, checked_name, current_vault, write_problem,
 };
@@ -265,7 +266,15 @@ pub(crate) async fn rollback(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, items) = fetch_versions(&state, &session, shell, &vault, &name).await?;
     if is_managed(&items) {
         return Err(crate::routes::secrets::reveal::managed_problem(

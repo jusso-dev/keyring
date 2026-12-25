@@ -49,6 +49,7 @@ mod owner_tags;
 mod password_policy;
 mod pim;
 mod pins;
+mod pressed_twice;
 mod proxy;
 mod reason;
 mod reveal_limits;

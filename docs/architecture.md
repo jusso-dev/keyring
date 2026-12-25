@@ -523,11 +523,12 @@ A **Pin** button under the heading of each vault list (secrets, certificates, ke
 
 ### Interaction behaviours
 
-`static/behaviors.js` is a fifth same-origin script, loaded with `defer` on every page before the others. It adds keyboard behaviour to markup that already works without it. Its model is Vercel's UI SDK (Apache-2.0), written again by hand: nothing is installed or vendored. Each behaviour attaches by a data attribute.
+`static/behaviors.js` is a fifth same-origin script, loaded with `defer` on every page before the others. It adds keyboard behaviour to markup that already works without it. Its model is Vercel's UI SDK (Apache-2.0), written again by hand: nothing is installed or vendored. Each behaviour attaches by a data attribute, or by the element it is for.
 
 - **Menu** (`details[data-behavior="menu"]`, the command bar's More menu): a disclosure with `aria-expanded` on the summary, arrow keys, Home, End and typeahead between items, Escape back to the summary, and a click outside or Tab away closes it.
 - **Combobox** (the share picker): `role="combobox"` on the box, `role="listbox"` and `role="option"` on the results, `aria-activedescendant` for the highlight, Enter to pick and Escape to close then clear. The result count is said in the picker's existing polite status line.
 - **Focus recovery**: removing a tag row moves focus to a neighbouring row's Remove button, or Add a tag, never to the page.
+- **Sending once** (every `method="post"` form): a form sent less than five seconds ago isn't sent again. Of two quick presses the browser shows the answer to the second, which can only be that the first is still being made. Without the script Keyring answers that, and says so ("A change to this is still going through").
 
 `share.js` and `tags.js` use it through `window.KeyringBehaviors` when it is there, and keep their old behaviour when it isn't. Every script is held to a line limit by a test: `app.js` under 450, `behaviors.js` under 300, `pins.js` under 200, `share.js` under 160 and `tags.js` under 150.
 

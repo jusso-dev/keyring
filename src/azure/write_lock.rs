@@ -14,8 +14,43 @@ use crate::azure::certs::{Cancelled, Operation};
 use crate::secret::Secret;
 use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 
-pub(crate) const UNAVAILABLE_CODE: &str = "WriteCoordinationUnavailable";
-pub(crate) const UNAVAILABLE_MESSAGE: &str = "Keyring could not claim this item for writing. Try again. If it persists, ask an administrator to check the write coordinator.";
+const UNAVAILABLE_CODE: &str = "WriteCoordinationUnavailable";
+const HELD_CODE: &str = "WriteInProgress";
+
+/// Why Keyring sent nothing: it makes one change to an item at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoClaim {
+    /// Another change holds the item: one still being made, or one that got
+    /// no clear answer in the last [`CLAIM_TTL_SECS`].
+    Held,
+    /// The storage that claims are kept in didn't answer, or refused.
+    Unreachable,
+}
+
+impl NoClaim {
+    pub(crate) fn of(err: &AzureError) -> Option<Self> {
+        let AzureError::Status { code: Some(c), .. } = err else {
+            return None;
+        };
+        match c.as_str() {
+            HELD_CODE => Some(Self::Held),
+            UNAVAILABLE_CODE => Some(Self::Unreachable),
+            _ => None,
+        }
+    }
+
+    /// For one row of a results page.
+    pub(crate) fn says(self) -> &'static str {
+        match self {
+            Self::Held => {
+                "Not sent: another change to it is still going through, or got no clear answer in the last 5 minutes. Look at it before you try again."
+            }
+            Self::Unreachable => {
+                "Not sent: Keyring couldn't reach the storage where it keeps track of changes in progress. Try again. If it keeps happening, tell whoever runs Keyring."
+            }
+        }
+    }
+}
 
 const PENDING_HEADER: &str = "x-ms-meta-certificate_pending";
 const EXPIRES_HEADER: &str = "x-ms-meta-expires_at";
@@ -111,6 +146,14 @@ struct Claim {
     etag: reqwest::header::HeaderValue,
 }
 
+fn held() -> AzureError {
+    AzureError::Status {
+        status: 409,
+        code: Some(HELD_CODE.into()),
+        message: None,
+    }
+}
+
 fn unavailable() -> AzureError {
     AzureError::Status {
         status: 503,
@@ -182,7 +225,7 @@ impl WriteLocks {
             if let Some(existing) = active.get(&key)
                 && existing.expires_at.load(Ordering::Acquire) > now
             {
-                return Err(unavailable());
+                return Err(held());
             }
             active.insert(key.clone(), local.clone());
         }
@@ -405,7 +448,7 @@ impl NewClaim {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(unavailable)?;
             if expires_at > self.now {
-                return Err(unavailable());
+                return Err(held());
             }
             let takeover = self
                 .put(shared, url, token)
@@ -417,6 +460,8 @@ impl NewClaim {
                     tracing::warn!("Reclaimed expired shared write claim");
                     return r.headers().get(ETAG).cloned().ok_or_else(unavailable);
                 }
+                // Another replica took it over first.
+                Ok(r) if matches!(r.status().as_u16(), 409 | 412) => return Err(held()),
                 Ok(r) if !r.status().is_server_error() => return Err(unavailable()),
                 _ => {}
             }

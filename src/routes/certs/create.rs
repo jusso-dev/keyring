@@ -481,9 +481,15 @@ pub(crate) async fn create(
     };
     // Creating over an existing name adds a version. Refuse, like secrets.
     // Key Vault may answer an unknown name with 404 or with an empty list.
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Certificate,
+        &vault,
+        &name,
+    )
+    .await?;
     match certs.versions(&name).await {
         Ok(v) if !v.is_empty() => {
             let errors = FieldErrors::one(

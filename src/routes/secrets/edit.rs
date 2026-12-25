@@ -398,7 +398,15 @@ pub(crate) async fn create(
             ));
         }
     };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let api = api(&state, &session, &vault);
 
     // Setting a value on an existing name would silently add a version.
@@ -560,7 +568,15 @@ pub(crate) async fn set_value(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     // Refuse a certificate's backing secret, and refuse if we can't tell.
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, item) = fetch_for_value(&state, &session, shell, &vault, &name).await?;
     let reviewed = !f.version.is_empty() || !f.updated.is_empty();
     if reviewed && (f.version != item.version() || f.updated != updated_stamp(&item)) {
@@ -676,7 +692,15 @@ pub(crate) async fn update(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
     // The whole form is written back, so refuse if someone else saved a
     // new version or changed this one since the form was opened.

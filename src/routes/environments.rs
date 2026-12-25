@@ -22,6 +22,7 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
+use crate::azure::write_lock::NoClaim;
 use crate::dates;
 use crate::description;
 use crate::environments::{
@@ -1021,7 +1022,7 @@ enum Wrote {
 
 /// The step of one vault's write that failed.
 enum WriteError {
-    Claim,
+    Claim(NoClaim),
     /// The existing secret couldn't be read, so nothing was sent.
     Check(AzureError),
     Write(AzureError),
@@ -1040,10 +1041,7 @@ impl WriteError {
             )
         };
         match self {
-            Self::Claim => (
-                EnvWriteStatus::Failed,
-                "Could not claim this item for writing. Try again.".to_owned(),
-            ),
+            Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
@@ -1110,7 +1108,7 @@ async fn write_one(
         .acquire(&api.vault_url, name)
         .await
         .inspect_err(crate::audit::note_azure_error)
-        .map_err(|_| WriteError::Claim)?;
+        .map_err(|e| WriteError::Claim(NoClaim::of(&e).unwrap_or(NoClaim::Unreachable)))?;
     let versions = match api.versions(name).await {
         Ok(v) => v,
         Err(AzureError::Status { status: 404, .. }) => Vec::new(),

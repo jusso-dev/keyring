@@ -367,7 +367,7 @@ async fn interactive_edit_and_bulk_patch_share_the_same_item_claim() {
         )
         .await;
         resume.notify_one();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status, StatusCode::CONFLICT);
     };
     let ((status, _), ()) = tokio::join!(bulk, edit_attempt);
     assert_eq!(status, StatusCode::OK);

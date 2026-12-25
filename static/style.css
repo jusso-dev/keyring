@@ -199,9 +199,8 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
 /* Active vault context switcher pill */
 .vault-picker {
   display: flex;
-  flex-wrap: wrap;
   min-width: 0;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   gap: 0 var(--space-2xs);
   align-items: center;
   min-height: var(--control-h);
@@ -218,7 +217,13 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   letter-spacing: 0.06em;
   font-weight: 600;
 }
-.vault-picker strong { color: var(--color-chrome-ink); font-weight: 600; }
+.vault-picker strong {
+  color: var(--color-chrome-ink);
+  font-weight: 600;
+  min-width: 4rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .vault-picker a {
   font-size: var(--text-caption);
   padding-left: var(--space-2xs);
@@ -235,9 +240,11 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   align-items: center;
   gap: var(--space-3xs);
   margin: 0 0 0 auto;
-  /* When the bar is short of room, this gives way first. */
-  flex: 0 100 auto;
+  /* From its least width up to what is spare, so that nothing else in the bar
+     gives way before it has. */
+  flex: 1 1 11rem;
   min-width: 11rem;
+  max-width: 23.5rem;
 }
 .site-search-icon {
   position: absolute;
@@ -248,8 +255,8 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   pointer-events: none;
 }
 .site-search input[type="search"] {
-  flex: 0 1 19rem;
-  width: 19rem;
+  flex: 1 1 0;
+  width: 100%;
   min-width: 0;
   padding-left: 2.125rem;
   border-color: var(--color-chrome-border);
@@ -294,6 +301,12 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   font-weight: 500;
 }
 .account-icon { flex: none; width: 0.875rem; height: 0.875rem; color: var(--color-rail-accent); }
+
+/* Not enough room for a full vault name beside everything else. */
+@media (max-width: 60rem) {
+  .brand { min-width: 0; }
+  .vault-picker .muted { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
 
 .layout {
   display: grid;

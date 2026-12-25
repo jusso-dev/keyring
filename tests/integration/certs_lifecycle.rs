@@ -339,7 +339,7 @@ async fn a_certificate_can_be_changed_as_soon_as_it_is_made() {
         let fields = crate::hardening::form_that_works(&w, &path, false).await;
         let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let res = w.post(&path, &fields).await;
-        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{form}");
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{form}");
 
         *extra.hold_self_signed.lock().unwrap() = false;
         // The certificate it is made into has a version of its own, so a

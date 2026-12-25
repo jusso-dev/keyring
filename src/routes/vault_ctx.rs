@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::vaults::is_valid_vault_name;
+use crate::azure::write_lock::{NoClaim, WriteGuard};
 use crate::routes::error::{Halt, Need, NextStep, OpenByName, PageError, Problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::shell::{Section, Shell};
@@ -129,8 +130,8 @@ pub(crate) fn write_problem(
     if err.may_have_applied() {
         return PageError::new(shell, Problem::in_doubt(check)).into();
     }
-    if err.is_claim_unavailable() {
-        return busy(shell);
+    if let Some(claim) = NoClaim::of(err) {
+        return busy(shell, claim, check);
     }
     azure_problem(shell, err, need, path)
 }
@@ -195,59 +196,31 @@ pub(crate) fn stale_form_for(
     }
 }
 
-/// Claim the item before reading any metadata used to authorize or build a write.
-pub(crate) async fn write_guard(
-    state: &crate::AppState,
-    shell: &Shell,
-    vault: &str,
-    name: &str,
-) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
-    state
-        .azure
-        .writes
-        .acquire(&state.config.vault_url(vault), name)
-        .await
-        .map_err(|_| busy(shell.clone()))
-}
-
-/// The page when someone else's change holds the item, or its claim can't be
-/// made. Nothing was sent.
-fn busy(shell: Shell) -> Halt {
-    PageError::new(
-        shell,
-        Problem::new(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "This item cannot be changed right now",
-            crate::azure::write_lock::UNAVAILABLE_MESSAGE,
+/// The page when another change holds the item, or its claim can't be made.
+/// Nothing was sent.
+fn busy(shell: Shell, claim: NoClaim, check: &str) -> Halt {
+    let problem = match claim {
+        NoClaim::Held => Problem::new(
+            StatusCode::CONFLICT,
+            "A change to this is still going through",
+            "Keyring makes one change to an item at a time, so this one wasn't sent. If you pressed the button twice, the first press is doing it. Check before you try again.",
+        )
+        .with_hint("A change that got no clear answer from Key Vault holds the item for up to 5 minutes, in case it is still going through."),
+        NoClaim::Unreachable => Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Keyring can't make changes right now",
+            "It couldn't reach the storage where it keeps track of changes in progress, so this one wasn't sent. Wait a moment and try again. If it keeps happening, tell whoever runs Keyring.",
         ),
-    )
-    .into()
-}
-
-/// Claim a certificate for writing, first reconciling any pending creation claim
-/// against Key Vault if one exists.
-pub(crate) async fn cert_write_guard(
-    state: &crate::AppState,
-    session: &crate::auth::session::Session,
-    shell: &Shell,
-    vault: &str,
-    name: &str,
-) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
-    let vault_url = state.config.vault_url(vault);
-    let certs = crate::azure::certs::CertsApi {
-        azure: &state.azure,
-        session,
-        vault_url: vault_url.clone(),
     };
-    state
-        .azure
-        .writes
-        .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
-        .await;
-    write_guard(state, shell, vault, name).await
+    PageError::new(shell, problem.leading_to(check, "Check it now")).into()
 }
 
-/// Claim an item of any kind for one change.
+/// Claim an item for one change, before reading any metadata used to
+/// authorize or build it. `check` is where to see what became of another
+/// change that has it.
+///
+/// A certificate just created keeps its claim until its request has ended, so
+/// Key Vault is asked about that first.
 pub(crate) async fn item_guard(
     state: &crate::AppState,
     session: &CurrentSession,
@@ -255,11 +228,37 @@ pub(crate) async fn item_guard(
     kind: Kind,
     vault: &str,
     name: &str,
-) -> Result<crate::azure::write_lock::WriteGuard, Halt> {
-    match kind {
-        Kind::Certificate => cert_write_guard(state, &session.0, shell, vault, name).await,
-        _ => write_guard(state, shell, vault, name).await,
+    check: &str,
+) -> Result<WriteGuard, Halt> {
+    let writes = &state.azure.writes;
+    let vault_url = state.config.vault_url(vault);
+    if kind == Kind::Certificate {
+        let certs = crate::azure::certs::CertsApi {
+            azure: &state.azure,
+            session: &session.0,
+            vault_url: vault_url.clone(),
+        };
+        writes
+            .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
+            .await;
     }
+    writes.acquire(&vault_url, name).await.map_err(|e| {
+        let claim = NoClaim::of(&e).unwrap_or(NoClaim::Unreachable);
+        busy(shell.clone(), claim, check)
+    })
+}
+
+/// [`item_guard`] for a change that its own page shows.
+pub(crate) async fn write_guard(
+    state: &crate::AppState,
+    session: &CurrentSession,
+    shell: &Shell,
+    kind: Kind,
+    vault: &str,
+    name: &str,
+) -> Result<WriteGuard, Halt> {
+    let page = kind.item_url(vault, name);
+    item_guard(state, session, shell, kind, vault, name, &page).await
 }
 
 #[cfg(test)]

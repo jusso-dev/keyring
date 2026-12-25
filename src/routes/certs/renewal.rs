@@ -20,6 +20,7 @@ use crate::azure::certs::{LifetimeAction, Policy};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageResult, rejection_message};
 use crate::routes::forms::{FieldErrors, policy_changed, stamp};
+use crate::routes::lifecycle::Kind;
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{
@@ -202,9 +203,15 @@ pub(crate) async fn save(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Certificate,
+        &vault,
+        &name,
+    )
+    .await?;
     let certs = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/certificates/{name}/renewal"));
     // Read the policy as it is now: the validity sets the limit on days, and

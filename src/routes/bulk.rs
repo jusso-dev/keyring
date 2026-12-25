@@ -37,6 +37,7 @@ use crate::azure::keys::KeysApi;
 use crate::azure::secrets::{
     Attributes, DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, now_ts,
 };
+use crate::azure::write_lock::NoClaim;
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::batch::{self, Deadlines, Failure, Ran};
@@ -1018,13 +1019,10 @@ fn outcome(kind: Kind, ran: Ran<Worked, Failure>) -> (Done, String) {
 }
 
 fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
+    if let Some(claim) = NoClaim::of(e) {
+        return (Done::Failed, claim.says().into());
+    }
     match e {
-        AzureError::Status {
-            code: Some(code), ..
-        } if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
-            Done::Failed,
-            crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
-        ),
         AzureError::Status { status: 404, .. } => (
             Done::NotFound,
             format!(

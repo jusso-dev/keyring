@@ -11,6 +11,8 @@
 (function () {
   // Letters typed closer together than this build one search.
   var TYPE_MS = 500;
+  // A form sent less than this ago isn't sent again.
+  var SEND_MS = 5000;
 
   function list(nodes) {
     return Array.prototype.slice.call(nodes);
@@ -271,11 +273,23 @@
     });
   }
 
+  // Of two quick presses the browser shows the answer to the second, which
+  // can only be that the first is still being made. So it isn't sent.
+  function sendOnce(form) {
+    var sent = -SEND_MS;
+    form.addEventListener("submit", function (e) {
+      if (Date.now() - sent < SEND_MS) e.preventDefault();
+      else sent = Date.now();
+    });
+    window.addEventListener("pageshow", function () { sent = -SEND_MS; });
+  }
+
   window.KeyringBehaviors = { recover: recover, combobox: combobox, menu: menu };
 
   try {
     list(document.querySelectorAll("details[data-behavior=\"menu\"]")).forEach(menu);
     tableStops(list(document.querySelectorAll("[data-table-wrap]")));
+    list(document.querySelectorAll("form[method=\"post\"]")).forEach(sendOnce);
   } catch (e) {
     // Menus are <details> elements and wrappers start as tab stops, so both
     // work without it.

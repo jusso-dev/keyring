@@ -38,6 +38,7 @@ use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
 use super::import_file::{self, Format, MAX_FILE_BYTES, MAX_ROWS};
 use super::{api, current_vault};
 
+use crate::azure::write_lock::NoClaim;
 use crate::routes::batch::{self, Deadlines, Failure, Ran};
 
 const IMPORT_PATH: &str = "/secrets/-/import";
@@ -579,12 +580,10 @@ fn outcome_of(res: &Result<(), Failure>, exists: bool) -> (Written, String) {
         Err(Failure::InDoubt) => return (Written::Unknown, batch::in_doubt("secret")),
         Err(Failure::NotDone(e)) => Err(e),
     };
+    if let Some(claim) = res.err().and_then(NoClaim::of) {
+        return (Written::Failed, claim.says().into());
+    }
     match res {
-        Err(AzureError::Status { code: Some(code), .. })
-            if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
-                Written::Failed,
-                crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
-            ),
         Ok(()) if exists => (Written::NewVersion, String::new()),
         Ok(()) => (Written::Created, String::new()),
         Err(AzureError::Status { status: 422, code: Some(code), .. })

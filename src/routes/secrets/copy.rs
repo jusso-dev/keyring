@@ -38,6 +38,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::reveal::{managed_problem, no_store};
 use crate::routes::secrets::{api, azure_problem, checked_name, current_vault};
 use crate::routes::shell::Shell;
@@ -770,8 +771,15 @@ async fn apply_inner(
 
     // The target name: stop before reading anything if it's a deleted
     // secret or a certificate's. If Keyring can't look, the write decides.
-    let guard =
-        crate::routes::vault_ctx::write_guard(&state, &shell, &target.vault, &target.name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &target.vault,
+        &target.name,
+    )
+    .await?;
     let at_target = look_at_target(&state, &session, &target).await;
     let target_tags = at_target.tags();
     match &at_target {

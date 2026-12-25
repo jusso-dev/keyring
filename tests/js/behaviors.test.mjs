@@ -271,3 +271,26 @@ test("the share picker is a combobox when behaviors.js is loaded", async () => {
   assert.equal(main.querySelector("input[data-share-principal]").value, BLAIR);
   assert.equal(input.getAttribute("aria-expanded"), "false");
 });
+
+test("a form pressed twice is sent once, and again after a while", () => {
+  const { main, clock, win } = page(
+    (h) => [
+      h("form", { id: "save", method: "post", action: "/x" }),
+      h("form", { id: "find", method: "get", action: "/y" }),
+    ],
+    { script: "behaviors.js" },
+  );
+  const [save, find] = main.querySelectorAll("form");
+  const sent = (form) => !form.dispatch("submit").defaultPrevented;
+  assert.ok(sent(save), "the first press sends it");
+  assert.ok(!sent(save), "the second doesn't");
+  clock.advance(4000);
+  assert.ok(!sent(save), "nor one a little later");
+  clock.advance(1500);
+  assert.ok(sent(save), "later it is a new try");
+  assert.ok(!sent(save));
+  // Back to the page, which the browser may have kept as it was.
+  win.dispatch("pageshow");
+  assert.ok(sent(save), "back on the page it can be sent");
+  assert.ok(sent(find) && sent(find), "a search can be repeated at will");
+});

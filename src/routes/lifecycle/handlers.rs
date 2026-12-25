@@ -137,7 +137,9 @@ pub(crate) async fn delete<L: Lifecycle>(
         shell,
         super::delete_view(L::KIND, &vault, &name),
     )?;
-    let guard = vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name).await?;
+    let check = L::KIND.list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
     let (shell, recovery) =
         L::check_delete(&state, &session, &vault, &name, shell, Stage::Submit).await?;
     let url = state.config.vault_url(&vault);
@@ -238,7 +240,9 @@ pub(crate) async fn recover<L: Lifecycle>(
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &form.csrf, shell)?;
-    let guard = vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name).await?;
+    let check = L::KIND.deleted_list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
     let url = state.config.vault_url(&vault);
     let calls = calls::<L>(&state, &session, &url);
     match guard.write(calls.recover(&name)).await {
@@ -309,7 +313,9 @@ pub(crate) async fn purge<L: Lifecycle>(
         super::purge_view(L::KIND, &vault, &name),
     )?;
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
-    let guard = vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name).await?;
+    let check = L::KIND.deleted_list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
     let url = state.config.vault_url(&vault);
     let calls = calls::<L>(&state, &session, &url);
     let shell = check_purge::<L>(&calls, &vault, &name, shell).await?;

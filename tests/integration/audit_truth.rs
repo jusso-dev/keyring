@@ -220,10 +220,10 @@ async fn a_change_that_was_never_sent_says_so() {
         ),
     ] {
         let res = w.post(path, fields).await;
-        assert_eq!(res.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.status(), axum::http::StatusCode::CONFLICT);
         let html = support::body_text(res).await;
         assert!(
-            html.contains("cannot be changed right now"),
+            html.contains("A change to this is still going through"),
             "{path}: {html}"
         );
         let rows = events(&w, &ingest, skip, n).await;

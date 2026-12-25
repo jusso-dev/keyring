@@ -637,7 +637,7 @@ async fn busy_certificate_keeps_upload_until_issuance_finishes() {
     w.page("/v/kv-test/certificates/web-tls").await;
     assert_eq!(
         w.post(confirm, &fields).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::CONFLICT
     );
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
     *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;

@@ -96,7 +96,7 @@ Pages work without JavaScript. The scripts are optional extras, served from Keyr
 | Script | Lines (cap) | What it does | Limits |
 |---|---|---|---|
 | `static/app.js` | 439 (under 450) | Copy and clipboard clearing, hiding a revealed value after 30 seconds, the filter-as-you-type, the idle notice and keep-alive | Browsers only allow a clipboard clear while the tab has focus; a failed clear is tried again on return |
-| `static/behaviors.js` | 283 (under 300) | What the other scripts share: menus, the picker's keyboard model, keeping focus when something goes, and tab stops for tables that scroll | No network, no storage. Text only through `textContent`. Without it the same markup works as plain links, lists and tables |
+| `static/behaviors.js` | 297 (under 300) | What the other scripts share: menus, the picker's keyboard model, keeping focus when something goes, tab stops for tables that scroll, and sending a form once | No network, no storage. Text only through `textContent`. Without it the same markup works as plain links, lists and tables |
 | `static/pins.js` | 198 (200) | Pinned and recently opened items in `localStorage` (`keyring.pins`) | Every stored entry is rebuilt from checked names and must be a local `/v/...` path or is dropped. Cleared on sign-out |
 | `static/tags.js` | 146 (150) | Adds and removes tag rows, swaps a row's suggestion list | Builds rows with `createElement` and `textContent` only. Stops at 40 rows |
 | `static/share.js` | 155 (under 160) | The share picker: asks Keyring's own `/v/{vault}/share/people` and lists the people and groups it returns | Calls only that same-origin address; writes results with `textContent` only; no storage. Sharing works without it by typing an exact address or object ID |

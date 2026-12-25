@@ -323,7 +323,9 @@ pub(crate) async fn create(
             return Ok(create_page(shell, vault, (f, suggest), errors));
         }
     };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, Kind::Key, &vault, &name)
+            .await?;
     let keys = api(&state, &session, &vault);
     // Creating over an existing name adds a version, so refuse. Key Vault
     // may answer an unknown name with 404 or with an empty list.
@@ -450,7 +452,9 @@ pub(crate) async fn rotate(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, Kind::Key, &vault, &name)
+            .await?;
     let (key, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     if key.version() != f.seen {
         crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
@@ -754,7 +758,9 @@ pub(crate) async fn save_rotation(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, Kind::Key, &vault, &name)
+            .await?;
     let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let keys = api(&state, &session, &vault);
     let path = vault_path(&vault, &format!("/keys/{name}/rotation"));
