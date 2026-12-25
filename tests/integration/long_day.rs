@@ -1,0 +1,596 @@
+//! A long day with two vaults: hundreds of random actions through Keyring's
+//! own forms, one after another, and after each the vault holds exactly what
+//! a plain model of it says. Nothing is lost from a secret's history, and
+//! nothing changes that wasn't asked to.
+
+use std::collections::BTreeMap;
+
+use crate::bug_history_props::Rng;
+use crate::support::{self, World, browser::untouched_form, keyvault::KvState};
+use std::sync::Arc;
+
+const VAULTS: [&str; 2] = ["kv-test", "kv-two"];
+const NAMES: [&str; 4] = ["alpha", "Beta", "gamma-1", "d"];
+const TYPES: [&str; 2] = ["text/plain", "application/json"];
+const TAGS: [&str; 4] = ["env", "team", "Owner", "a=b"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Version {
+    value: String,
+    content_type: String,
+    tags: BTreeMap<String, String>,
+    /// The day it expires, `2027-01-31`.
+    expires: String,
+    enabled: bool,
+}
+
+/// Each secret's versions, oldest first: the live ones and the deleted.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Model {
+    live: BTreeMap<String, Vec<Version>>,
+    deleted: BTreeMap<String, Vec<Version>>,
+}
+
+impl Version {
+    /// What becomes of a secret given this from outside its own pages, by
+    /// Set across environments or an import: what is given wins, what is
+    /// left blank stays, and a disabled one stays disabled.
+    fn over(self, now: Option<&Version>) -> Version {
+        let Some(now) = now else { return self };
+        let or = |a: String, b: &String| if a.is_empty() { b.clone() } else { a };
+        let mut tags = now.tags.clone();
+        tags.extend(self.tags);
+        Version {
+            value: self.value,
+            content_type: or(self.content_type, &now.content_type),
+            tags,
+            expires: or(self.expires, &now.expires),
+            enabled: self.enabled && now.enabled,
+        }
+    }
+}
+
+fn stored(kv: &KvState) -> Model {
+    let plain = |s: &support::keyvault::StoredSecret| {
+        s.versions
+            .iter()
+            .map(|v| Version {
+                value: v.value.clone(),
+                content_type: v.content_type.clone().unwrap_or_default(),
+                tags: v.tags.clone(),
+                expires: v.exp.map(keyring::dates::iso_date).unwrap_or_default(),
+                enabled: v.enabled,
+            })
+            .collect()
+    };
+    let live = kv.secrets.lock().unwrap();
+    let gone = kv.deleted.lock().unwrap();
+    Model {
+        live: live.iter().map(|(n, s)| (n.clone(), plain(s))).collect(),
+        deleted: gone
+            .iter()
+            .map(|(n, d)| (n.clone(), plain(&d.secret)))
+            .collect(),
+    }
+}
+
+type Form = Vec<(String, String)>;
+
+fn put(form: &mut Form, field: &str, value: &str) {
+    match form.iter_mut().find(|(k, _)| k == field) {
+        Some((_, v)) => *v = value.to_owned(),
+        None => form.push((field.to_owned(), value.to_owned())),
+    }
+}
+
+/// The form token on a page of `vault`.
+async fn token(w: &World, vault: &str) -> String {
+    let (_, html) = w.page(&format!("/v/{vault}/secrets/-/new")).await;
+    support::hidden_value(&html, "csrf").unwrap()
+}
+
+/// Post a form as a browser does, with the token that was on its page.
+async fn send(w: &World, to: &str, form: &Form) -> (u16, String) {
+    let mut form = form.clone();
+    if !form.iter().any(|(k, _)| k == "csrf") {
+        let vault = to.split('/').nth(2).unwrap();
+        form.push(("csrf".into(), token(w, vault).await));
+    }
+    let body: String = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&form)
+        .finish();
+    let req = axum::http::Request::post(to)
+        .header("origin", "http://localhost:3000")
+        .header("cookie", &w.cookie)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let res = tower::ServiceExt::oneshot(w.app.clone(), req)
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    (status, support::body_text(res).await)
+}
+
+/// Fill in a tag row: change the tag if it is there, or use an empty row.
+fn set_tag(form: &mut Form, name: &str, value: &str) {
+    let rows = |f: &Form| -> Vec<(String, String)> {
+        f.iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix("tag-name-")?.to_owned(), v.clone())))
+            .collect()
+    };
+    let all = rows(form);
+    let n = all
+        .iter()
+        .find(|(_, v)| v == name)
+        .or_else(|| all.iter().find(|(_, v)| v.is_empty()))
+        .map(|(n, _)| n.clone())
+        .expect("an empty row");
+    put(form, &format!("tag-name-{n}"), name);
+    put(form, &format!("tag-value-{n}"), value);
+}
+
+/// One random change to the fields of a form about `now`, made to both.
+fn change(r: &mut Rng, form: &mut Form, now: &mut Version) {
+    match r.usize(6) {
+        0 => {
+            let (k, v) = (*r.pick(&TAGS), format!("v{}", r.usize(4)));
+            set_tag(form, k, &v);
+            now.tags.insert(k.into(), v);
+        }
+        1 => {
+            if let Some(k) = now.tags.keys().find(|k| *k != "description").cloned() {
+                let row = form
+                    .iter()
+                    .find_map(|(f, v)| (*v == k).then(|| f.strip_prefix("tag-name-")).flatten())
+                    .unwrap()
+                    .to_owned();
+                put(form, &format!("tag-name-{row}"), "");
+                put(form, &format!("tag-value-{row}"), "");
+                now.tags.remove(&k);
+            }
+        }
+        2 => {
+            let note = format!("Note {} & <b>", r.usize(9));
+            put(form, "description", &note);
+            now.tags.insert("description".into(), note);
+        }
+        3 => {
+            let day = keyring::azure::secrets::now_ts() + (30 + r.usize(300) as i64) * 86_400;
+            now.expires = keyring::dates::iso_date(day);
+            put(form, "expires", &now.expires);
+        }
+        4 => {
+            now.content_type = (*r.pick(&TYPES)).into();
+            put(form, "content_type", &now.content_type);
+        }
+        _ => {
+            now.enabled = !now.enabled;
+            form.retain(|(k, _)| k != "enabled");
+            if now.enabled {
+                put(form, "enabled", "on");
+            }
+        }
+    }
+}
+
+/// Copy a secret to a name in either vault, with some of what it has.
+/// What was done, if there was anything to press.
+async fn copy(
+    w: &World,
+    r: &mut Rng,
+    m: &mut [Model; 2],
+    from: usize,
+    name: &str,
+) -> Option<String> {
+    let (to, new_name) = (r.usize(2), *r.pick(&NAMES));
+    let [ct, tags, dates, on] = [0; 4].map(|_| r.usize(4) > 0);
+    let source = m[from].live[name].last().unwrap().clone();
+    let mut review = format!(
+        "/v/{}/secrets/{name}/copy/review?to_vault={}&to_name={new_name}",
+        VAULTS[from], VAULTS[to]
+    );
+    for (box_, ticked) in [
+        ("content_type", ct),
+        ("tags", tags),
+        ("dates", dates),
+        ("enabled", on),
+    ] {
+        if ticked {
+            review += &format!("&{box_}=on");
+        }
+    }
+    let (_, html) = w.page(&review).await;
+    let action = format!("/v/{}/secrets/{name}/copy", VAULTS[from]);
+    let can =
+        source.enabled && !m[to].deleted.contains_key(new_name) && (from, name) != (to, new_name);
+    let said = format!("copy {from}/{name} to {to}/{new_name}, {ct} {tags} {dates} {on}");
+    assert_eq!(
+        html.contains(&format!("action=\"{action}\"")),
+        can,
+        "{said}: {html}"
+    );
+    if !can {
+        return None;
+    }
+    let (status, html) = send(w, &action, &untouched_form(&html, &action)).await;
+    assert_eq!(status, 303, "{said}: {html}");
+    let there = m[to].live.entry(new_name.into()).or_default();
+    let mut v = there.last().cloned().unwrap_or_default();
+    v.value = source.value;
+    v.enabled = on;
+    if ct && !source.content_type.is_empty() {
+        v.content_type = source.content_type;
+    }
+    if tags && !source.tags.is_empty() {
+        v.tags = source.tags;
+    }
+    if dates && !source.expires.is_empty() {
+        v.expires = source.expires;
+    }
+    there.push(v);
+    Some(said)
+}
+
+/// Set one name in one or both vaults at once.
+async fn set_across(
+    w: &World,
+    r: &mut Rng,
+    m: &mut [Model; 2],
+    name: &str,
+    made: &mut usize,
+) -> Option<String> {
+    let to = "/environments/set";
+    let (_, html) = w
+        .page(&format!("{to}?vaults={}&name={name}", VAULTS.join(",")))
+        .await;
+    let mut form = untouched_form(&html, to);
+    let mut typed = Version {
+        enabled: true,
+        ..Version::default()
+    };
+    change(r, &mut form, &mut typed);
+    let mut said = format!("set across {name}:");
+    for n in 1..=2 {
+        let vault = form
+            .iter()
+            .find(|(k, _)| *k == format!("env-vault-{n}"))
+            .unwrap()
+            .1
+            .clone();
+        let v = VAULTS.iter().position(|x| *x == vault).unwrap();
+        // A try that can't work counts towards the ten in half a minute
+        // after which Keyring makes the person wait, so not many of them.
+        let skip = if m[v].deleted.contains_key(name) {
+            6
+        } else {
+            1
+        };
+        if r.usize(7) < skip {
+            continue;
+        }
+        *made += 1;
+        let value = format!("value {made} <&\\\"'");
+        put(&mut form, &format!("env-val-{n}"), &value);
+        said += &format!(" {vault}");
+        if m[v].deleted.contains_key(name) {
+            continue;
+        }
+        let new = Version {
+            value,
+            ..typed.clone()
+        };
+        let there = m[v].live.entry(name.into()).or_default();
+        let new = new.over(there.last());
+        there.push(new);
+    }
+    if !said.contains("kv-") {
+        return None;
+    }
+    let (status, html) = send(w, to, &form).await;
+    assert_eq!(status, 200, "{said}: {html}");
+    assert!(html.contains("Results for"), "{said}: {html}");
+    Some(said)
+}
+
+/// Import a CSV of one to three secrets into a vault.
+async fn import(
+    w: &World,
+    r: &mut Rng,
+    m: &mut Model,
+    vault: &str,
+    made: &mut usize,
+) -> Option<String> {
+    let mut csv = "name,value,content_type,expires,tags,description\n".to_owned();
+    let mut said = format!("import into {vault}:");
+    let mut any = false;
+    for name in &NAMES {
+        if r.usize(2) == 0 {
+            continue;
+        }
+        *made += 1;
+        let mut v = Version {
+            value: format!("=value, {made}\nmore"),
+            enabled: true,
+            ..Version::default()
+        };
+        if r.usize(3) == 0 {
+            v.content_type = (*r.pick(&TYPES)).into();
+        }
+        if r.usize(3) == 0 {
+            let day = keyring::azure::secrets::now_ts() + (30 + r.usize(300) as i64) * 86_400;
+            v.expires = keyring::dates::iso_date(day);
+        }
+        let mut tags = String::new();
+        if r.usize(2) == 0 {
+            v.tags.insert("team".into(), format!("i{}", r.usize(3)));
+            tags = format!("team={}", v.tags["team"]);
+        }
+        let mut note = String::new();
+        if r.usize(3) == 0 {
+            note = format!("From a file {made}");
+            v.tags.insert("description".into(), note.clone());
+        }
+        csv += &format!(
+            "{name},\"{}\",{},{},{tags},{note}\n",
+            v.value, v.content_type, v.expires
+        );
+        said += &format!(" {name}");
+        if m.deleted.contains_key(*name) {
+            continue;
+        }
+        any = true;
+        let there = m.live.entry((*name).into()).or_default();
+        let v = v.over(there.last());
+        there.push(v);
+    }
+    if !said.contains(": ") {
+        return None;
+    }
+    let base = format!("/v/{vault}/secrets/-/import");
+    let file = support::Part::File("file", "secrets.csv", csv.as_bytes());
+    let csrf = token(w, vault).await;
+    let res = w.post_multipart_with_csrf(&csrf, &base, &[file]).await;
+    let html = support::body_text(res).await;
+    let to = format!("{base}/confirm");
+    assert_eq!(
+        html.contains(&format!("action=\"{to}\"")),
+        any,
+        "{said}: {html}"
+    );
+    if !any {
+        return None;
+    }
+    let (status, html) = send(w, &to, &untouched_form(&html, &to)).await;
+    assert_eq!(status, 200, "{said}: {html}");
+    Some(said)
+}
+
+#[tokio::test]
+async fn a_long_day_leaves_what_the_model_says() {
+    let mut did: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut r = Rng::from_env(0x5eed_0020);
+    for day in 0..4 {
+        let states: [Arc<KvState>; 2] = Default::default();
+        let vaults = VAULTS.into_iter().zip(states.clone()).collect();
+        let w = support::world_of_vaults_with(vaults, &[("KEYRING_ALLOW_PURGE", "true")]).await;
+        let mut both = [Model::default(), Model::default()];
+        let mut made = 0;
+        let mut refused: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+        for step in 0..160 {
+            let name = *r.pick(&NAMES);
+            let at_vault = r.usize(2);
+            let base = format!("/v/{}/secrets", VAULTS[at_vault]);
+            let at = format!("{base}/{name}");
+            // The three that write to more than one name or vault.
+            let done = match r.usize(8) {
+                0 if both[at_vault].live.contains_key(name) => {
+                    ("copy", copy(&w, &mut r, &mut both, at_vault, name).await)
+                }
+                1 => (
+                    "set across",
+                    set_across(&w, &mut r, &mut both, name, &mut made).await,
+                ),
+                2 => {
+                    let m = &mut both[at_vault];
+                    (
+                        "import",
+                        import(&w, &mut r, m, VAULTS[at_vault], &mut made).await,
+                    )
+                }
+                _ => ("", None),
+            };
+            if let (what, Some(said)) = done {
+                *did.entry(what).or_default() += 1;
+                for (kv, m) in states.iter().zip(&both) {
+                    assert_eq!(stored(kv), *m, "day {day} step {step}: {said}");
+                }
+                continue;
+            } else if !done.0.is_empty() {
+                continue;
+            }
+            let m = &mut both[at_vault];
+            let kv = &states[at_vault];
+            let live = m.live.contains_key(name);
+            let gone = m.deleted.contains_key(name);
+            let mut value = || {
+                made += 1;
+                format!("value {made} <&\\\"'\nsecond line ")
+            };
+            // What was done, and whether it should have worked.
+            let (what, to, form, works): (&str, String, Form, bool) = match r.usize(10) {
+                0 | 1 => {
+                    let to = format!("{base}/-/new");
+                    let mut form = untouched_form(&w.page(&to).await.1, &to);
+                    let mut v = Version {
+                        value: value(),
+                        enabled: true,
+                        ..Default::default()
+                    };
+                    put(&mut form, "name", name);
+                    put(&mut form, "value", &v.value);
+                    change(&mut r, &mut form, &mut v);
+                    let works = !live && !gone;
+                    if !works {
+                        // Not many, for the same reason.
+                        let n = refused.entry((at_vault, name)).or_default();
+                        *n += 1;
+                        if *n > 4 {
+                            continue;
+                        }
+                    }
+                    if works {
+                        m.live.insert(name.into(), vec![v]);
+                    }
+                    ("create", to, form, works)
+                }
+                2 | 3 if live => {
+                    let to = format!("{at}/value");
+                    let mut form = untouched_form(&w.page(&to).await.1, &to);
+                    let versions = m.live.get_mut(name).unwrap();
+                    let mut v = versions.last().unwrap().clone();
+                    v.value = value();
+                    put(&mut form, "value", &v.value);
+                    change(&mut r, &mut form, &mut v);
+                    versions.push(v);
+                    ("new value", to, form, true)
+                }
+                4 if live => {
+                    let to = format!("{at}/edit");
+                    let mut form = untouched_form(&w.page(&to).await.1, &to);
+                    let v = m.live.get_mut(name).unwrap().last_mut().unwrap();
+                    change(&mut r, &mut form, v);
+                    ("edit", to, form, true)
+                }
+                5 if live => {
+                    let v = m.live.get_mut(name).unwrap().last_mut().unwrap();
+                    v.enabled = !v.enabled;
+                    let state = if v.enabled { "on" } else { "off" };
+                    (
+                        "enable",
+                        format!("{at}/enabled"),
+                        vec![("state".into(), state.into())],
+                        true,
+                    )
+                }
+                6 if live => {
+                    let v = m.live.remove(name).unwrap();
+                    m.deleted.insert(name.into(), v);
+                    (
+                        "delete",
+                        format!("{at}/delete"),
+                        vec![("confirm_name".into(), name.into())],
+                        true,
+                    )
+                }
+                6 | 7 if gone => {
+                    let v = m.deleted.remove(name).unwrap();
+                    m.live.insert(name.into(), v);
+                    (
+                        "recover",
+                        format!("{base}/-/deleted/{name}/recover"),
+                        vec![],
+                        true,
+                    )
+                }
+                8 if gone => {
+                    m.deleted.remove(name);
+                    let form = vec![("confirm_name".into(), name.into())];
+                    (
+                        "purge",
+                        format!("{base}/-/deleted/{name}/purge"),
+                        form,
+                        true,
+                    )
+                }
+                8 if live && m.live[name].len() > 1 => {
+                    let versions = m.live.get_mut(name).unwrap();
+                    let back = r.usize(versions.len() - 1);
+                    let id = kv.secrets.lock().unwrap()[name].versions[back]
+                        .version
+                        .clone();
+                    let to = format!("{at}/rollback");
+                    let (status, html) = w.page(&format!("{to}?version={id}")).await;
+                    let old = versions[back].clone();
+                    // A disabled version can't be read, so there is no form.
+                    assert_eq!(status == 200, old.enabled, "{html}");
+                    if !old.enabled {
+                        continue;
+                    }
+                    let mut v = versions.last().unwrap().clone();
+                    (v.value, v.content_type) = (old.value, old.content_type);
+                    versions.push(v);
+                    ("roll back", to.clone(), untouched_form(&html, &to), true)
+                }
+                9 if !m.live.is_empty() => {
+                    let to = format!("{base}/-/bulk");
+                    let (k, v) = (*r.pick(&TAGS), format!("bulk{}", r.usize(3)));
+                    let mut form: Form = m
+                        .live
+                        .keys()
+                        .filter(|_| r.usize(3) > 0)
+                        .map(|n| ("item".into(), n.clone()))
+                        .collect();
+                    if form.is_empty() {
+                        continue;
+                    }
+                    let picked: Vec<String> = form.iter().map(|(_, n)| n.clone()).collect();
+                    for (f, x) in [("op", "tag_set"), ("tag_name", k), ("tag_value", &v)] {
+                        put(&mut form, f, x);
+                    }
+                    let (status, html) = send(&w, &to, &form).await;
+                    assert_eq!(status, 200, "{html}");
+                    let mut any = false;
+                    for n in &picked {
+                        let now = m.live.get_mut(n).unwrap().last_mut().unwrap();
+                        any |= now.tags.insert(k.into(), v.clone()).as_ref() != Some(&v);
+                    }
+                    let to = format!("{to}/apply");
+                    if !any {
+                        assert!(!html.contains(&format!("action=\"{to}\"")), "{html}");
+                        continue;
+                    }
+                    ("bulk", to.clone(), untouched_form(&html, &to), true)
+                }
+                _ => continue,
+            };
+            let (status, html) = send(&w, &to, &form).await;
+            let worked = status == 303 || (what == "bulk" && status == 200);
+            let said = format!("day {day} step {step}: {what} {name}: {status}");
+            assert_eq!(worked, works, "{said}: {html}");
+            // A recovered secret takes Key Vault a moment.
+            for _ in 0..9 {
+                if kv.recovering.lock().unwrap().is_empty() {
+                    break;
+                }
+                w.page(&base).await;
+            }
+            let now = stored(kv);
+            assert_eq!(now.deleted, m.deleted, "{said}");
+            for (n, versions) in &m.live {
+                assert_eq!(now.live.get(n), Some(versions), "{said}: {n}");
+            }
+            assert_eq!(now.live.len(), m.live.len(), "{said}");
+            *did.entry(what).or_default() += 1;
+
+            // And Keyring shows it: the list, and the value when asked.
+            let (_, list) = w.page(&base).await;
+            for n in NAMES {
+                let there = list.contains(&format!("href=\"{base}/{n}\""));
+                assert_eq!(there, m.live.contains_key(n), "{said}: {n} in the list");
+            }
+            if let Some(v) = m.live.get(name).and_then(|v| v.last()) {
+                let (status, html) = send(&w, &format!("{at}/reveal"), &vec![]).await;
+                assert_eq!(status == 200, v.enabled, "{said}: reveal");
+                let shown = v
+                    .value
+                    .replace('&', "&#38;")
+                    .replace('<', "&#60;")
+                    .replace('"', "&#34;")
+                    .replace('\'', "&#39;");
+                assert_eq!(html.contains(&shown), v.enabled, "{said}: {html}");
+            }
+        }
+    }
+    assert_eq!(did.len(), 12, "{did:?}");
+}

@@ -151,7 +151,7 @@ const CSV_HEADER: &str =
 const CSV_COLUMNS: usize = 11;
 
 /// CSV of items. No values, only names and dates. Every free-text field
-/// goes through [`CsvWriter::field`], which stops a spreadsheet reading it as a
+/// goes through [`crate::csv::CsvWriter::field`], which stops a spreadsheet reading it as a
 /// formula.
 pub(crate) fn to_csv(items: &[Item], now: i64) -> String {
     let mut w = crate::expiry::CsvWriter::with_header(CSV_HEADER, items.len() * 128);

@@ -42,6 +42,7 @@ mod generator;
 mod hardening;
 mod hints;
 mod keys;
+mod long_day;
 mod notify;
 mod obo;
 mod one_line_rows;
