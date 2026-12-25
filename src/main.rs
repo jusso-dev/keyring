@@ -25,6 +25,10 @@ async fn main() -> ExitCode {
     for warning in config.risky_settings() {
         tracing::warn!("{warning}");
     }
+    let set = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    for warning in keyring::settings::unknown(set) {
+        tracing::warn!("{warning}");
+    }
 
     if config.uses_legacy_identity_setting() {
         tracing::warn!(

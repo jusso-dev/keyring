@@ -28,6 +28,7 @@ pub mod routes;
 pub mod secret;
 pub(crate) mod secret_types;
 pub mod serve;
+pub mod settings;
 pub mod telemetry;
 #[cfg(test)]
 mod test_rng;

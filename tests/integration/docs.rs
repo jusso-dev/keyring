@@ -530,6 +530,93 @@ fn design_document_lists_every_keyring_setting() {
     }
 }
 
+/// `keyring::settings::NAMES`, which the start-up warning goes by, is every
+/// name the source reads. And every name in the templates, the image and the
+/// documents is one of them, or whoever copies it gets nothing for it.
+#[test]
+fn every_setting_named_anywhere_is_one_keyring_reads() {
+    // For the demo, the screenshots, the real-vault tests and the document
+    // builder, a variable in one guide's commands, and one GitHub has.
+    const NOT_KEYRINGS: [&str; 7] = [
+        "KEYRING_DEMO_",
+        "KEYRING_SHOTS",
+        "KEYRING_REAL_",
+        "KEYRING_DOC_",
+        "KEYRING_REFERENCE_OUT",
+        "KEYRING_SP",
+        "KEYRING_PUBLISH_IMAGE",
+    ];
+    let known: std::collections::BTreeSet<&str> = keyring::settings::NAMES.into();
+    assert_eq!(known.len(), keyring::settings::NAMES.len(), "each once");
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap_or_default();
+    let names = |text: &str| -> Vec<String> {
+        text.match_indices("KEYRING_")
+            .filter(|(i, _)| !text[..*i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+            .map(|(i, _)| {
+                let word = |c: &char| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_';
+                text[i..].chars().take_while(word).collect()
+            })
+            .collect()
+    };
+    let mut in_source = std::collections::BTreeSet::new();
+    for path in files_under(&["src"]) {
+        if path.ends_with("settings.rs") {
+            continue;
+        }
+        let text = read(&path);
+        let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+        for (i, _) in code.match_indices("\"KEYRING_") {
+            let name = names(&code[i + 1..]).swap_remove(0);
+            if code[i + 1 + name.len()..].starts_with('"') {
+                in_source.insert(name);
+            }
+        }
+    }
+    let in_source: std::collections::BTreeSet<&str> =
+        in_source.iter().map(String::as_str).collect();
+    assert_eq!(known, in_source, "src/settings.rs and the source");
+
+    let places = [
+        "infra",
+        "docs",
+        "README.md",
+        "SECURITY.md",
+        ".env.example",
+        "Dockerfile",
+    ];
+    let mut seen = 0;
+    for path in files_under(&places) {
+        for name in names(&read(&path)) {
+            // `KEYRING_NOTIFY_*` and the like stand for several.
+            let group = name.ends_with('_') && known.iter().any(|k| k.starts_with(&name));
+            let other = keyring::settings::START_SCRIPT.contains(&name.as_str())
+                || NOT_KEYRINGS.iter().any(|t| name.starts_with(t));
+            assert!(
+                group || other || known.contains(name.as_str()),
+                "{} names {name}, which isn't a setting",
+                path.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 300, "only {seen} names were checked");
+}
+
+/// Every file under these, from the top of the repository.
+fn files_under(places: &[&str]) -> Vec<std::path::PathBuf> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut todo: Vec<_> = places.iter().map(|p| root.join(p)).collect();
+    let mut files = Vec::new();
+    while let Some(path) = todo.pop() {
+        if path.is_dir() {
+            todo.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
 /// The README's Configuration section names every `KEYRING_*` setting that
 /// `src/config.rs` reads (#262). The list comes from the `"KEYRING_..."`
 /// string literals in that file, so a new setting fails here until the

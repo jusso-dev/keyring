@@ -7,6 +7,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | What you see | What to do |
 | --- | --- |
 | `Keyring can't start: missing environment variables` | Set the listed variables. Locally, load `.env` into your shell first (`set -a; . ./.env; set +a`). In Azure, check the app settings and that the config vault secrets exist |
+| `KEYRING_... isn't a setting Keyring has, so it does nothing`, a warning in the log | The name is misspelt, or belongs to another version. Until it's put right, whatever it was meant to turn on is off |
 | `SESSION_SECRET is not valid` | Use at least 32 random characters, for example `openssl rand -base64 48`. The `replace-me` placeholder from `.env.example` is refused, and so is a Key Vault reference App Service couldn't resolve |
 | `KEYRING_STALE_AFTER_DAYS is not valid` | Use a whole number of days from 1 to 3650, such as `365`. Leave it unset for the default, 365 |
 | `KEYRING_EXPIRY_WARN_DAYS is not valid` | Use a whole number of days from 1 to 365, such as `30`. Leave it unset for the default, 30 |
