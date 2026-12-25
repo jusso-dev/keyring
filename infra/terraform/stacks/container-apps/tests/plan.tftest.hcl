@@ -224,7 +224,7 @@ run "a_range_wider_than_16_is_refused" {
 run "two_ranges_in_one_entry_are_refused" {
   command = plan
   variables {
-    allowed_ip_ranges = ["198.51.100.0/24", "203.0.113.0/24,0.0.0.0/1"]
+    allowed_ip_ranges = ["198.51.100.0/24", "0.0.0.0/1,203.0.113.0/24"]
   }
   expect_failures = [var.allowed_ip_ranges]
 }

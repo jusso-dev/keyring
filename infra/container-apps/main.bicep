@@ -277,7 +277,9 @@ module config '../modules/config-vault.bicep' = {
 
 // The audit sink, in the workspace's own resource group and subscription,
 // which may be an existing Sentinel workspace elsewhere.
-var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '/subscriptions/none/resourceGroups/none/providers/Microsoft.OperationalInsights/workspaces/none', '/')
+// Without one, a real place all the same: a scope is worked out even for what
+// isn't deployed.
+var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '${resourceGroup().id}/providers/Microsoft.OperationalInsights/workspaces/none', '/')
 resource auditWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useAuditSink) {
   scope: resourceGroup(auditWorkspaceParts[2], auditWorkspaceParts[4])
   name: auditWorkspaceParts[8]
