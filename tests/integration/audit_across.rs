@@ -252,6 +252,15 @@ async fn each_report_returns_its_rows_on_both_tables() {
             html.contains("api-token") && !html.contains("db-password"),
             "{table}"
         );
+        // The Access pages show object IDs, so one finds a person too.
+        let (_, html) = w
+            .page("/audit?report=person&range=7d&person=oid-sam%40example.com")
+            .await;
+        assert!(
+            html.contains("api-token") && !html.contains("db-password"),
+            "{table}: {html}"
+        );
+        assert!(html.contains("sam@example.com"), "{table}: shown by name");
 
         let queries = w.arm.state.audit_queries.lock().unwrap().clone();
         assert!(

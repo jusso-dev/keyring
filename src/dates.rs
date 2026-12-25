@@ -100,6 +100,13 @@ pub fn log_time(raw: &str) -> LogTime {
     })
 }
 
+/// `raw` in a form that sorts by time as text: without its `Z`. Log
+/// Analytics leaves trailing zeros off the fraction and `Z` sorts after
+/// `.`, so with it `09Z` would count as later than `09.5Z`.
+pub(crate) fn log_time_key(raw: &str) -> &str {
+    raw.strip_suffix('Z').unwrap_or(raw)
+}
+
 fn parse_log_time(raw: &str) -> Option<LogTime> {
     let body = raw.strip_suffix('Z')?;
     let (date, clock) = body.split_once('T')?;
@@ -239,6 +246,20 @@ mod tests {
             assert_eq!(t.iso, None, "{bad}");
             assert_eq!(t.short, bad);
         }
+    }
+
+    #[test]
+    fn log_times_sort_in_order_whatever_the_length_of_the_fraction() {
+        let in_order = [
+            "2026-11-18T05:22:08.9999999Z",
+            "2026-11-18T05:22:09Z",
+            "2026-11-18T05:22:09.05Z",
+            "2026-11-18T05:22:09.5Z",
+            "2026-11-18T05:22:09.51Z",
+            "2026-11-18T05:22:09.512Z",
+            "2026-11-18T05:22:10Z",
+        ];
+        assert!(in_order.is_sorted_by(|a, b| log_time_key(a) < log_time_key(b)));
     }
 
     #[test]

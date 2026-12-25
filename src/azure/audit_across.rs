@@ -14,10 +14,11 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Event, MAX_ROWS, Outcome, Range, Workspace, is_person, is_safe_resource_id,
-    kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
+    BadFilter, Event, MAX_ROWS, Outcome, Range, WHO_MATCHES_KQL, Workspace, is_person,
+    is_safe_resource_id, kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
 };
 use crate::azure::{AzureClient, AzureError};
+use crate::dates::log_time_key;
 
 /// The fixed reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +154,7 @@ impl Report {
                  | take {MAX_ROWS}",
                 refused = Outcome::Refused.kql()
             ),
-            Self::Person => format!("audit\n| where Who contains who\n{latest}"),
+            Self::Person => format!("audit\n| where {WHO_MATCHES_KQL}\n{latest}"),
         }
     }
 }
@@ -209,7 +210,7 @@ impl ReportQuery {
         ));
         q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&outcome_kql());
-        q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
+        q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, ObjectId, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
         q.push_str(&self.report.body());
         q
     }
@@ -355,7 +356,7 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
                 match by.get_mut(&key) {
                     Some(e) => {
                         e.count = e.count.max(r.count);
-                        if r.last > e.last {
+                        if log_time_key(&r.last) > log_time_key(&e.last) {
                             e.last = r.last;
                         }
                         for op in r.operations.split(", ").filter(|o| !o.is_empty()) {
@@ -374,7 +375,11 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
             }
         }
         let mut list: Vec<Refusal> = by.into_values().collect();
-        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| b.last.cmp(&a.last)));
+        list.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| log_time_key(&b.last).cmp(log_time_key(&a.last)))
+        });
         capped |= list.len() > max;
         list.truncate(max);
         (Answer::Refusals(list), capped)
@@ -387,7 +392,7 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
             list.push(e);
         }
         let mut list = super::audit::without_copies(list);
-        list.sort_by(|a, b| b.event.time.cmp(&a.event.time));
+        list.sort_by(|a, b| log_time_key(&b.event.time).cmp(log_time_key(&a.event.time)));
         capped |= list.len() > max;
         list.truncate(max);
         (Answer::Events(list), capped)
@@ -523,6 +528,7 @@ mod tests {
         assert!(k(Report::Refused).contains("by VaultId, Who"));
         assert!(k(Report::Person).contains("| where Who contains who"));
         assert!(k(Report::Person).contains("let who = \"alex\";"));
+        assert!(k(Report::Person).contains("strlen(who) >= 8 and ObjectId contains who"));
         // Other reports carry an empty who and never filter on it.
         assert!(k(Report::Reads).contains("let who = \"\";"));
         assert!(!k(Report::Reads).contains("Who contains"));

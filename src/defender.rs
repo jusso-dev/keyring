@@ -469,15 +469,15 @@ impl Defender {
     }
 }
 
+/// An alert's time to sort by. `None`, a time Keyring couldn't read, comes
+/// before every other.
+fn time_key(a: &Alert) -> Option<&str> {
+    a.time.iso.as_deref().map(crate::dates::log_time_key)
+}
+
 /// Newest first; alerts with a time Keyring couldn't read go last.
 pub fn sort_newest_first(alerts: &mut [Alert]) {
-    alerts.sort_by(|a, b| {
-        (b.time.iso.is_some(), &b.time.iso, a.severity).cmp(&(
-            a.time.iso.is_some(),
-            &a.time.iso,
-            b.severity,
-        ))
-    });
+    alerts.sort_by(|a, b| (time_key(b), a.severity).cmp(&(time_key(a), b.severity)));
 }
 
 /// Open alerts first by severity, then newest. For short lists such as Home.
@@ -490,7 +490,7 @@ pub fn most_urgent(alerts: &[Alert], n: usize) -> Vec<Alert> {
     open.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)
-            .then_with(|| b.time.iso.cmp(&a.time.iso))
+            .then_with(|| time_key(b).cmp(&time_key(a)))
     });
     open.truncate(n);
     open

@@ -1697,7 +1697,12 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
             .collect()
     } else if query.contains("| where Who contains who") {
         mine.iter()
-            .filter(|e| e.who.to_lowercase().contains(&who.to_lowercase()))
+            .filter(|e| {
+                let has = |v: &str| v.to_lowercase().contains(&who.to_lowercase());
+                // Object IDs only from eight characters, as the query says.
+                assert!(query.contains("strlen(who) >= 8 and ObjectId contains who"));
+                has(&e.who) || (who.len() >= 8 && has(&e.object_id))
+            })
             .copied()
             .collect()
     } else {

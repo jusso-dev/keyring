@@ -335,7 +335,9 @@ pub(super) async fn load(
         return Err(e);
     }
     let mut events = audit::without_copies(events);
-    events.sort_by(|a, b| b.time.cmp(&a.time));
+    events.sort_by(|a, b| {
+        crate::dates::log_time_key(&b.time).cmp(crate::dates::log_time_key(&a.time))
+    });
     events.truncate(audit::MAX_ROWS as usize);
     Ok(Ok(Loaded {
         events,

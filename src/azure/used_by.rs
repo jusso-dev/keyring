@@ -15,6 +15,7 @@ use crate::azure::audit::{
     BadFilter, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
 };
 use crate::azure::{AzureClient, AzureError};
+use crate::dates::log_time_key;
 
 /// Days looked back. Fixed: the query text and the API's timespan.
 pub const DAYS: u32 = 30;
@@ -298,7 +299,7 @@ fn fold(
             Some(e) => {
                 e.reads = count(e.reads, c.reads);
                 e.managed |= c.managed;
-                if c.last > e.last {
+                if log_time_key(&c.last) > log_time_key(&e.last) {
                     e.last = c.last;
                 }
                 add_seen(&mut e.client_info, &c.client_info);
@@ -313,7 +314,11 @@ fn fold(
 
 fn latest_first(by: BTreeMap<(String, String, String), Caller>) -> Vec<Caller> {
     let mut list: Vec<Caller> = by.into_values().collect();
-    list.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| b.reads.cmp(&a.reads)));
+    list.sort_by(|a, b| {
+        log_time_key(&b.last)
+            .cmp(log_time_key(&a.last))
+            .then_with(|| b.reads.cmp(&a.reads))
+    });
     list
 }
 

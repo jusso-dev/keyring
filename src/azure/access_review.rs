@@ -23,6 +23,7 @@ use crate::azure::audit::{
 };
 use crate::azure::used_by::{Caller, KEY_OPERATIONS};
 use crate::azure::{AzureClient, AzureError};
+use crate::dates::log_time_key;
 
 /// Days looked back. The report's own: "Used by" keeps its 30.
 pub const DAYS: u32 = 90;
@@ -187,7 +188,10 @@ fn parse(result: QueryResult) -> Answer {
         })
         .collect();
     // The query's order, kept whatever order the union gave.
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.last.cmp(&a.1.last)));
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| log_time_key(&b.1.last).cmp(log_time_key(&a.1.last)))
+    });
     let mut cut_at = None;
     if rows.len() > MAX_ROWS {
         rows.truncate(MAX_ROWS);

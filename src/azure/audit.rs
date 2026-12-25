@@ -248,7 +248,7 @@ pub struct AuditQuery {
     pub item: Option<String>,
     /// Key Vault operation name, from [`OPERATIONS`] only.
     pub operation: Option<String>,
-    /// Who: part of a UPN, app ID or object ID.
+    /// Who: part of a UPN, app ID or object ID. See [`WHO_MATCHES_KQL`].
     pub person: Option<String>,
 }
 
@@ -315,14 +315,22 @@ impl AuditQuery {
             vault_filter,
         ));
         q.push_str(kv_event_fields_kql(resource_specific));
+        q.push_str(&format!("| where isempty(who) or {WHO_MATCHES_KQL}\n"));
         q.push_str("| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n");
         q.push_str("| where isempty(itemName) or Item =~ itemName\n");
         q.push_str("| where isempty(op) or OperationName == op\n");
-        q.push_str("| where isempty(who) or Who contains who\n");
         q.push_str(&format!("| order by TimeGenerated desc\n| take {MAX_ROWS}"));
         q
     }
 }
+
+/// The person filter, for a `who` that isn't empty: part of what `Who` shows
+/// (a person's UPN, an app's ID), or part of the caller's object ID, which
+/// `Who` leaves out for anyone with either. Object IDs only from eight
+/// characters, a GUID's first block: names such as `abe` are hex too, and
+/// would match strangers.
+pub(crate) const WHO_MATCHES_KQL: &str =
+    "Who contains who or (strlen(who) >= 8 and ObjectId contains who)";
 
 /// Shared KQL source header for Key Vault audit tables (`AZKVAuditLogs` or
 /// `AzureDiagnostics`). `prefix` is empty or `let <name> = `.
@@ -348,7 +356,7 @@ pub(crate) fn kv_source_kql(
     }
 }
 
-/// Shared KQL column extraction (`Item`, `Who`, `Client`, `Status`) for
+/// Shared KQL column extraction (`Item`, `ObjectId`, `Who`, `Client`, `Status`) for
 /// `audit` and `audit_across`.
 pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
     if resource_specific {
@@ -360,6 +368,9 @@ pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
              tostring(Claims.appid),\n\
              tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
              tostring(Claims.oid))\n\
+         | extend ObjectId = coalesce(\n\
+             tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
+             tostring(Claims.oid))\n\
          | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
          | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n"
     } else {
@@ -368,6 +379,9 @@ pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
              tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
              tostring(column_ifexists('identity_claim_upn_s', '')),\n\
              tostring(column_ifexists('identity_claim_appid_g', '')),\n\
+             tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
+             tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+         | extend ObjectId = coalesce(\n\
              tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
              tostring(column_ifexists('identity_claim_oid_g', '')))\n\
          | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
@@ -1129,6 +1143,20 @@ mod tests {
             Outcome::Unknown,
         ] {
             assert!(k.contains(&format!("'{}'", o.kql())), "{o:?}");
+        }
+    }
+
+    #[test]
+    fn a_person_is_found_by_object_id_as_well_as_by_what_is_shown() {
+        let id = "aaaaaaaa-0000-0000-0000-000000000001";
+        let q = AuditQuery::new("kv-test", Range::Day, "", "", id).unwrap();
+        for table in [true, false] {
+            let k = q.kql(table);
+            let at = |s: &str| k.find(s).unwrap_or_else(|| panic!("{s} in {k}"));
+            let filter = format!("| where isempty(who) or {WHO_MATCHES_KQL}\n");
+            // `ObjectId` is a column until the projection drops it.
+            assert!(at("| extend ObjectId = ") < at(&filter));
+            assert!(at(&filter) < at("| project "));
         }
     }
 
