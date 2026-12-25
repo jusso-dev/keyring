@@ -163,3 +163,88 @@ async fn old_connections_are_closed() {
         .unwrap_or(0);
     assert_eq!(n, 0);
 }
+
+/// Whatever comes down the wire, the server answers what it can, closes the
+/// rest, never fails, and has every connection's place back afterwards.
+#[tokio::test]
+async fn broken_requests_cost_nothing_and_break_nothing() {
+    const PLACES: usize = 4;
+    let (addr, _tx) = start_with(keyring::serve::Limits {
+        max_connections: PLACES,
+        ..Default::default()
+    })
+    .await;
+    let form = "POST /auth/sign-out HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\n";
+    let long = "a".repeat(9_000);
+    let whole: Vec<String> = vec![
+        "GET / HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        "GET /healthz HTTP/1.0\r\n\r\n".into(),
+        "GET http://other.example/v/kv/secrets HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        "OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        "CONNECT other.example:443 HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+        "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".into(),
+        format!("GET /v/%00%ff/../secrets?{long} HTTP/1.1\r\nHost: x\r\nCookie: a={long}\r\n\r\n"),
+        format!("GET /{} HTTP/1.1\r\nHost: x\r\n\r\n", "a".repeat(70_000)),
+        format!(
+            "GET / HTTP/1.1\r\nHost: x\r\n{}\r\n",
+            "X-A: b\r\n".repeat(200)
+        ),
+        format!("{form}Content-Length: 7\r\n\r\ncsrf=ab"),
+        format!("{form}Content-Length: 900\r\n\r\ncsrf=ab"),
+        format!("{form}Content-Length: 5\r\nContent-Length: 6\r\n\r\ncsrf=ab"),
+        format!("{form}Content-Length: -1\r\n\r\n"),
+        format!("{form}Transfer-Encoding: chunked\r\n\r\n7\r\ncsrf=ab\r\n0\r\n\r\n"),
+        format!("{form}Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx"),
+        format!(
+            "{form}Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\nGET / HTTP/1.1\r\n\r\n"
+        ),
+        format!("{form}Expect: 100-continue\r\nContent-Length: 7\r\n\r\n"),
+        "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n".repeat(20),
+    ];
+    let mut rng = crate::bug_history_props::Rng::from_env(0x5eed_0007);
+    let mut answered = 0;
+    for n in 0..crate::bug_history_props::cases().max(whole.len()) {
+        let mut sent = whole[n % whole.len()].clone().into_bytes();
+        // Each once as it is, then with bytes changed, lost or cut short.
+        if n >= whole.len() {
+            for _ in 0..=rng.usize(3) {
+                let at = rng.usize(sent.len().min(400));
+                match rng.usize(4) {
+                    0 => sent[at] = rng.next_u64() as u8,
+                    1 => drop(sent.remove(at)),
+                    2 => sent.insert(at, rng.next_u64() as u8),
+                    _ => sent.truncate(at.max(1)),
+                }
+            }
+        }
+        let what = format!(
+            "{n}: {:?}",
+            String::from_utf8_lossy(&sent[..sent.len().min(200)])
+        );
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // It may stop listening before the end, which is its right.
+        let _ = s.write_all(&sent).await;
+        let _ = s.shutdown().await;
+        let mut out = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(15), s.read_to_end(&mut out)).await;
+        assert!(read.is_ok(), "never closed: {what}");
+        let text = String::from_utf8_lossy(&out);
+        if !text.is_empty() {
+            answered += 1;
+            assert!(text.starts_with("HTTP/1."), "{what}: {text}");
+            assert!(!text.contains("HTTP/1.1 5"), "{what}: {text}");
+        }
+    }
+    assert!(answered > 20, "only {answered} were answered");
+    // Every place is free again, all at once.
+    let mut open = Vec::new();
+    for _ in 0..PLACES {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let ok = tokio::time::timeout(Duration::from_secs(5), health(&mut s)).await;
+        assert!(
+            ok.expect("a place is still held")
+                .starts_with("HTTP/1.1 200")
+        );
+        open.push(s);
+    }
+}
