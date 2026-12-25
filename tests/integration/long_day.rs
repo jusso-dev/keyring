@@ -1,7 +1,8 @@
 //! A long day with two vaults: hundreds of random actions through Keyring's
 //! own forms, one after another, and after each the vault holds exactly what
 //! a plain model of it says. Nothing is lost from a secret's history, and
-//! nothing changes that wasn't asked to.
+//! nothing changes that wasn't asked to. Then the same for keys and
+//! certificates.
 
 use std::collections::BTreeMap;
 
@@ -659,4 +660,204 @@ async fn a_long_day_leaves_what_the_model_says() {
         }
     }
     assert_eq!(did.len(), 12, "{did:?}");
+}
+
+/// A key or a certificate, but for its versions' contents.
+#[derive(Clone, Debug, PartialEq)]
+struct Thing {
+    versions: usize,
+    tags: Tags,
+    enabled: bool,
+}
+
+/// What a vault has of one kind: the live ones and the deleted.
+type Things = [BTreeMap<String, Thing>; 2];
+
+fn things(kv: &KvState, kind: &str) -> Things {
+    let thing = |versions: usize, tags: &Tags, enabled| Thing {
+        versions,
+        tags: tags.clone(),
+        enabled,
+    };
+    let key = |k: &support::keys::StoredKey| {
+        let v = k.versions.last().unwrap();
+        thing(k.versions.len(), &v.tags, v.enabled)
+    };
+    let cert = |c: &support::certs::StoredCert| {
+        let v = c.versions.last().unwrap();
+        thing(c.versions.len(), &v.tags, v.enabled)
+    };
+    if kind == "keys" {
+        let live = kv.keys.lock().unwrap();
+        let gone = kv.deleted_keys.lock().unwrap();
+        // Each certificate has a key of its own.
+        [
+            live.iter()
+                .filter(|(_, k)| !k.managed)
+                .map(|(n, k)| (n.clone(), key(k)))
+                .collect(),
+            gone.iter()
+                .filter(|(_, k)| !k.key.managed)
+                .map(|(n, k)| (n.clone(), key(&k.key)))
+                .collect(),
+        ]
+    } else {
+        let live = kv.certs.lock().unwrap();
+        let gone = kv.deleted_certs.lock().unwrap();
+        [
+            live.iter().map(|(n, c)| (n.clone(), cert(c))).collect(),
+            gone.iter()
+                .map(|(n, c)| (n.clone(), cert(&c.cert)))
+                .collect(),
+        ]
+    }
+}
+
+/// The same for keys and certificates: making them, editing, disabling,
+/// deleting, recovering, purging, rotating, uploading over one and changing
+/// many at once.
+#[tokio::test]
+async fn keys_and_certificates_have_long_days_too() {
+    const PEM: &str = include_str!("../fixtures/test-bundle.pem");
+    let mut did: BTreeMap<String, usize> = BTreeMap::new();
+    let mut r = Rng::from_env(0x5eed_0021);
+    for day in 0..4 {
+        let w = support::world_with(&[("KEYRING_ALLOW_PURGE", "true")]).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        let kv = &w.kv.state;
+        let mut both: [Things; 2] = Default::default();
+        for step in 0..140 {
+            let k = r.usize(2);
+            let kind = ["keys", "certificates"][k];
+            // Never a name of the other kind: a certificate holds a key and a
+            // secret of its own name.
+            let name = format!("{}-{}", ["k", "c"][k], r.usize(4));
+            let base = format!("/v/kv-test/{kind}");
+            let at = format!("{base}/{name}");
+            let gone_at = format!("{base}/-/deleted/{name}");
+            let [live, gone] = &mut both[k];
+            let (is_live, is_gone) = (live.contains_key(&name), gone.contains_key(&name));
+            let edit = |r: &mut Rng, form: &mut Form, tags: &mut Tags| {
+                if r.usize(2) == 0 {
+                    let (t, v) = (*r.pick(&TAGS), format!("v{}", r.usize(4)));
+                    set_tag(form, t, &v);
+                    tags.insert(t.into(), v);
+                } else {
+                    let note = format!("Note {} & <b>", r.usize(9));
+                    put(form, "description", &note);
+                    tags.insert("description".into(), note);
+                }
+            };
+            let confirm = vec![("confirm_name".to_owned(), name.clone())];
+            let (what, to, form): (&str, String, Form) = match r.usize(9) {
+                0 | 1 if k == 0 && !is_live && !is_gone => {
+                    let to = format!("{base}/-/new");
+                    let mut form = untouched_form(&w.page(&to).await.1, &to);
+                    put(&mut form, "name", &name);
+                    let mut new = Thing {
+                        versions: 1,
+                        tags: Tags::new(),
+                        enabled: true,
+                    };
+                    edit(&mut r, &mut form, &mut new.tags);
+                    live.insert(name.clone(), new);
+                    ("create", to, form)
+                }
+                0..=2 if k == 1 && !is_gone => {
+                    let up = format!("{base}/-/upload");
+                    let mut form = untouched_form(&w.page(&up).await.1, &up);
+                    put(&mut form, "name", &name);
+                    let mut typed = Tags::new();
+                    edit(&mut r, &mut form, &mut typed);
+                    let csrf = form.iter().find(|(f, _)| f == "csrf").unwrap().1.clone();
+                    let mut parts = vec![support::Part::File("file", "a.pem", PEM.as_bytes())];
+                    let rest = form.iter().filter(|(f, _)| f != "csrf");
+                    parts.extend(rest.map(|(f, v)| support::Part::Text(f, v)));
+                    let html =
+                        support::body_text(w.post_multipart_with_csrf(&csrf, &up, &parts).await)
+                            .await;
+                    // On top of one that is there: a new version, enabled as
+                    // the form says, with what was typed over what it had.
+                    let new = live.entry(name.clone()).or_insert(Thing {
+                        versions: 0,
+                        tags: Tags::new(),
+                        enabled: true,
+                    });
+                    new.versions += 1;
+                    new.tags.extend(typed);
+                    new.enabled = true;
+                    let to = format!("{up}/confirm");
+                    ("upload", to.clone(), untouched_form(&html, &to))
+                }
+                2 if k == 0 && is_live && live[&name].enabled => {
+                    live.get_mut(&name).unwrap().versions += 1;
+                    let to = format!("{at}/rotate");
+                    let form = untouched_form(&w.page(&to).await.1, &to);
+                    ("rotate", to, form)
+                }
+                3 | 4 if is_live => {
+                    let to = format!("{at}/details");
+                    let mut form = untouched_form(&w.page(&to).await.1, &to);
+                    edit(&mut r, &mut form, &mut live.get_mut(&name).unwrap().tags);
+                    ("details", to, form)
+                }
+                5 if is_live => {
+                    let t = live.get_mut(&name).unwrap();
+                    t.enabled = !t.enabled;
+                    let state = if t.enabled { "on" } else { "off" };
+                    (
+                        "enable",
+                        format!("{at}/enabled"),
+                        vec![("state".into(), state.into())],
+                    )
+                }
+                6 if is_live => {
+                    gone.insert(name.clone(), live.remove(&name).unwrap());
+                    ("delete", format!("{at}/delete"), confirm)
+                }
+                6 | 7 if is_gone => {
+                    live.insert(name.clone(), gone.remove(&name).unwrap());
+                    ("recover", format!("{gone_at}/recover"), vec![])
+                }
+                0 if is_gone => {
+                    gone.remove(&name);
+                    ("purge", format!("{gone_at}/purge"), confirm)
+                }
+                8 if !live.is_empty() => {
+                    let to = format!("{base}/-/bulk");
+                    let v = format!("bulk{}", r.usize(3));
+                    let mut form: Form = live.keys().map(|n| ("item".into(), n.clone())).collect();
+                    for (f, x) in [("op", "tag_set"), ("tag_name", "team"), ("tag_value", &v)] {
+                        put(&mut form, f, x);
+                    }
+                    let (_, html) = send(&w, &to, &form).await;
+                    let mut any = false;
+                    for t in live.values_mut() {
+                        any |= t.tags.insert("team".into(), v.clone()).as_ref() != Some(&v);
+                    }
+                    if !any {
+                        continue;
+                    }
+                    let to = format!("{to}/apply");
+                    ("bulk", to.clone(), untouched_form(&html, &to))
+                }
+                _ => continue,
+            };
+            let said = format!("day {day} step {step}: {what} {name}");
+            let (status, html) = send(&w, &to, &form).await;
+            let worked = status == 303 || (what == "bulk" && status == 200);
+            assert!(worked, "{said}: {status}: {html}");
+            *did.entry(format!("{kind} {what}")).or_default() += 1;
+            for (kind, m) in ["keys", "certificates"].into_iter().zip(&both) {
+                assert_eq!(things(kv, kind), *m, "{said}: {kind}");
+            }
+            let (_, html) = w.page("/expiry").await;
+            for (kind, [live, _]) in ["keys", "certificates"].into_iter().zip(&both) {
+                let there = html.matches(&format!("href=\"/v/kv-test/{kind}/")).count();
+                assert_eq!(there, live.len(), "{said}: {kind} on Expiry");
+            }
+        }
+    }
+
+    assert!(did.len() >= 13, "{did:?}");
 }
