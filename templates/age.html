@@ -13,7 +13,7 @@
 </div>
 <nav aria-label="Expiry views"><p class="view-switch"><a href="/expiry">By expiry date</a> <a href="/expiry/age" aria-current="page">By time since the value changed</a></p></nav>
 
-<form class="filters" method="get" action="/expiry/age" role="search">
+<form class="filters" method="get" action="/expiry/age" role="search" aria-label="Filters">
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
       {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}

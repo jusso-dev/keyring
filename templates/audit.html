@@ -28,7 +28,7 @@
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
-<form class="filters" method="get" action="{{ shell.vault_prefix() }}/audit" role="search">
+<form class="filters" method="get" action="{{ shell.vault_prefix() }}/audit" role="search" aria-label="Filters">
   {% if !filter.from.is_empty() %}<input type="hidden" name="from" value="{{ filter.from }}">{% endif %}
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for r in ranges %}<option value="{{ r.slug() }}"{% if *r == range %} selected{% endif %}>{{ r.label() }}</option>{% endfor %}

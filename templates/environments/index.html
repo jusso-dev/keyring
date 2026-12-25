@@ -81,7 +81,7 @@
   <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">In sync</span></a>
 </div>
 
-<form class="filters" method="get" action="/environments" role="search" data-live-filter="env-table">
+<form class="filters" method="get" action="/environments" role="search" aria-label="Filters" data-live-filter="env-table">
   {% if !asked.param.is_empty() %}<input type="hidden" name="{{ asked.param }}" value="{{ asked.value }}">{% endif %}
   <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ query.q }}"{% call ui::ident() %}{% endcall %}></div>
   {% call ui::tag_filter(query.tag, tag_options) %}{% endcall %}

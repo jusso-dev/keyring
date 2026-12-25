@@ -54,7 +54,7 @@
         <span class="needs"><button type="submit" class="menu-item"{{ ui::needs_attrs(hints.needs(Action::UpdateCertificate), "enable") }}>Enable</button>{{ ui::needs_note(hints.needs(Action::UpdateCertificate), "enable") }}</span>
       </form></li>
       {% endif %}
-      <li class="menu-sep" role="presentation"></li>
+      <li class="menu-sep" aria-hidden="true"></li>
       {{ ui::menu_link(hints.needs(Action::DeleteCertificate), "delete", "{}/certificates/{}/delete"|format(shell.vault_prefix(), row.name), "Delete", true) }}
     </ul>
   </details>

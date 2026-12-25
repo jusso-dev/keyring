@@ -23,7 +23,7 @@
   <p>Upload a .pfx or .pem you already have, or create one here.</p>
 </div>
 {% else %}
-<form class="filters" method="get" action="{{ shell.vault_prefix() }}/certificates" role="search" data-live-filter="cert-table">
+<form class="filters" method="get" action="{{ shell.vault_prefix() }}/certificates" role="search" aria-label="Filters" data-live-filter="cert-table">
   {% call ui::list_search_and_tag(filter.common, tag_options) %}{% endcall %}
   <div class="fpill"><label for="show">Status</label><select id="show" name="show">
       {% for o in show_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}

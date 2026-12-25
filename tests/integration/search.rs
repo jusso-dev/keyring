@@ -222,7 +222,7 @@ async fn an_empty_search_reads_nothing_and_the_top_bar_has_the_box() {
     let (_, html) = w.page("/vaults").await;
     let bar = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
     assert!(bar.contains(
-        "<form class=\"site-search\" method=\"get\" action=\"/search\" role=\"search\">"
+        "<form class=\"site-search\" method=\"get\" action=\"/search\" role=\"search\" aria-label=\"Every vault\">"
     ));
     assert!(bar.contains("<label for=\"site-search-q\""));
     assert!(bar.contains("name=\"q\" type=\"search\""));

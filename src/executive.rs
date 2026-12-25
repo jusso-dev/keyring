@@ -493,17 +493,6 @@ impl VaultRiskRow {
     pub(crate) fn items(&self) -> String {
         self.counted(self.total_items.to_string())
     }
-
-    /// How many have expired, and how many will within 30 days.
-    pub(crate) fn expiring(&self) -> String {
-        let shown = match (self.expired, self.expiring_30) {
-            (0, 0) if self.read_error.is_none() => "None soon".to_owned(),
-            (0, soon) => format!("{soon} within 30 days"),
-            (gone, 0) => format!("{gone} expired"),
-            (gone, soon) => format!("{gone} expired, {soon} within 30 days"),
-        };
-        self.counted(shown)
-    }
 }
 
 /// Prioritised executive remediation item.
@@ -1018,7 +1007,12 @@ impl OrgSnapshot {
             }
             let read_error = skipped_map.get(v.name.as_str()).map(|s| (*s).to_owned());
             if read_error.is_some() {
-                issues.push("Vault not read".into());
+                let how = if vc.total() == 0 {
+                    "Vault not read"
+                } else {
+                    "Vault read in part"
+                };
+                issues.push(how.into());
             }
 
             // Something Keyring couldn't read is never shown as a green Low:

@@ -12,7 +12,7 @@
 {% endcall %}
 </div>
 
-<form class="filters" method="get" action="/search" role="search">
+<form class="filters" method="get" action="/search" role="search" aria-label="Filters">
   <div class="fpill"><label for="q">Search for</label><input id="q" name="q" type="search" class="fpill-wide" value="{{ query.q }}" maxlength="{{ max_query }}" list="tag-filter-options" aria-describedby="q-help{% if too_long %} q-error" aria-invalid="true{% endif %}"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="q-help">name, env=prod or content type</span>{% call ui::filter_options(tag_options) %}{% endcall %}</div>
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>

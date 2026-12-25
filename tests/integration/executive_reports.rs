@@ -369,4 +369,6 @@ async fn charts_and_groups_say_what_wasnt_read() {
     assert!(html.contains("<td>\u{2265}0</td>"), "expiring: {html}");
     let (_, csv) = w.page("/reports/executive/export?format=csv").await;
     assert!(csv.contains("no vault's were read"), "{csv}");
+    assert!(csv.contains("Vault read in part"), "{csv}");
+    assert!(csv.contains("Vault not read"), "{csv}");
 }

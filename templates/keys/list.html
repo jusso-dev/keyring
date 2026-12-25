@@ -21,7 +21,7 @@
   <p>Create one to encrypt, sign or wrap other keys.</p>
 </div>
 {% else %}
-<form class="filters" method="get" action="{{ shell.vault_prefix() }}/keys" role="search" data-live-filter="key-table">
+<form class="filters" method="get" action="{{ shell.vault_prefix() }}/keys" role="search" aria-label="Filters" data-live-filter="key-table">
   {% call ui::list_search_and_tag(filter.common, tag_options) %}{% endcall %}
   {% call ui::list_owner_filters(filter.common) %}{% endcall %}
   {% call ui::list_filter_submit("{}/keys"|format(shell.vault_prefix()), filter.is_empty()) %}{% endcall %}

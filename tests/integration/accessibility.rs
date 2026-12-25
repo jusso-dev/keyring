@@ -247,6 +247,21 @@ pub(crate) fn page_basics(html: &str, path: &str) {
         "{path}: title"
     );
     assert!(!html.contains('\u{2014}'), "{path}: no em dashes");
+    // Two of a landmark on a page are told apart by their names.
+    let mut names: Vec<&str> = html
+        .split("role=\"search\"")
+        .skip(1)
+        .map(|rest| {
+            let tag = rest.split('>').next().unwrap();
+            let name = tag.split("aria-label=\"").nth(1);
+            let name = name.and_then(|n| n.split('"').next());
+            name.unwrap_or_else(|| panic!("{path}: a search with no name"))
+        })
+        .collect();
+    let all = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all, "{path}: two searches of one name");
     controls_have_labels(html, path);
     controls_have_names(html, path);
 }

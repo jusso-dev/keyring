@@ -25,7 +25,7 @@
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
-<form class="filters" method="get" action="/audit" role="search">
+<form class="filters" method="get" action="/audit" role="search" aria-label="Filters">
   <input type="hidden" name="report" value="{{ r.slug() }}">
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for g in ranges %}<option value="{{ g.slug() }}"{% if *g == range %} selected{% endif %}>{{ g.label() }}</option>{% endfor %}
