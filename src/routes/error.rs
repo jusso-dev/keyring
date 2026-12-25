@@ -303,7 +303,7 @@ impl Problem {
             AzureError::Network(_) if need.uses_vault_rbac() => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Can't reach this vault",
-                "Keyring couldn't connect to the vault. It may only accept connections from a private network, and Keyring isn't on that network.",
+                "Keyring couldn't connect to the vault. There may be no vault with this name, or it may only accept connections from a private network that Keyring isn't on.",
             )
             .with_hint("Ask your admin whether the vault has public access turned off. If so, Keyring needs to run in a network that can reach the vault's private endpoint, with private DNS for privatelink.vaultcore.azure.net. Keyring's private vault guide explains the setup.")
             .with_next(NextStep::Retry("/".into()))

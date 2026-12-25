@@ -602,6 +602,67 @@ fn every_setting_named_anywhere_is_one_keyring_reads() {
     assert!(seen > 300, "only {seen} names were checked");
 }
 
+/// Bicep and Terraform hand Keyring the same settings, and every one there
+/// is but a few. A setting in one and not the other leaves whoever picked
+/// the other without it, and with nothing to say so.
+#[test]
+fn both_kinds_of_template_pass_every_setting_on() {
+    // The image sets it, a name no longer used, and only the test suite.
+    let elsewhere = |n: &str| {
+        [
+            "KEYRING_LISTEN",
+            "KEYRING_FEDERATED_IDENTITY_CLIENT_ID",
+            "KEYRING_VERSION",
+            "KEYRING_VCS_REF",
+        ]
+        .contains(&n)
+            || n.starts_with("KEYRING_TEST_")
+    };
+    for (host, not_there) in [
+        ("app-service", "KEYRING_MANAGED_IDENTITY_MODE"),
+        ("container-apps", "KEYRING_MANAGED_IDENTITY_MODE"),
+        // One machine is one copy of Keyring, with no writes to share.
+        ("vm", "KEYRING_WRITE_LOCK_ACCOUNT"),
+    ] {
+        let named = |places: &[String], ends: &str| -> std::collections::BTreeSet<&str> {
+            let places: Vec<&str> = places.iter().map(String::as_str).collect();
+            let text: String = files_under(&places)
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == ends))
+                .map(|p| std::fs::read_to_string(p).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .lines()
+                .filter(|l| !l.trim_start().starts_with(['/', '#']))
+                .collect::<Vec<_>>()
+                .join("\n");
+            keyring::settings::NAMES
+                .into_iter()
+                .filter(|n| {
+                    text.match_indices(n).any(|(at, _)| {
+                        !text[at + n.len()..]
+                            .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                })
+                .collect()
+        };
+        let bicep = named(&[format!("infra/{host}"), "infra/modules".into()], "bicep");
+        let terraform = named(
+            &[
+                format!("infra/terraform/stacks/{host}"),
+                "infra/terraform/modules".into(),
+            ],
+            "tf",
+        );
+        assert_eq!(bicep, terraform, "{host}: Bicep and Terraform");
+        let missing: Vec<&str> = keyring::settings::NAMES
+            .into_iter()
+            .filter(|n| !bicep.contains(n) && !elsewhere(n))
+            .collect();
+        assert_eq!(missing, [not_there], "{host} can't set these");
+    }
+}
+
 /// Every file under these, from the top of the repository.
 fn files_under(places: &[&str]) -> Vec<std::path::PathBuf> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

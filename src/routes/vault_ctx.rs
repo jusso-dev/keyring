@@ -47,8 +47,8 @@ pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &s
 }
 
 /// [`azure_problem`] for a list of `kind`. Someone let in to one item can't
-/// read the list, so a refusal also offers to open an item by its name.
-/// `typed` is what they last typed there.
+/// read the list, so a refusal for want of a role also offers to open an
+/// item by its name. `typed` is what they last typed there.
 pub(crate) fn list_problem(
     shell: Shell,
     err: &AzureError,
@@ -59,7 +59,8 @@ pub(crate) fn list_problem(
 ) -> Halt {
     let list = kind.list_url(vault);
     let mut problem = Problem::from_azure(err, need).returning_to(&list);
-    if problem.status == axum::http::StatusCode::FORBIDDEN {
+    // Not a firewall's refusal, say, which holds for every item.
+    if problem.pim_need.is_some() {
         problem.open = Some(OpenByName {
             noun: kind.noun(),
             action: list,

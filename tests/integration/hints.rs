@@ -394,11 +394,18 @@ async fn a_list_that_is_refused_offers_to_open_one_item() {
         let (_, html) = w.page(&format!("{page}?open=")).await;
         assert!(!html.contains("id=\"open-error\""), "{html}");
     }
-    // Any other failure isn't about access, so it isn't offered.
-    let w = crate::hardening::seeded().await;
-    *w.kv.state.fail.lock().unwrap() = Some((500, "InternalServerError"));
-    let (_, html) = w.page("/v/kv-test/secrets").await;
-    assert!(!html.contains("by its name"), "{html}");
+    // Any other failure holds for each item too, so it isn't offered.
+    for fail in [
+        (500, "InternalServerError"),
+        (403, "ForbiddenByFirewall"),
+        (403, "ForbiddenByConnection"),
+    ] {
+        let w = crate::hardening::seeded().await;
+        *w.kv.state.fail.lock().unwrap() = Some(fail);
+        let (status, html) = w.page("/v/kv-test/secrets").await;
+        assert_ne!(status, StatusCode::OK);
+        assert!(!html.contains("by its name"), "{fail:?}: {html}");
+    }
 }
 
 /// Key Vault Secrets User has no right to read the vault itself, so Azure
