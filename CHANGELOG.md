@@ -38,6 +38,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Cancelling a certificate request that another change was holding said it may have worked, though nothing was sent.
 - A secret whose start date is after its expiry, set outside Keyring, couldn't be edited at all, not even its tags. Dates you don't touch are left alone. Saving an edit form untouched also trimmed spaces around a content type and dropped an empty description tag; it now changes nothing.
 - Accessibility: help text on **Copy to another vault**, on tags a form can't show, and on the reason asked for when loosening a reveal limit wasn't tied to its fields, so a screen reader didn't read it out.
+- With shared write claims (`KEYRING_WRITE_LOCK_ACCOUNT`), one failed call to Azure Storage could block an item for 5 minutes: the release after a change that went through was tried once, and a claim whose answer was lost was held by nobody. Releases are tried again, and Keyring recognises its own claim.
 - `/healthz/notify` stayed at 503 after one refused email until another was sent, which on a quiet install could be days.
 - An email that may have been sent could be recorded as `rejected`, a long `Retry-After` from ACS was cut to a minute, and refused calls to the Event Grid webhook counted towards the "many refused requests" notice.
 - In `json` logs, lines about email had the notice's type in `kind` in place of `log`.

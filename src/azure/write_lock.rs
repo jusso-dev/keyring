@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::auth::assertion::ManagedIdentityTokens;
 use crate::azure::{AzureError, certs::Operation};
@@ -18,6 +18,9 @@ pub(crate) const UNAVAILABLE_MESSAGE: &str = "Keyring could not claim this item 
 
 const PENDING_HEADER: &str = "x-ms-meta-certificate_pending";
 const EXPIRES_HEADER: &str = "x-ms-meta-expires_at";
+/// A random ID for the attempt that made the claim, so that attempt can
+/// tell its own claim when storage's answer to it was lost.
+const OWNER_HEADER: &str = "x-ms-meta-owner";
 const RESOURCE: &str = "https://storage.azure.com/";
 
 /// Lifetime of an ordinary write claim (5 minutes). Exceeds Keyring's 90 s
@@ -27,6 +30,17 @@ const CLAIM_TTL_SECS: u64 = 300;
 /// Lifetime of a pending certificate issuance claim (1 hour), released early
 /// as soon as any viewer observes a terminal status or cancels the operation.
 const PENDING_CERT_TTL_SECS: u64 = 3_600;
+/// How long to wait before each further try at releasing a claim, after the
+/// first fails. Past the last, the claim's lifetime frees the item.
+const RELEASE_AGAIN_AFTER: [Duration; 4] = {
+    let unit = if cfg!(test) { 1 } else { 250 };
+    [
+        Duration::from_millis(unit),
+        Duration::from_millis(4 * unit),
+        Duration::from_millis(16 * unit),
+        Duration::from_millis(64 * unit),
+    ]
+};
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -185,30 +199,30 @@ impl WriteLocks {
                 .await
                 .map_err(|_| unavailable())?;
             let url = format!("{}/{}", shared.base, guard.key);
-            let expires_str = expires_at.to_string();
-            let response = request(&shared.http, reqwest::Method::PUT, &url, &token)
-                .header("x-ms-blob-type", "BlockBlob")
+            let claim = NewClaim {
+                now,
+                expires_at: expires_at.to_string(),
+                owner: crate::audit::new_uuid(),
+            };
+            let made = claim
+                .put(shared, &url, &token)
                 .header(IF_NONE_MATCH, "*")
-                .header(EXPIRES_HEADER, &expires_str)
-                .header(reqwest::header::CONTENT_LENGTH, 0)
                 .send()
-                .await
-                .map_err(|_| unavailable())?;
-            let etag = if response.status() == reqwest::StatusCode::CREATED {
-                response
-                    .headers()
-                    .get(ETAG)
-                    .cloned()
-                    .ok_or_else(unavailable)?
-            } else if matches!(
-                response.status(),
+                .await;
+            let etag = match made {
+                Ok(r) if r.status() == reqwest::StatusCode::CREATED => {
+                    r.headers().get(ETAG).cloned().ok_or_else(unavailable)?
+                }
                 // Azure answers `If-None-Match: *` on a blob that exists with
-                // 409 BlobAlreadyExists. 412 is what its docs say.
-                reqwest::StatusCode::CONFLICT | reqwest::StatusCode::PRECONDITION_FAILED
-            ) {
-                reclaim_expired(shared, &url, &token, now, &expires_str).await?
-            } else {
-                return Err(unavailable());
+                // 409 BlobAlreadyExists. 412 is what its docs say. A server
+                // error or no answer leaves open whether the claim was made.
+                Ok(r)
+                    if matches!(r.status().as_u16(), 409 | 412) || r.status().is_server_error() =>
+                {
+                    claim.look_again(shared, &url, &token).await?
+                }
+                Ok(_) => return Err(unavailable()),
+                Err(_) => claim.look_again(shared, &url, &token).await?,
             };
             guard.remote = Some(Claim {
                 http: shared.http.clone(),
@@ -332,63 +346,95 @@ impl WriteLocks {
     }
 }
 
-/// Inspect an existing shared claim blob and, if its `expires_at` timestamp
-/// has passed, atomically replace it using `If-Match` on the observed ETag.
-/// At most one racing replica can win the conditional `PUT`.
-async fn reclaim_expired(
-    shared: &Shared,
-    url: &str,
-    token: &Secret,
+/// One attempt at a shared claim.
+struct NewClaim {
     now: u64,
-    new_expires: &str,
-) -> Result<reqwest::header::HeaderValue, AzureError> {
-    let head = request(&shared.http, reqwest::Method::HEAD, url, token)
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if !head.status().is_success() {
-        return Err(unavailable());
+    expires_at: String,
+    owner: String,
+}
+
+impl NewClaim {
+    /// The request that makes the claim. The caller adds the condition.
+    fn put(&self, shared: &Shared, url: &str, token: &Secret) -> reqwest::RequestBuilder {
+        request(&shared.http, reqwest::Method::PUT, url, token)
+            .header("x-ms-blob-type", "BlockBlob")
+            .header(EXPIRES_HEADER, &self.expires_at)
+            .header(OWNER_HEADER, &self.owner)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
     }
-    let expires_at: u64 = head
-        .headers()
-        .get(EXPIRES_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(unavailable)?;
-    if expires_at > now {
-        return Err(unavailable());
+
+    /// The claim's `ETag` when the blob that is there turns out to be this
+    /// attempt's, whose answer was lost, or has outlived its `expires_at`. An
+    /// expired one is replaced using `If-Match` on the observed `ETag`, so at
+    /// most one racing replica wins it.
+    async fn look_again(
+        &self,
+        shared: &Shared,
+        url: &str,
+        token: &Secret,
+    ) -> Result<reqwest::header::HeaderValue, AzureError> {
+        let head = request(&shared.http, reqwest::Method::HEAD, url, token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !head.status().is_success() {
+            return Err(unavailable());
+        }
+        let meta = |k: &str| head.headers().get(k).and_then(|v| v.to_str().ok());
+        let etag = head.headers().get(ETAG).cloned().ok_or_else(unavailable)?;
+        if meta(OWNER_HEADER) == Some(&self.owner) {
+            return Ok(etag);
+        }
+        let expires_at: u64 = meta(EXPIRES_HEADER)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(unavailable)?;
+        if expires_at > self.now {
+            return Err(unavailable());
+        }
+        let takeover = self
+            .put(shared, url, token)
+            .header(IF_MATCH, etag)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if takeover.status() != reqwest::StatusCode::CREATED {
+            return Err(unavailable());
+        }
+        tracing::warn!("Reclaimed expired shared write claim");
+        takeover
+            .headers()
+            .get(ETAG)
+            .cloned()
+            .ok_or_else(unavailable)
     }
-    let old_etag = head.headers().get(ETAG).cloned().ok_or_else(unavailable)?;
-    let takeover = request(&shared.http, reqwest::Method::PUT, url, token)
-        .header("x-ms-blob-type", "BlockBlob")
-        .header(IF_MATCH, old_etag)
-        .header(EXPIRES_HEADER, new_expires)
-        .header(reqwest::header::CONTENT_LENGTH, 0)
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if takeover.status() != reqwest::StatusCode::CREATED {
-        return Err(unavailable());
-    }
-    tracing::warn!("Reclaimed expired shared write claim");
-    takeover
-        .headers()
-        .get(ETAG)
-        .cloned()
-        .ok_or_else(unavailable)
 }
 
 impl Claim {
+    /// Let the item go. When storage doesn't answer, tries again in the
+    /// background, so that one bad moment doesn't hold the item for the
+    /// claim's whole lifetime. `If-Match` keeps a late try from touching a
+    /// newer claim.
     async fn release(self) {
-        let result = request(&self.http, reqwest::Method::DELETE, &self.url, &self.token)
-            .header(IF_MATCH, self.etag)
-            .send()
-            .await;
-        if !result
-            .is_ok_and(|r| r.status().is_success() || matches!(r.status().as_u16(), 404 | 412))
-        {
-            tracing::error!("Could not release a shared write claim; reconciliation required");
+        if self.try_release().await {
+            return;
         }
+        tokio::spawn(async move {
+            for wait in RELEASE_AGAIN_AFTER {
+                tokio::time::sleep(wait).await;
+                if self.try_release().await {
+                    return;
+                }
+            }
+            tracing::error!("Could not release a shared write claim; its lifetime will free it");
+        });
+    }
+
+    async fn try_release(&self) -> bool {
+        request(&self.http, reqwest::Method::DELETE, &self.url, &self.token)
+            .header(IF_MATCH, &self.etag)
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success() || matches!(r.status().as_u16(), 404 | 412))
     }
 }
 
@@ -482,8 +528,10 @@ mod tests {
         response::IntoResponse,
         routing::{get, put},
     };
+    #[derive(Default)]
     struct Blob {
         etag: String,
+        owner: Option<String>,
         pending: bool,
         expires_at: Option<String>,
     }
@@ -509,7 +557,9 @@ mod tests {
                 return StatusCode::PRECONDITION_FAILED.into_response();
             }
             assert_eq!(headers[PENDING_HEADER], "true");
+            // Set Blob Metadata replaces all of it.
             blob.pending = true;
+            blob.owner = None;
             blob.expires_at = expires_at;
             blob.etag.clone_from(&etag);
             return (StatusCode::OK, [(ETAG, etag)]).into_response();
@@ -534,6 +584,10 @@ mod tests {
             key,
             Blob {
                 etag: etag.clone(),
+                owner: headers
+                    .get(OWNER_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
                 pending: false,
                 expires_at,
             },
@@ -541,7 +595,46 @@ mod tests {
         (StatusCode::CREATED, [(ETAG, etag)]).into_response()
     }
 
+    /// What goes wrong with one call to storage.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        No,
+        /// 503, and nothing done.
+        Refused,
+        /// Done, then 500.
+        DoneThen500,
+        /// Done, then the connection is dropped.
+        DoneThenCut,
+    }
+
     async fn start_blob_server(claimed: Claims) -> (String, tokio::task::JoinHandle<()>) {
+        start_faulty_blob_server(claimed, |_| Fault::No).await
+    }
+
+    async fn start_faulty_blob_server(
+        claimed: Claims,
+        mut fault: impl FnMut(&axum::http::Method) -> Fault + Send + 'static,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let fault = Arc::new(Mutex::new(move |m: &_| fault(m)));
+        let break_it = move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let fault = if req.uri().path() == "/token" {
+                Fault::No
+            } else {
+                (fault.lock().unwrap())(req.method())
+            };
+            async move {
+                if fault == Fault::Refused {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let res = next.run(req).await;
+                match fault {
+                    Fault::DoneThen500 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    // Ends the connection's task without a word.
+                    Fault::DoneThenCut => std::panic::resume_unwind(Box::new(())),
+                    _ => res,
+                }
+            }
+        };
         let app = Router::new()
             .route(
                 "/token",
@@ -565,6 +658,11 @@ mod tests {
                                 response
                                     .headers_mut()
                                     .insert(PENDING_HEADER, "true".parse().unwrap());
+                            }
+                            if let Some(owner) = &blob.owner {
+                                response
+                                    .headers_mut()
+                                    .insert(OWNER_HEADER, owner.parse().unwrap());
                             }
                             if let Some(exp) = &blob.expires_at {
                                 response
@@ -590,6 +688,7 @@ mod tests {
                         },
                     ),
             )
+            .layer(axum::middleware::from_fn(break_it))
             .with_state(claimed);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -751,6 +850,140 @@ mod tests {
             .unwrap();
     }
 
+    const VAULT: &str = "https://example.vault.azure.net";
+
+    /// One bad moment in storage doesn't leave an item held for the claim's
+    /// whole lifetime: a write that worked is over, whatever became of the
+    /// answer to its claim or its release.
+    #[tokio::test]
+    async fn one_failed_storage_call_doesnt_leave_an_item_held() {
+        use axum::http::Method;
+        for method in [Method::PUT, Method::DELETE] {
+            for fault in [Fault::Refused, Fault::DoneThen500, Fault::DoneThenCut] {
+                let mut left = Some(method.clone());
+                let (base, server) = start_faulty_blob_server(Claims::default(), move |m| {
+                    left.take_if(|l| l == m).map_or(Fault::No, |_| fault)
+                })
+                .await;
+                let clock = Arc::new(AtomicU64::new(1_700_000_000));
+                let (one, two) = (
+                    test_replica(&base, clock.clone()),
+                    test_replica(&base, clock),
+                );
+                let first = one.acquire(VAULT, "one").await;
+                // Storage said no before anything was made, so there's no claim.
+                let refused = method == Method::PUT && fault == Fault::Refused;
+                assert_eq!(first.is_err(), refused, "{method} {fault:?}");
+                if let Ok(first) = first {
+                    assert!(two.acquire(VAULT, "one").await.is_err());
+                    first.write(async { Ok(()) }).await.unwrap();
+                }
+                let mut tries = 0;
+                while two.acquire(VAULT, "one").await.is_err() {
+                    tries += 1;
+                    assert!(tries < 100, "{method} {fault:?}: still held");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                server.abort();
+            }
+        }
+    }
+
+    /// Three replicas after the same two items, with storage failing at
+    /// random. Never two writers on one item at once; a write in doubt keeps
+    /// its item for the claim's lifetime; and once storage works again and
+    /// that time is past, everything can be claimed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn replicas_never_write_at_once_however_storage_fails() {
+        for seed in 0..6 {
+            let working = Arc::new(AtomicBool::new(false));
+            let (mut rng, fine) = (crate::test_rng::Rng(seed), working.clone());
+            let (base, server) =
+                start_faulty_blob_server(Claims::default(), move |_| match rng.next(12) {
+                    _ if fine.load(Ordering::Acquire) => Fault::No,
+                    0 => Fault::Refused,
+                    1 => Fault::DoneThen500,
+                    2 => Fault::DoneThenCut,
+                    _ => Fault::No,
+                })
+                .await;
+            let clock = Arc::new(AtomicU64::new(1_700_000_000));
+            // Per item: who is writing, and until when it is in doubt.
+            let state: Arc<[(AtomicBool, AtomicU64); 2]> = Arc::default();
+            let written = Arc::new(AtomicU64::new(0));
+            let passing = Arc::new(tokio::sync::RwLock::new(()));
+            let mut tasks = Vec::new();
+            for person in 0..9u64 {
+                let locks = test_replica(&base, clock.clone());
+                let (clock, state, written) = (clock.clone(), state.clone(), written.clone());
+                let passing = passing.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut rng = crate::test_rng::Rng(seed * 100 + person);
+                    for _ in 0..25 {
+                        let item = rng.next(2);
+                        // Time passes only between writes: none takes minutes.
+                        let writing = passing.read().await;
+                        let Ok(guard) = locks.acquire(VAULT, &format!("item{item}")).await else {
+                            drop(writing);
+                            tokio::time::sleep(Duration::from_micros(500)).await;
+                            if rng.next(40) == 0 {
+                                let _nobody = passing.write().await;
+                                clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
+                            }
+                            continue;
+                        };
+                        let (busy, doubt) = &state[item];
+                        assert!(
+                            !busy.swap(true, Ordering::AcqRel),
+                            "two writers, seed {seed}"
+                        );
+                        let now = clock.load(Ordering::Acquire);
+                        assert!(
+                            doubt.load(Ordering::Acquire) <= now,
+                            "written over in doubt, seed {seed}"
+                        );
+                        let ends = rng.next(10);
+                        let result = guard
+                            .write(async {
+                                tokio::time::sleep(Duration::from_micros(300)).await;
+                                if ends == 0 {
+                                    doubt.store(now + CLAIM_TTL_SECS, Ordering::Release);
+                                }
+                                busy.store(false, Ordering::Release);
+                                match ends {
+                                    0 => Err(AzureError::Network("cut".into())),
+                                    1 => Err(AzureError::Status {
+                                        status: 403,
+                                        code: None,
+                                        message: None,
+                                    }),
+                                    _ => Ok(()),
+                                }
+                            })
+                            .await;
+                        written.fetch_add(u64::from(result.is_ok()), Ordering::AcqRel);
+                        drop(writing);
+                        if ends == 0 && rng.next(3) == 0 {
+                            let _nobody = passing.write().await;
+                            clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
+                        }
+                    }
+                }));
+            }
+            for t in tasks {
+                t.await.unwrap();
+            }
+            assert!(written.load(Ordering::Acquire) > 0, "seed {seed}");
+            working.store(true, Ordering::Release);
+            clock.fetch_add(CLAIM_TTL_SECS, Ordering::AcqRel);
+            for item in ["item0", "item1"] {
+                let locks = test_replica(&base, clock.clone());
+                locks.acquire(VAULT, item).await.expect(item);
+            }
+            server.abort();
+        }
+    }
+
     #[tokio::test]
     async fn legacy_blob_without_expires_metadata_fails_closed() {
         let claimed = Claims::default();
@@ -760,8 +993,7 @@ mod tests {
             key,
             Blob {
                 etag: r#""legacy-etag""#.into(),
-                pending: false,
-                expires_at: None,
+                ..Blob::default()
             },
         );
         let (base, server) = start_blob_server(claimed).await;

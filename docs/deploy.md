@@ -743,7 +743,10 @@ error, a connection lost after it was made, a crashed replica, or a write Keyrin
 90 second request limit or a bulk change's deadline) keeps its item blocked for
 a bounded 5 minute TTL (`x-ms-meta-expires_at` on shared blobs) so in-flight
 requests cannot overlap, then self-heals automatically on the next write
-attempt via an atomic `If-Match` takeover. To unblock an item sooner after
+attempt via an atomic `If-Match` takeover. A failed call to storage alone
+doesn't block an item that long: Keyring tries again to release a finished
+write's claim, and recognises a claim it made whose answer was lost
+(`x-ms-meta-owner`, a random ID). To unblock an item sooner after
 checking Key Vault's latest versions, tags and diagnostics, delete only its
 claim blob. The blob name is lowercase hex SHA-256 of the UTF-8 lowercase
 string `https://<vault>.vault.azure.net/<item>`. Legacy blobs without an
