@@ -53,7 +53,7 @@ Everyone who uses Keyring.
 
 6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
 
-7. Select **Open** on the vault you want.
+7. Select the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
 
    Keyring says "Now working in kv-payments-prod." and shows that vault's secrets. The top bar now shows **Vault:** and the vault's name, with **Change vault** to pick another.
 

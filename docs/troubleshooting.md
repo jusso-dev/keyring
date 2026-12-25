@@ -54,7 +54,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 
 | What you see | What to do |
 | --- | --- |
-| The vault list is empty | You need Reader on the subscription, resource group or vault. New role assignments take a few minutes |
+| The vault list is empty, or a vault you can use isn't in it | Azure lists a vault to people with Reader on the subscription, resource group or vault. New role assignments take a few minutes. Roles such as Key Vault Secrets User don't include it, but the vault still opens: type its name under **Open a vault by its name** |
 | "You don't have access" | The page names the role to ask for, for example Key Vault Secrets User. For access-policy vaults, ask for the matching access policy |
 | "You don't have access" to a vault's secrets, though you were given one of them | A role on one secret doesn't let you list the vault. Type its name in **Open one secret by its name** on that page, or open it from **My shares**. The same goes for one certificate or key |
 | "This vault is blocked from here" | The vault firewall doesn't allow Keyring's address. Add it, or use a private endpoint |

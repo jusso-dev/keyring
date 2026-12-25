@@ -202,3 +202,38 @@ async fn picking_a_vault_not_in_the_list_is_refused() {
         "nothing was stored"
     );
 }
+
+/// A role on what is in a vault doesn't let Azure list the vault, so it can
+/// be opened by its name, with an empty list and beside a full one.
+#[tokio::test]
+async fn a_vault_that_isnt_listed_opens_by_its_name() {
+    let w = support::world().await;
+    for listed in [false, true] {
+        if listed {
+            *w.arm.state.vaults.lock().unwrap() =
+                vec![support::vault_row("kv-other", "sub-a", true)];
+        }
+        let (status, html) = w.page("/vaults").await;
+        assert_eq!(status, StatusCode::OK);
+        crate::accessibility::page_basics(&html, "/vaults");
+        assert_eq!(html.matches("name=\"open\"").count(), 1, "{html}");
+        assert!(!html.contains("id=\"open-error\""));
+
+        let res = w.get("/vaults?open=+KV-Test+").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(support::location(&res), "/v/kv-test/secrets");
+
+        for bad in [
+            "kv--x",
+            "9lives",
+            "ab",
+            "%2F%2Fevil.example",
+            "kv.evil.example",
+        ] {
+            let (status, html) = w.page(&format!("/vaults?open={bad}")).await;
+            assert_eq!(status, StatusCode::OK, "{bad}");
+            assert!(html.contains("id=\"open-error\""), "{bad}");
+            crate::accessibility::page_basics(&html, "/vaults");
+        }
+    }
+}

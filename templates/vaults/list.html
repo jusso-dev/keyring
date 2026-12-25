@@ -1,5 +1,16 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{%- macro open_vault(bad_name) -%}
+<form method="get" action="/vaults" class="stacked" novalidate>
+  <label for="open">Vault name</label>
+  <p class="field-help" id="open-help">Azure lists a vault only if you can read the vault itself. Some roles, such as Key Vault Secrets User, let you use what's in it and no more. Type its name to open it.</p>
+  {%- if bad_name %}
+  <p class="field-error" id="open-error">A vault name is 3 to 24 letters, digits and hyphens. It starts with a letter and has no two hyphens together.</p>
+  {%- endif %}
+  <input id="open" name="open" type="text"{% call ui::ident() %}{% endcall %} aria-describedby="open-help{% if bad_name %} open-error{% endif %}"{% if bad_name %} aria-invalid="true"{% endif %}>
+  <div class="actions"><button type="submit" class="button-secondary">Open</button></div>
+</form>
+{%- endmacro -%}
 {% block title %}Vaults - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -25,6 +36,10 @@
   <p>Keyring lists the vaults your account can see in Azure. You'll need at least the Reader role on a vault, its resource group or its subscription.</p>
   <p class="hint"><strong>What to ask for:</strong> ask your admin for the Reader role where your team's vaults live, plus a Key Vault role (such as Key Vault Secrets User) on the vaults you need.</p>
 </div>
+<section aria-labelledby="open-heading">
+  <h2 id="open-heading">Open a vault by its name</h2>
+  {% call open_vault(bad_name) %}{% endcall %}
+</section>
 {% else %}
 {% if self.any_audit_off() %}<p class="notice">With audit logs off, nothing records who read or changed what, and Keyring's audit view has nothing to show. <a href="/vault-health">Vault health</a> checks this and more for every vault.</p>{% endif %}
 <form class="filters" method="get" action="/vaults" role="search" data-live-filter="vault-table">
@@ -99,5 +114,9 @@
 </nav>
 {% endif %}
 {% endif %}
+<details class="about about-pick"{% if bad_name %} open{% endif %}>
+  <summary>Open a vault that isn't listed</summary>
+  {% call open_vault(bad_name) %}{% endcall %}
+</details>
 {% endif %}
 {% endblock %}

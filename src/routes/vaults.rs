@@ -52,6 +52,8 @@ struct VaultList {
     selected: Option<String>,
     /// Suggestions for the tag filter, from every vault's tags.
     tag_options: Vec<String>,
+    /// What was typed to open isn't a vault's name.
+    bad_name: bool,
 }
 
 impl VaultList {
@@ -70,6 +72,9 @@ pub(super) struct ListQuery {
     filter: VaultFilter,
     #[serde(default)]
     page: Option<usize>,
+    /// "Open a vault by its name". Not a filter.
+    #[serde(default)]
+    open: String,
 }
 
 fn page_url(filter: &VaultFilter, page: usize) -> String {
@@ -88,6 +93,13 @@ pub(super) async fn list(
     shell: Shell,
     Query(query): Query<ListQuery>,
 ) -> Response {
+    // Azure lists a vault only to someone who can read the vault itself.
+    // Key Vault Secrets User, for one, can't, and can still read what is in
+    // it. Whether they may is Key Vault's to say.
+    let open = query.open.trim().to_ascii_lowercase();
+    if vaults::is_valid_vault_name(&open) {
+        return Redirect::to(&vault_path(&open, "/secrets")).into_response();
+    }
     let shell = shell.at(Section::Vaults);
     let all =
         match vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await {
@@ -165,6 +177,7 @@ pub(super) async fn list(
         page,
         pages,
         tag_options,
+        bad_name: !open.is_empty(),
     };
     render(&page_view).into_response()
 }
