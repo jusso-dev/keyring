@@ -108,6 +108,9 @@ pub(super) struct GroupView {
     /// Items in the group whatever the group filter, which may leave `rows`
     /// empty.
     pub count: usize,
+    /// How many of the group's items here are disabled. Home and the reports
+    /// leave those out.
+    pub disabled: usize,
     /// This page with only this group.
     pub url: String,
     pub rows: Vec<RowView>,
@@ -225,16 +228,16 @@ pub(super) async fn page(
                 }
                 .query()
             );
-            let (rows, pager) = group_rows(
-                items.iter().filter(|i| i.group(now) == *g).collect(),
-                filter.group == g.slug(),
-                filter.page,
-                "items",
-                |p| format!("{url}&page={p}"),
-            );
+            let all: Vec<&Item> = items.iter().filter(|i| i.group(now) == *g).collect();
+            let disabled = all.iter().filter(|i| !i.enabled).count();
+            let (rows, pager) =
+                group_rows(all, filter.group == g.slug(), filter.page, "items", |p| {
+                    format!("{url}&page={p}")
+                });
             GroupView {
                 group: *g,
                 count: counts[idx],
+                disabled,
                 rows: rows
                     .into_iter()
                     .map(|i| RowView {

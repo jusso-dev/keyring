@@ -61,7 +61,7 @@
 {% for b in bands %}
 {% if !b.rows.is_empty() %}
 <section aria-labelledby="band-{{ b.band.slug() }}">
-  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }})</span></h2>
+  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }}{% if b.disabled > 0 %}, {{ b.disabled }} disabled{% endif %})</span></h2>
   {% call ui::table_wrap("band-{}-caption"|format(b.band.slug())) %}
   <table class="ledger one-line">
     <caption class="visually-hidden" id="band-{{ b.band.slug() }}-caption">Value changed {{ b.band.label()|lower }} ago</caption>

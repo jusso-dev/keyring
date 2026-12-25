@@ -58,6 +58,21 @@ async fn groups_across_vaults_and_types() {
     assert!(w.kv.state.value_reads().is_empty());
 }
 
+/// Home and the reports count what is in use, so the lists they lead to say
+/// how many of theirs aren't.
+#[tokio::test]
+async fn a_group_says_how_many_are_disabled() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    w.kv.state.put("used", "x");
+    w.kv.state.put_with("off", "x", |v| v.enabled = false);
+    for path in ["/expiry?group=none", "/expiry/age"] {
+        let (_, html) = w.page(path).await;
+        let says = " <span class=\"muted\">(2, 1 disabled)</span></h2>";
+        assert!(html.contains(says), "{path}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn several_vaults_and_skipped_ones() {
     let w = support::world().await;

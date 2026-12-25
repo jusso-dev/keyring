@@ -68,6 +68,8 @@ pub(super) struct BandView {
     /// Items in the band whatever the band filter, which may leave `rows`
     /// empty.
     pub count: usize,
+    /// How many of the band's items here are disabled, as on [`super::expiry`].
+    pub disabled: usize,
     /// This page with only this band.
     pub url: String,
     pub rows: Vec<RowView>,
@@ -170,19 +172,19 @@ pub(super) async fn page(
                 }
                 .query()
             );
-            let (rows, pager) = group_rows(
-                items
-                    .iter()
-                    .filter(|i| Band::of(i.created, now) == *b)
-                    .collect(),
-                filter.band == b.slug(),
-                filter.page,
-                "items",
-                |p| format!("{url}&page={p}"),
-            );
+            let all: Vec<&Item> = items
+                .iter()
+                .filter(|i| Band::of(i.created, now) == *b)
+                .collect();
+            let disabled = all.iter().filter(|i| !i.enabled).count();
+            let (rows, pager) =
+                group_rows(all, filter.band == b.slug(), filter.page, "items", |p| {
+                    format!("{url}&page={p}")
+                });
             BandView {
                 band: *b,
                 count: counts[idx],
+                disabled,
                 rows: rows
                     .into_iter()
                     .map(|i| RowView {
