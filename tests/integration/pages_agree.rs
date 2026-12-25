@@ -1,9 +1,10 @@
-//! Every count a page shows is the number of things behind it. Follows each
-//! count's own link, over random vaults, and counts what comes back.
+//! Pages agree with each other, over random vaults. Every count is the
+//! number of things behind it: each count's own link is followed and what
+//! comes back is counted. Search finds what each vault's list filter finds.
 
 use crate::bug_history_props::Rng;
 use crate::support::{self, World, keyvault::KvState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const DAY: i64 = 86_400;
@@ -284,4 +285,150 @@ async fn every_count_is_what_its_link_shows() {
             assert_eq!(numbers("Secret expiry,"), want, "seed {seed} {v}: {csv}");
         }
     }
+}
+
+/// The items a page links to in vault `v`, as `secrets/<name>`.
+fn names(html: &str, v: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for kind in ["secrets", "certificates", "keys"] {
+        let start = format!("clip clip-lg\" href=\"/v/{v}/{kind}/");
+        for part in html.split(&start).skip(1) {
+            out.insert(format!("{kind}/{}", &part[..part.find('"').unwrap()]));
+        }
+    }
+    out
+}
+
+fn odd_tags(rng: &mut Rng) -> BTreeMap<String, String> {
+    let mut t = BTreeMap::new();
+    let k = ["env", "Env", "a=b", "rotation", "équipe", "x y"];
+    let v = [
+        "prod",
+        "PROD",
+        "a=b=c",
+        "",
+        "Zoë",
+        "alex@example.com",
+        "two words",
+    ];
+    for _ in 0..rng.usize(3) {
+        t.insert(k[rng.usize(6)].to_owned(), v[rng.usize(7)].to_owned());
+    }
+    if rng.usize(3) == 0 {
+        t.insert(
+            "owner".into(),
+            ["alex@example.com", "Team Ops", "Bo <bo@Example.com>"][rng.usize(3)].into(),
+        );
+    }
+    if rng.usize(3) == 0 {
+        t.insert("notify".into(), "sam@example.com, ops@example.com".into());
+    }
+    if rng.usize(3) == 0 {
+        t.insert(
+            "description".into(),
+            ["Used by the nightly job", "café & <b>", "a=b"][rng.usize(3)].into(),
+        );
+    }
+    t
+}
+
+#[tokio::test]
+async fn search_finds_what_the_lists_find() {
+    const VAULTS: [&str; 2] = ["kv-one", "kv-two"];
+    let mut rng = Rng::from_env(0x5eed_0013);
+    let mut bad = BTreeMap::new();
+    let mut hits = 0;
+    for _ in 0..3 {
+        let states: Vec<Arc<KvState>> = VAULTS.iter().map(|_| Arc::default()).collect();
+        for s in &states {
+            for n in 0..8 {
+                let ct = [
+                    None,
+                    Some("text/plain"),
+                    Some("application/JSON"),
+                    Some("Café"),
+                ][rng.usize(4)];
+                let t = odd_tags(&mut rng);
+                s.put_with(&format!("App-s{n}"), "x", |v| {
+                    v.content_type = ct.map(Into::into);
+                    v.tags = t;
+                });
+                let t = odd_tags(&mut rng);
+                if n % 3 == 0 {
+                    s.add_key_with(&format!("sign-K{n}"), "RSA", |v| v.tags = t);
+                }
+                let t = odd_tags(&mut rng);
+                if n % 4 == 0 {
+                    let der = support::pem_first_cert(support::TEST_CERT_PEM);
+                    let name = format!("web-{n}");
+                    let v = s.add_cert_version(
+                        &name,
+                        der,
+                        support::certs::default_policy(true, false),
+                        |v| v.tags = t.clone(),
+                    );
+                    s.add_backing_secret(&name, &v, "x", "application/x-pkcs12".into());
+                }
+            }
+        }
+        let w = support::world_of_vaults_with(VAULTS.into_iter().zip(states).collect(), &[]).await;
+        for q in [
+            "app",
+            "S1",
+            "-s",
+            "env",
+            "env=prod",
+            "ENV=PROD",
+            "=prod",
+            "a=b",
+            "a=b=a=b",
+            "a=b=c",
+            "=",
+            "zoë",
+            "ZOË",
+            "é",
+            "É",
+            "équipe=",
+            "alex",
+            "owner=alex",
+            "Owner",
+            "notify=sam",
+            "description",
+            "description=used",
+            "nightly",
+            "json",
+            "text/",
+            "café",
+            "team ops",
+            "bo <",
+            "<b>",
+            "&",
+            "x y=",
+            "two words",
+            "web",
+            "pkcs12",
+            "k3",
+            "e",
+            "rotation",
+        ] {
+            let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            let (_, found) = w.page(&format!("/search?q={enc}")).await;
+            for v in VAULTS {
+                let mut listed = BTreeSet::new();
+                for kind in ["secrets", "certificates", "keys"] {
+                    let (_, html) = w.page(&format!("/v/{v}/{kind}?q={enc}")).await;
+                    listed.extend(names(&html, v));
+                }
+                let found = names(&found, v);
+                hits += found.len();
+                if found != listed {
+                    let only_list: Vec<_> = listed.difference(&found).cloned().collect();
+                    let only_search: Vec<_> = found.difference(&listed).cloned().collect();
+                    bad.entry(q).or_insert((only_list, only_search));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{hits} hits; {bad:?}");
+    assert!(hits > 300, "{hits}");
 }

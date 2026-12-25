@@ -508,7 +508,7 @@ Key Vault has no description or owner field, so Keyring reads and writes a few t
 
 `/search?q=...`, and the box in the top bar, find secrets, certificates and keys across every vault the person can see. It reads the same lists as the expiry dashboard, with the same limits and the same notes for vaults it couldn't read, and never a value: only the list calls are made (`GET /secrets`, `/certificates` and `/keys`), never `GET /secrets/{name}` or a version.
 
-- The text matches a name, a tag as `name=value`, the description, or a secret's content type, as a case-insensitive substring: the same match as each vault's own list filter. Certificates and keys have no content type in their list calls. Filters narrow by type, vault and status (expires within 30 days, expired, disabled).
+- The text matches a name, a tag as `name=value`, the description, or a secret's content type, as a case-insensitive substring: the same match as each vault's own list filter, which also finds a certificate by its thumbprint. Certificates and keys have no content type in their list calls. Filters narrow by type, vault and status (expires within 30 days, expired, disabled).
 - The text is capped at 100 characters, and the page at 500 results. It is a query string, so like every query string it is never logged. Search only reads, so it writes no audit event.
 - Results are grouped by vault, with the same status badges as each vault's list, and link to the item's page under `/v/{vault}/...`.
 - It is a plain GET form and works without JavaScript. There is no script for it.

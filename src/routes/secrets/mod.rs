@@ -92,7 +92,10 @@ impl SecretRow {
             limit: crate::reveal_limit::of(item.tags()),
             limit_odd: crate::reveal_limit::Field::of(item.tags()).odd,
             filter_tags: meta.filter_tags,
-            filter_text: meta.filter_text,
+            filter_text: match item.content_type.as_deref() {
+                Some(t) if !t.is_empty() => format!("{} {}", meta.filter_text, t.to_lowercase()),
+                _ => meta.filter_text,
+            },
         }
     }
 

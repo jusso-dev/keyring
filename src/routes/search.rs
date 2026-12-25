@@ -137,9 +137,14 @@ impl SearchQuery {
     /// own list filter.
     fn matches_text(&self, i: &Item, needle_lc: &str, ascii: bool) -> bool {
         contains_ci(&i.name, needle_lc, ascii)
-            || i.tags
-                .iter()
-                .any(|(k, v)| tag_pair_contains_ci(k, v, needle_lc, ascii))
+            || i.tags.iter().any(|(k, v)| {
+                // The description's own words, not that there is one.
+                if k == crate::description::TAG {
+                    contains_ci(v, needle_lc, ascii)
+                } else {
+                    tag_pair_contains_ci(k, v, needle_lc, ascii)
+                }
+            })
             || contains_ci(&i.content_type, needle_lc, ascii)
     }
 

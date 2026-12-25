@@ -6,9 +6,9 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Search") }}</ol></nav>
 <div class="title-row"><h1>Search</h1></div>
-<p class="page-desc">Find a secret, certificate or key in any vault you can see, by its name, a tag or its content type. Only names and properties are read, never values.</p>
+<p class="page-desc">Find a secret, certificate or key in any vault you can see, by its name, description, a tag or its content type. Only names and properties are read, never values.</p>
 {% call ui::about() %}
-<p>Search for part of a name, a tag such as env=prod, or a content type, up to {{ max_query }} characters. Each row opens the item in its vault.</p>
+<p>Search for part of a name, a description, a tag such as env=prod or a content type, up to {{ max_query }} characters. Each row opens the item in its vault.</p>
 {% endcall %}
 </div>
 
@@ -33,7 +33,7 @@
 {% if too_long %}
 <div class="notice notice-error"><p id="q-error">That search is too long. Use up to {{ max_query }} characters.</p></div>
 {% elif !searched %}
-<div class="empty-state"><p>Type part of a name, a tag or a content type, then Search.</p></div>
+<div class="empty-state"><p>Type part of a name, a description, a tag or a content type, then Search.</p></div>
 {% else %}
 
 {% if capped %}<p class="notice notice-warn">You can see more than {{ max_vaults }} vaults, so this searched the first {{ max_vaults }} by name. Pick a vault to search others.</p>{% endif %}
