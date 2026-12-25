@@ -27,8 +27,40 @@ pub const VAULT_API: &str = "2023-07-01";
 /// Stop following `nextLink` after this many pages.
 pub const MAX_PAGES: usize = 100;
 
-/// Built-in roles that can give their holder access they don't have yet,
-/// by changing role assignments or the vault's access policies.
+/// Making a role assignment, so any role at or below the scope it's held at.
+const ASSIGN_ROLES: &str = "Microsoft.Authorization/roleAssignments/write";
+/// Changing who an access policy vault lets in: its policies on their own,
+/// or the vault that holds them.
+const CHANGE_POLICIES: [&str; 2] = [
+    "Microsoft.KeyVault/vaults/accessPolicies/write",
+    "Microsoft.KeyVault/vaults/write",
+];
+/// What Key Vault's data actions end in, for a role pattern that starts
+/// with `*` and so doesn't name Key Vault, such as `*/read`.
+const DATA_ACTIONS: [&str; 19] = [
+    "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+    "Microsoft.KeyVault/vaults/secrets/setSecret/action",
+    "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+    "Microsoft.KeyVault/vaults/secrets/update/action",
+    "Microsoft.KeyVault/vaults/secrets/backup/action",
+    "Microsoft.KeyVault/vaults/secrets/restore/action",
+    "Microsoft.KeyVault/vaults/secrets/recover/action",
+    "Microsoft.KeyVault/vaults/secrets/purge/action",
+    "Microsoft.KeyVault/vaults/secrets/delete",
+    "Microsoft.KeyVault/vaults/certificates/read",
+    "Microsoft.KeyVault/vaults/certificates/create/action",
+    "Microsoft.KeyVault/vaults/certificates/import/action",
+    "Microsoft.KeyVault/vaults/certificates/delete",
+    "Microsoft.KeyVault/vaults/keys/read",
+    "Microsoft.KeyVault/vaults/keys/decrypt/action",
+    "Microsoft.KeyVault/vaults/keys/sign/action",
+    "Microsoft.KeyVault/vaults/keys/delete",
+    "Microsoft.KeyVault/vaults/keyrotationpolicies/write",
+    "Microsoft.KeyVault/vaults/certificatecontacts/write",
+];
+
+/// Built-in roles always taken to be able to give their holder access they
+/// don't have yet, whatever their permissions say.
 const OWNER: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
 const CONTRIBUTOR: &str = "b24988ac-6180-42a0-ab88-20f7382dd24c";
 const USER_ACCESS_ADMINISTRATOR: &str = "18d7d88d-d35e-4fb5-a5c3-7773c4a72e5c";
@@ -98,8 +130,9 @@ pub struct RoleDefinition {
     /// The role's GUID, the last part of its ID.
     pub name: String,
     pub role_name: String,
-    pub data_actions: Vec<String>,
-    pub not_data_actions: Vec<String>,
+    /// What the role allows. What one set leaves out (`notActions`,
+    /// `notDataActions`) doesn't take away from another.
+    pub sets: Vec<PermissionSet>,
 }
 
 /// If `pat` covers any Azure Key Vault data action (literal `Microsoft.KeyVault/...`
@@ -129,26 +162,26 @@ fn key_vault_action_pattern(pat: &str) -> Option<String> {
 }
 
 impl RoleDefinition {
-    /// True when the role allows at least one Key Vault data action (literal or
-    /// wildcard) that is not completely excluded by `not_data_actions`.
+    /// True when the role allows at least one Key Vault data action.
     pub fn has_key_vault_data_actions(&self) -> bool {
-        self.data_actions.iter().any(|a| {
-            let Some(kv_pat) = key_vault_action_pattern(a) else {
-                return false;
-            };
-            !self
-                .not_data_actions
-                .iter()
-                .any(|excl| action_matches(excl.trim(), &kv_pat))
-        })
+        self.sets
+            .iter()
+            .any(PermissionSet::has_key_vault_data_actions)
     }
 
-    /// Owner, Contributor and User Access Administrator: none of them reads
-    /// a value on an RBAC vault, but each can give itself a role that does
-    /// (or, on an access policy vault, a policy).
-    pub fn can_grant_itself_access(&self) -> bool {
+    /// True when the role may not reach a vault's contents, but lets its
+    /// holder give themselves access that does: by making a role assignment,
+    /// or, on a vault that uses access policies (`rbac` is false), by
+    /// changing those. That covers Owner, User Access Administrator, Role
+    /// Based Access Control Administrator, Key Vault Data Access
+    /// Administrator, Key Vault Contributor on an access policy vault, and
+    /// any custom role like them.
+    pub fn can_grant_itself_access(&self, rbac: bool) -> bool {
         let n = self.name.to_ascii_lowercase();
+        let allows = |action: &str| self.sets.iter().any(|s| s.allows_action(action));
         [OWNER, CONTRIBUTOR, USER_ACCESS_ADMINISTRATOR].contains(&n.as_str())
+            || allows(ASSIGN_ROLES)
+            || (!rbac && CHANGE_POLICIES.into_iter().any(allows))
     }
 }
 
@@ -359,12 +392,6 @@ pub async fn role_definition(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleDefinitions/{role_guid}?api-version={AUTHORIZATION_API}"
     );
     let reply: DefinitionReply = azure.get_json(session, Resource::Management, &url).await?;
-    let mut data_actions = Vec::new();
-    let mut not_data_actions = Vec::new();
-    for p in reply.properties.permissions {
-        data_actions.extend(p.data_actions);
-        not_data_actions.extend(p.not_data_actions);
-    }
     Ok(RoleDefinition {
         name: if reply.name.is_empty() {
             role_guid.to_owned()
@@ -372,8 +399,7 @@ pub async fn role_definition(
             reply.name
         },
         role_name: reply.properties.role_name,
-        data_actions,
-        not_data_actions,
+        sets: reply.properties.permissions,
     })
 }
 
@@ -419,6 +445,26 @@ pub struct PermissionSet {
 }
 
 impl PermissionSet {
+    /// This set allows the control-plane `action`: one of its `actions`
+    /// matches and none of its `notActions` does.
+    pub fn allows_action(&self, action: &str) -> bool {
+        self.actions.iter().any(|p| action_matches(p, action))
+            && !self.not_actions.iter().any(|p| action_matches(p, action))
+    }
+
+    /// True when this set allows at least one Key Vault data action, literal
+    /// or wildcard, that its `notDataActions` don't completely leave out.
+    fn has_key_vault_data_actions(&self) -> bool {
+        self.data_actions.iter().any(|a| {
+            key_vault_action_pattern(a).is_some_and(|kv_pat| {
+                !self
+                    .not_data_actions
+                    .iter()
+                    .any(|excl| action_matches(excl.trim(), &kv_pat))
+            })
+        }) || DATA_ACTIONS.iter().any(|a| self.allows_data_action(a))
+    }
+
     /// This set allows `action`: one of its `dataActions` matches and none
     /// of its `notDataActions` does.
     pub fn allows_data_action(&self, action: &str) -> bool {
@@ -614,15 +660,18 @@ mod tests {
         let def = |name: &str, actions: &[&str]| RoleDefinition {
             name: name.into(),
             role_name: String::new(),
-            data_actions: actions.iter().map(|a| (*a).into()).collect(),
-            not_data_actions: Vec::new(),
+            sets: vec![PermissionSet {
+                data_actions: actions.iter().map(|a| (*a).into()).collect(),
+                ..PermissionSet::default()
+            }],
         };
         let secrets_user = def(
             "4633458b-17de-408a-b874-0445c86b69e6",
             &["Microsoft.KeyVault/vaults/secrets/getSecret/action"],
         );
         assert!(secrets_user.has_key_vault_data_actions());
-        assert!(!secrets_user.can_grant_itself_access());
+        assert!(!secrets_user.can_grant_itself_access(true));
+        assert!(!secrets_user.can_grant_itself_access(false));
         assert!(def("x", &["*"]).has_key_vault_data_actions());
         assert!(
             !def(
@@ -632,8 +681,103 @@ mod tests {
             .has_key_vault_data_actions()
         );
         let owner = def(&OWNER.to_ascii_uppercase(), &[]);
-        assert!(owner.can_grant_itself_access());
+        assert!(owner.can_grant_itself_access(true));
         assert!(!owner.has_key_vault_data_actions());
+        // `*` runs over `/`, so a role that names no provider reaches too.
+        assert!(def("x", &["*/read"]).has_key_vault_data_actions());
+        assert!(def("x", &["*/getSecret/action"]).has_key_vault_data_actions());
+        assert!(!def("x", &["*/blobs/write"]).has_key_vault_data_actions());
+    }
+
+    #[test]
+    fn roles_that_can_grant_access_are_found_by_what_they_allow() {
+        let list = |v: &[&str]| v.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let role = |sets: &[(&[&str], &[&str])]| RoleDefinition {
+            name: "00000000-0000-0000-0000-00000000c0de".into(),
+            role_name: String::new(),
+            sets: sets
+                .iter()
+                .map(|(actions, not)| PermissionSet {
+                    actions: list(actions),
+                    not_actions: list(not),
+                    ..PermissionSet::default()
+                })
+                .collect(),
+        };
+        // (actions, notActions), on an RBAC vault, on an access policy vault.
+        type Case<'a> = (&'a [&'a str], &'a [&'a str], bool, bool);
+        let cases: [Case<'_>; 9] = [
+            // Role Based Access Control Administrator.
+            (
+                &["Microsoft.Authorization/roleAssignments/write", "*/read"],
+                &[],
+                true,
+                true,
+            ),
+            // A custom role, any case, by wildcard.
+            (&["microsoft.authorization/*"], &[], true, true),
+            // Key Vault Contributor: only where policies decide.
+            (&["Microsoft.KeyVault/*"], &[], false, true),
+            (
+                &["Microsoft.KeyVault/vaults/accessPolicies/write"],
+                &[],
+                false,
+                true,
+            ),
+            // A copy of Contributor under another ID.
+            (&["*"], &["Microsoft.Authorization/*/Write"], false, true),
+            // One that can't touch vaults either.
+            (
+                &["*"],
+                &["Microsoft.Authorization/*", "Microsoft.KeyVault/*"],
+                false,
+                false,
+            ),
+            // Reader.
+            (&["*/read"], &[], false, false),
+            (
+                &["Microsoft.Authorization/roleAssignments/read"],
+                &[],
+                false,
+                false,
+            ),
+            (&[], &[], false, false),
+        ];
+        for (actions, not, rbac, policies) in cases {
+            let r = role(&[(actions, not)]);
+            assert_eq!(r.can_grant_itself_access(true), rbac, "{actions:?}");
+            assert_eq!(r.can_grant_itself_access(false), policies, "{actions:?}");
+        }
+        // What one set leaves out doesn't take away from another.
+        let two = role(&[
+            (&["*"], &["Microsoft.Authorization/*"]),
+            (&["Microsoft.Authorization/roleAssignments/*"], &[]),
+        ]);
+        assert!(two.can_grant_itself_access(true));
+    }
+
+    #[test]
+    fn one_sets_not_data_actions_leave_the_others_alone() {
+        let role = RoleDefinition {
+            sets: vec![
+                PermissionSet {
+                    data_actions: vec!["Microsoft.KeyVault/vaults/secrets/*".into()],
+                    ..PermissionSet::default()
+                },
+                PermissionSet {
+                    data_actions: vec!["*".into()],
+                    not_data_actions: vec!["Microsoft.KeyVault/*".into()],
+                    ..PermissionSet::default()
+                },
+            ],
+            ..RoleDefinition::default()
+        };
+        assert!(role.has_key_vault_data_actions());
+        let other = RoleDefinition {
+            sets: role.sets[1..].to_vec(),
+            ..RoleDefinition::default()
+        };
+        assert!(!other.has_key_vault_data_actions());
     }
 
     #[test]

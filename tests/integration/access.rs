@@ -340,3 +340,88 @@ async fn bad_vault_access_address_is_not_found() {
     let (status, _) = page(&w, "/v/bad..name/access").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+const RBAC_ADMIN: &str = "f58310d9-a9f6-439a-9e8d-f62e7b41a168";
+const VAULT_CONTRIBUTOR: &str = "f25e0fa2-a7c8-4377-a976-54943a77a395";
+
+/// Someone who can hand out roles, or change the policies of a vault that
+/// uses them, can let themselves in, whatever the role is called.
+#[tokio::test]
+async fn any_role_that_can_grant_access_is_listed_and_flagged() {
+    for rbac in [true, false] {
+        let w = world(rbac).await;
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            m.assignments = vec![
+                a(VAULT, RBAC_ADMIN, ALICE, "User"),
+                a(VAULT, VAULT_CONTRIBUTOR, BOB, "User"),
+                a(VAULT, READER_ROLE, CAROL, "User"),
+            ];
+            for (guid, name, actions) in [
+                (
+                    RBAC_ADMIN,
+                    "Role Based Access Control Administrator",
+                    "Microsoft.Authorization/roleAssignments/write",
+                ),
+                (
+                    VAULT_CONTRIBUTOR,
+                    "Key Vault Contributor",
+                    "Microsoft.KeyVault/*",
+                ),
+                (READER_ROLE, "Reader", "*/read"),
+            ] {
+                m.roles.insert(guid.into(), (name.into(), vec![]));
+                m.role_actions.insert(guid.into(), vec![actions.into()]);
+            }
+        }
+        let (_, html) = page(&w, "/v/kv-test/access").await;
+        let admin = row(&html, ALICE);
+        assert!(admin.contains("Role Based Access Control Administrator"));
+        assert!(admin.contains("Can grant itself access"), "{admin}");
+        // Key Vault Contributor can change policies, which only decide
+        // anything on a vault that uses them.
+        assert_eq!(html.contains(BOB), !rbac, "rbac {rbac}");
+        if !rbac {
+            assert!(row(&html, BOB).contains("Can grant itself access"));
+        }
+        assert!(!html.contains(CAROL), "Reader can't");
+        assert!(html.contains("doesn't read deny assignments"), "{html}");
+    }
+}
+
+/// A certificate's private key is read through its secret, so its page
+/// counts what was given there, for roles and for policies.
+#[tokio::test]
+async fn a_certificates_page_counts_access_to_its_secret_and_key() {
+    let w = world(true).await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    w.arm.state.authz.lock().unwrap().assignments = vec![
+        a(
+            &format!("{VAULT}/secrets/web-tls"),
+            SECRETS_USER,
+            ALICE,
+            "User",
+        ),
+        a(
+            &format!("{VAULT}/secrets/other"),
+            SECRETS_USER,
+            CAROL,
+            "User",
+        ),
+        a(VAULT, CERT_OFFICER, BOB, "User"),
+    ];
+    let (_, html) = page(&w, "/v/kv-test/certificates/web-tls").await;
+    assert!(row(&html, ALICE).contains("Its secret (the private key)"));
+    assert!(!html.contains(CAROL), "another item's");
+    assert_eq!(html.matches(BOB).count(), 2, "listed once, with its link");
+
+    let w = world(false).await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    w.arm.state.authz.lock().unwrap().policies.insert(
+        "kv-test".into(),
+        json!([{"tenantId": support::TENANT, "objectId": ALICE, "permissions": {"secrets": ["get"]}}]),
+    );
+    let (_, html) = page(&w, "/v/kv-test/certificates/web-tls").await;
+    let alice = row(&html, ALICE);
+    assert!(alice.contains("read values") && alice.contains("Reads secret values"));
+}

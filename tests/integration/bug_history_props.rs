@@ -920,16 +920,21 @@ fn prop_rbac_scope_boundaries_and_wildcard_roles() {
         let def = RoleDefinition {
             name: "00000000-0000-0000-0000-000000000001".into(),
             role_name: "Wild".into(),
-            data_actions: vec![pat.into()],
-            not_data_actions: Vec::new(),
+            sets: vec![PermissionSet {
+                data_actions: vec![pat.into()],
+                ..PermissionSet::default()
+            }],
         };
         assert!(def.has_key_vault_data_actions(), "missed {pat:?}");
     }
     let excluded = RoleDefinition {
         name: "00000000-0000-0000-0000-000000000002".into(),
         role_name: "Excluded".into(),
-        data_actions: vec!["*/vaults/keys/read".into()],
-        not_data_actions: vec!["Microsoft.KeyVault/vaults/keys/read".into()],
+        sets: vec![PermissionSet {
+            data_actions: vec!["*/vaults/keys/read".into()],
+            not_data_actions: vec!["Microsoft.KeyVault/vaults/keys/read".into()],
+            ..PermissionSet::default()
+        }],
     };
     assert!(!excluded.has_key_vault_data_actions());
 }

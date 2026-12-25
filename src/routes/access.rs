@@ -103,7 +103,7 @@ pub(crate) struct Entry {
     pub scope: String,
     /// A PIM eligible assignment: they can turn it on, but it isn't on.
     pub eligible: bool,
-    /// Owner, Contributor or User Access Administrator.
+    /// See [`RoleDefinition::can_grant_itself_access`].
     pub can_grant: bool,
     pub has_condition: bool,
     /// A share Keyring made whose end date has passed, but which Azure
@@ -138,6 +138,8 @@ pub(crate) struct Access {
     pub rbac: bool,
     /// On an item's page rather than the vault's.
     pub for_item: bool,
+    /// That item is a certificate, so its secret and key count too.
+    pub for_certificate: bool,
     pub entries: Vec<Entry>,
     /// Set when role assignments couldn't be read: shown in place of them.
     pub assignments_unavailable: Option<Unavailable>,
@@ -154,6 +156,20 @@ impl Access {
                 hint: hint.into(),
             }),
             ..Self::default()
+        }
+    }
+
+    /// Where an assignment comes from, for the table.
+    pub(crate) fn comes_from(&self, e: &Entry) -> &'static str {
+        let on = |collection: &str| {
+            e.scope
+                .to_ascii_lowercase()
+                .contains(&format!("/{collection}/"))
+        };
+        match e.origin {
+            Origin::Item if self.for_certificate && on("secrets") => "Its secret (the private key)",
+            Origin::Item if self.for_certificate && on("keys") => "Its key",
+            other => other.label(),
         }
     }
 
@@ -246,7 +262,10 @@ fn op_words(kind: &str, op: &str) -> String {
     w.to_owned()
 }
 
+/// `only` keeps what covers that kind of item. For a certificate that is
+/// everything: its private key is held as a secret and a key.
 fn policy_row(p: &AccessPolicy, only: Option<Kind>) -> PolicyRow {
+    let only = only.filter(|k| *k != Kind::Certificate);
     let perms = &p.permissions;
     let kinds: [(&'static str, &str, Kind, &Vec<String>); 3] = [
         ("Secrets", "secrets", Kind::Secret, &perms.secrets),
@@ -317,7 +336,8 @@ pub(crate) async fn definitions(
 }
 
 /// The role assignments that reach `scope`, with role names, filtered to
-/// the roles that matter for a vault.
+/// the roles that matter for a vault. For a certificate, roles given on the
+/// secret and the key that hold its private key are added.
 async fn assignments(
     state: &AppState,
     session: &Arc<Session>,
@@ -328,10 +348,23 @@ async fn assignments(
     access: &mut Access,
 ) {
     let url = &state.config.management_url;
-    let (active, eligible) = tokio::join!(
-        authz::role_assignments(&state.azure, session, url, scope),
-        authz::eligible_assignments(&state.azure, session, url, scope),
-    );
+    let read = async |scope: Option<&str>| match scope {
+        Some(scope) => tokio::join!(
+            authz::role_assignments(&state.azure, session, url, scope),
+            authz::eligible_assignments(&state.azure, session, url, scope),
+        ),
+        None => (Ok(Vec::new()), Ok(Vec::new())),
+    };
+    // Same name as the certificate. Data roles don't count on an access
+    // policy vault, so there is nothing to ask for there.
+    let behind = ["secrets", "keys"].map(|collection| {
+        let name = scope.rsplit('/').next().unwrap_or_default();
+        (access.for_certificate && !only_can_grant)
+            .then(|| authz::item_scope(vault_id, collection, name))
+    });
+    let [secret, key] = behind.each_ref().map(Option::as_deref);
+    let ((active, eligible), on_secret, on_key) =
+        tokio::join!(read(Some(scope)), read(secret), read(key));
     let active = match active {
         Ok(a) => a,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -375,8 +408,25 @@ async fn assignments(
     let keep = |a: &RoleAssignment| {
         applies_at(&a.scope, scope) || (below && Origin::of(&a.scope, vault_id) == Origin::Item)
     };
-    let active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
-    let eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
+    let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
+    let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
+    let mut behind_unread = false;
+    for (at, (more_active, more_eligible)) in [(secret, on_secret), (key, on_key)] {
+        // Only what was given on it: the rest is in the lists above.
+        let own = |a: &RoleAssignment| at.is_some_and(|s| a.scope.eq_ignore_ascii_case(s));
+        for (from, to) in [(more_active, &mut active), (more_eligible, &mut eligible)] {
+            match from {
+                Ok(list) => to.extend(list.into_iter().filter(own)),
+                Err(e) => {
+                    tracing::info!(error = %e, "couldn't read the roles on a certificate's secret or key");
+                    behind_unread = true;
+                }
+            }
+        }
+    }
+    if behind_unread {
+        access.notes.push("Some roles given on this certificate's secret or key couldn't be read, so people who can reach its private key that way may be missing.".into());
+    }
     let mut guids = distinct_roles(active.iter().chain(eligible.iter()));
     if guids.len() > MAX_ROLES {
         access.notes.push(format!(
@@ -395,7 +445,7 @@ async fn assignments(
         let guid = authz::role_guid(&a.role_definition_id).map(str::to_ascii_lowercase);
         let def = guid.as_deref().and_then(|g| defs.get(g));
         let (role, can_grant) = match def {
-            Some(d) if d.can_grant_itself_access() => (d.role_name.clone(), true),
+            Some(d) if d.can_grant_itself_access(!only_can_grant) => (d.role_name.clone(), true),
             Some(d) if d.has_key_vault_data_actions() && !only_can_grant => {
                 (d.role_name.clone(), false)
             }
@@ -499,6 +549,7 @@ async fn read(
     let mut access = Access {
         rbac: auth.rbac,
         for_item: item.is_some(),
+        for_certificate: matches!(item, Some((Kind::Certificate, _))),
         ..Access::default()
     };
     let scope = match item {
@@ -755,7 +806,12 @@ mod tests {
         assert!(row.reads_secret_values);
         let keys_only = policy_row(&p, Some(Kind::Key));
         assert_eq!(keys_only.lines.len(), 1);
-        assert!(policy_row(&p, Some(Kind::Certificate)).lines.is_empty());
+        assert_eq!(
+            policy_row(&p, Some(Kind::Certificate)).lines,
+            row.lines,
+            "what reaches its private key's secret and key counts"
+        );
+        assert_eq!(policy_row(&p, Some(Kind::Secret)).lines.len(), 1);
     }
 
     #[test]

@@ -617,6 +617,17 @@ async fn an_access_policy_vault() {
         "a keys-only policy doesn't reach a secret"
     );
     assert!(s[13].contains(&format!("{CAROL} (User): Owner, can grant itself access")));
+    // A certificate's private key is read through its secret and used
+    // through its key, so policies on those reach it.
+    let c = line(&csv, "web-tls");
+    assert!(
+        c[13].contains(&format!(
+            "{ALICE}: access policy, read values, list (on its secret, which holds the private key)"
+        )),
+        "{}",
+        c[13]
+    );
+    assert!(c[13].contains(&format!("{BOB}: access policy, sign (on its key)")));
     let k = line(&csv, "app-key");
     assert!(k[13].contains(&format!("{BOB}: access policy, sign")));
     assert!(!k[13].contains(ALICE));

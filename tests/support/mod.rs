@@ -694,6 +694,8 @@ pub(crate) struct AuthzMock {
     pub eligible: Vec<(String, String, String, String)>,
     /// Role definitions by GUID: (role name, data actions).
     pub roles: std::collections::HashMap<String, (String, Vec<String>)>,
+    /// Control-plane actions of a role in `roles`, by GUID. None if unset.
+    pub role_actions: std::collections::HashMap<String, Vec<String>>,
     /// Access policies by vault name, for `GET {vault ID}`. A vault's RBAC
     /// flag comes from its Resource Graph row.
     pub policies: std::collections::HashMap<String, serde_json::Value>,
@@ -1096,7 +1098,7 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         return Some(match m.roles.get(guid) {
             Some((name, actions)) => json_response(
                 StatusCode::OK,
-                json!({"name": guid, "properties": {"roleName": name, "permissions": [{"actions": [], "dataActions": actions}]}}),
+                json!({"name": guid, "properties": {"roleName": name, "permissions": [{"actions": m.role_actions.get(guid).cloned().unwrap_or_default(), "dataActions": actions}]}}),
             ),
             None => json_response(
                 StatusCode::NOT_FOUND,

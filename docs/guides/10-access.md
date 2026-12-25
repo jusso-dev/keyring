@@ -28,11 +28,11 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 2. Read the badges:
 
    - **Eligible**: "a PIM assignment the person has to turn on first".
-   - **Can grant itself access**: "the role doesn't reach the contents itself, but can add a role or policy that does", such as Owner.
+   - **Can grant itself access**: "the role doesn't reach the contents itself, but can add a role or policy that does", such as Owner, or Key Vault Contributor on a vault that uses access policies.
 
 3. Select **Download CSV** for a spreadsheet of the list.
 
-4. Open a secret, certificate or key to see its own **Access** section, which adds roles given on that one item.
+4. Open a secret, certificate or key to see its own **Access** section, which adds roles given on that one item. A certificate's section also counts what was given on the secret and key that hold its private key.
 
    On a vault that uses **access policies**, the page lists each policy by object ID with what it allows, and marks those that read secret values. It also lists the role assignments that can change the vault, and so add a policy.
 

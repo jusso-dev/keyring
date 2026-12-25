@@ -1124,8 +1124,11 @@ fn rbac_boundaries_and_wildcard_data_actions() {
     let def = |actions: &[&str], not_actions: &[&str]| RoleDefinition {
         name: "11111111-1111-1111-1111-111111111111".into(),
         role_name: "Custom".into(),
-        data_actions: actions.iter().map(|s| (*s).to_owned()).collect(),
-        not_data_actions: not_actions.iter().map(|s| (*s).to_owned()).collect(),
+        sets: vec![PermissionSet {
+            data_actions: actions.iter().map(|s| (*s).to_owned()).collect(),
+            not_data_actions: not_actions.iter().map(|s| (*s).to_owned()).collect(),
+            ..PermissionSet::default()
+        }],
     };
     for wildcard in [
         "*",

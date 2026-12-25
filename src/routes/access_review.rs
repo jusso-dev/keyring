@@ -304,7 +304,7 @@ impl AccessIndex {
                 access
                     .policies
                     .iter()
-                    .filter_map(|p| policy_text(p, kind))
+                    .flat_map(|p| policy_texts(p, kind))
                     .collect()
             }
         };
@@ -453,13 +453,34 @@ fn entry_text(e: &Entry) -> String {
     s
 }
 
-fn policy_text(p: &PolicyRow, kind: ItemType) -> Option<String> {
-    let (_, words) = p.lines.iter().find(|(k, _)| *k == policy_kind(kind))?;
-    let mut s = format!("{}: access policy, {words}", p.object_id);
-    if !p.application_id.is_empty() {
-        s.push_str(&format!(", only through app {}", p.application_id));
-    }
-    Some(s)
+/// What a policy allows on an item of `kind`. For a certificate that is
+/// also what it allows on the secret that holds its private key and on its
+/// key, as [`AccessIndex::own`] does for roles.
+fn policy_texts(p: &PolicyRow, kind: ItemType) -> Vec<String> {
+    let through: &[(ItemType, &str)] = match kind {
+        ItemType::Certificate => &[
+            (ItemType::Certificate, ""),
+            (
+                ItemType::Secret,
+                " (on its secret, which holds the private key)",
+            ),
+            (ItemType::Key, " (on its key)"),
+        ],
+        ItemType::Secret => &[(ItemType::Secret, "")],
+        ItemType::Key => &[(ItemType::Key, "")],
+    };
+    let line = |k: ItemType| p.lines.iter().find(|(l, _)| *l == policy_kind(k));
+    through
+        .iter()
+        .filter_map(|(k, on)| {
+            let (_, words) = line(*k)?;
+            let mut s = format!("{}: access policy, {words}{on}", p.object_id);
+            if !p.application_id.is_empty() {
+                s.push_str(&format!(", only through app {}", p.application_id));
+            }
+            Some(s)
+        })
+        .collect()
 }
 
 /// Plain words for an error that stopped the whole "used by" read, as the
