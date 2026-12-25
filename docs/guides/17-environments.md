@@ -44,7 +44,7 @@ This walkthrough shows how to compare secrets side by side across environments (
    - Select **Create** to open **Create a secret** in that target vault with the secret's **Name** (and Keyring type, if typed) already filled in, ready for you to type that environment's own value.
    - Select **Copy from** (shown when another environment has an active, copyable secret) to open **Copy to another vault** with the target vault and name already picked, so you can promote the value without showing it.
 
-7. You can also jump between environments from any secret's own page: when a vault belongs to an environment group, the secret's page shows an **Across environments** panel listing every sibling vault, its status, dates and owner, with **Open**, **Create**, **Copy here**, **Set across environments** and **Compare all**.
+7. You can also jump between environments from any secret's own page: when a vault belongs to an environment group, the secret's page shows an **Across environments** panel listing every sibling vault, its status, dates and owner. Select a vault to open the secret there, or use **Create**, **Copy here**, **Set across environments** and **Compare all**.
 
 ### Set separate values across environments in one workflow
 

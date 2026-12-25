@@ -609,3 +609,24 @@ async fn the_reason_page_keeps_a_full_bulk_selection() {
         assert!(html.contains(&field), "{field} in {html}");
     }
 }
+
+/// With reasons asked for before a reveal only, a page that confirms
+/// something else doesn't ask for one.
+#[tokio::test]
+async fn only_a_page_that_reveals_asks_when_reveals_need_a_reason() {
+    let w = seeded(&[REVEAL]).await;
+    for (path, asks) in [
+        ("/v/kv-test/certificates/web-tls/download-key", true),
+        ("/v/kv-test/secrets/db-password/delete", false),
+        ("/v/kv-test/secrets/-/deleted/old-secret/purge", false),
+        ("/v/kv-test/secrets/db-password/disable", false),
+        ("/v/kv-test/secrets/db-password/edit", false),
+    ] {
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        // The edit form has one for loosening a limit, and says so.
+        let general = html.contains("name=\"reason\"")
+            && !html.contains("Only if you loosen the reveal limit");
+        assert_eq!(general, asks, "{path}");
+    }
+}

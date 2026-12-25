@@ -25,7 +25,7 @@ Nothing. Both pages read names and dates only, never values.
 
 2. Narrow it with **Vault**, **Type** and **Tag**, then press Enter or select **Apply**.
 
-3. Select **Open** on a row to go to the item. Set a new value, renew, or rotate it there.
+3. Select an item's name to go to it. Set a new value, renew, or rotate it there.
 
 4. If any secret's `rotation-status` tag says `failed`, a **Rotation failed** section comes first, with who rotated it and when. "This is what the tags say, not something Keyring checked."
 

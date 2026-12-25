@@ -667,3 +667,42 @@ async fn a_rotation_policy_changed_since_the_form_opened_is_not_overwritten() {
         assert_eq!(saved(), after_theirs);
     }
 }
+
+/// Any part of a rotation policy someone set is one, and what every key
+/// starts with isn't.
+#[tokio::test]
+async fn a_policy_with_any_part_set_is_shown() {
+    use serde_json::json;
+    let rotate = json!([{"trigger": {"timeAfterCreate": "P90D"}, "action": {"type": "Rotate"}}]);
+    let starts_with =
+        json!([{"trigger": {"timeBeforeExpiry": "P30D"}, "action": {"type": "Notify"}}]);
+    for (policy, shown) in [
+        (
+            json!({"lifetimeActions": starts_with, "attributes": {}}),
+            false,
+        ),
+        (json!({"lifetimeActions": [], "attributes": {}}), false),
+        (json!({"lifetimeActions": rotate, "attributes": {}}), true),
+        (
+            json!({"lifetimeActions": [], "attributes": {"expiryTime": "P1Y"}}),
+            true,
+        ),
+        (
+            json!({"lifetimeActions": rotate, "attributes": {"expiryTime": "P1Y"}}),
+            true,
+        ),
+    ] {
+        let w = support::world().await;
+        w.kv.state.add_key_with("app-key", "RSA", |_| {});
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("app-key")
+            .unwrap()
+            .rotation = policy.clone();
+        let (_, html) = w.page("/v/kv-test/keys/app-key").await;
+        assert_eq!(html.contains("<dt>Rotates</dt>"), shown, "{policy}");
+        assert_eq!(html.contains("No rotation policy"), !shown, "{policy}");
+    }
+}

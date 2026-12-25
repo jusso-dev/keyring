@@ -391,3 +391,21 @@ async fn a_write_with_no_clear_answer_is_unknown_not_failed() {
     );
     assert!(!html.contains("private detail"));
 }
+
+/// A date that doesn't fit one the secret already has stops that row, and
+/// says why, since the file alone looks right.
+#[tokio::test]
+async fn a_date_that_clashes_with_one_kept_there_is_explained() {
+    let w = support::world().await;
+    w.kv.state
+        .put_with("later", "old", |v| v.nbf = Some(2_208_988_800));
+    let file = "name,value,expires\nlater,new,2030-06-30\n";
+    let (status, html) = preview(&w, file.as_bytes(), "a.csv").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let (_, html) = confirm(&w, &html).await;
+    assert!(
+        html.contains("The start date would be on or after the expiry date"),
+        "{html}"
+    );
+    assert_eq!(w.kv.state.current("later").unwrap().value, "old");
+}

@@ -472,3 +472,55 @@ async fn expiry_warning_window_follows_the_setting() {
     assert!(html.contains("Expiring soon: 1 item expires within 90 days"));
     assert!(html.contains("within 90 days. <strong>Not cycled</strong>"));
 }
+
+/// The page works from the lists Expiry has just read, or reads them itself.
+/// Both must come to the same findings, whatever is in the vault.
+#[tokio::test]
+async fn kept_lists_and_fresh_ones_come_to_the_same_findings() {
+    let seeded = async || {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+        let n = keyring::azure::secrets::now_ts();
+        let s = &w.kv.state;
+        s.put("no-expiry", "x");
+        s.put_with("no-expiry-off", "x", |v| v.enabled = false);
+        s.put_with("soon", "x", |v| v.exp = Some(n + 3 * 86_400));
+        s.put_with("old", "x", |v| v.created = n - 900 * 86_400);
+        s.add_cert("web-tls", true, "UEZY");
+        s.add_cert("off-tls", true, "UEZY");
+        for v in &mut s.certs.lock().unwrap().get_mut("off-tls").unwrap().versions {
+            v.enabled = false;
+        }
+        s.add_key_with("app-key", "RSA", |_| {});
+        s.add_key_with("off-key", "RSA", |v| v.enabled = false);
+        s.add_key_with("cert-key", "RSA", |_| {});
+        s.keys.lock().unwrap().get_mut("cert-key").unwrap().managed = true;
+        w
+    };
+    let findings = |html: &str| {
+        let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+        main.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.contains("name=\"csrf\""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let fresh = seeded().await;
+    let (_, read_now) = page(&fresh, "/vault-health?vault=kv-test").await;
+    let kept = seeded().await;
+    page(&kept, "/expiry").await;
+    let lists = |w: &support::World| {
+        let log = w.kv.state.log.lock().unwrap();
+        log.iter().filter(|l| l.ends_with("/secrets")).count()
+    };
+    let before = lists(&kept);
+    let (_, from_kept) = page(&kept, "/vault-health?vault=kv-test").await;
+    assert_eq!(lists(&kept), before, "it worked from what was kept");
+    assert_eq!(findings(&from_kept), findings(&read_now));
+    // And they are what's there: one enabled secret with no expiry besides
+    // the old one, and one key of its own to rotate.
+    assert!(
+        read_now.contains("2 enabled secrets have no expiry date"),
+        "{read_now}"
+    );
+}

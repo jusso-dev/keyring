@@ -336,10 +336,15 @@ they are names to open.
   Expires; certificates show Name, Status, Description, Owner, Expires and
   Thumbprint; keys show Name, Status, Description, Owner, Created and
   Expires. Tags are on each item's page and found with the Tag filter.
-  The stale badge sits in the Status cell. Below 1100px (`68.75rem`) the
-  lower-priority columns hide with CSS: content type first (`col-p3`),
-  then description (`col-p2`). Search, which also has Type, hides its Tags
-  column (`col-p4`) below 76rem of table width. No column picker and no script.
+  The stale badge sits in the Status cell. As the table narrows the
+  lower-priority columns hide with CSS: below 1100px (`68.75rem`) content
+  type and the "(12 days ago)" beside a date (`col-p3`), below 66rem
+  description (`col-p2`), below 50rem Value changed (`col-p1`). Search,
+  which also has Type, hides its Tags column (`col-p4`) below 76rem of table
+  width. No column picker and no script.
+- **A name keeps at least 10rem**, so it can be told from its neighbours, and
+  is the link to its item. A list has no Open button beside it, but for
+  Vaults, where Open also makes the vault the current one.
 - Tables scroll sideways inside `.table-wrap` only on small screens.
   Nothing else on a page scrolls sideways.
 

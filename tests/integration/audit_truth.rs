@@ -234,3 +234,26 @@ async fn a_change_that_was_never_sent_says_so() {
     let log = w.kv.state.log.lock().unwrap()[sent..].to_vec();
     assert!(log.iter().all(|l| l.starts_with("GET ")), "{log:?}");
 }
+
+/// An import where Azure said no to all it was asked is denied. A row the
+/// file itself left out isn't an answer from Azure either way.
+#[tokio::test]
+async fn an_import_azure_refused_whole_is_logged_as_denied() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    let file = support::Part::File("file", ".env", b"EMPTY=\nA=1\nB=2\n");
+    let res = w
+        .post_multipart("/v/kv-test/secrets/-/import", &[file])
+        .await;
+    let html = support::body_text(res).await;
+    let id = support::hidden_value(&html, "import_id").expect("a preview");
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::Status(403)));
+    w.post("/v/kv-test/secrets/-/import/confirm", &[("import_id", &id)])
+        .await;
+    let rows = events(&w, &ingest, 0, 3).await;
+    let whole = rows.last().unwrap();
+    assert_eq!(whole["Action"], "secret.import", "{rows:#?}");
+    assert_eq!(whole["Outcome"], "denied", "{rows:#?}");
+    assert_eq!(whole["ReasonCode"], "none_written");
+}

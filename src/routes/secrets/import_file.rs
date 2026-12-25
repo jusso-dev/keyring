@@ -662,6 +662,12 @@ mod tests {
     }
 
     #[test]
+    fn a_csv_can_quote_from_its_first_character() {
+        let rows = csv("\"name\",\"value\"\n\"a\",\"x,y\"\n");
+        assert_eq!(values(&rows), [("a", "x,y")]);
+    }
+
+    #[test]
     fn env_basics_comments_and_export() {
         let rows = env(
             "# a comment\n\nDB_PASSWORD=hunter2\nexport API_KEY = abc123 # trailing\n  PLAIN=a#b\nURL=http://x/#frag\n",

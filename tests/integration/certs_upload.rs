@@ -658,3 +658,50 @@ async fn a_disable_since_the_check_page_is_not_undone() {
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
     assert!(html.contains("turns it back on"), "{html}");
 }
+
+/// A certificate with no key is the commonest wrong file. It is named for
+/// what it is, by its ending or by what's in it.
+#[tokio::test]
+async fn a_public_certificate_is_called_one() {
+    let w = support::world().await;
+    let der = support::pem_first_cert(CERT).unwrap();
+    for (file, name, public) in [
+        (&der[..], "web.cer", true),
+        (&der[..], "web.crt", true),
+        (&der[..], "web.pfx", true),
+        (&b"\x30\x03junk"[..], "web.cer", true),
+        (&b"\x30\x03junk"[..], "web.pfx", false),
+    ] {
+        let (status, html) = preview(&w, file, name, &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert_eq!(
+            html.contains("This is a public certificate only."),
+            public,
+            "{name} {}",
+            file.len()
+        );
+    }
+}
+
+/// Whether the name is taken is known, or said not to be. Never both.
+#[tokio::test]
+async fn an_unknown_name_is_said_only_when_it_couldnt_be_checked() {
+    let says = "check whether there's already a certificate called";
+    for (there, fails, unknown) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let w = support::world().await;
+        if there {
+            w.kv.state.add_cert("web-tls", true, "UEZY");
+        }
+        if fails {
+            *w.kv.state.fail_path.lock().unwrap() = Some("/certificates/web-tls".into());
+            *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
+        }
+        let (status, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert_eq!(html.contains(says), unknown, "{there} {fails}: {html}");
+    }
+}
