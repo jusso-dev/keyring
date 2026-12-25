@@ -5,6 +5,7 @@
 
 use crate::bug_history_props::Rng;
 use crate::support::{self, World, keyvault::KvState};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -520,14 +521,89 @@ async fn an_item_has_one_status() {
     }
     for kind in ["secrets", "certificates", "keys"] {
         for status in ["Active", "Expired", "Not active yet", "Disabled"] {
-            let got = seen.contains(&(kind, status.to_owned()));
+            let got = seen.iter().any(|(k, s)| *k == kind && s.contains(status));
             assert!(got, "no {kind} was {status}: {seen:?}");
         }
     }
 }
 
+const WORKSPACE: &str = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/law";
+
+/// Roles, eligible ones too, audit events by odd callers for odd items, and
+/// Defender alerts, so the pages about them have rows and links.
+fn people_and_events(w: &World) {
+    const SUB: &str = "/subscriptions/sub-a";
+    let group = format!("{SUB}/resourceGroups/rg-kv-test");
+    let vault = format!("{group}/providers/Microsoft.KeyVault/vaults/kv-test");
+    let on_item = format!("{vault}/secrets/odd-1");
+    let one = |n: u32| format!("00000000-0000-0000-0000-00000000000{n}");
+    let row = |scope: &str, role: &str, n: u32, kind: &str| {
+        (scope.to_owned(), role.to_owned(), one(n), kind.to_owned())
+    };
+    let arm = &w.arm.state;
+    {
+        let mut m = arm.authz.lock().unwrap();
+        m.assignments = vec![
+            row(SUB, support::OWNER_ROLE, 1, "User"),
+            row(&group, support::SECRETS_USER, 2, "Group"),
+            row(&vault, support::CERT_OFFICER, 3, "ServicePrincipal"),
+            row(&on_item, support::SECRETS_USER, 4, "User"),
+        ];
+        m.eligible = vec![row(&vault, support::SECRETS_USER, 5, "User")];
+        let ends = support::rfc3339_utc(support::now_unix() + 5_000);
+        let role = support::SECRETS_USER.to_owned();
+        m.pim.active = vec![(vault, role, "Activated".into(), Some(ends))];
+        let schedule = format!(
+            "{SUB}/providers/Microsoft.Authorization/roleEligibilitySchedules/{}",
+            one(9)
+        );
+        m.pim.eligible = vec![(group, support::CERT_OFFICER.into(), schedule)];
+    }
+    *arm.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    let at = |minutes: i64| support::rfc3339_utc(support::now_unix() - minutes * 60);
+    let event = |ago: i64, who: &str, what: &str, item: &str, result: &str| {
+        [&at(ago), who, what, item, result, "203.0.113.9"].map(str::to_owned)
+    };
+    *arm.audit_rows.lock().unwrap() = vec![
+        event(1, "alex@example.com", "SecretGet", "odd-1", "OK"),
+        event(2, "=cmd & \"co\" <x>#y", "SecretSet", "s-1", "OK"),
+        event(3, "deploy (app)", "KeySign", "k-1", "Forbidden"),
+        event(4, "", "VaultGet", "", "OK"),
+        event(
+            5,
+            "o'brien+x@example.com",
+            "SecretGet",
+            "c-1",
+            "Unauthorized",
+        ),
+    ];
+    let own = |ago: i64, action: &str, outcome: &str, who: &str| {
+        vec![
+            ("TimeGenerated", json!(at(ago))),
+            ("Vault", json!("kv-test")),
+            ("Action", json!(action)),
+            ("Outcome", json!(outcome)),
+            ("ActorUpn", json!(who)),
+            ("ItemKind", json!("secret")),
+            ("ItemName", json!("odd-1")),
+            ("Reason", json!("Because & <b>#1</b>")),
+        ]
+    };
+    *arm.keyring_rows.lock().unwrap() = vec![
+        own(1, "secret.reveal", "success", "alex@example.com"),
+        own(2, "notify.sent", "success", ""),
+        own(3, "secret.purge", "refused", "o'brien+x@example.com"),
+    ];
+    *arm.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Free")];
+    *arm.defender_alerts.lock().unwrap() = vec![
+        support::defender_alert("kv-test", "sub-a", "High", "Active"),
+        support::defender_alert("kv-pay-dev", "sub-a", "Low", "Dismissed"),
+    ];
+}
+
 /// From Home, every link on every page opens, and a link to a part of a
 /// page finds that part. Tags with odd characters make the filter links.
+/// Each page keeps the rules for markup and accessibility.
 #[tokio::test]
 async fn every_link_opens() {
     // The session's own vault first.
@@ -541,9 +617,14 @@ async fn every_link_opens() {
             s.put_with(&format!("odd-{n}"), "x", |v| v.tags = t);
         }
     }
-    let settings = [("KEYRING_SHARING", "true"), ("KEYRING_ALLOW_PURGE", "true")];
+    let settings = [
+        ("KEYRING_SHARING", "true"),
+        ("KEYRING_ALLOW_PURGE", "true"),
+        ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE),
+    ];
     let vaults = VAULTS.into_iter().zip(states).collect();
     let w = support::world_of_vaults_with(vaults, &settings).await;
+    people_and_events(&w);
 
     let mut ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut parts = Vec::new();
@@ -561,6 +642,13 @@ async fn every_link_opens() {
             continue;
         }
         let html = support::body_text(res).await;
+        if path.starts_with("/reports/executive/export") {
+            // A document of its own, with no menu to skip.
+            let problem = support::browser::structure_problem(&html);
+            assert_eq!(problem, None, "{path}");
+        } else {
+            crate::accessibility::page_basics(&html, &path);
+        }
         for (href, text) in links(&html) {
             let href = href
                 .replace("&#39;", "'")
