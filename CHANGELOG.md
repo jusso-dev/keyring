@@ -55,6 +55,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- Uploading a `.pem` in which one certificate's last line is cut short lost the private key after it: the check said that the key belongs to the certificate, and Key Vault then refused the file.
 - **Deleted secrets** and **Deleted keys** offered **Recover** and **Permanently delete** on the secret and key behind a deleted certificate, which only come back, or go, with the certificate. They are marked **Managed by a certificate** and lead to it.
 - Two Sentinel rules compared names to the letter, though Key Vault's are the same in any case: the one for probing could count a vault twice, and the one for reads with no event could match nothing.
 - Sharing a secret with somebody who has it already said only "Not shared" when PIM refused it. It says **Already shared**, how to change the end date, and that Azure takes some minutes to finish a revoke.

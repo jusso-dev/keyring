@@ -114,14 +114,16 @@ pub fn only_blocks(pem: &str, labels: &[&str]) -> Zeroizing<String> {
     let mut out = Zeroizing::new(String::with_capacity(pem.len() * 2 + 128));
     let mut rest = pem;
     while let Some((before, after)) = rest.split_once("-----END ") {
-        let Some((label, after)) = after.split_once("-----") else {
+        // On from the label, not from what looks like the end of its line:
+        // when the line is cut short, that is the start of the next block.
+        rest = after;
+        let Some((label, _)) = after.split_once("-----") else {
             break;
         };
-        rest = after;
-        let begin = format!("-----BEGIN {label}-----");
         if !labels.contains(&label) {
             continue;
         }
+        let begin = format!("-----BEGIN {label}-----");
         let Some((_, body)) = before.rsplit_once(&begin) else {
             continue;
         };
@@ -364,6 +366,29 @@ pub(crate) mod tests {
             let bad = r.damaged(key);
             let _ = key_matches(cert, &bad);
             let _ = key_matches(&bad, cert);
+        }
+    }
+
+    /// What is sent to Key Vault has every block the check before an upload
+    /// found, however the file is damaged: a certificate whose last line is
+    /// cut short once took the key after it away.
+    #[test]
+    fn prop_the_text_sent_has_every_block_that_was_found() {
+        use crate::test_rng::Rng;
+        const LABELS: [&str; 2] = ["CERTIFICATE", "PRIVATE KEY"];
+        let same = |pem: &str| {
+            let sent = only_blocks(pem, &LABELS);
+            for l in LABELS {
+                assert!(pem_blocks(pem, l) == pem_blocks(&sent, l), "{l}");
+            }
+        };
+        let bundle = include_str!("../tests/fixtures/test-bundle.pem");
+        same(&format!(
+            "{TEST_CERT_PEM}-----BEGIN CERTIFICATE-----\nMAAA\n-----END CERTIFICATE----\n{bundle}"
+        ));
+        for seed in 0..4_000 {
+            let bad = Rng(seed).damaged(bundle.as_bytes());
+            same(&String::from_utf8_lossy(&bad));
         }
     }
 
