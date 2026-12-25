@@ -343,8 +343,8 @@ they are names to open.
   which also has Type, hides its Tags column (`col-p4`) below 76rem of table
   width. No column picker and no script.
 - **A name keeps at least 10rem**, so it can be told from its neighbours, and
-  is the link to its item. A list has no Open button beside it, but for
-  Vaults, where Open also makes the vault the current one.
+  is the link to its item, so a list needs no Open button. Vaults keeps
+  one as well, for a page whose one job is to open something.
 - Tables scroll sideways inside `.table-wrap` only on small screens.
   Nothing else on a page scrolls sideways.
 
