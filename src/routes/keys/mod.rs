@@ -19,7 +19,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
 use crate::routes::hints::Action;
-use crate::routes::items::{CommonListFilter, ItemMeta, tag_suggestions};
+use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
 use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
@@ -171,6 +171,10 @@ impl KeyRow {
 pub(super) struct KeyFilter {
     #[serde(flatten)]
     pub common: CommonListFilter,
+    /// `expiring` (within 30 days, not yet expired), `expired` or
+    /// `disabled`.
+    #[serde(default)]
+    pub show: String,
     #[serde(default)]
     pub page: Option<usize>,
 }
@@ -179,14 +183,21 @@ impl KeyFilter {
     pub(super) fn matches(&self, r: &KeyRow, upn: Option<&str>) -> bool {
         self.common
             .matches(&r.filter_text, &r.filter_tags, &r.owners, None, upn)
+            && match self.show.as_str() {
+                "expiring" => r.is_expiring(),
+                "expired" => r.is_expired(),
+                "disabled" => !r.enabled,
+                _ => true,
+            }
     }
 
     fn page_url(&self, vault: &str, page: usize) -> String {
-        self.common.page_url(vault, "/keys", "", page)
+        let extra = format!("&show={}", crate::auth::return_to::encode(&self.show));
+        self.common.page_url(vault, "/keys", &extra, page)
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.common.is_empty()
+        self.common.is_empty() && self.show.is_empty()
     }
 }
 
@@ -198,7 +209,11 @@ struct ListPage {
     vault: String,
     rows: Vec<KeyRow>,
     total: usize,
+    expired: usize,
+    expiring: usize,
+    disabled: usize,
     filter: KeyFilter,
+    show_options: Vec<ShowOption>,
     pager: Pager,
     /// Suggestions for the tag filter, from this vault's keys.
     tag_options: Vec<String>,
@@ -242,6 +257,9 @@ pub(super) async fn list(
         .map(|k| KeyRow::from_item(k, now).mark_stale(after, now))
         .collect();
     let total = all.len();
+    let expired = all.iter().filter(|r| r.is_expired()).count();
+    let expiring = all.iter().filter(|r| r.is_expiring()).count();
+    let disabled = all.iter().filter(|r| !r.enabled).count();
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
@@ -254,6 +272,15 @@ pub(super) async fn list(
     let (rows, pager) = paginate(matching, filter.page, "keys", |p| {
         filter.page_url(&vault, p)
     });
+    let show_options = ShowOption::list(
+        &[
+            ("", "All keys"),
+            ("expiring", "Expiring within 30 days"),
+            ("expired", "Expired"),
+            ("disabled", "Disabled"),
+        ],
+        &filter.show,
+    );
     Ok(render(&ListPage {
         hints,
         pager,
@@ -261,7 +288,11 @@ pub(super) async fn list(
         vault,
         rows,
         total,
+        expired,
+        expiring,
+        disabled,
         filter,
+        show_options,
         tag_options,
         tag_suggest,
     })

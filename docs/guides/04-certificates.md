@@ -22,7 +22,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 1. Select **Certificates**.
 
-   The list shows each certificate's status, description, owner, expiry and thumbprint. A narrow window leaves out the thumbprint and the description. Open a certificate to see those and its tags. Links above it count the expired ones and those expiring within 30 and 90 days.
+   The list shows each certificate's status, description, owner, expiry and thumbprint. A narrow window leaves out the thumbprint and the description. Open a certificate to see those and its tags. Links above it count the expired ones, those expiring within 30 and 90 days and the disabled ones.
 
    ![The certificates list.](../images/screenshots/certificates-list.png)
 

@@ -1909,6 +1909,7 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .filters { padding: var(--space-2xs); }
   .fpill { flex: 1 1 100%; }
   .fpill input[type="text"], .fpill input[type="search"], .fpill input[type="date"], .fpill select, .fpill input.fpill-wide { flex: 1 1 auto; width: 100%; }
+  .fpill select { max-width: none; }
   .fpill input.fpill-num { flex: 0 1 4rem; }
   .fpill-check { flex: 0 1 auto; }
   .fpill-hint { flex: 0 1 auto; min-width: 0; white-space: normal; }

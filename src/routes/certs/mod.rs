@@ -218,6 +218,7 @@ struct ListPage {
     expired: usize,
     within30: usize,
     within90: usize,
+    disabled: usize,
     filter: CertFilter,
     show_options: Vec<ShowOption>,
     pager: Pager,
@@ -264,6 +265,7 @@ pub(super) async fn list(
         .collect();
     let total = all.len();
     let expired = all.iter().filter(|r| r.is_expired()).count();
+    let disabled = all.iter().filter(|r| !r.enabled).count();
     // As the filters they link to: each takes in the ones before it.
     let at_least = |own: usize, before: usize| if own > 0 { own + before } else { 0 };
     let only30 = all.iter().filter(|r| r.within30()).count();
@@ -302,6 +304,7 @@ pub(super) async fn list(
         expired,
         within30,
         within90,
+        disabled,
         filter,
         show_options,
         tag_options,
