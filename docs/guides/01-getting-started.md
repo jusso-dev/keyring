@@ -35,7 +35,7 @@ Everyone who uses Keyring.
 
 3. Look at the home page, headed **Keyring**.
 
-   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are links to the main pages.
+   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are a summary of every vault you can see (its score, what is expired or expiring, and the vaults most at risk) and **Workspace modules**, with a card for each main page.
 
    ![The home page.](../images/screenshots/home.png)
 
@@ -53,11 +53,11 @@ Everyone who uses Keyring.
 
 6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
 
-7. Select the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
+7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
 
-   Keyring says "Now working in kv-payments-prod." and shows that vault's secrets. The top bar now shows **Vault:** and the vault's name, with **Change vault** to pick another.
+   Keyring says "Now working in kv-payments-prod." and shows that vault's secrets. The top bar now shows **Vault** and the vault's name, with **Change vault** to pick another.
 
-   If you open a page such as **Secrets** before choosing a vault, Keyring shows "Choose a vault first." with a **Choose a vault** button.
+   Until you choose one, **Secrets**, **Certificates** and **Keys** in the menu open the list of vaults.
 
 ### Search every vault
 

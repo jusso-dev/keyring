@@ -21,7 +21,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 1. Choose the vault and select **Audit**.
 
-   "Who read or changed what in this vault, from its diagnostic logs. Up to 500 of the most recent events. Times are in UTC."
+   "Who read or changed what in this vault, from its diagnostic logs. Up to 500 of the most recent events, times in UTC."
 
    ![A vault's audit page.](../images/screenshots/audit.png)
 
@@ -61,13 +61,13 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 9. On a vault's audit page, select **Keyring activity** (shown only when your Keyring is set up with its own audit table).
 
-   "What people did in this vault through Keyring, from Keyring's own audit table, including what Keyring refused before Key Vault was asked." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring**, **Failed**, **Unknown** when Azure gave no clear answer, so it may have been done, or **Needs approval** when PIM is waiting for someone; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result.
+   "What people did in this vault through Keyring, including what Keyring refused before Key Vault was asked." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring**, **Failed**, **Unknown** when Azure gave no clear answer, so it may have been done, or **Needs approval** when PIM is waiting for someone; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result.
 
 ### Read an audit row and check it against Key Vault's log
 
 10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status) and **From** (the caller's IP address).
 
-11. To check a Keyring action against Key Vault, find the action's Keyring event (in **Keyring activity**, or Keyring's log) and note its `kv_request_id`. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
+11. To check a Keyring action against Key Vault, find the action's Keyring event in Keyring's own log or in the `KeyringAudit_CL` table, and note its `kv_request_id` (`KvRequestId` in the table). **Keyring activity** doesn't show it. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
 
     Not yet confirmed on a real tenant: that the ID lands in `CorrelationId` on both log tables. See the "Request ID joins to Key Vault's log" rows in [real-vault-checklist.md](../real-vault-checklist.md).
 

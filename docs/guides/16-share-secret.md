@@ -79,9 +79,9 @@ Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secre
 
 ### Read My shares
 
-9. Select **My access**, then **My shares**.
+9. Select **My access**, then **My shares**. This page needs Reader on the vault. With only a share, use the link in the email you got, or open the vault by its name and then the secret by its name.
 
-   **Shared with me** lists secrets in this vault shared with you, who shared each and until when. **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
+   **Shared with me** lists secrets in this vault shared with you, who shared each and until when ("Not known" for a share made through PIM). **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
 
 ## What Keyring checks
 

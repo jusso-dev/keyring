@@ -110,7 +110,6 @@ A refusal by a reveal limit is the action's event (such as `secret.reveal`, `sec
 | --- | --- |
 | A connection string or key is refused | Create it as a **Database**, **API key** or **SSH private key** secret |
 | A password manager's suggestion is refused | The error says which rule it missed. Generate a longer one, or use Keyring's generator |
-| The browser says the value is too short before you save | The browser only knows the minimum length. The other rules are checked when you save |
 | **Copy value** does nothing | Copy needs JavaScript. With it off, a **Copy only** secret can't be copied in Keyring: use the Azure CLI |
 | A limit you didn't set appeared | Someone set `keyring-reveal` in the portal or CLI. Ask the item's owner |
 

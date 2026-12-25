@@ -22,7 +22,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 1. Select **Secrets**.
 
-   The list shows each secret's status, description, owner, content type, when its value last changed and when it expires. Open a secret to see its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those.
+   The list shows each secret's status, description, owner, content type, when its value last changed and when it expires. Open a secret to see its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those. With more than 100 secrets they count the page you are on.
 
    ![The secrets list.](../images/screenshots/secrets-list.png)
 
@@ -124,13 +124,13 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 ### Disable and enable
 
-23. Select **Disable**. The page says what stops working, and "Nothing is deleted. Enable it again from its page to undo this." Select the disable button to confirm.
+23. Open **More** and select **Disable**. The page says what stops working, and "Nothing is deleted. Enable it again from its page to undo this." Select the disable button to confirm.
 
-24. To undo it, open the secret and select **Enable**.
+24. To undo it, open the secret, then **More**, and select **Enable**.
 
 ### Delete and recover
 
-25. Select **Delete**.
+25. Open **More** and select **Delete**.
 
     The page says the secret will move to deleted secrets, apps using it will stop being able to read it straight away, and how long it can be recovered for.
 
@@ -167,12 +167,12 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 | The value is over 25,600 characters | "Values can be up to 25,600 characters." |
 | The secret is disabled | No **Show value**: "This secret is disabled, so Key Vault won't hand out its value. Enable it first." |
 | It belongs to a certificate | "This secret belongs to the certificate" the name "and holds its private key." Manage it from the certificate |
-| The typed name didn't match | **The name didn't match**: "Nothing was deleted. To confirm, type" the name "exactly as shown." |
+| The typed name didn't match | The same page again, with "Nothing was deleted. To confirm, type" the name "exactly as shown." |
 | Permanent deletes are off | **Permanent delete is turned off**, saying deleted secrets can be recovered until Key Vault purges them on schedule |
 | You tried to roll back to the current or a disabled version | **That's already the current version**, or **That version is disabled** |
 | Your Keyring asks for a reason | **Reason** (5 to 200 characters) and maybe **Ticket** beside the button. Without one: "Give a reason of 5 to 200 characters." |
 | Your Keyring asks you to confirm it's you | **Confirm it's you**: "Your organisation asks you to confirm it's you before showing values." Sign in again and you come back to the same step |
-| Your Keyring needs its audit records before a reveal | **Auditing is unavailable**: "Nothing was read. Try again in a few minutes" |
+| Your Keyring needs its audit records before a reveal | **Auditing is unavailable**: "Nothing was read or changed. Try again in a few minutes" |
 | Your Keyring has a password policy | See [13 Password policy and reveal limits](13-password-policy-and-reveal-limits.md) |
 | Your Keyring needs an owner | See [03 Tags, notes and owners](03-tags-notes-owners.md) |
 | Azure says no | **You don't have access**, with "What to ask for:" and the role, such as Key Vault Secrets Officer |

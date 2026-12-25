@@ -17,7 +17,7 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 
 ## Steps
 
-1. Open the secret, and select **Copy to another vault**.
+1. Open the secret, then **More**, and select **Copy to another vault**.
 
    "Keyring reads the value from" this vault "and writes it to the vault you pick, as you. The value is never shown."
 
@@ -43,7 +43,7 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 | --- | --- |
 | A deleted secret with that name is kept in the target | "A deleted secret called" the name "is still kept in" the vault, "so Key Vault won't take a new one with that name. Recover it in" the vault "first, or pick another name. Nothing has been copied." |
 | The target name holds a certificate's private key | "Keyring won't write over it. Pick another name. Nothing has been copied." |
-| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value. Its older versions are kept." The tags you bring replace the ones it has. Whatever you don't bring, or the source doesn't have, stays as it is there, except an expiry date that has passed |
+| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value. Its older versions are kept." The tags you bring replace the ones it has. Whatever you don't bring, or the source doesn't have, stays as it is there, except an expiry date that has passed. If it is disabled there and **Enabled** is ticked, the page says the copy turns it back on |
 | A date you bring doesn't fit one the target keeps | "The start date would be on or after the expiry date". Untick **Start and expiry dates**, or change the dates first. Nothing is copied |
 | Key Vault gives no clear answer to the write | "Keyring can't tell if it was copied". Select **Check it now** to see the target's versions before you copy again |
 | Someone changed the target after you reviewed the copy | "The target changed since you checked it". Nothing was copied: review it again |

@@ -38,7 +38,7 @@ Know the three records that come up:
 
 ### Check Keyring against Azure
 
-5. Pick a Keyring event, such as a `secret.reveal`, and note its `kv_request_id`, vault, item and time.
+5. In Keyring's own log or the `KeyringAudit_CL` table, pick an event, such as a `secret.reveal`, and note its `kv_request_id`, vault, item and time.
 
 6. Find Key Vault's own row for it: same vault, item and time, with `CorrelationId` equal to the `kv_request_id`. The caller in Key Vault's row is the person, not Keyring: Keyring calls Key Vault with the person's own token.
 

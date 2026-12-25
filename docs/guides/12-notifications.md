@@ -16,7 +16,7 @@ Nothing. Emails come from a `DoNotReply` address in your organisation's domain (
 
 ## What an email never contains
 
-Every Keyring email holds a heading, a few lines, the item and vault where there is one, who and when, and a link to the item in Keyring. Each ends "Keyring never puts a secret value in an email."
+Every Keyring email holds a heading, a few lines, the item and vault where there is one, who and when, and a link to the item in Keyring. Each ends "Keyring never puts a secret value in an email.", or for watched reads, deletes, bulk changes and role use, "Keyring never puts a secret value, a reason or a justification in an email."
 
 An email never holds a secret value, a token, a private key, Azure's error message, a description or a tag value. The reason a person typed appears only in an access request, and only when it can't become a link; every other email only says a reason was given. Opening the link signs you in to Keyring as usual, and you see only what your own roles allow.
 
@@ -90,9 +90,15 @@ Sent when someone turns a PIM role on (once it is on, not while it waits for app
 
 Who gets it: the vault's owners, or the admins, as for deletes. A role turned on above the vault (on its resource group or subscription) reaches more than this vault, so it goes to the admins as well.
 
+### Shares
+
+Subject: `[Keyring] Secret shared:`, the name and the vault.
+
+Sent when a secret is shared with a person through Keyring, with sharing and `shares` turned on. The person gets "A secret was shared with you", with who shared it, until when, and a link to the secret. Whoever shared it gets "You shared a secret". A group gets none, and nobody is emailed while PIM waits for approval.
+
 ### Who isn't told
 
-The person who acted isn't emailed about their own action, unless they are the only address. Each of these emails is sent only when the action succeeded: a refused or failed action sends nothing.
+The person who acted isn't emailed about their own action, unless they are the only address. A refused or failed action sends nothing. One that Azure gave no clear answer to does, for a delete, a bulk change or a role: "An item may have been deleted", "Several items may have been changed at once" or "A PIM role may have been turned on", with **Result** "Not known".
 
 Confirmed on a real tenant on 18-11-2026: the access request, watched read, delete, bulk change and share emails. Not yet confirmed: the role use and health emails. See the "Access requests" section and the "Activity email:" rows in the "Deployment" section of [real-vault-checklist.md](../real-vault-checklist.md).
 

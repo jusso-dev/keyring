@@ -54,7 +54,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
    ![Setting distinct values across dev, test and prod.](../images/guides/17-environments-set.png)
 
-9. Enter the secret's **Name** (already filled in if you came from a row), then type each environment's own distinct value. Leave any environment blank to skip it. A note above each box says what the vault has now, and when it can't be set here because a certificate or a secret with its own type (such as a Login) holds the name.
+9. Enter the secret's **Name** (already filled in if you came from a row), then type each environment's own distinct value. Leave any environment blank to skip it. When the form opens with a name, a note above each box says what the vault has now, and when it can't be set here because a certificate or a secret with its own type (such as a Login) holds the name. If you typed the name here yourself there are no notes: open the form from the secret's row or page to see them.
 
 10. Fill in any shared details (**Description**, **Owner**, **Notify**, **Reveal limit**, **Content type**, **Active from**, **Expires**, **Enabled**, **Tags**) and **Reason** / **Ticket** if your Keyring asks for them. Where the secret already exists, anything you leave blank keeps what that vault has now (except an expiry date that has passed), and a disabled secret stays disabled.
 

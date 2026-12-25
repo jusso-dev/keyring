@@ -79,7 +79,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 15. On the certificate's page:
 
     - **Download .cer** or **Download PEM (public)** for the public certificate. Each version in **Versions** also has a `.cer` link.
-    - **Download with private key**, shown only when the policy allows the key to be downloaded.
+    - **Download with private key**, shown only when the policy allows the key to be downloaded and the certificate is enabled. None of these show until it is issued.
 
     ![A certificate's page.](../images/screenshots/certificate-detail.png)
 
@@ -87,9 +87,9 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 ### Edit details, disable, delete
 
-17. Select **Edit details** to change the description, owner, notify and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
+17. Select **Edit details** to change the description, owner, notify, reveal limit and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
 
-18. **Disable**, **Enable**, **Delete**, **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it.
+18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it.
 
 ## What Keyring checks
 

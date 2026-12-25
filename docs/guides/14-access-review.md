@@ -31,11 +31,11 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 5. Work down **Items**. Each row has **Name**, **Type**, **Expires**, **Owner**, **Description**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role, active or eligible, on that item alone. Disabled items are marked **Disabled**.
 
-6. Select **Download CSV** to keep a copy with the review record. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row. Anything Keyring couldn't read is a `NOT READ` row at the end. The last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show.
+6. Select **Download CSV** to keep a copy with the review record. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row, up to 50 entries (past that it says how many more, and the vault's **Access** CSV has them all). Anything Keyring couldn't read is a `NOT READ` row at the end. The last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show.
 
 7. Ask the vault's owners to confirm each assignment and each item, and have whoever looks after Azure roles remove what isn't needed. Keyring doesn't change role assignments.
 
-8. For anyone whose access you question, run **Activity by one person** on the vault's **Audit** page to see what they actually did.
+8. For anyone whose access you question, run **Activity by one person** (on the vault's **Audit** page, select **Reports across every vault**) to see what they actually did, in every vault you can see.
 
 9. Repeat for each vault.
 
@@ -63,7 +63,7 @@ Nothing. The **Access review** page and its CSV, like **Access** and the audit r
 | Every "Used by" cell says "Not known" | Read the notice at the top. Usually the vault doesn't send its logs to Log Analytics, or you need Log Analytics Reader on the workspace |
 | Object IDs, not names | Keyring doesn't look up names. Each ID links to the Azure portal |
 | Group members aren't listed | Open the group in the Azure portal to see them |
-| The page is slow on a busy vault | "Used by" is one Log Analytics query per workspace for 90 days. Wait, or use the CSV |
+| The page is slow on a busy vault | "Used by" is one Log Analytics query per workspace for 90 days, or two when the log changed tables. Wait: the CSV takes as long |
 
 ## Related walkthroughs
 

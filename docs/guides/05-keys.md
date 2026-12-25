@@ -76,7 +76,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 ### Edit details, disable, delete
 
-13. **Edit details** changes the description, owner, notify and tags of the current version, with no new version. **Disable**, **Enable**, **Delete**, **Deleted keys** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)).
+13. **Edit details** changes the description, owner, notify and tags of the current version, with no new version. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted keys** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)).
 
 ## What Keyring deliberately can't do with keys
 

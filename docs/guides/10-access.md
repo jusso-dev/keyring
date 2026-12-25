@@ -7,7 +7,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 | To do this | Azure role | Where |
 | --- | --- | --- |
 | See the **Access** page and each item's **Access** section | Reader | The vault |
-| Ask the vault's owners for a role | Reader, so the vault is in your vault list. Your Keyring must have access requests turned on | The vault, or above it |
+| Ask the vault's owners for a role | None, if your Keyring has access requests turned on. Without Reader the request goes to Keyring's admins, as Keyring can't see who the owners are | |
 | Turn on a role through PIM, see **My access**, turn a role off | An eligible PIM assignment of a Key Vault role (Entra ID P2 or Governance), and Reader on the vault to see role names | The vault, or above it |
 
 ## Before you start
@@ -44,7 +44,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 
 ### Turn on an eligible role through PIM
 
-6. Try what you need, such as **Show value**. If Azure says no, you see **You don't have access**, with "What to ask for:" and the role.
+6. Try what you need, such as **Show value**. If Azure says no, you see **You don't have access**, with "What to ask for:" and the role. If the button is disabled already, select the role named beside it: that opens **My access**, where eligible roles have **Activate**.
 
 7. If you're eligible for that role, the page also says so, with **Activate** and the role's name. Select it.
 
@@ -108,8 +108,8 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | The role is already on | The role "was already on", "so nothing was changed" |
 | An eligibility starts later | **Eligible** shows when it starts, with no **Activate** |
 | You asked for the same role on the same vault within the hour | **You've already asked**. "Keyring sends one request for each role and vault an hour." Nothing more is sent |
-| You have 10 requests from the last hour, across every vault and role | **You've already asked**, and nothing is sent until an hour has passed since one of them |
-| You can't see the vault in your vault list | The request page says it isn't found, and nothing is sent. Ask for Reader first |
+| You have 10 requests from the last hour, across every vault and role | **That's as many as you can ask for now**, and nothing is sent until an hour has passed since one of them |
+| You can't see the vault in your vault list | The request goes to Keyring's admins. If Key Vault doesn't know the vault either, "Azure doesn't list this vault for you", and nothing is sent |
 | The reason is too short or too long | "Give a reason of 5 to 200 characters." |
 | The ticket doesn't fit | "Leave the ticket empty, or give one that matches" the pattern, or, with no pattern set, "Use up to 64 characters with no spaces." |
 
@@ -122,7 +122,7 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | Problem | What to do |
 | --- | --- |
 | Turned on, but still "You don't have access" | Key Vault can take a few minutes to see a new role. Wait a minute and select **Try again** |
-| A button stays disabled after the role is on | The hint is kept for five minutes. Wait, or post the form anyway: Key Vault decides |
+| A button stays disabled after the role is on | The hint is kept for five minutes. Wait, then refresh the page |
 | Object IDs instead of names | Keyring doesn't look up names. Select the ID to open it in the Azure portal |
 | No **Request access** on the page | Requests are off in your Keyring, or the page offered **Activate** instead. Ask whoever looks after the vault for the role |
 | You sent a request and nothing happened | Keyring keeps no request and grants nothing. Ask the vault's owners directly, and check **My access** once they say it is done |
