@@ -18,8 +18,6 @@ use crate::expiry::{Item, ItemType};
 use crate::owner;
 use crate::text::count;
 
-const DAY: i64 = 86_400;
-
 /// Maximum characters for white-label report text fields.
 const MAX_BRAND_TEXT: usize = 100;
 
@@ -786,8 +784,6 @@ impl OrgSnapshot {
         let mut enabled_fresh = 0usize;
         let mut expiring_warn = 0usize;
 
-        let stale_secs = i64::from(stale_after_days) * DAY;
-
         for item in items.iter().filter(|i| !i.managed) {
             let vc = by_vault.entry(item.vault.as_str()).or_default();
             match item.kind {
@@ -804,13 +800,7 @@ impl OrgSnapshot {
                     vc.keys += 1;
                 }
             }
-            let has_owner = item
-                .tags
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("owner") && !v.trim().is_empty());
-            if !has_owner {
-                unowned_items += 1;
-            }
+            unowned_items += usize::from(item.owner().trim().is_empty());
 
             if !item.enabled {
                 disabled += 1;
@@ -818,7 +808,7 @@ impl OrgSnapshot {
             }
             enabled_items += 1;
 
-            let is_stale = item.created.is_some_and(|c| now - c > stale_secs);
+            let is_stale = crate::age::is_stale(item.created, stale_after_days, now);
             neglected += usize::from(is_stale || item.expires.is_none());
             if is_stale {
                 stale += 1;
@@ -1822,6 +1812,8 @@ pub fn to_json(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
     use crate::azure::vaults::HealthProps;
 
     fn make_vault(name: &str, env: &str, purge: bool, net_deny: bool, owned: bool) -> Vault {
@@ -1997,6 +1989,9 @@ mod tests {
                     let mut i = make_item(&v.name, &format!("i{n}"), kind, ends, made);
                     i.enabled = below(5) > 0;
                     i.managed = below(6) == 0;
+                    let tag = [("owner", "ops@example.com"), ("Owner", "x"), ("owner", " ")]
+                        [below(3) as usize];
+                    i.tags = vec![(tag.0.into(), tag.1.into())];
                     items.push(i);
                 }
             }
@@ -2013,6 +2008,10 @@ mod tests {
             let on = items.iter().filter(|i| !i.managed && i.enabled).count();
             assert_eq!(s.total_items, shown, "case {case}");
             assert_eq!(s.disabled, shown - on, "case {case}");
+            // The Owner column's rule: the tag's exact name, and not blank.
+            let owned = |i: &&Item| i.tags == [("owner".into(), "ops@example.com".into())];
+            let has_one = items.iter().filter(|i| !i.managed).filter(owned).count();
+            assert_eq!(s.unowned_items, shown - has_one, "case {case}");
             let sum = |v: Vec<usize>| v.into_iter().sum::<usize>();
             let donut = sum(s.health_donut.iter().map(|x| x.count).collect());
             assert_eq!(donut, shown, "case {case}: the ring");

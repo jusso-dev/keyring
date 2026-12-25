@@ -41,7 +41,7 @@ impl Band {
         let Some(c) = created else {
             return Self::Unknown;
         };
-        let age = now - c;
+        let age = now.saturating_sub(c);
         if age < 90 * DAY {
             Self::Under90
         } else if age < 180 * DAY {
@@ -83,7 +83,7 @@ impl Band {
 
 /// True when a value made at `created` is more than `after_days` old.
 pub(crate) fn is_stale(created: Option<i64>, after_days: u32, now: i64) -> bool {
-    created.is_some_and(|c| now - c > i64::from(after_days) * DAY)
+    created.is_some_and(|c| now.saturating_sub(c) > i64::from(after_days) * DAY)
 }
 
 /// "over a year", or "over N days", for a threshold of `after_days`.

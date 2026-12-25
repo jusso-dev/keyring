@@ -1,10 +1,11 @@
 //! Pages agree with each other, over random vaults. Every count is the
 //! number of things behind it: each count's own link is followed and what
-//! comes back is counted. Search finds what each vault's list filter finds.
+//! comes back is counted. Search finds what each vault's list filter finds,
+//! an item has the same status everywhere, and no link leads nowhere.
 
 use crate::bug_history_props::Rng;
 use crate::support::{self, World, keyvault::KvState};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 const DAY: i64 = 86_400;
@@ -523,4 +524,77 @@ async fn an_item_has_one_status() {
             assert!(got, "no {kind} was {status}: {seen:?}");
         }
     }
+}
+
+/// From Home, every link on every page opens, and a link to a part of a
+/// page finds that part. Tags with odd characters make the filter links.
+#[tokio::test]
+async fn every_link_opens() {
+    // The session's own vault first.
+    const VAULTS: [&str; 3] = ["kv-test", "kv-pay-dev", "kv-pay-prod"];
+    let mut rng = Rng::from_env(0x5eed_0015);
+    let states: Vec<Arc<KvState>> = VAULTS.iter().map(|_| Arc::default()).collect();
+    for s in &states {
+        fill(s, &mut rng);
+        for n in 0..4 {
+            let t = odd_tags(&mut rng);
+            s.put_with(&format!("odd-{n}"), "x", |v| v.tags = t);
+        }
+    }
+    let settings = [("KEYRING_SHARING", "true"), ("KEYRING_ALLOW_PURGE", "true")];
+    let vaults = VAULTS.into_iter().zip(states).collect();
+    let w = support::world_of_vaults_with(vaults, &settings).await;
+
+    let mut ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut parts = Vec::new();
+    let mut bad = Vec::new();
+    let mut seen = BTreeSet::from(["/".to_owned()]);
+    let mut queue = VecDeque::from([("/".to_owned(), String::new())]);
+    while let Some((path, from)) = queue.pop_front() {
+        let res = w.get(&path).await;
+        if res.status() != 200 {
+            bad.push(format!("{} at {path}, from {from}", res.status()));
+            continue;
+        }
+        let kind = res.headers().get("content-type").cloned().unwrap();
+        if !kind.to_str().unwrap().starts_with("text/html") {
+            continue;
+        }
+        let html = support::body_text(res).await;
+        for (href, text) in links(&html) {
+            let href = href
+                .replace("&#39;", "'")
+                .replace("&#34;", "\"")
+                .replace("&#60;", "<")
+                .replace("&#62;", ">");
+            let (to, part) = match href.split_once('#') {
+                Some((to, part)) => (to, Some(part)),
+                None => (href.as_str(), None),
+            };
+            let to = if to.is_empty() { path.as_str() } else { to };
+            if !to.starts_with('/') || to.starts_with("/auth/") {
+                continue;
+            }
+            let from = format!("{path} ({text})");
+            if let Some(part) = part {
+                parts.push((to.to_owned(), part.to_owned(), from.clone()));
+            }
+            if seen.insert(to.to_owned()) {
+                queue.push_back((to.to_owned(), from));
+            }
+        }
+        let own = html
+            .split(" id=\"")
+            .skip(1)
+            .map(|p| between(p, "", "\"").to_owned());
+        ids.insert(path, own.collect());
+        assert!(ids.len() < 5_000, "links without end");
+    }
+    for (to, part, from) in parts {
+        if ids.get(&to).is_some_and(|i| !i.contains(&part)) {
+            bad.push(format!("no #{part} on {to}, from {from}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert!(ids.len() > 500, "only {} pages", ids.len());
 }
