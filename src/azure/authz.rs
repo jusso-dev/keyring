@@ -31,10 +31,10 @@ pub const MAX_PAGES: usize = 100;
 const ASSIGN_ROLES: &str = "Microsoft.Authorization/roleAssignments/write";
 /// Changing who an access policy vault lets in: its policies on their own,
 /// or the vault that holds them.
-const CHANGE_POLICIES: [&str; 2] = [
-    "Microsoft.KeyVault/vaults/accessPolicies/write",
-    "Microsoft.KeyVault/vaults/write",
-];
+const CHANGE_POLICIES: &str = "Microsoft.KeyVault/vaults/accessPolicies/write";
+/// Changes the vault itself: its access policies, and whether it goes by them.
+/// <https://learn.microsoft.com/azure/key-vault/general/access-control-default>
+const CHANGE_VAULT: &str = "Microsoft.KeyVault/vaults/write";
 /// What Key Vault's data actions end in, for a role pattern that starts
 /// with `*` and so doesn't name Key Vault, such as `*/read`.
 const DATA_ACTIONS: [&str; 19] = [
@@ -183,17 +183,18 @@ impl RoleDefinition {
 
     /// True when the role may not reach a vault's contents, but lets its
     /// holder give themselves access that does: by making a role assignment,
-    /// or, on a vault that uses access policies (`rbac` is false), by
-    /// changing those. That covers Owner, User Access Administrator, Role
-    /// Based Access Control Administrator, Key Vault Data Access
-    /// Administrator, Key Vault Contributor on an access policy vault, and
-    /// any custom role like them.
+    /// by changing the vault, which can have it go by access policies and add
+    /// one, or, where it does already (`rbac` is false), by changing those.
+    /// That covers Owner, User Access Administrator, Role Based Access Control
+    /// Administrator, Key Vault Data Access Administrator, Key Vault
+    /// Contributor, and any custom role like them.
     pub fn can_grant_itself_access(&self, rbac: bool) -> bool {
         let n = self.name.to_ascii_lowercase();
         let allows = |action: &str| self.sets.iter().any(|s| s.allows_action(action));
         [OWNER, CONTRIBUTOR, USER_ACCESS_ADMINISTRATOR].contains(&n.as_str())
             || allows(ASSIGN_ROLES)
-            || (!rbac && CHANGE_POLICIES.into_iter().any(allows))
+            || allows(CHANGE_VAULT)
+            || (!rbac && allows(CHANGE_POLICIES))
     }
 }
 
@@ -879,8 +880,8 @@ mod tests {
             ),
             // A custom role, any case, by wildcard.
             (&["microsoft.authorization/*"], &[], true, true),
-            // Key Vault Contributor: only where policies decide.
-            (&["Microsoft.KeyVault/*"], &[], false, true),
+            // Key Vault Contributor, who can have policies decide.
+            (&["Microsoft.KeyVault/*"], &[], true, true),
             (
                 &["Microsoft.KeyVault/vaults/accessPolicies/write"],
                 &[],
@@ -888,7 +889,7 @@ mod tests {
                 true,
             ),
             // A copy of Contributor under another ID.
-            (&["*"], &["Microsoft.Authorization/*/Write"], false, true),
+            (&["*"], &["Microsoft.Authorization/*/Write"], true, true),
             // One that can't touch vaults either.
             (
                 &["*"],

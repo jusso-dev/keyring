@@ -158,11 +158,16 @@ build {
       "rm -f /tmp/keyring.service",
       "systemctl daemon-reload",
       "systemctl enable keyring.service",
-      # Harden SSH defaults and disable password auth.
-      "printf 'PasswordAuthentication no\\nPermitRootLogin no\\nX11Forwarding no\\n' > /etc/ssh/sshd_config.d/99-keyring-hardening.conf",
+      # Harden SSH defaults and disable password auth. sshd keeps the first
+      # value it reads, and Azure Linux's sshd_config includes no other file.
+      "sed -i '1i PasswordAuthentication no\\nPermitRootLogin no\\nX11Forwarding no' /etc/ssh/sshd_config",
+      "/usr/sbin/sshd -t",
+      # Azure Linux's own firewall lets in SSH and nothing else.
+      "sed -i '/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT' /etc/systemd/scripts/ip4save",
+      "grep -q -- '--dport 3000 -j ACCEPT' /etc/systemd/scripts/ip4save",
       # Clean package caches and generalize image for Azure Compute Gallery.
       "tdnf clean all",
-      "/usr/sbin/waagent -force -deprovision+user && export HISTSIZE=0 && sync"
+      "/usr/bin/waagent -force -deprovision+user && export HISTSIZE=0 && sync"
     ]
   }
 }

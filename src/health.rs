@@ -415,7 +415,7 @@ fn defender(d: &VaultDefender) -> Finding {
 struct Words {
     /// "certificate", "certificates": what was listed.
     noun: (&'static str, &'static str),
-    /// "1 key has no rotation policy", "3 keys have no rotation policy".
+    /// "1 key won't rotate", "3 keys won't rotate".
     failing: fn(usize) -> String,
     /// Why it matters and what to do, after a colon.
     fix: &'static str,
@@ -577,12 +577,12 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
             noun: ("key", "keys"),
             failing: |n| {
                 if n == 1 {
-                    "1 key has no rotation policy".into()
+                    "1 key has no rotation policy that works".into()
                 } else {
-                    format!("{n} keys have no rotation policy")
+                    format!("{n} keys have no rotation policy that works")
                 }
             },
-            fix: "without one a key changes only when someone rotates it, so set a policy",
+            fix: "without one a key changes only when someone rotates it (one that goes by the expiry date does nothing for a key with none), so set a policy",
         },
         "Needs a call per key, so it's checked when you pick this vault on its own",
     ));
@@ -631,7 +631,7 @@ fn network(h: &crate::azure::vaults::HealthProps) -> Finding {
         Some(false) => {
             return Finding::warn(
                 Kind::Network,
-                "Anyone on the internet can reach it, so only sign-in and roles stand in the way: turn public network access off or set the firewall to deny by default",
+                "Anyone on the internet can reach it, so only sign-in and roles stand in the way (Keyring doesn't read network security perimeters): turn public network access off or set the firewall to deny by default",
             );
         }
         None => {}
@@ -877,11 +877,12 @@ mod tests {
         assert_eq!(s(None, Some("deny")), Status::Pass);
         assert_eq!(s(Some("Enabled"), Some("Allow")), Status::Warn);
         assert_eq!(s(None, None), Status::Warn, "Azure's default is open");
-        assert_eq!(s(Some("SecuredByPerimeter"), None), Status::Unknown);
+        assert_eq!(s(Some("SecuredByPerimeter"), None), Status::Pass);
+        assert_eq!(s(Some("SomethingNew"), None), Status::Unknown);
         assert!(
-            network(&hp(Some("SecuredByPerimeter"), None))
+            network(&hp(Some("SomethingNew"), None))
                 .detail
-                .contains("SecuredByPerimeter")
+                .contains("SomethingNew")
         );
     }
 

@@ -20,7 +20,7 @@
   <p class="notice notice-warn">Keyring couldn't check whether there's already a certificate called {{ name }}. If there is, uploading makes this file its new current version.</p>
   {% endif %}
   {% if let Some(c) = cert %}
-  {% if c.expired %}<p class="notice notice-error">This certificate has already expired.</p>{% endif %}
+  {% if c.expired %}<p class="notice notice-error">This certificate has already expired.{% if kind == ".pfx" %} Key Vault doesn't take an expired one in a .pfx, so uploading it will probably be refused.{% endif %}</p>{% endif %}
   {% if !leaf_sure %}<p class="muted">Keyring couldn't tell which certificate in the file is the main one, so this is the first certificate in the file.</p>{% endif %}
   <dl class="props">
     <dt>Subject</dt><dd class="mono">{{ c.subject }}</dd>

@@ -37,7 +37,7 @@ param entraAudience string = ''
 @description('With keyring: addresses, separated by commas, sent in the keyring-notify delivery header. Keyring honours it only when KEYRING_NOTIFY_ALLOWED_DOMAINS is set. Empty sends no header.')
 param notifyRecipients string = ''
 
-@description('With keyring: the resource ID of a blob container for undeliverable events (dead-lettering), such as /subscriptions/.../storageAccounts/<account>/blobServices/default/containers/<container>. Empty for none.')
+@description('With keyring: the resource ID of a blob container for undeliverable events (dead-lettering), such as /subscriptions/.../storageAccounts/<account>/blobServices/default/containers/<container>. The topic\'s identity needs Storage Blob Data Contributor on it. Empty for none.')
 param deadLetterContainerId string = ''
 
 param eventTypes array
@@ -48,6 +48,10 @@ resource newTopic 'Microsoft.EventGrid/systemTopics@2025-02-15' = if (createTopi
   name: topicName
   location: location
   tags: tags
+  // Who writes undeliverable events to the storage account.
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     source: vaultId
     topicType: 'Microsoft.KeyVault.vaults'
@@ -99,11 +103,16 @@ var keyringDestination = {
 
 var deadLetter = toKeyring && !empty(deadLetterContainerId)
   ? {
-      deadLetterDestination: {
-        endpointType: 'StorageBlob'
-        properties: {
-          resourceId: split(deadLetterContainerId, '/blobServices/')[0]
-          blobContainerName: last(split(deadLetterContainerId, '/'))
+      deadLetterWithResourceIdentity: {
+        identity: {
+          type: 'SystemAssigned'
+        }
+        deadLetterDestination: {
+          endpointType: 'StorageBlob'
+          properties: {
+            resourceId: split(deadLetterContainerId, '/blobServices/')[0]
+            blobContainerName: last(split(deadLetterContainerId, '/'))
+          }
         }
       }
     }
@@ -143,4 +152,6 @@ resource onExistingTopic 'Microsoft.EventGrid/systemTopics/eventSubscriptions@20
 }
 
 output topicName string = topicName
+@description('The identity of a topic made here. Empty for one that was there.')
+output topicPrincipalId string = createTopic ? newTopic!.identity.principalId : ''
 output subscriptionName string = subscriptionName

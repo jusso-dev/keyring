@@ -225,7 +225,7 @@ az deployment group create \
   --parameters infra/alerts/keyring.bicepparam
 ```
 
-Event Grid sends the validation handshake when the subscription is made, so Keyring must already be running with `expiry` on. The template makes the subscription `expiry-to-keyring` with Entra authentication (`azureActiveDirectoryTenantId` and `azureActiveDirectoryApplicationIdOrUri`), the `keyring-notify` header when `keyringRecipients` is set, up to 10 events a delivery, retries for 24 hours, and dead-lettering to `deadLetterContainerId` when given. Event Grid's system topic needs **Storage Blob Data Contributor** on that container to write to it; that is Event Grid's identity, not Keyring's.
+Event Grid sends the validation handshake when the subscription is made, so Keyring must already be running with `expiry` on. The template makes the subscription `expiry-to-keyring` with Entra authentication (`azureActiveDirectoryTenantId` and `azureActiveDirectoryApplicationIdOrUri`), the `keyring-notify` header when `keyringRecipients` is set, up to 10 events a delivery, retries for 24 hours, and dead-lettering to `deadLetterContainerId` when given. The system topic's own identity writes to it, not Keyring's, and needs **Storage Blob Data Contributor** on the container first. So deploy once with `deadLetterContainerId` empty, give the role to the `systemTopicPrincipalId` the deployment printed, wait a few minutes, and deploy again with it set. A topic the vault already had needs a system-assigned identity of its own: `az eventgrid system-topic update --resource-group <rg> --name <topic> --identity systemassigned`.
 
 To switch a vault from the action group to Keyring, deploy with `notifyVia = 'keyring'`, then delete the old `expiry-to-action-group` subscription and the `<vault>-expiry` action group. To turn it off, delete the `expiry-to-keyring` subscription.
 
@@ -237,7 +237,7 @@ Keyring's audit page shows who read what when you look. To hear about it without
 | --- | --- | --- |
 | Watched secret read | A `SecretGet` of a listed name, or a `CertificateGet` of a listed certificate | `watchedSecretNames` (empty turns it off) |
 | Purge | Any `SecretPurge`, `CertificatePurge` or `KeyPurge` | `alertOnPurge` (default on) |
-| Repeated refusals | One caller gets more than N refusals (HTTP 403) in 15 minutes | `refusedThreshold` (default 10, 0 turns it off) |
+| Repeated refusals | One caller gets more than N refusals (HTTP 403) in 15 minutes | `refusedThreshold` (default 10, 0 turns it off). It looks every five minutes, so one burst can send up to three emails |
 
 The read and purge rules run every 5 minutes (`evaluationFrequency`) and take what reached the workspace since the last run. The refusal rule runs every 5 minutes and counts what reached it in the last 15. Going by arrival rather than by the time of the event means a late row is still looked at, up to 2 hours late: Key Vault's log usually takes 3 to 10 minutes to arrive.
 

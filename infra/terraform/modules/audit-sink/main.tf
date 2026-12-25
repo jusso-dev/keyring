@@ -62,6 +62,8 @@ data "azapi_resource" "workspace" {
 }
 
 resource "azapi_resource" "audit_table" {
+  count = var.create_table ? 1 : 0
+
   type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
   name      = "KeyringAudit_CL"
   parent_id = var.workspace_id

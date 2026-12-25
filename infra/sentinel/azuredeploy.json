@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "2942421190618354194"
+      "templateHash": "14430591821516134717"
     }
   },
   "parameters": {
@@ -625,6 +625,7 @@
       "apiVersion": "2020-08-01",
       "name": "[format('{0}/{1}', parameters('workspaceName'), 'vimAuditEventKeyring')]",
       "properties": {
+        "etag": "*",
         "category": "ASIM",
         "displayName": "Audit Event ASIM filtering parser for Keyring",
         "query": "[variables('$fxv#10')]",
@@ -649,6 +650,7 @@
       "apiVersion": "2020-08-01",
       "name": "[format('{0}/{1}', parameters('workspaceName'), 'ASimAuditEventKeyring')]",
       "properties": {
+        "etag": "*",
         "category": "ASIM",
         "displayName": "Audit Event ASIM parser for Keyring",
         "query": "[variables('$fxv#11')]",
@@ -679,6 +681,7 @@
       "apiVersion": "2020-08-01",
       "name": "[format('{0}/{1}', parameters('workspaceName'), format('keyring-{0}', variables('huntingQueries')[copyIndex()].key))]",
       "properties": {
+        "etag": "*",
         "category": "Hunting Queries",
         "displayName": "[variables('huntingQueries')[copyIndex()].displayName]",
         "query": "[variables('huntingQueries')[copyIndex()].query]",

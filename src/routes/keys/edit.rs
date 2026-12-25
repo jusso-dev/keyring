@@ -192,6 +192,7 @@ pub(crate) fn build(
     };
     let tags: BTreeMap<String, String> =
         tag_rows::check(&f.tag_rows, &BTreeMap::new(), &mut errors);
+    tag_rows::check_key_names(&f.tag_rows, &mut errors);
     let none = BTreeMap::new();
     let tags = with_fields(&tags, &none, &f.description, f.owners(), rules, &mut errors);
     if !errors.is_empty() {

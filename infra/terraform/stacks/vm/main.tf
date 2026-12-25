@@ -65,7 +65,9 @@ locals {
   ))
 
   # systemd drops a backslash from an unquoted EnvironmentFile value, so each
-  # is doubled. Otherwise INC\d{7} would reach Keyring as INCd{7}.
+  # is doubled. Otherwise INC\d{7} would reach Keyring as INCd{7}. Azure Linux's
+  # own firewall lets in SSH only: the Packer image opens port 3000, and this
+  # does on a stock one.
   cloud_init = <<-EOT
     #cloud-config
     write_files:
@@ -79,6 +81,8 @@ locals {
       - chown root:keyring /etc/keyring /etc/keyring/keyring.env
       - chmod 0750 /etc/keyring
       - chmod 0640 /etc/keyring/keyring.env
+      - |
+        f=/etc/systemd/scripts/ip4save; if [ -f $f ] && ! grep -q -- '--dport 3000' $f; then sed -i '/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT' $f && systemctl try-restart iptables; fi
       - systemctl daemon-reload
       - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true
   EOT
@@ -107,6 +111,7 @@ module "audit_sink" {
   location                    = var.audit_workspace_location
   rule_name                   = "${var.name}-audit"
   identity_principal_id       = module.config_vault.identity_principal_id
+  create_table                = var.create_audit_table
   retention_in_days           = var.audit_retention_in_days
   tags                        = var.tags
 }
@@ -199,10 +204,12 @@ resource "azurerm_linux_virtual_machine" "this" {
   secure_boot_enabled             = true
   vtpm_enabled                    = true
   encryption_at_host_enabled      = !local.is_confidential && var.encryption_at_host
-  patch_mode                      = "AutomaticByPlatform"
-  patch_assessment_mode           = "AutomaticByPlatform"
-  source_image_id                 = var.gallery_image_id != "" ? var.gallery_image_id : null
-  tags                            = var.tags
+  # Azure doesn't patch VMs made from a gallery image, nor stock Azure Linux 3.
+  # Build a new image instead (infra/vm/README.md).
+  patch_mode            = "ImageDefault"
+  patch_assessment_mode = "ImageDefault"
+  source_image_id       = var.gallery_image_id != "" ? var.gallery_image_id : null
+  tags                  = var.tags
 
   identity {
     type         = "UserAssigned"

@@ -352,8 +352,9 @@ var envLines = concat(
 // user creation on stock images) and fixes ownership in runcmd so both Packer
 // gallery images and stock Azure Linux 3.0 images boot cleanly. Secrets are
 // never placed in customData; they are fetched at boot from the config vault
-// into tmpfs RAM by fetch-config-secrets.sh.
-var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
+// into tmpfs RAM by fetch-config-secrets.sh. Azure Linux's own firewall lets in
+// SSH only: the Packer image opens port 3000, and this does on a stock one.
+var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - |\n    f=/etc/systemd/scripts/ip4save; if [ -f $f ] && ! grep -q -- \'--dport 3000\' $f; then sed -i \'/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT\' $f && systemctl try-restart iptables; fi\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-03-01' = {
   name: '${name}-nsg${proxyCheck == 'ok' && sizeCheck == 'ok' ? '' : '-invalid'}'
@@ -481,8 +482,10 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
         disablePasswordAuthentication: true
         provisionVMAgent: true
         patchSettings: {
-          patchMode: 'AutomaticByPlatform'
-          assessmentMode: 'AutomaticByPlatform'
+          // Azure doesn't patch VMs made from a gallery image, nor stock Azure
+          // Linux 3. Build a new image instead (README.md).
+          patchMode: 'ImageDefault'
+          assessmentMode: 'ImageDefault'
         }
         ssh: {
           publicKeys: [

@@ -201,6 +201,16 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Finding people and groups to share with failed for a name with an `&` in it, and a guest was told that the app registration lacked consent.
 - An event about the vault itself, such as somebody opening it in the portal, showed a subscription ID as its item in the audit list, the alert emails and the Sentinel rules.
 - More of Entra's codes for a sign-in that a policy blocks are told apart from a mistake in Keyring's settings.
+- **VM: Keyring couldn't be reached.** Azure Linux's own firewall lets in SSH only, so the gateway's probe timed out with nothing to see in Azure. The image and both templates open port 3000. The Packer build also stopped at a directory and at a command that Azure Linux 3 doesn't have.
+- VM: the templates asked Azure to patch the VM, which it does for neither a gallery image nor stock Azure Linux 3. The VM guide says how to patch it.
+- Sentinel: deploying a second time, to turn a rule on say, failed at the parsers and hunting queries.
+- Alerts: the documents said to give a role to an identity the template never made, so events that couldn't be delivered could be lost. The Event Grid topic has one now.
+- Terraform: a second Keyring couldn't use the same audit workspace. Set `create_audit_table = false` in it.
+- A key set to rotate before it expires, with no expiry date on its current version, passed the vault health check though nothing would ever rotate it. Vault health warns, and the key's page says how to start it off.
+- **Access** and the access review leave out nobody who can change the vault itself, such as Key Vault Contributor, on a vault that goes by roles: they can have it go by access policies.
+- A PEM file saved on Windows, or made by OpenSSL with its "Bag Attributes", passed the preview and was then refused by Key Vault. Only its certificates and key are sent, as Key Vault wants them. A refused .pfx may have expired, which the message now says.
+- On a VM, one busy answer from the managed identity service stopped sign-in. It's asked again, and a token that is still good is used meanwhile.
+- Tag names on a key can be 256 characters, not 512. A vault closed by a network security perimeter passes the network check. The note on a key's expiry date says what still works after it, and the role named for seeing a rotation policy is the least that will do.
 
 ### Added
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.

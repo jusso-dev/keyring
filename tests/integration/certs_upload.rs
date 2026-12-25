@@ -133,8 +133,21 @@ async fn pfx_without_password_omits_it() {
 
 #[tokio::test]
 async fn pem_with_cert_and_key_imports() {
+    imports_as_the_bundle(BUNDLE).await;
+}
+
+/// Key Vault refuses Windows line ends, and the lines OpenSSL writes above
+/// each block, so neither is sent.
+#[tokio::test]
+async fn a_pem_from_windows_or_openssl_imports() {
+    let from_openssl = format!("Bag Attributes\n    localKeyID: 01 00 00 00\n{BUNDLE}\n");
+    imports_as_the_bundle(&from_openssl).await;
+    imports_as_the_bundle(&from_openssl.replace('\n', "\r\n")).await;
+}
+
+async fn imports_as_the_bundle(pem: &str) {
     let w = support::world().await;
-    let (status, html) = preview(&w, BUNDLE.as_bytes(), "web.pem", &[]).await;
+    let (status, html) = preview(&w, pem.as_bytes(), "web.pem", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("CN=keyring.test"));
     assert!(!html.contains("PRIVATE KEY"));

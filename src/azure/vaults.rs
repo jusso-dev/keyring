@@ -54,8 +54,8 @@ pub struct Vault {
 pub struct HealthProps {
     /// `properties.enableSoftDelete` as sent.
     pub soft_delete: Option<bool>,
-    /// `properties.publicNetworkAccess`: `Enabled`, `Disabled` or another
-    /// value Azure adds later.
+    /// `properties.publicNetworkAccess`: `Enabled`, `Disabled`,
+    /// `SecuredByPerimeter` or another value Azure adds later.
     pub public_access: Option<String>,
     /// `properties.networkAcls.defaultAction`: `Allow` or `Deny`.
     pub default_action: Option<String>,
@@ -73,7 +73,13 @@ impl HealthProps {
         let is = |v: &Option<String>, want: &str| {
             v.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(want))
         };
-        if is(&self.public_access, "Disabled") || is(&self.default_action, "Deny") {
+        // A network security perimeter lets in only what its rules name, and
+        // with none set, nothing.
+        // <https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition>
+        if is(&self.public_access, "Disabled")
+            || is(&self.public_access, "SecuredByPerimeter")
+            || is(&self.default_action, "Deny")
+        {
             return Some(true);
         }
         // Azure's defaults: public access is Enabled and the firewall allows

@@ -570,6 +570,15 @@ async fn import(
             "The specified PEM X.509 certificate content is in an unexpected format. Please check if certificate is in valid PEM format.",
         );
     }
+    // <https://learn.microsoft.com/azure/key-vault/certificates/faq>
+    let between_blocks = value
+        .lines()
+        .any(|l| l.contains([' ', '=']) && !l.starts_with("-----") && !l.ends_with('='));
+    if is_pem && (value.contains('\r') || between_blocks) {
+        return bad_request(
+            "The specified PEM X.509 certificate content is in an unexpected format.",
+        );
+    }
     let want = s.cert_extra.pfx_password.lock().unwrap().clone();
     if !is_pem && want.is_some_and(|w| body["pwd"].as_str() != Some(w.as_str())) {
         return bad_request(

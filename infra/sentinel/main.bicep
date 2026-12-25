@@ -370,6 +370,10 @@ resource filteringParser 'Microsoft.OperationalInsights/workspaces/savedSearches
   parent: workspace
   name: 'vimAuditEventKeyring'
   properties: {
+    // Without it Azure refuses to change a saved search it already has. The
+    // type leaves it out, and Microsoft's samples have it here.
+    #disable-next-line BCP037
+    etag: '*'
     category: 'ASIM'
     displayName: 'Audit Event ASIM filtering parser for Keyring'
     query: loadTextContent('parsers/vimAuditEventKeyring.kql')
@@ -387,6 +391,10 @@ resource parser 'Microsoft.OperationalInsights/workspaces/savedSearches@2020-08-
   parent: workspace
   name: 'ASimAuditEventKeyring'
   properties: {
+    // Without it Azure refuses to change a saved search it already has. The
+    // type leaves it out, and Microsoft's samples have it here.
+    #disable-next-line BCP037
+    etag: '*'
     category: 'ASIM'
     displayName: 'Audit Event ASIM parser for Keyring'
     query: loadTextContent('parsers/ASimAuditEventKeyring.kql')
@@ -450,6 +458,8 @@ resource hunting 'Microsoft.OperationalInsights/workspaces/savedSearches@2020-08
     parent: workspace
     name: 'keyring-${q.key}'
     properties: {
+      #disable-next-line BCP037
+      etag: '*'
       category: 'Hunting Queries'
       displayName: q.displayName
       query: q.query

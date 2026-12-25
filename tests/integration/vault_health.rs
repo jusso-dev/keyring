@@ -142,6 +142,45 @@ async fn every_check_passes_on_a_well_set_vault() {
     );
 }
 
+/// A policy that goes by the expiry date does nothing for a key without one,
+/// which the page about the key says too.
+#[tokio::test]
+async fn a_key_nothing_will_rotate_isnt_a_pass() {
+    for (trigger, expires, rotates) in [
+        ("timeBeforeExpiry", false, false),
+        ("timeBeforeExpiry", true, true),
+        ("timeAfterCreate", false, true),
+    ] {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+        *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(false));
+        w.kv.state.add_key_with("signer", "RSA", |v| {
+            v.exp = expires.then_some(4_000_000_000);
+        });
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("signer")
+            .unwrap()
+            .rotation = json!({
+            "lifetimeActions": [{"trigger": {trigger: "P30D"}, "action": {"type": "Rotate"}}],
+            "attributes": {"expiryTime": "P1Y"}
+        });
+        // From the lists just read, and from the session's copy of them.
+        for _ in 0..2 {
+            let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
+            let got = row_statuses(&html, "kv-test")[8].clone();
+            let want = if rotates { "Pass" } else { "Warn" };
+            assert_eq!(got, want, "{trigger} {expires}: {html}");
+            let _ = w.page("/expiry").await;
+        }
+        let (_, html) = w.page("/v/kv-test/keys/signer").await;
+        let says = html.contains("Nothing will rotate this key yet.");
+        assert_eq!(says, !rotates, "{trigger} {expires}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn every_check_warns_on_a_badly_set_vault() {
     let w = support::world().await;
@@ -229,7 +268,7 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
     let w = support::world().await;
     let mut v = healthy("kv-test");
     v["enableSoftDelete"] = json!(null);
-    v["publicNetworkAccess"] = json!("SecuredByPerimeter");
+    v["publicNetworkAccess"] = json!("SomethingNew");
     v["networkDefaultAction"] = json!(null);
     *w.arm.state.vaults.lock().unwrap() = vec![v];
     // No Reader on the diagnostic settings, and no Key Vault role.
@@ -248,7 +287,7 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
     for words in [
         "Audit logs: Couldn't read its diagnostic settings: you don't have Reader on it",
         "Soft delete: Azure didn't say whether soft delete is on",
-        "Network access: Its network setting (SecuredByPerimeter) isn't one Keyring knows",
+        "Network access: Its network setting (SomethingNew) isn't one Keyring knows",
         "Secret expiry: Couldn't list its secrets: you don't have a Key Vault role on it",
         "Certificate renewal: Couldn't list its certificates",
         "Key rotation: Couldn't list its keys",

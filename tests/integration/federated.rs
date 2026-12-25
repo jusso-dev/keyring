@@ -240,6 +240,46 @@ async fn the_assertion_is_fetched_again_when_it_is_about_to_expire() {
     assert_eq!(*h.identity.state.calls.lock().unwrap(), 1);
 }
 
+/// The identity's token service is busy at times. Another try gets a token,
+/// but not one that it refuses for good, and an old token is used for as long
+/// as it lasts when no new one comes.
+#[tokio::test]
+async fn a_busy_identity_endpoint_is_asked_again() {
+    use keyring::auth::assertion::ManagedIdentityTokens;
+    let identity = support::start_identity().await;
+    let state = &identity.state;
+    let source = || {
+        ManagedIdentityTokens::new(
+            identity.endpoint(),
+            Secret::new(support::IDENTITY_HEADER),
+            support::IDENTITY_CLIENT_ID.into(),
+            reqwest::Client::new(),
+        )
+    };
+    let tries = |statuses: &[u16]| {
+        *state.calls.lock().unwrap() = 0;
+        *state.refusals.lock().unwrap() = statuses.to_vec();
+    };
+    tries(&[503, 429]);
+    source().assertion().await.unwrap();
+    assert_eq!(*state.calls.lock().unwrap(), 3);
+    for (statuses, calls) in [(&[500, 500, 500][..], 3), (&[400], 1), (&[404], 1)] {
+        tries(statuses);
+        source().assertion().await.unwrap_err();
+        assert_eq!(*state.calls.lock().unwrap(), calls, "{statuses:?}");
+    }
+    // Inside the last five minutes a new one is asked for each time.
+    tries(&[]);
+    *state.expires_in.lock().unwrap() = 120;
+    let old = source();
+    let first = old.assertion().await.unwrap();
+    tries(&[500, 500, 500, 400]);
+    for _ in 0..2 {
+        assert_eq!(old.assertion().await.unwrap().expose(), first.expose());
+    }
+    assert_eq!(*state.calls.lock().unwrap(), 4);
+}
+
 #[tokio::test]
 async fn identity_endpoint_down_is_reported_as_unreachable() {
     let idp = support::start_idp().await;

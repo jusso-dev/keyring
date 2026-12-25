@@ -583,7 +583,10 @@ pub(crate) async fn preview(
         Parsed::Pem { certs, key } => (
             ".pem",
             PEM,
-            std::str::from_utf8(&bytes).unwrap_or_default().to_owned(),
+            std::mem::take(&mut *x509::only_blocks(
+                std::str::from_utf8(&bytes).unwrap_or_default(),
+                &["CERTIFICATE", "PRIVATE KEY"],
+            )),
             describe(&certs, key.as_deref(), now),
             false,
         ),
@@ -787,7 +790,7 @@ pub(crate) async fn confirm(
         // own reason.
         Err(e @ AzureError::Status { status: 400, .. }) => {
             let message = if is_pfx {
-                "Key Vault couldn't open the file. The password is probably wrong, or the file is damaged. Nothing was uploaded. Choose the file again and type the right password."
+                "Key Vault couldn't open the file. The password is probably wrong. It can also be that the certificate has expired, which Key Vault doesn't take in a .pfx, or that the file is damaged. Nothing was uploaded. Choose the file again and type the right password."
             } else {
                 "Key Vault couldn't read this PEM file. It needs the certificate and an unencrypted PKCS #8 private key that belongs to it. Nothing was uploaded."
             };

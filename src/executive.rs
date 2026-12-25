@@ -1872,7 +1872,7 @@ mod tests {
     fn unknown_settings_are_not_counted_either_way() {
         let mut odd = make_vault("kv-odd", "prod", true, true, true);
         odd.health.soft_delete = None;
-        odd.health.public_access = Some("SecuredByPerimeter".into());
+        odd.health.public_access = Some("SomethingNew".into());
         odd.health.default_action = None;
         let fine = make_vault("kv-fine", "prod", true, true, true);
         let snap = OrgSnapshot::build(

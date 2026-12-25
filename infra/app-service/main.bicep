@@ -16,7 +16,7 @@ targetScope = 'resourceGroup'
 @description('Azure region. Defaults to the resource group\'s.')
 param location string = resourceGroup().location
 
-@description('Short name used in resource names, for example keyring-prod.')
+@description('Short name used in resource names, for example keyring-prod. The site is <name>.azurewebsites.net, so nobody else on Azure may have it.')
 @minLength(3)
 @maxLength(18)
 param name string

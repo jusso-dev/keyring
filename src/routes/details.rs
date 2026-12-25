@@ -501,7 +501,12 @@ pub(crate) async fn save<E: Editable>(
     if E::KIND != Kind::Certificate {
         f.reveal = None;
     }
-    let tags = match new_tags(&f, &current.tags, crate::owner::Rules::of(&state.config)) {
+    let mut long = FieldErrors::new();
+    if E::KIND == Kind::Key {
+        tag_rows::check_key_names(&f.tag_rows, &mut long);
+    }
+    let tags = new_tags(&f, &current.tags, crate::owner::Rules::of(&state.config));
+    let tags = match tags.and_then(|t| if long.is_empty() { Ok(t) } else { Err(long) }) {
         Ok(Some(t)) => t,
         Ok(None) => {
             return Ok(redirect_with(

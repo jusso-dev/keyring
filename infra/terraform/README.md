@@ -50,6 +50,10 @@ Two defaults differ from the Bicep templates for App Service and Container Apps:
 - **The audit data collection rule** is made in the workspace's own resource group and region, read from `audit_workspace_id`. One an earlier version made elsewhere is replaced, and Keyring's settings follow it; on the VM stack those are part of the VM, so it is replaced too and everyone is signed out. To leave a rule where it is, set `audit_workspace_resource_group_id` and `audit_workspace_location` to where it is now.
 - **The VM's settings** are its `custom_data`, so changing one replaces the VM.
 
+## Two Keyrings with one audit workspace
+
+`KeyringAudit_CL` is one table in the workspace, whoever writes to it. Set `create_audit_table = false` in every stack but the one that makes it, and in all of them when the Bicep templates did. Destroying the stack that made it deletes the table, and every Keyring's events with it: take it out of that stack's state first (`terraform state rm 'module.audit_sink[0].azapi_resource.audit_table[0]'`).
+
 ## Optional: automate the Entra ID app registration
 
 Call `modules/entra-app` from your identity/platform Terraform workspace. Release 1.0.0 doesn't have these modules, so pin a later release or a commit:

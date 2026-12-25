@@ -7,6 +7,7 @@ use x509_cert::Certificate;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Summary {
@@ -100,6 +101,40 @@ pub fn pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
         if let Ok(der) = STANDARD.decode(body) {
             out.push(der);
         }
+    }
+    out
+}
+
+/// The whole blocks of `labels` in `pem`, in their order, and nothing else:
+/// Key Vault wants UNIX line ends and none of the text that OpenSSL writes
+/// between them ("Bag Attributes").
+/// <https://learn.microsoft.com/azure/key-vault/certificates/faq>
+pub fn only_blocks(pem: &str, labels: &[&str]) -> Zeroizing<String> {
+    // Never grown, so no copy of a key is left behind.
+    let mut out = Zeroizing::new(String::with_capacity(pem.len() * 2 + 128));
+    let mut rest = pem;
+    while let Some((before, after)) = rest.split_once("-----END ") {
+        let Some((label, after)) = after.split_once("-----") else {
+            break;
+        };
+        rest = after;
+        let begin = format!("-----BEGIN {label}-----");
+        if !labels.contains(&label) {
+            continue;
+        }
+        let Some((_, body)) = before.rsplit_once(&begin) else {
+            continue;
+        };
+        out.push_str(&begin);
+        for (i, c) in body.chars().filter(|c| !c.is_whitespace()).enumerate() {
+            if i % 64 == 0 {
+                out.push('\n');
+            }
+            out.push(c);
+        }
+        out.push_str("\n-----END ");
+        out.push_str(label);
+        out.push_str("-----\n");
     }
     out
 }
@@ -224,6 +259,34 @@ pub(crate) mod tests {
         let tail = "-----END CERTIFICATE-----\n".repeat(150_000);
         assert!(pem_blocks(&tail, "CERTIFICATE").is_empty());
         assert_eq!(pem_blocks(&format!("{tail}{pem}"), "CERTIFICATE").len(), 1);
+    }
+
+    #[test]
+    fn only_the_blocks_asked_for_are_left() {
+        let der: Vec<u8> = (0..200).collect();
+        let (cert, key) = (
+            to_pem("CERTIFICATE", &der),
+            to_pem("PRIVATE KEY", &der[..90]),
+        );
+        let want = format!("{key}{cert}{cert}");
+        let messy = format!(
+            "Bag Attributes\n    localKeyID: 01\n{key}\nsubject=CN = a\n{cert}-----BEGIN CERTIFICATE-----\n{cert}{}",
+            to_pem("CERTIFICATE REQUEST", &der)
+        );
+        let labels = ["CERTIFICATE", "PRIVATE KEY"];
+        for text in [
+            messy.clone(),
+            messy.replace('\n', "\r\n"),
+            messy.replace('\n', "  \n"),
+        ] {
+            assert_eq!(*only_blocks(&text, &labels), want);
+        }
+        assert_eq!(
+            *only_blocks(&want, &labels),
+            want,
+            "a tidy one is left as it was"
+        );
+        assert_eq!(*only_blocks("-----END CERTIFICATE-----", &labels), "");
     }
 
     #[test]

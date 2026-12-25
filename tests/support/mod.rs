@@ -113,6 +113,8 @@ pub(crate) struct IdentityState {
     pub delay: Mutex<Duration>,
     /// Lifetime in seconds of the token handed out.
     pub expires_in: Mutex<u64>,
+    /// Statuses to answer first, in order, in place of a token.
+    pub refusals: Mutex<Vec<u16>>,
     /// The `resource` of each request that passed the checks, in order.
     pub resources: Mutex<Vec<String>>,
 }
@@ -128,6 +130,7 @@ pub(crate) async fn start_identity() -> MockIdentity {
         calls: Mutex::new(0),
         delay: Mutex::new(Duration::ZERO),
         expires_in: Mutex::new(3600),
+        refusals: Mutex::new(Vec::new()),
         resources: Mutex::new(Vec::new()),
     });
     let app = Router::new()
@@ -166,6 +169,13 @@ async fn identity_token(
     }
     *s.calls.lock().unwrap() += 1;
     s.resources.lock().unwrap().push(resource.clone());
+    let refusal = {
+        let mut all = s.refusals.lock().unwrap();
+        (!all.is_empty()).then(|| all.remove(0))
+    };
+    if let Some(code) = refusal {
+        return json_response(StatusCode::from_u16(code).unwrap(), json!({}));
+    }
     let delay = *s.delay.lock().unwrap();
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;

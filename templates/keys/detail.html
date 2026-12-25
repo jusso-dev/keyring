@@ -75,6 +75,7 @@
   <p class="notice notice-warn">{{ note }}</p>
   {% endif %}
   {% if let Some(r) = rotation %}
+  {% if r.stuck %}<p class="notice notice-warn">Nothing will rotate this key yet. The policy goes by the expiry date, and the current version has none: Key Vault sets one only on versions made after the policy. Rotate the key once by hand to start it off.</p>{% endif %}
   {% if r.any %}
   <dl class="props">
     <dt>Rotates</dt><dd>{% if r.rotate_after.is_empty() %}<span class="muted">Not automatically</span>{% else %}{{ r.rotate_after }}{% endif %}</dd>

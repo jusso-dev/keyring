@@ -32,7 +32,7 @@ Nothing. Only settings, names and dates are read, never values.
    | **Private endpoint** | The vault has an approved private endpoint |
    | **Secret expiry** | Secrets have expiry dates |
    | **Certificate renewal** | Every enabled certificate is set to renew by itself |
-   | **Key rotation** | Keys have a rotation policy |
+   | **Key rotation** | Keys have a rotation policy that will rotate them. One that goes by the expiry date does nothing for a key with none |
    | **Owners** | The vault has a `keyring-owners` tag with at least one address |
    | **Expiring soon** | No enabled secret, certificate or key has expired or expires within 30 days (whoever runs Keyring can change the number of days) |
    | **Not cycled** | Every enabled secret, certificate and key has had a new value within the last year (whoever runs Keyring can change this too) |

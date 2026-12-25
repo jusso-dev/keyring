@@ -36,7 +36,7 @@ use crate::description;
 use crate::owner;
 use crate::routes::forms::FieldErrors;
 use crate::routes::secrets::form::{
-    DESCRIPTION_IS_A_FIELD, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, value_len,
+    DESCRIPTION_IS_A_FIELD, MAX_KEY_TAG_NAME, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, value_len,
 };
 
 /// Said when `owner` or `notify` is typed as an ordinary tag name.
@@ -214,6 +214,19 @@ impl<'de> serde::Deserialize<'de> for TagPost {
             }
         }
         d.deserialize_map(Fields)
+    }
+}
+
+/// A key's tag names are shorter than [`check`] allows for the rest.
+pub(crate) fn check_key_names(post: &TagPost, errors: &mut FieldErrors) {
+    for (&n, (name, _)) in &post.rows {
+        let long = value_len(name.as_deref().unwrap_or_default());
+        if (MAX_KEY_TAG_NAME + 1..=MAX_TAG_NAME).contains(&long) {
+            errors.push(
+                ids(n).0,
+                format!("Tag names on a key can be up to {MAX_KEY_TAG_NAME} characters."),
+            );
+        }
     }
 }
 

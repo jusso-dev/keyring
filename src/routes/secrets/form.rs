@@ -25,6 +25,9 @@ pub(crate) const MAX_TAGS: usize = crate::description::MAX_TAGS;
 /// Longest tag name and value Key Vault takes, in UTF-16 code units, as it
 /// counts a value and a browser counts `maxlength`. Measure with [`value_len`].
 pub(crate) const MAX_TAG_NAME: usize = 512;
+/// The same for a key, where Key Vault allows less.
+/// <https://learn.microsoft.com/azure/key-vault/keys/about-keys-details>
+pub(crate) const MAX_KEY_TAG_NAME: usize = 256;
 pub(crate) const MAX_TAG_VALUE: usize = 256;
 pub(crate) use crate::secret_types::{MAX_VALUE_UNITS, value_len};
 pub(crate) const MAX_CONTENT_TYPE: usize = 255;

@@ -45,7 +45,7 @@ use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::forms::FieldErrors;
 use crate::routes::hints;
 use crate::routes::lifecycle::Kind;
-use crate::routes::secrets::form::{MAX_TAGS, new_expiry, one_tag};
+use crate::routes::secrets::form::{MAX_KEY_TAG_NAME, MAX_TAGS, new_expiry, one_tag, value_len};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{self, azure_problem, check_csrf, is_valid_object_name};
@@ -212,7 +212,12 @@ impl Posted {
     /// whose dates come from the certificate itself.
     fn op(&self, kind: Kind, now: Timestamp, rules: crate::owner::Rules<'_>) -> Result<Op, String> {
         match self.op.as_str() {
-            "tag_set" => one_tag(&self.tag_name, &self.tag_value).map(|(k, v)| Op::SetTag(k, v)),
+            "tag_set" => match one_tag(&self.tag_name, &self.tag_value)? {
+                (k, _) if kind == Kind::Key && value_len(&k) > MAX_KEY_TAG_NAME => Err(format!(
+                    "Tag names on a key can be up to {MAX_KEY_TAG_NAME} characters."
+                )),
+                (k, v) => Ok(Op::SetTag(k, v)),
+            },
             "tag_remove" => one_tag(&self.tag_name, "").map(|(k, _)| Op::RemoveTag(k)),
             "description_set" => match crate::description::clean(&self.description)? {
                 Some(n) => Ok(Op::SetNote(n)),

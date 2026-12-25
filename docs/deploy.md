@@ -144,7 +144,7 @@ App Service (`infra/app-service/main.bicep`):
 
 | Parameter | What it's for | Default |
 | --- | --- | --- |
-| `name` | Short name used in resource names | Required |
+| `name` | Short name used in resource names. On App Service the site is `<name>.azurewebsites.net`, and with email the resource `<name>-acs` too, so nobody else on Azure may have it | Required |
 | `image` | Image by digest | Required |
 | `useFederatedCredential` | Sign in with the managed identity in place of a client secret (README step 2, option B). Add the federated credential to the app registration first. Container Apps has it too | `false` |
 | `replicas`, `writeLockAccount` | Copies to run, and the existing storage account for shared write claims that more than one needs. See **Concurrent writes** below | `1`, empty |

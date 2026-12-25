@@ -35,6 +35,11 @@ const IDENTITY_API_VERSION: &str = "2019-08-01";
 /// Version of the Azure VM / VMSS Instance Metadata Service (IMDS) token API.
 const IMDS_API_VERSION: &str = "2018-02-01";
 
+/// How long to wait before each new try when the identity's token service is
+/// busy or, on a VM, being updated.
+/// <https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/how-to-use-vm-token>
+const RETRY_AFTER: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(1200)];
+
 /// Check `IDENTITY_ENDPOINT` is a plain HTTP address on this machine or a
 /// link-local address, and return it in normal form. The client that calls
 /// it allows plain HTTP, so it must never be pointed at the network.
@@ -195,6 +200,12 @@ impl ManagedIdentityTokens {
                 Ok(token)
             }
             Err(e) => {
+                // The old one is good for a few minutes more.
+                if let Some((token, expires_at)) = cached.token.as_ref()
+                    && *expires_at > SystemTime::now()
+                {
+                    return Ok(token.clone());
+                }
                 cached.failed = Some((Instant::now(), e.clone()));
                 Err(e)
             }
@@ -215,9 +226,30 @@ impl ManagedIdentityTokens {
         }
     }
 
+    /// Ask for a token, and once or twice more when the answer is one that
+    /// passes.
     async fn fetch(&self, resource: &str) -> Result<(Secret, SystemTime), TokenError> {
-        let mut url = Url::parse(&self.endpoint)
-            .map_err(|_| TokenError::Unreachable("identity endpoint is not a URL".into()))?;
+        let mut waits = RETRY_AFTER.iter();
+        loop {
+            let (err, passes) = match self.fetch_once(resource).await {
+                Ok(token) => return Ok(token),
+                Err(e) => e,
+            };
+            match waits.next() {
+                Some(wait) if passes => tokio::time::sleep(*wait).await,
+                _ => return Err(err),
+            }
+        }
+    }
+
+    /// One request. A failure comes with whether another try may work.
+    async fn fetch_once(&self, resource: &str) -> Result<(Secret, SystemTime), (TokenError, bool)> {
+        let mut url = Url::parse(&self.endpoint).map_err(|_| {
+            (
+                TokenError::Unreachable("identity endpoint is not a URL".into()),
+                false,
+            )
+        })?;
         let api_version = match &self.mode {
             IdentityMode::Platform(_) => IDENTITY_API_VERSION,
             IdentityMode::Imds => IMDS_API_VERSION,
@@ -229,7 +261,8 @@ impl ManagedIdentityTokens {
         let unreachable = |e: reqwest::Error| {
             let e = HttpError::from(e);
             tracing::warn!(error = %e, "managed identity token service unreachable");
-            TokenError::from(e)
+            // Each has waited as long as it may already.
+            (TokenError::from(e), false)
         };
         let req = match &self.mode {
             IdentityMode::Platform(header) => self
@@ -246,9 +279,15 @@ impl ManagedIdentityTokens {
                 status = status.as_u16(),
                 "managed identity token service refused"
             );
-            return Err(TokenError::Unreachable(format!(
-                "identity endpoint returned {status}"
-            )));
+            // On a VM, 404 and 410 are how it says it is being updated.
+            let passes = matches!(
+                (status.as_u16(), &self.mode),
+                (429 | 500..=599, _) | (404 | 410, IdentityMode::Imds)
+            );
+            return Err((
+                TokenError::Unreachable(format!("identity endpoint returned {status}")),
+                passes,
+            ));
         }
         let body = res.bytes().await.map_err(unreachable)?;
         let parsed: IdentityToken = serde_json::from_slice(&body).map_err(|_| {
@@ -256,13 +295,17 @@ impl ManagedIdentityTokens {
                 status = status.as_u16(),
                 "unreadable managed identity token response"
             );
-            TokenError::Unreachable("unreadable identity token response".into())
+            (
+                TokenError::Unreachable("unreadable identity token response".into()),
+                false,
+            )
         })?;
         let now = SystemTime::now();
         let Some(expires_at) = parsed.expires_on.at() else {
             tracing::warn!("managed identity token response has no usable expires_on");
-            return Err(TokenError::Unreachable(
-                "unreadable identity token response".into(),
+            return Err((
+                TokenError::Unreachable("unreadable identity token response".into()),
+                false,
             ));
         };
         // Believe no lifetime past what Entra issues.

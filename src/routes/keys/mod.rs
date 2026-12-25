@@ -265,10 +265,12 @@ pub(super) struct RotationView {
     pub notify_before: String,
     pub expiry: String,
     pub any: bool,
+    /// It goes by an expiry date that the current version doesn't have.
+    pub stuck: bool,
 }
 
 impl RotationView {
-    fn from_policy(p: &RotationPolicy) -> Self {
+    fn from_policy(p: &RotationPolicy, expires: bool) -> Self {
         let days = |d: Option<u32>| d.map(|d| format!("{d} days")).unwrap_or_default();
         let rotate_after = match (p.rotate_after_days(), p.rotate_before_expiry_days()) {
             (Some(d), _) => format!("{d} days after each version is made"),
@@ -280,6 +282,7 @@ impl RotationView {
                 && (!p.lifetime_actions.is_empty() || p.expiry().is_some()),
             notify_before: days(p.notify_before_days()),
             expiry: days(p.expiry_days()),
+            stuck: !rotate_after.is_empty() && !p.rotates(expires),
             rotate_after,
         }
     }
@@ -380,7 +383,13 @@ pub(super) async fn detail(
         }
     };
     let (rotation, rotation_note) = match rotation {
-        Ok(p) => (Some(RotationView::from_policy(&p)), None),
+        Ok(p) => (
+            Some(RotationView::from_policy(
+                &p,
+                bundle.attributes.expires.is_some(),
+            )),
+            None,
+        ),
         Err(AzureError::Status { status: 404, .. }) => (None, None),
         Err(e) => {
             tracing::warn!(vault = %vault, key = %name, error = %e, "couldn't read key rotation policy");
@@ -389,7 +398,7 @@ pub(super) async fn detail(
                 Some(section_note(
                     &e,
                     "the rotation policy",
-                    Need::ManageKeys.role(),
+                    Need::ReadKeys.role(),
                 )),
             )
         }

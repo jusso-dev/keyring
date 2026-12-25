@@ -242,6 +242,12 @@ variable "audit_workspace_location" {
   description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
 }
 
+variable "create_audit_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table in the audit workspace. False when another Keyring's stack, or the Bicep templates, made it there already."
+}
+
 variable "audit_retention_in_days" {
   type        = number
   default     = 365

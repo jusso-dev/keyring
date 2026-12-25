@@ -25,6 +25,12 @@ variable "identity_principal_id" {
   description = "Principal (object) ID of Keyring's user-assigned managed identity."
 }
 
+variable "create_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table. False when another Keyring's stack, or the Bicep templates, made it in this workspace: Terraform won't take over a table that is there, and would delete it with the stack that made it."
+}
+
 variable "retention_in_days" {
   type        = number
   default     = 365

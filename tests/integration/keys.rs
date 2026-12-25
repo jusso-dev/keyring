@@ -550,9 +550,11 @@ async fn detail_says_when_a_section_couldnt_load() {
     assert!(!html.contains("No rotation policy"));
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;
-    assert!(html.contains(
-        "You can&#39;t see the rotation policy. That needs the Key Vault Crypto Officer role."
-    ));
+    assert!(
+        html.contains(
+            "You can&#39;t see the rotation policy. That needs the Key Vault Reader role."
+        )
+    );
     *w.kv.state.fail_path.lock().unwrap() = Some("/versions".into());
     *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;

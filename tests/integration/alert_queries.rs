@@ -162,3 +162,29 @@ fn template_puts_names_into_kql_only_as_json() {
         }
     }
 }
+
+/// Azure Linux's own firewall lets in SSH and nothing else, whatever the
+/// network security group says, so everything that sets a VM up opens
+/// Keyring's port in it.
+#[test]
+fn every_vm_opens_the_port_in_its_own_firewall() {
+    let packer = include_str!("../../infra/vm/packer/keyring.pkr.hcl");
+    let rule = "-A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT";
+    for (name, text) in [
+        ("keyring.pkr.hcl", packer),
+        ("main.bicep", include_str!("../../infra/vm/main.bicep")),
+        (
+            "cloud-init.yaml",
+            include_str!("../../infra/vm/cloud-init.yaml"),
+        ),
+        (
+            "main.tf",
+            include_str!("../../infra/terraform/stacks/vm/main.tf"),
+        ),
+    ] {
+        assert!(text.contains(rule), "{name}");
+        assert!(text.contains("/etc/systemd/scripts/ip4save"), "{name}");
+    }
+    // Two paths Azure Linux 3 doesn't have.
+    assert!(!packer.contains("/usr/sbin/waagent") && !packer.contains("sshd_config.d"));
+}

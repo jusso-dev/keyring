@@ -411,8 +411,8 @@ async fn bad_vault_access_address_is_not_found() {
 const RBAC_ADMIN: &str = "f58310d9-a9f6-439a-9e8d-f62e7b41a168";
 const VAULT_CONTRIBUTOR: &str = "f25e0fa2-a7c8-4377-a976-54943a77a395";
 
-/// Someone who can hand out roles, or change the policies of a vault that
-/// uses them, can let themselves in, whatever the role is called.
+/// Someone who can hand out roles, or change the vault or its policies, can
+/// let themselves in, whatever the role is called.
 #[tokio::test]
 async fn any_role_that_can_grant_access_is_listed_and_flagged() {
     for rbac in [true, false] {
@@ -445,12 +445,12 @@ async fn any_role_that_can_grant_access_is_listed_and_flagged() {
         let admin = row(&html, ALICE);
         assert!(admin.contains("Role Based Access Control Administrator"));
         assert!(admin.contains("Can grant itself access"), "{admin}");
-        // Key Vault Contributor can change policies, which only decide
-        // anything on a vault that uses them.
-        assert_eq!(html.contains(BOB), !rbac, "rbac {rbac}");
-        if !rbac {
-            assert!(row(&html, BOB).contains("Can grant itself access"));
-        }
+        // Key Vault Contributor can change policies, and have a vault that
+        // goes by roles go by them.
+        assert!(
+            row(&html, BOB).contains("Can grant itself access"),
+            "rbac {rbac}"
+        );
         assert!(!html.contains(CAROL), "Reader can't");
         assert!(html.contains("doesn't read deny assignments"), "{html}");
     }

@@ -295,6 +295,18 @@ impl RotationPolicy {
         }
     }
 
+    /// Will Key Vault rotate a key under this policy? One that goes by the
+    /// expiry date needs the key's current version to have one (`expires`):
+    /// the policy sets it only on the versions made after it.
+    /// <https://learn.microsoft.com/azure/key-vault/keys/how-to-configure-key-rotation>
+    pub fn rotates(&self, expires: bool) -> bool {
+        match self.rotate_at() {
+            Some(RotateAt::AfterCreate(_)) => true,
+            Some(RotateAt::BeforeExpiry(_)) => expires,
+            None => false,
+        }
+    }
+
     /// The notify trigger as Key Vault wrote it.
     pub fn notify_before(&self) -> Option<&str> {
         self.find("Notify")

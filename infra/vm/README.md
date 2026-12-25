@@ -95,5 +95,9 @@ Keyring's settings reach the VM as cloud-init `customData`, which Azure reads on
 
 Everyone is signed out, and Keyring is down until the new VM answers `/healthz`. Then check the gateway in front of it: the new network interface may have another private address.
 
+## Patching
+
+Azure patches neither a VM made from a gallery image nor stock Azure Linux 3 on its own ([support matrix](https://learn.microsoft.com/azure/update-manager/support-matrix-automatic-guest-patching)), so patching means a new image: run the Packer build again, which updates every package first, and replace the VM with it as above. Do it each month, and when Azure Linux or Keyring publishes a security fix.
+
 > **Outbound networking note:** The VM template creates a private-only NIC with no public IP. Because Azure subnets no longer provide default outbound internet access, ensure the target subnet has explicit outbound connectivity to Entra ID, ARM and Key Vault (via Azure NAT Gateway, Azure Firewall, or Private Endpoints + DNS).
 

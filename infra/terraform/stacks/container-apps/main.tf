@@ -87,6 +87,7 @@ module "audit_sink" {
   location                    = var.audit_workspace_location
   rule_name                   = "${var.name}-audit"
   identity_principal_id       = module.config_vault.identity_principal_id
+  create_table                = var.create_audit_table
   retention_in_days           = var.audit_retention_in_days
   tags                        = var.tags
 }

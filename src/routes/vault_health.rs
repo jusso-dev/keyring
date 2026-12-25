@@ -171,9 +171,9 @@ async fn read_vault(
         let keys = Ok(items
             .iter()
             .filter(|i| i.kind == crate::expiry::ItemType::Key && !i.managed && i.enabled)
-            .map(|i| i.name.clone())
-            .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-            .collect::<Vec<_>>());
+            .map(|i| (i.name.clone(), i.expires.is_some()))
+            .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+            .collect::<HashMap<_, _>>());
         (Count::all_read(no_exp), lifecycle, certs, keys)
     } else {
         let lists = lists.expect("fetched when uncached");
@@ -219,9 +219,9 @@ async fn read_vault(
             .map(|list| {
                 list.iter()
                     .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
-                    .map(|k| k.name().to_owned())
-                    .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-                    .collect::<Vec<_>>()
+                    .map(|k| (k.name().to_owned(), k.attributes.expires.is_some()))
+                    .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+                    .collect::<HashMap<_, _>>()
             })
             .map_err(reason);
         (secrets_without_expiry, lifecycle, cert_names, key_names)
@@ -291,20 +291,25 @@ async fn certs_not_renewing(
     .await
 }
 
-/// Enabled keys, other than a certificate's own, with no Rotate action.
+/// Enabled keys, other than a certificate's own, that nothing will rotate:
+/// with no Rotate action, or one that goes by an expiry date the key doesn't
+/// have. `keys` says of each whether it has one.
 async fn keys_without_rotation(
     azure: AzureClient,
     session: Arc<Session>,
     vault_url: String,
-    names: Result<Vec<String>, String>,
+    keys: Result<HashMap<String, bool>, String>,
     deadline: Instant,
 ) -> Count {
-    let names = match names {
-        Ok(n) => n,
+    let keys = match keys {
+        Ok(k) => k,
         Err(why) => return Count::Failed(why),
     };
+    let mut names: Vec<String> = keys.keys().cloned().collect();
+    names.sort_unstable();
     per_item(names, deadline, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
+        let expires = keys.get(&name).copied().unwrap_or_default();
         async move {
             let api = KeysApi {
                 azure: &azure,
@@ -312,7 +317,7 @@ async fn keys_without_rotation(
                 vault_url,
             };
             let policy = api.rotation_policy(&name).await?;
-            Ok(policy.rotate_at().is_none())
+            Ok(!policy.rotates(expires))
         }
     })
     .await

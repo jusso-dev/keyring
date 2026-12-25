@@ -46,5 +46,8 @@ runcmd:
   - chown root:keyring /etc/keyring /etc/keyring/keyring.env
   - chmod 0750 /etc/keyring
   - chmod 0640 /etc/keyring/keyring.env
+  # Azure Linux's own firewall lets in SSH only.
+  - |
+    f=/etc/systemd/scripts/ip4save; if [ -f $f ] && ! grep -q -- '--dport 3000' $f; then sed -i '/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT' $f && systemctl try-restart iptables; fi
   - systemctl daemon-reload
   - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true
