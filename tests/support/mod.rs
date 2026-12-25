@@ -2160,6 +2160,20 @@ impl World {
         self.app.clone().oneshot(req).await.unwrap()
     }
 
+    /// Open the form at `path`, then post it with `fields` and the stamp of
+    /// what it was filled in from, as a browser does.
+    pub(crate) async fn post_seen(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+    ) -> axum::http::Response<axum::body::Body> {
+        let (_, html) = self.page(path).await;
+        let seen = hidden_value(&html, "seen").unwrap_or_default();
+        let mut all = vec![("seen", seen.as_str())];
+        all.extend_from_slice(fields);
+        self.post(path, &all).await
+    }
+
     /// GET and return status and body text.
     pub(crate) async fn page(&self, path: &str) -> (StatusCode, String) {
         let res = self.get(path).await;

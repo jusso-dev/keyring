@@ -1323,7 +1323,14 @@ async fn an_accepted_certificate_create_is_a_success() {
     assert_eq!(ev["item_name"], "web-tls");
     assert!(ev["kv_request_id"].is_string());
 
-    // Turned down by Keyring's own form check: Key Vault is never called.
+    // Turned down by Keyring's own form check: Key Vault is never asked to
+    // make it. The page reads the issuers, which this person may not.
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::GET,
+        "/certificates/issuers".into(),
+        403,
+        "ForbiddenByRbac",
+    ));
     let status = post(
         &w,
         "/v/kv-test/certificates/-/new",
@@ -1334,6 +1341,7 @@ async fn an_accepted_certificate_create_is_a_success() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(w.kv.state.creates.lock().unwrap().len(), 1);
+    // Being refused the issuers isn't why nothing was made.
     let ev = capture.one_event("certificate create, bad form");
     assert_eq!(ev["outcome"], "refused");
     assert_eq!(ev["reason_code"], "invalid_request");

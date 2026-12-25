@@ -19,7 +19,7 @@
 
   <fieldset>
     <legend>Value per environment</legend>
-    <p class="field-help" id="env-values-help">Enter a distinct value for each environment you want to write to. Keyring writes each vault as you; vaults you don't have Key Vault Secrets Officer on will be reported on the next page so another team member can finish them. Values are never echoed back if the form has an error.{% if !self.policy_help().is_empty() %} {{ self.policy_help() }}{% endif %}</p>
+    <p class="field-help" id="env-values-help">Enter a distinct value for each environment you want to write to. Keyring writes each vault as you; vaults you don't have Key Vault Secrets Officer on will be reported on the next page so another team member can finish them. Each box holds one line: for a value with line breaks, such as a PEM key, use Create a secret or Set a new value in that vault. Values are never echoed back if the form has an error.{% if !self.policy_help().is_empty() %} {{ self.policy_help() }}{% endif %}</p>
     {% for t in targets %}
     {% let field_name = t.field_id %}
     <div class="env-value-row">

@@ -54,7 +54,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
    ![Setting distinct values across dev, test and prod.](../images/guides/17-environments-set.png)
 
-9. Enter the secret's **Name** (already filled in if you came from a row), then type each environment's own distinct value. Leave any environment blank to skip it.
+9. Enter the secret's **Name** (already filled in if you came from a row), then type each environment's own distinct value. Leave any environment blank to skip it. A note above each box says what the vault has now, and when it can't be set here because a certificate or a secret with its own type (such as a Login) holds the name.
 
 10. Fill in any shared details (**Description**, **Owner**, **Notify**, **Reveal limit**, **Content type**, **Active from**, **Expires**, **Enabled**, **Tags**) and **Reason** / **Ticket** if your Keyring asks for them. Where the secret already exists, anything you leave blank keeps what that vault has now (except an expiry date that has passed), and a disabled secret stays disabled.
 
@@ -69,7 +69,8 @@ This walkthrough shows how to compare secrets side by side across environments (
 | The same value is typed for more than one environment (especially production and non-production) | Refused inline before anything is written, naming the vaults (never the value), and showing **Allow the same value in more than one environment** if the credential is intentionally shared |
 | A vault can't be read in the matrix (missing Key Vault Reader, firewall or timeout) | A notice names the vault and its column shows **Not read**, never **Missing** |
 | A value misses `KEYRING_PASSWORD_POLICY` | Refused inline beside that vault's input, naming the rule missed; no values are echoed back |
-| `KEYRING_REQUIRE_OWNER` is on and **Owner** is blank | Refused inline on **Owner**; nothing is written |
+| `KEYRING_REQUIRE_OWNER` is on, **Owner** is blank, and the secret has no owner to keep in a vault you typed a value for | Refused inline on **Owner**, naming those vaults; nothing is written. Where each vault's secret already has an owner, leave it blank to keep them |
+| A value is a PEM key or certificate that lost its line breaks | Refused inline beside that vault's input. Each box holds one line, so set a value with line breaks from that vault's own **Create a secret** or **Set a new value** page |
 | A target vault already has a stricter `keyring-reveal` limit (`copy-only` or `none`) | Keyring automatically carries the stricter limit onto the new version; **Set across environments** never weakens an existing reveal limit |
 | A target vault has a certificate's backing secret or a soft-deleted secret of that name | That vault is marked **Managed** or **Deleted** without overwriting; the other environments still write |
 | `KEYRING_REQUIRE_REASON=all` is on | Asks for a reason (and ticket if configured) before writing; values are never written back into the reason page |

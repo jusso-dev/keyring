@@ -101,8 +101,12 @@ impl Issuers {
     }
 }
 
-async fn load_issuers(certs: &crate::azure::certs::CertsApi<'_>) -> Issuers {
-    match certs.issuers().await {
+/// The issuers to offer on the form. Read in a task of its own, so a
+/// refusal of this read is never recorded as why a create didn't happen.
+async fn load_issuers(state: &AppState, session: &CurrentSession, vault: &str) -> Issuers {
+    let (state, session, vault) = (state.clone(), session.clone(), vault.to_owned());
+    let read = tokio::spawn(async move { api(&state, &session, &vault).issuers().await });
+    match read.await.unwrap_or(Err(AzureError::Unreadable)) {
         Ok(list) => Issuers {
             names: list
                 .iter()
@@ -219,7 +223,7 @@ pub(crate) fn build(
             "common_name",
             "Enter the main name, such as app.example.com.",
         );
-    } else if cn.len() > 64 {
+    } else if cn.chars().count() > 64 {
         errors.push(
             "common_name",
             "The main name can be up to 64 characters. Put longer names under other names.",
@@ -413,9 +417,8 @@ pub(crate) async fn form(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // The tag suggestions load beside the issuers, within their own limit.
-    let certs = api(&state, &session, &vault);
     let (issuers, suggest) = tokio::join!(
-        load_issuers(&certs),
+        load_issuers(&state, &session, &vault),
         tag_rows::for_vault(&state, &session, &vault),
     );
     let defaults = CreateForm {
@@ -452,7 +455,7 @@ pub(crate) async fn create(
         !issuer.is_empty() && !issuer.eq_ignore_ascii_case("Self")
     };
     let mut issuers = if need_issuers {
-        Some(load_issuers(&certs).await)
+        Some(load_issuers(&state, &session, &vault).await)
     } else {
         None
     };
@@ -469,7 +472,7 @@ pub(crate) async fn create(
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -490,7 +493,7 @@ pub(crate) async fn create(
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -546,7 +549,7 @@ pub(crate) async fn create(
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -557,7 +560,7 @@ pub(crate) async fn create(
                 let (issuers, suggest) = match issuers.take() {
                     Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                     None => tokio::join!(
-                        load_issuers(&certs),
+                        load_issuers(&state, &session, &vault),
                         tag_rows::for_vault(&state, &session, &vault),
                     ),
                 };

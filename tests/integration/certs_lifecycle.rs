@@ -560,7 +560,7 @@ async fn renewal_can_be_changed_to_email() {
     set_policy(&w, "web-tls", auto_30(), "Self");
     let before = policy_of(&w, "web-tls");
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "email"), ("renew_days", "14")],
         )
@@ -610,7 +610,7 @@ async fn renewal_cannot_be_turned_off_once_set() {
     );
     assert!(html.contains("won't remove an action once set"), "{html}");
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "none"), ("renew_days", "")],
         )
@@ -634,7 +634,7 @@ async fn renewal_with_no_action_stays_as_do_nothing() {
         "{html}"
     );
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "none"), ("renew_days", "")],
         )
@@ -653,7 +653,7 @@ async fn renewal_kept_by_key_vault_is_not_reported_as_saved() {
     set_policy(&w, "web-tls", auto_30(), "Self");
     *w.kv.state.cert_extra.keep_lifetime_actions.lock().unwrap() = true;
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "email"), ("renew_days", "14")],
         )
@@ -686,7 +686,7 @@ async fn renewal_days_above_the_limit_are_refused_before_key_vault() {
     // The mock policy is valid for 12 months: 12 x 27 = 324.
     for days in ["325", "0", "-1", "abc"] {
         let res = w
-            .post(
+            .post_seen(
                 "/v/kv-test/certificates/web-tls/renewal",
                 &[("renewal", "auto"), ("renew_days", days)],
             )
@@ -702,7 +702,7 @@ async fn renewal_days_above_the_limit_are_refused_before_key_vault() {
     assert_eq!(patches(&w), 0, "nothing reached Key Vault");
     assert_eq!(policy_of(&w, "web-tls")["lifetime_actions"], auto_30());
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "324")],
         )
@@ -725,7 +725,7 @@ async fn imported_certificates_cannot_be_set_to_renew() {
     );
     // The server refuses it too, whatever the form says.
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "30")],
         )
@@ -735,7 +735,7 @@ async fn imported_certificates_cannot_be_set_to_renew() {
     assert!(html.contains("id=\"renewal-error\""), "{html}");
     assert_eq!(patches(&w), 0);
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "email"), ("renew_days", "30")],
         )
@@ -750,7 +750,7 @@ async fn renewal_needs_a_good_token_and_a_real_choice() {
     set_policy(&w, "web-tls", auto_30(), "Self");
     w.csrf = "forged".into();
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "none")],
         )
@@ -758,7 +758,7 @@ async fn renewal_needs_a_good_token_and_a_real_choice() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     w.csrf = String::new();
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "none")],
         )
@@ -770,7 +770,7 @@ async fn renewal_needs_a_good_token_and_a_real_choice() {
     let w2 = support::world().await;
     w2.kv.state.add_cert("web-tls", false, "x");
     let res = w2
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "sometimes")],
         )
@@ -788,7 +788,7 @@ async fn renewal_key_vault_400_shows_its_reason() {
     *w.kv.state.fail_method.lock().unwrap() = Some(axum::http::Method::PATCH);
     *w.kv.state.fail.lock().unwrap() = Some((400, "BadParameter"));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/web-tls/renewal",
             &[("renewal", "email"), ("renew_days", "14")],
         )
@@ -810,10 +810,35 @@ async fn renewal_for_a_missing_certificate_is_not_found() {
     let (status, _) = w.page("/v/kv-test/certificates/nope/renewal").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/nope/renewal",
             &[("renewal", "none")],
         )
         .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// One person's open form can't undo what someone else saved since.
+#[tokio::test]
+async fn a_renewal_setting_changed_since_the_form_opened_is_not_overwritten() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let path = "/v/kv-test/certificates/web-tls/renewal";
+    let (_, mine) = w.page(path).await;
+    let seen = support::hidden_value(&mine, "seen").unwrap();
+    let theirs = [("renewal", "email"), ("renew_days", "20")];
+    assert_eq!(
+        w.post_seen(path, &theirs).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let patches = || w.kv.state.cert_extra.policy_patches.lock().unwrap().len();
+    let before = patches();
+    let stale = [
+        ("seen", seen.as_str()),
+        ("renewal", "auto"),
+        ("renew_days", "30"),
+    ];
+    let res = w.post(path, &stale).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(patches(), before, "nothing sent");
 }

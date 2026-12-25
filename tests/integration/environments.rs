@@ -828,3 +828,129 @@ async fn a_vault_with_no_clear_answer_is_unknown() {
         "{html}"
     );
 }
+
+/// The form never promises a write the save will refuse, and a name a
+/// certificate holds isn't "missing".
+#[tokio::test]
+async fn names_that_cannot_be_set_here_say_so_before_the_save() {
+    let w = multi_world(&[]).await;
+    w.dev.put("web-tls", "plain");
+    w.test.put_with("web-tls", "{}", |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+    });
+    w.prod.add_cert("web-tls", true, "UEZY");
+    let vaults = "kv-payments-dev,kv-payments-test,kv-payments-prod";
+    let (_, html) = w
+        .get(&format!("/environments/set?vaults={vaults}&name=web-tls"))
+        .await;
+    assert_eq!(html.matches("will add a new version").count(), 1, "{html}");
+    assert!(!html.contains("will create"), "{html}");
+    assert!(html.contains("Exists as a Login secret"), "{html}");
+    assert!(
+        html.contains("Belongs to a certificate, so it can"),
+        "{html}"
+    );
+
+    let (_, html) = w.get(&format!("/environments?vaults={vaults}")).await;
+    assert!(
+        html.contains("href=\"/v/kv-payments-prod/certificates/web-tls\""),
+        "{html}"
+    );
+    assert!(!html.contains(">Missing</span></div>"), "{html}");
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    assert!(csv.contains("Belongs to a certificate"), "{csv}");
+    assert!(!csv.contains("Missing"), "{csv}");
+    // Held by certificates everywhere: still not "will create".
+    let (_, html) = w
+        .get("/environments/set?vaults=kv-payments-prod&name=WEB-TLS")
+        .await;
+    assert!(
+        html.contains("Belongs to a certificate, so it can"),
+        "{html}"
+    );
+}
+
+/// With an owner required, a blank Owner keeps each vault's own. It is only
+/// refused where there is none to keep.
+#[tokio::test]
+async fn a_required_owner_can_be_the_one_each_vault_has() {
+    let w = multi_world(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    for (kv, owner) in [(&w.dev, "dev@example.com"), (&w.prod, "ops@example.com")] {
+        kv.put_with("db-pass", "old", |v| {
+            v.tags.insert("owner".into(), owner.into());
+        });
+    }
+    w.test.put("db-pass", "old");
+    let fields = |names: &'static [&'static str]| {
+        let mut f = vec![
+            (
+                "vaults",
+                "kv-payments-dev,kv-payments-test,kv-payments-prod",
+            ),
+            ("name", "db-pass"),
+            ("enabled", "1"),
+        ];
+        let ids = [
+            ("env-vault-1", "env-val-1", "New!1"),
+            ("env-vault-2", "env-val-2", "New!2"),
+            ("env-vault-3", "env-val-3", "New!3"),
+        ];
+        for (name, (vault, val, value)) in names.iter().zip(ids) {
+            f.push((vault, *name));
+            f.push((val, value));
+        }
+        f
+    };
+    // One of the three has none to keep: nothing is written anywhere.
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &fields(&["kv-payments-dev", "kv-payments-test", "kv-payments-prod"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("db-pass has none to keep in kv-payments-test."),
+        "{html}"
+    );
+    assert_eq!(w.dev.version_count("db-pass"), 1);
+    // The other two keep their own.
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &fields(&["kv-payments-dev", "kv-payments-prod"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("2 environments written"), "{html}");
+    let owner = |kv: &KvState| kv.current("db-pass").unwrap().tags["owner"].clone();
+    assert_eq!(owner(&w.dev), "dev@example.com");
+    assert_eq!(owner(&w.prod), "ops@example.com");
+}
+
+/// The masked box is one line, so a browser joins a pasted PEM key's lines.
+/// That is refused rather than stored broken.
+#[tokio::test]
+async fn a_pem_key_that_lost_its_line_breaks_is_refused() {
+    let w = multi_world(&[]).await;
+    let set = async |value: &str| {
+        let fields = [
+            ("vaults", "kv-payments-dev"),
+            ("name", "signing"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", value),
+            ("enabled", "1"),
+        ];
+        w.post("/environments/set", &fields).await
+    };
+    let (status, html) = set("-----BEGIN PRIVATE KEY----- MIIEabc -----END PRIVATE KEY-----").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("lost its line breaks"), "{html}");
+    assert!(!html.contains("MIIEabc"), "never the value");
+    assert!(w.dev.current("signing").is_none());
+    // A whole one, from something other than a browser's box, is fine.
+    let whole = "-----BEGIN PRIVATE KEY-----\nMIIEabc\n-----END PRIVATE KEY-----\n";
+    let (status, _) = set(whole).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.dev.current("signing").unwrap().value, whole);
+}

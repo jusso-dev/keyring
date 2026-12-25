@@ -29,9 +29,6 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// the expiry dashboard before Key Vault is asked again.
 pub const LIST_TTL: Duration = Duration::from_secs(60);
 
-/// How long the signed-in person's own permissions at a scope are reused
-/// to grey out buttons before ARM is asked again. See
-/// [`crate::routes::hints`].
 /// Most sessions one person (by object ID, else `sub`) has at once. A new
 /// sign-in past this ends their session idle the longest, so a script that
 /// signs in over and over can't fill memory, and an old session left on
@@ -40,6 +37,10 @@ pub const MAX_SESSIONS_PER_USER: usize = 20;
 /// Most sessions in all. Past this, once expired ones are gone, the
 /// session idle the longest is ended.
 pub const MAX_SESSIONS: usize = 10_000;
+
+/// How long the signed-in person's own permissions at a scope are reused
+/// to grey out buttons before ARM is asked again. See
+/// [`crate::routes::hints`].
 pub const PERMISSIONS_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// The person's permissions at one scope, as last read. `None` means
@@ -205,7 +206,6 @@ pub struct UserTokens {
     pub refresh_token: Option<Secret>,
 }
 
-/// One signed-in session.
 /// What the next sign-in asks Entra for after a refusal (#294).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignInRecovery {
@@ -247,6 +247,7 @@ struct PermissionsCache {
     map: HashMap<String, CachedPermissions>,
 }
 
+/// One signed-in session.
 pub struct Session {
     browse: Mutex<Option<BrowseCache>>,
     pub user: User,

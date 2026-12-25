@@ -186,17 +186,16 @@ pub fn merge_posted(
         }
         out
     };
-    let wanted = match posted.map(str::trim) {
-        None | Some(KEEP) => return keep(),
-        Some("") => Limit::Open,
-        Some(COPY_ONLY) => Limit::CopyOnly,
-        Some(NONE) => Limit::NoReveal,
+    let out = match posted.map(str::trim) {
+        None | Some(KEEP) => keep(),
+        Some("") => with(tags, Limit::Open),
+        Some(COPY_ONLY) => with(tags, Limit::CopyOnly),
+        Some(NONE) => with(tags, Limit::NoReveal),
         Some(_) => {
             errors.push("reveal", "Choose a reveal limit from the list.");
             return keep();
         }
     };
-    let out = with(tags, wanted);
     if out.len() > crate::description::MAX_TAGS {
         errors.push(
             "reveal",
@@ -360,6 +359,28 @@ mod tests {
         assert!(e.is_empty());
         assert_eq!(merge_posted(&base, &cur, Some("open"), &mut e), cur);
         assert!(e.error_for("reveal").is_some());
+    }
+
+    /// The limit counts towards Key Vault's 15 tags however it is given.
+    #[test]
+    fn a_kept_limit_counts_towards_the_tag_limit() {
+        let cur = tags(&[("Keyring-Reveal", "maybe")]);
+        let full: BTreeMap<String, String> = (0..crate::description::MAX_TAGS)
+            .map(|i| (format!("t{i:02}"), "v".to_owned()))
+            .collect();
+        let mut one_less = full.clone();
+        one_less.pop_last();
+        for posted in [None, Some(KEEP), Some("none")] {
+            let mut e = FieldErrors::new();
+            merge_posted(&one_less, &cur, posted, &mut e);
+            assert!(e.is_empty(), "{posted:?}");
+            merge_posted(&full, &cur, posted, &mut e);
+            assert!(e.error_for("reveal").is_some(), "{posted:?}");
+        }
+        // Taking the limit off leaves room.
+        let mut e = FieldErrors::new();
+        merge_posted(&full, &cur, Some(""), &mut e);
+        assert!(e.is_empty());
     }
 
     #[test]

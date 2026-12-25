@@ -24,6 +24,7 @@
 {% endif %}
 <form method="post" action="{{ shell.vault_prefix() }}/keys/{{ name }}/rotation" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="seen" value="{{ form.seen }}">
   <fieldset>
     <legend>Rotate</legend>
     <div class="checkbox"><input id="rotate_when-create" name="rotate_when" type="radio" value="create"{% if !rotate_before_expiry() %} checked{% endif %}><label for="rotate_when-create">A number of days after each version is made</label></div>

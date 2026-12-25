@@ -27,6 +27,7 @@
 {% endif %}
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/{{ name }}/renewal" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="seen" value="{{ form.seen }}">
   {% let field_name = "renewal" %}
   <fieldset id="renewal"{% if errors.error_for("renewal").is_some() %} aria-describedby="renewal-error"{% endif %}>
     <legend>Near expiry</legend>

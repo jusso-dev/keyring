@@ -365,11 +365,7 @@ pub(super) async fn page(
     let sel = select_vaults(all, &query.group, &query.vaults, &picked);
     let vaults_csv = vaults_param(&sel.selected);
     let matrix = if sel.selected.is_empty() {
-        Matrix {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            counts: MatrixCounts::default(),
-        }
+        Matrix::empty()
     } else {
         load_matrix(&state, &session, &sel.selected).await
     };
@@ -589,6 +585,8 @@ pub(crate) async fn siblings_for_secret(
             CellState::NotRead
         } else if let Some(r) = matched_row {
             r.cells[idx].clone()
+        } else if matrix.is_managed(name, idx) {
+            CellState::Managed
         } else {
             CellState::Missing
         };
@@ -748,6 +746,50 @@ fn render_set_page(page: SetPage) -> Response {
     no_store((status, render(&page)).into_response())
 }
 
+/// Not one of Keyring's own typed secrets, which this form can't write.
+fn is_plain(content_type: &str) -> bool {
+    crate::secret_types::classify((!content_type.is_empty()).then_some(content_type))
+        == crate::secret_types::ContentKind::Plain
+}
+
+/// Of the vaults in `writing`, those where `name` would be saved with no
+/// owner when the form gives none: it isn't there yet, or has none to keep.
+/// A vault that can't be read isn't one of them; its write checks again.
+async fn without_owner(
+    state: &AppState,
+    session: &CurrentSession,
+    writing: &[&EnvVault],
+    name: &str,
+) -> Vec<String> {
+    let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
+    let matrix = load_matrix_filtered(state, session, &writing, Some(name)).await;
+    let row = matrix
+        .rows
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name));
+    let ownerless = |idx: usize| match row.map(|r| &r.cells[idx]) {
+        Some(CellState::Present(p)) => {
+            let tags: BTreeMap<String, String> = p.tags.iter().cloned().collect();
+            owner::owner_of(&tags).is_none()
+        }
+        Some(CellState::NotRead | CellState::Managed) => false,
+        Some(CellState::Missing) | None => !matrix.is_managed(name, idx),
+    };
+    matrix
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(idx, col)| col.read_error.is_none() && ownerless(*idx))
+        .map(|(_, col)| col.vault.clone())
+        .collect()
+}
+
+/// A PEM key or certificate on one line: the form's masked box is a single
+/// line, and the browser takes line breaks out of what is pasted into it.
+fn lost_line_breaks(value: &str) -> bool {
+    value.contains("-----BEGIN ") && !value.trim_end().contains('\n')
+}
+
 /// What each vault has under `name` now, for the note above its value, and
 /// tag suggestions from those secrets. Names and properties only, from the
 /// cached lists where they are fresh. Nothing when `name` is empty.
@@ -770,7 +812,14 @@ async fn existing_notes(
     for (idx, col) in matrix.columns.iter().enumerate() {
         let note = match row.map(|r| &r.cells[idx]) {
             _ if col.read_error.is_some() => "Couldn't check current state".to_owned(),
+            _ if matrix.is_managed(name, idx) => {
+                "Belongs to a certificate, so it can't be set here. Leave this blank".to_owned()
+            }
             Some(CellState::NotRead) => "Couldn't check current state".to_owned(),
+            Some(CellState::Present(p)) if !is_plain(&p.content_type) => format!(
+                "Exists as a {} secret, which has fields of its own, so it can't be set here. Leave this blank, and use Set a new value in that vault",
+                p.type_shown
+            ),
             Some(CellState::Present(p)) => {
                 all_tags.push(p.tags.clone());
                 if p.changed.is_empty() {
@@ -782,7 +831,9 @@ async fn existing_notes(
                     )
                 }
             }
-            Some(CellState::Missing) | None => "Not in this vault yet (will create)".to_owned(),
+            Some(CellState::Missing | CellState::Managed) | None => {
+                "Not in this vault yet (will create)".to_owned()
+            }
         };
         notes.insert(col.vault.clone(), note);
     }
@@ -990,6 +1041,7 @@ async fn write_one(
     name: &str,
     value: Secret,
     props: Properties,
+    require_owner: bool,
 ) -> Result<Wrote, WriteError> {
     let block = |status, why: Refusal, words: &str| {
         crate::audit::refuse(why);
@@ -1037,6 +1089,14 @@ async fn write_one(
     let props = props.over(&versions, now_ts());
     if props.dates_clash(&versions) {
         return block(EnvWriteStatus::Failed, Refusal::InvalidRequest, DATES_CLASH);
+    }
+    // The form checked this from the list, which may be a minute old.
+    if require_owner && owner::owner_of(&props.tags).is_none() {
+        return block(
+            EnvWriteStatus::Failed,
+            Refusal::OwnerRequired,
+            "It has no owner to keep, and Keyring is set to need one. Give an owner and set it again.",
+        );
     }
     if props.tags.len() > MAX_TAGS {
         return block(
@@ -1222,18 +1282,20 @@ pub(super) async fn apply(
         Err(msg) => errors.push("description", msg),
     }
     let owner_rules = owner::Rules::of(&state.config);
-    match owner::clean_owner(&owner_raw, owner_rules) {
+    let mut keep_owners = false;
+    match owner::clean_owner(
+        &owner_raw,
+        owner::Rules {
+            require: false,
+            ..owner_rules
+        },
+    ) {
         Ok(Some(o)) => {
             base_tags.insert(owner::OWNER_TAG.to_owned(), o);
         }
-        Ok(None) if owner_rules.require => {
-            refusal_code.get_or_insert(Refusal::OwnerRequired);
-            errors.push(
-                "owner",
-                "Give an owner email address. Keyring is set to need an owner on every secret.",
-            );
-        }
-        Ok(None) => {}
+        // Each vault's own owner is kept, so this is checked below, once
+        // it's known which vaults are being written.
+        Ok(None) => keep_owners = true,
         Err(msg) => errors.push("owner", msg),
     }
     match owner::clean_notify(&notify_raw, owner_rules) {
@@ -1332,8 +1394,32 @@ pub(super) async fn apply(
             refusal_code.get_or_insert(Refusal::PasswordPolicy);
             errors.push(err_field, problem);
         }
+        if lost_line_breaks(sec.expose()) {
+            refusal_code.get_or_insert(Refusal::InvalidRequest);
+            errors.push(
+                err_field,
+                format!(
+                    "The value for {} looks like a PEM key or certificate that lost its line breaks: this box holds one line. Use Create a secret or Set a new value in that vault instead.",
+                    ev.vault.name
+                ),
+            );
+        }
         values_by_vault.insert(key, sec);
         non_empty_vaults.push(ev);
+    }
+
+    if keep_owners && owner_rules.require && name_problem(Kind::Secret, &trimmed_name).is_none() {
+        let none = without_owner(&state, &session, &non_empty_vaults, &trimmed_name).await;
+        if !none.is_empty() {
+            refusal_code.get_or_insert(Refusal::OwnerRequired);
+            errors.push(
+                "owner",
+                format!(
+                    "Give an owner email address. Keyring is set to need an owner on every secret, and {trimmed_name} has none to keep in {}.",
+                    none.join(", ")
+                ),
+            );
+        }
     }
 
     if non_empty_vaults.is_empty() && errors.is_empty() {
@@ -1471,7 +1557,14 @@ pub(super) async fn apply(
             .in_vault(vault_name);
         let work = events.run(
             &trimmed_name,
-            write_one(&state, &api, &trimmed_name, value, props.clone()),
+            write_one(
+                &state,
+                &api,
+                &trimmed_name,
+                value,
+                props.clone(),
+                owner_rules.require,
+            ),
         );
         let ran = tokio::time::timeout_at(started + batch::STOP_DEADLINE, work).await;
         session.0.forget_list(vault_name);

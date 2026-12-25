@@ -7,8 +7,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::routes::error::{PageError, Problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::reveal::no_store;
+use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::is_valid_object_name;
 
 /// Outcome of reading a bounded secret multipart file part (such as a `.env`,
@@ -96,6 +98,31 @@ impl ToggleForm {
             _ => None,
         }
     }
+}
+
+/// A fingerprint of something a form was filled in from, for a hidden field.
+/// The save compares it with a fresh read, so one person's form can't undo
+/// a change someone else saved after it was opened.
+pub(crate) fn stamp(shown: &impl serde::Serialize) -> String {
+    use base64::Engine;
+    let bytes = serde_json::to_vec(shown).expect("a policy is serializable");
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// The page for a save whose [`stamp`] doesn't match any more.
+pub(crate) fn policy_changed(shell: Shell, what: &str, path: &str) -> crate::routes::error::Halt {
+    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::CONFLICT,
+            "This setting changed since you opened it",
+            format!("Someone changed {what} after you opened the form, so nothing was saved. Open the form again to see it as it is now, then make your change."),
+        )
+        .returning_to(path),
+    )
+    .into()
 }
 
 /// One problem with one field, in words for the person filling it in.

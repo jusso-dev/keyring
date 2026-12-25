@@ -1,8 +1,13 @@
 //! Streaming RFC 4180 CSV writer with formula-injection protection.
 
+/// What starts a formula in a spreadsheet, or a DDE call. Some read the
+/// full-width forms the same way.
+const FORMULA_STARTS: [char; 9] = [
+    '=', '+', '-', '@', '|', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+];
+
 fn needs_formula_guard(v: &str) -> bool {
-    v.starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '|'])
-        || v.trim_start().starts_with(['=', '+', '-', '@', '|'])
+    v.starts_with(['\t', '\r', '\n']) || v.trim_start().starts_with(FORMULA_STARTS)
 }
 
 /// Append one escaped CSV field directly to `out` with zero intermediate allocations.
@@ -105,4 +110,26 @@ pub(crate) fn csv_field(v: &str) -> String {
     let mut out = String::with_capacity(v.len() + 3);
     push_csv_field(&mut out, v);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_field;
+
+    #[test]
+    fn anything_a_spreadsheet_could_run_is_guarded() {
+        for start in [
+            "=", "+", "-", "@", "|", "\u{ff1d}", "\u{ff0b}", "\u{ff0d}", "\u{ff20}",
+        ] {
+            for before in ["", " ", "\t", "\u{a0}"] {
+                let v = format!("{before}{start}1");
+                assert_eq!(csv_field(&v), format!("'{v}"), "{v:?}");
+            }
+        }
+        assert_eq!(csv_field("\n=1"), "\"'\n=1\"", "guarded inside the quotes");
+        for plain in ["db-password", "a=b", "2026-11-09", "x@example.com", ""] {
+            assert_eq!(csv_field(plain), plain);
+        }
+        assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
+    }
 }

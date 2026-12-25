@@ -19,7 +19,7 @@ use crate::auth::CurrentSession;
 use crate::azure::certs::{LifetimeAction, Policy};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, policy_changed, stamp};
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{
@@ -41,6 +41,9 @@ pub(crate) struct RenewalForm {
     pub renewal: String,
     #[serde(default)]
     pub renew_days: String,
+    /// [`stamp`] of the actions the form was filled in from.
+    #[serde(default)]
+    pub seen: String,
 }
 
 /// What the policy says now, as far as this form is concerned.
@@ -101,6 +104,7 @@ impl Current {
                 csrf: String::new(),
                 renewal: renewal.into(),
                 renew_days: days,
+                seen: stamp(&p.lifetime_actions),
             },
             months,
             imported,
@@ -210,6 +214,13 @@ pub(crate) async fn save(
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
     let current = Current::from_policy(&bundle.policy.clone().unwrap_or_default());
+    if f.seen != current.form.seen {
+        return Err(policy_changed(
+            shell,
+            &format!("what happens near expiry for {name}"),
+            &path,
+        ));
+    }
     let mut errors = FieldErrors::new();
     let actions = if !matches!(f.renewal.as_str(), "auto" | "email" | "none") {
         errors.push("renewal", "Pick what should happen near expiry.");

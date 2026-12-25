@@ -1271,7 +1271,7 @@ async fn cert_mutation_reconciles_completed_pending_claim_without_revisiting_det
 
     // While issuance is still inProgress, saving renewal MUST fail closed with 503.
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/live-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "21")],
         )
@@ -1282,7 +1282,7 @@ async fn cert_mutation_reconciles_completed_pending_claim_without_revisiting_det
     // GET /certificates/live-tls reconciles the pending claim and succeeds.
     *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/live-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "21")],
         )

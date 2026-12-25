@@ -158,7 +158,7 @@ async fn rotation_policy_read_and_save() {
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;
     assert!(html.contains("No rotation policy"));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "create"),
@@ -182,7 +182,7 @@ async fn rotation_policy_read_and_save() {
     assert!(html.contains("value=\"90\"") && html.contains("value=\"365\""));
 
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[("rotate_days", "400"), ("expiry", "365")],
         )
@@ -370,7 +370,7 @@ async fn key_vault_default_policy_shows_as_none_and_saves_untouched() {
     );
     // Pressing Save on the untouched form works.
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "create"),
@@ -407,7 +407,7 @@ async fn before_expiry_policy_survives_a_notify_change() {
     );
     assert!(html.contains("value=\"540\""));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "expiry"),
@@ -451,13 +451,15 @@ async fn policy_with_a_time_part_needs_replace() {
     assert!(html.contains("parts this form can't show"), "{html}");
     assert!(html.contains("PT48H"));
     let fields = [("rotate_days", "90"), ("expiry", "365")];
-    let res = w.post("/v/kv-test/keys/app-key/rotation", &fields).await;
+    let res = w
+        .post_seen("/v/kv-test/keys/app-key/rotation", &fields)
+        .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body_text(res).await.contains("Tick the box to replace"));
     let mut with_replace = fields.to_vec();
     with_replace.push(("replace", "on"));
     let res = w
-        .post("/v/kv-test/keys/app-key/rotation", &with_replace)
+        .post_seen("/v/kv-test/keys/app-key/rotation", &with_replace)
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
@@ -470,7 +472,7 @@ async fn rotation_policy_400_keeps_the_form() {
     *w.kv.state.fail_method.lock().unwrap() = Some(axum::http::Method::PUT);
     *w.kv.state.fail.lock().unwrap() = Some((400, "BadParameter"));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_days", "90"),
@@ -613,4 +615,38 @@ async fn deleted_list_pages_too() {
     let (_, html) = w.page("/v/kv-test/keys/-/deleted?page=2").await;
     assert_eq!(html.matches("<th scope=\"row\"").count(), 5);
     assert!(html.contains(">gone-104<"));
+}
+
+/// One person's open form can't undo what someone else saved since.
+#[tokio::test]
+async fn a_rotation_policy_changed_since_the_form_opened_is_not_overwritten() {
+    let w = support::world().await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    let path = "/v/kv-test/keys/app-key/rotation";
+    let (_, mine) = w.page(path).await;
+    let seen = support::hidden_value(&mine, "seen").unwrap();
+    let theirs = [
+        ("rotate_when", "create"),
+        ("rotate_days", "30"),
+        ("expiry", "90"),
+    ];
+    assert_eq!(
+        w.post_seen(path, &theirs).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let saved = || w.kv.state.keys.lock().unwrap()["app-key"].rotation.clone();
+    let after_theirs = saved();
+    for stale in [seen.as_str(), ""] {
+        let mine = [
+            ("seen", stale),
+            ("rotate_when", "create"),
+            ("rotate_days", "180"),
+            ("expiry", "365"),
+        ];
+        let res = w.post(path, &mine).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{stale:?}");
+        let html = body_text(res).await;
+        assert!(html.contains("changed since you opened it"), "{html}");
+        assert_eq!(saved(), after_theirs);
+    }
 }

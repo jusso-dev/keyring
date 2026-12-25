@@ -17,7 +17,7 @@ use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::forms::{CsrfForm, FieldErrors, name_problem};
+use crate::routes::forms::{CsrfForm, FieldErrors, name_problem, policy_changed, stamp};
 use crate::routes::lifecycle::Kind;
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::secrets::form::with_fields;
@@ -502,6 +502,9 @@ pub(crate) struct RotationForm {
     /// Ticked to replace a policy that has parts the form can't show.
     #[serde(default)]
     pub replace: Option<String>,
+    /// [`stamp`] of the policy the form was filled in from.
+    #[serde(default)]
+    pub seen: String,
 }
 
 impl RotationForm {
@@ -511,6 +514,7 @@ impl RotationForm {
         if p.is_key_vault_default() {
             return Self {
                 rotate_when: "create".into(),
+                seen: stamp(p),
                 ..Self::default()
             };
         }
@@ -526,6 +530,7 @@ impl RotationForm {
             notify_before: show(p.notify_before_days()),
             expiry: show(p.expiry_days()),
             replace: None,
+            seen: stamp(p),
         }
     }
 }
@@ -738,6 +743,13 @@ pub(crate) async fn save_rotation(
         Ok(p) => p,
         Err(e) => return Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
     };
+    if f.seen != stamp(&current) {
+        return Err(policy_changed(
+            shell,
+            &format!("the rotation policy of {name}"),
+            &path,
+        ));
+    }
     let unsupported = current.unsupported();
     let policy = match build_rotation(&f, &current) {
         Ok(p) => p,
@@ -842,6 +854,7 @@ mod tests {
             notify_before: n.into(),
             expiry: e.into(),
             replace: None,
+            seen: String::new(),
         }
     }
 

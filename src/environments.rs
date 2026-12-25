@@ -313,6 +313,9 @@ impl Parity {
 pub enum CellState {
     Present(Box<PresentCell>),
     Missing,
+    /// A certificate's backing secret holds the name, so it isn't missing
+    /// and can't be created or set there.
+    Managed,
     /// The vault couldn't be read (e.g. missing Key Vault Reader or firewall).
     NotRead,
 }
@@ -434,6 +437,9 @@ pub struct Matrix {
     pub columns: Vec<MatrixColumn>,
     pub rows: Vec<MatrixRow>,
     pub counts: MatrixCounts,
+    /// Names a certificate holds, in lower case, and the columns it holds
+    /// them in. A name held only by certificates has no row.
+    managed: BTreeMap<String, BTreeSet<usize>>,
 }
 
 fn secret_type_slug(content_type: &str) -> &'static str {
@@ -471,7 +477,8 @@ fn limit_label(l: Limit) -> &'static str {
 
 impl Matrix {
     /// Build the cross-environment secret matrix from the selected vaults and
-    /// their read item lists. Certificate-managed backing secrets are omitted.
+    /// their read item lists. A certificate's backing secret gets no row of
+    /// its own, and is [`CellState::Managed`] in a row other vaults have.
     pub(crate) fn build(
         columns: Vec<MatrixColumn>,
         items_by_vault: &BTreeMap<String, Vec<Item>>,
@@ -481,6 +488,7 @@ impl Matrix {
         // Index secrets by canonical lowercase name while preserving the first
         // seen casing for display.
         let mut by_name: BTreeMap<String, (String, BTreeMap<usize, &Item>)> = BTreeMap::new();
+        let mut managed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (col_idx, col) in columns.iter().enumerate() {
             if col.read_error.is_some() {
                 continue;
@@ -489,10 +497,14 @@ impl Matrix {
                 continue;
             };
             for item in items {
-                if item.kind != ItemType::Secret || item.managed {
+                if item.kind != ItemType::Secret {
                     continue;
                 }
                 let key = item.name.to_ascii_lowercase();
+                if item.managed {
+                    managed.entry(key).or_default().insert(col_idx);
+                    continue;
+                }
                 let entry = by_name
                     .entry(key)
                     .or_insert_with(|| (item.name.clone(), BTreeMap::new()));
@@ -503,7 +515,8 @@ impl Matrix {
         let mut rows = Vec::with_capacity(by_name.len());
         let mut counts = MatrixCounts::default();
 
-        for (_, (display_name, present_map)) in by_name {
+        for (key, (display_name, present_map)) in by_name {
+            let held = managed.get(&key);
             let mut cells = Vec::with_capacity(columns.len());
             let mut has_missing = false;
             let mut has_attention = false;
@@ -523,6 +536,9 @@ impl Matrix {
                     continue;
                 }
                 match present_map.get(&col_idx) {
+                    None if held.is_some_and(|h| h.contains(&col_idx)) => {
+                        cells.push(CellState::Managed);
+                    }
                     None => {
                         has_missing = true;
                         cells.push(CellState::Missing);
@@ -586,6 +602,9 @@ impl Matrix {
             }
 
             let mut drift_notes = Vec::new();
+            if held.is_some() {
+                drift_notes.push("Belongs to a certificate in one or more vaults".to_owned());
+            }
             if present_count >= 2 {
                 if distinct_types.len() > 1 {
                     drift_notes.push("Content type differs".to_owned());
@@ -643,7 +662,20 @@ impl Matrix {
             columns,
             rows,
             counts,
+            managed,
         }
+    }
+
+    /// Nothing to compare: no vaults are picked.
+    pub(crate) fn empty() -> Self {
+        Self::build(Vec::new(), &BTreeMap::new(), 0, 0)
+    }
+
+    /// Does a certificate hold `name` in the vault at column `idx`?
+    pub(crate) fn is_managed(&self, name: &str, idx: usize) -> bool {
+        self.managed
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|h| h.contains(&idx))
     }
 
     /// Export the matrix to CSV (names and properties only, never values).
@@ -680,6 +712,12 @@ impl Matrix {
                     }
                     CellState::Missing => {
                         w.raw("Missing");
+                        w.raw("");
+                        w.raw("");
+                        w.raw("");
+                    }
+                    CellState::Managed => {
+                        w.raw("Belongs to a certificate");
                         w.raw("");
                         w.raw("");
                         w.raw("");

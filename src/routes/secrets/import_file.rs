@@ -315,7 +315,8 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
             continue;
         }
         let trimmed = trimmed
-            .strip_prefix("export ")
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with([' ', '\t']))
             .map(str::trim_start)
             .unwrap_or(trimmed);
         let Some((name, rest)) = trimmed.split_once('=') else {
@@ -615,7 +616,8 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
                 fields.push(std::mem::take(&mut *field));
                 field_started = false;
             }
-            '\r' if chars.peek() == Some(&'\n') => {}
+            // A line end, or a file cut off in the middle of one.
+            '\r' if matches!(chars.peek(), None | Some('\n')) => {}
             '\n' => {
                 end_record(&mut fields, &mut field, &mut out, start);
                 field_started = false;
@@ -737,6 +739,17 @@ mod tests {
 
     #[test]
     fn bom_and_crlf() {
+        // A file cut off in the middle of its last line end.
+        let rows = csv("name,value\r\nA,\"secret\"\r");
+        assert_eq!(values(&rows), [("A", "secret")]);
+        let rows = csv("name,value\r\nA,secret\r");
+        assert_eq!(values(&rows), [("A", "secret")]);
+        // `export` may have any space after it, and is a name without one.
+        let rows = env("export\tA=1\nexport  B=2\nexported=3\nexport=4\n");
+        assert_eq!(
+            values(&rows),
+            [("A", "1"), ("B", "2"), ("exported", "3"), ("export", "4")]
+        );
         let rows = env("\u{feff}A=1\r\nB=\"x\r\ny\"\r\n");
         assert_eq!(values(&rows), [("A", "1"), ("B", "x\ny")]);
         let rows = csv("\u{feff}name,value\r\nA,1\r\nB,\"x\r\ny\"\r\n");
