@@ -369,6 +369,13 @@ async fn charts_and_groups_say_what_wasnt_read() {
     assert!(html.contains("<td>\u{2265}0</td>"), "expiring: {html}");
     let (_, csv) = w.page("/reports/executive/export?format=csv").await;
     assert!(csv.contains("no vault's were read"), "{csv}");
-    assert!(csv.contains("Vault read in part"), "{csv}");
-    assert!(csv.contains("Vault not read"), "{csv}");
+    for (vault, says) in [
+        ("kv-pay-dev", "Vault read in part"),
+        ("kv-pay-prod", "Vault not read"),
+    ] {
+        let line = csv
+            .lines()
+            .find(|l| l.starts_with(&format!("Vault,{vault},")));
+        assert!(line.is_some_and(|l| l.contains(says)), "{vault}: {csv}");
+    }
 }

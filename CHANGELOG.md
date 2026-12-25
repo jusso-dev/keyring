@@ -8,6 +8,19 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 
 ## [Unreleased]
 
+### Upgrading from 1.0.0
+Do these as you deploy the new image. Each is explained under the headings below.
+
+- **App Service and Container Apps: say who can reach Keyring**, or the templates stop. Make it private, or list your own ranges in `allowedIpRanges`.
+- **App Service and Container Apps: take `expiry` out of `notifyTypes`** if it is there, or the templates stop. `infra/alerts` sends that email instead.
+- **Container Apps: list your own domains in `customDomains`**, or the deployment takes them off the app, as it did before.
+- **`KEYRING_STEP_UP_MAX_AGE`: add the optional claim `auth_time`** to the app registration's ID token (README, "Token configuration"). Without it nobody can meet the step-up.
+- **App Service with `logAnalyticsWorkspaceId`: consider clearing the `AppServiceHTTPLogs` table.** It holds what people searched for. The templates no longer fill it.
+- **`infra/alerts` and `infra/sentinel`: deploy both again** if you use them. A new Keyring image doesn't change the rules, and several missed events or could be avoided. Give Sentinel your config vault's name in `keyringConfigVaults`.
+- **Read the warnings in the log at the first start.** Keyring now names settings that it doesn't know, which used to do nothing without a word.
+
+If you deployed the VM or Terraform templates from `main` before a release, `allowedProxySourcePrefix` (`allowed_proxy_source_prefix`) is now required, and is your reverse proxy's own range.
+
 ### Security
 - `pin-project-lite` 0.2.17 was yanked from crates.io, failing `cargo deny`. Updated to 0.2.19.
 - A signed-in person could block every Keyring change to an item: send a write, then close the connection while Key Vault was answering. The dropped request left the item's write claim held for good, so edit, set value, enable and disable, delete, recover, rollback, tags, copy and bulk changes to it all returned 503 until a restart (or, with `KEYRING_WRITE_LOCK_ACCOUNT`, until an operator deleted the claim blob). Each request now runs in its own task, so a client that hangs up no longer cancels it: the write finishes and releases its claim as usual. A write whose outcome is really unknown (a Key Vault server error, a network failure, or Keyring's own time limit) still keeps its claim for reconciliation. Found by a Strix scan (run `keyring_f0c5`, vuln-0002).
@@ -61,6 +74,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Uploading or creating a certificate while a request for the same name was in progress blamed a deleted certificate that wasn't there. The page says what the request is and leads to it. Names being recovered or deleted are told apart as well.
 - PIM doesn't end access in its first five minutes, so revoking a share just made by mistake failed with only Azure's code to go by. The page says that the person can still read the secret, when to try again, and that disabling the secret stops them. Turning a role off too soon, and asking for one twice, are explained as well.
 - "Cancel this request" could never work on a certificate request that had failed, because Key Vault only takes a request to cancel for one in progress. It is now "Remove this request", and does. One that was issued meanwhile is said to be, and cancelling one with an issuer says that the issuer may still issue it.
+- An owner tag that isn't a plain address was cut off in a list, with no way to see the rest. Its cell opens like the others.
 - **Share** was offered on a secret with a reveal limit, and **Copy to another vault** on a disabled one, where each is always refused.
 - An item that isn't there offered only **Try again**. It leads to the list it isn't in as well.
 - A vault read in part said "you don't have a Key Vault role on it" to people who have one, gave the first reason for every kind, and Home said it had read 0 vaults above the counts it had read.

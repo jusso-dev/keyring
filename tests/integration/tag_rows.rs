@@ -424,11 +424,15 @@ async fn a_keys_tag_names_are_shorter() {
         let says = html.contains("Tag names on a key can be up to 256 characters.");
         assert_eq!(says, !taken, "{path}: {html}");
     }
-    for (kind, item, taken) in [("keys", "signer", false), ("secrets", "db", true)] {
+    for (kind, item, name, taken) in [
+        ("keys", "signer", &long, false),
+        ("keys", "signer", &fits, true),
+        ("secrets", "db", &long, true),
+    ] {
         let form = [
             ("item", item),
             ("op", "tag_set"),
-            ("tag_name", &long),
+            ("tag_name", name),
             ("tag_value", "x"),
         ];
         let res = w.post(&format!("/v/kv-test/{kind}/-/bulk"), &form).await;

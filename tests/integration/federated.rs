@@ -263,7 +263,12 @@ async fn a_busy_identity_endpoint_is_asked_again() {
     tries(&[503, 429]);
     source().assertion().await.unwrap();
     assert_eq!(*state.calls.lock().unwrap(), 3);
-    for (statuses, calls) in [(&[500, 500, 500][..], 3), (&[400], 1), (&[404], 1)] {
+    for (statuses, calls) in [
+        (&[500, 500, 500][..], 3),
+        (&[400], 1),
+        (&[404], 1),
+        (&[200], 1),
+    ] {
         tries(statuses);
         source().assertion().await.unwrap_err();
         assert_eq!(*state.calls.lock().unwrap(), calls, "{statuses:?}");

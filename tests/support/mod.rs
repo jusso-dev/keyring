@@ -174,7 +174,11 @@ async fn identity_token(
         (!all.is_empty()).then(|| all.remove(0))
     };
     if let Some(code) = refusal {
-        return json_response(StatusCode::from_u16(code).unwrap(), json!({}));
+        // A 200 here is an answer with no time Keyring can read.
+        return json_response(
+            StatusCode::from_u16(code).unwrap(),
+            json!({"access_token": token, "expires_on": "soon"}),
+        );
     }
     let delay = *s.delay.lock().unwrap();
     if !delay.is_zero() {
