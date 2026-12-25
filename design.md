@@ -60,83 +60,100 @@ uses. Hex is what they render as.
 
 | Token | OKLCH | Hex | Use |
 | --- | --- | --- | --- |
-| `--color-paper` | `oklch(97.6% 0.004 250)` | `#f5f7fa` | Page background, cool light grey |
-| `--color-paper-2` | `oklch(95% 0.006 250)` | `#ebeff2` | Value well, tags, hover rows, hints |
+| `--color-paper` | `oklch(95.6% 0.009 255)` | `#ecf1f7` | Page background, cool light grey |
+| `--color-paper-2` | `oklch(92.6% 0.013 255)` | `#e1e7ef` | Value well, tags, hover rows, hints |
 | `--color-surface` | `oklch(100% 0 0)` | `#ffffff` | Panels, framed tables, inputs |
-| `--color-rule` | `oklch(90% 0.008 250)` | `#dadee3` | Hairlines (decorative, no contrast need) |
-| `--color-rule-strong` | `oklch(58% 0.016 250)` | `#737b84` | Input and control borders |
-| `--color-ink` | `oklch(25% 0.018 255)` | `#1c222a` | Text |
-| `--color-ink-2` | `oklch(46% 0.02 255)` | `#515963` | Secondary text, column headers |
-| `--color-accent` | `oklch(47% 0.075 215)` | `#186575` | The one accent: slate teal. Links, primary buttons, current nav |
-| `--color-accent-strong` | `oklch(40% 0.07 215)` | `#02515f` | Hover on accent; the focus ring |
-| `--color-accent-tint` | `oklch(95.5% 0.018 215)` | `#e3f4f8` | Current nav item, Current badge |
-| `--color-accent-rule` | `oklch(80% 0.05 215)` | `#9ac7d2` | Border of accent-tinted things |
+| `--color-rule` | `oklch(88.5% 0.013 255)` | `#d3dae2` | Hairlines (decorative, no contrast need) |
+| `--color-rule-strong` | `oklch(58% 0.019 255)` | `#737b86` | Input and control borders |
+| `--color-ink` | `oklch(21% 0.024 258)` | `#111923` | Text |
+| `--color-ink-2` | `oklch(44% 0.025 256)` | `#4a5361` | Secondary text, column headers |
+| `--color-accent` | `oklch(48% 0.19 258)` | `#0056c5` | The one accent: cobalt blue. Links, primary buttons, current nav |
+| `--color-accent-strong` | `oklch(41% 0.18 258)` | `#0041a9` | Hover on accent; the focus ring |
+| `--color-accent-tint` | `oklch(95.5% 0.026 256)` | `#e5f1ff` | Current nav item, Current badge |
+| `--color-accent-rule` | `oklch(78% 0.09 256)` | `#91baf1` | Border of accent-tinted things |
 | `--color-accent-ink` | `oklch(100% 0 0)` | `#ffffff` | Text on accent and danger fills |
-| `--color-focus` | `oklch(40% 0.07 215)` | `#02515f` | Focus ring on light surfaces |
-| `--color-chrome` | `oklch(26% 0.02 250)` | `#1d252d` | Top bar |
-| `--color-chrome-2` | `oklch(32% 0.02 250)` | `#2b343d` | The vault switcher chip in the top bar |
-| `--color-chrome-ink` | `oklch(97% 0.004 250)` | `#f3f5f8` | Top bar text |
-| `--color-chrome-muted` | `oklch(78% 0.015 250)` | `#b0b8c1` | Top bar labels |
-| `--color-chrome-link` | `oklch(84% 0.06 210)` | `#9dd6e0` | Top bar links |
-| `--color-chrome-focus` | `oklch(86% 0.1 210)` | `#7be3f5` | Focus ring in the top bar |
-| `--color-ok` / `-tint` / `-rule` | `oklch(45% 0.1 155)` / `oklch(96% 0.03 155)` / `oklch(80% 0.07 155)` | `#17653c` / `#e3f8e9` / `#9accaa` | Active, Allowed, saved |
-| `--color-warn` / `-tint` / `-rule` | `oklch(47% 0.1 65)` / `oklch(96.5% 0.03 85)` / `oklch(80% 0.08 75)` | `#804d0c` / `#fdf2dd` / `#dcb783` | Expiring within 90 days, cautions |
-| `--color-danger` / `-tint` / `-rule` | `oklch(50% 0.17 25)` / `oklch(96.5% 0.012 25)` / `oklch(80% 0.07 25)` | `#b02a2d` / `#fcf1ef` / `#e8ada7` | Expired, under 30 days, refused, errors |
-| `--color-danger-strong` | `oklch(43% 0.15 25)` | `#901e21` | Hover on danger fills |
-| `--color-shadow` | `oklch(25% 0.018 255 / 0.12)` | ink at 12% | The idle notice's and the More menu's shadow, the only shadows |
+| `--color-focus` | `oklch(48% 0.19 258)` | `#0056c5` | Focus ring on light surfaces |
+| `--color-chrome` | `oklch(16.5% 0.036 258)` | `#050e1e` | Top bar |
+| `--color-chrome-2` | `oklch(23% 0.04 258)` | `#111d30` | The vault switcher chip in the top bar |
+| `--color-chrome-ink` | `oklch(97% 0.006 255)` | `#f2f5f9` | Top bar text |
+| `--color-chrome-muted` | `oklch(74% 0.022 255)` | `#a2acb9` | Top bar labels |
+| `--color-chrome-link` | `oklch(81% 0.11 250)` | `#89c6ff` | Top bar links |
+| `--color-chrome-focus` | `oklch(82% 0.14 250)` | `#79caff` | Focus ring in the top bar |
+| `--color-ok` / `-tint` / `-rule` | `oklch(43% 0.13 156)` / `oklch(96% 0.03 156)` / `oklch(80% 0.08 156)` | `#00632f` / `#e3f8e9` / `#93cea8` | Active, Allowed, saved |
+| `--color-warn` / `-tint` / `-rule` | `oklch(47% 0.13 62)` / `oklch(96.5% 0.036 82)` / `oklch(81% 0.095 75)` | `#8c4500` / `#fff2d9` / `#e5b87a` | Expiring within 90 days, cautions |
+| `--color-danger` / `-tint` / `-rule` | `oklch(50% 0.19 24)` / `oklch(96.5% 0.02 22)` / `oklch(81% 0.09 24)` | `#b71727` / `#ffefed` / `#f6aaa5` | Expired, under 30 days, refused, errors |
+| `--color-danger-strong` | `oklch(42% 0.17 24)` | `#940018` | Hover on danger fills |
+| `--color-chrome-border` | `oklch(31% 0.042 258)` | `#233146` | The top bar's bottom edge (decorative) |
+| `--color-rail` | `oklch(20% 0.038 258)` | `#0b1627` | The navigation rail |
+| `--color-rail-hover` | `oklch(26% 0.044 258)` | `#162439` | A rail item under the pointer |
+| `--color-rail-active` | `oklch(29% 0.078 258)` | `#102b51` | The current rail item |
+| `--color-rail-ink` | `oklch(92% 0.012 255)` | `#dfe5ed` | Rail text |
+| `--color-rail-muted` | `oklch(67% 0.026 255)` | `#8b96a5` | Rail group labels and icons |
+| `--color-rail-accent` | `oklch(68% 0.165 252)` | `#3e9bfa` | The bar beside the current rail item |
+| `--color-rail-rule` | `oklch(27% 0.038 258)` | `#1b2739` | Hairlines in the rail (decorative) |
+
+Shadows are `--shadow-sm`, `--shadow-md` and `--shadow-lg`, in the chrome's
+hue at 4 to 13% opacity.
 
 Accent footprint: the primary button, links, the current nav item, the open
 tab's underline, toolbar icons and the focus ring. Nothing is flooded with it.
 
 ### Contrast (WCAG 2 ratio, computed from the OKLCH values)
 
+`tests/integration/design.rs` works these two tables out again from
+`static/style.css`, and fails when a colour changes without them or a pair
+falls below what it needs.
+
 Text needs 4.5:1. Control borders, glyphs and focus rings need 3:1.
 
 | Foreground | Background | Ratio | Where |
 | --- | --- | --- | --- |
-| ink | paper | 14.92 | Body text |
-| ink | surface | 15.99 | Panels, tables |
-| ink | paper-2 | 13.83 | Value well, tags |
-| ink | accent-tint | 14.10 | Current nav item |
-| ink | warn-tint | 14.44 | Text in a caution notice |
-| ink-2 | paper | 6.64 | Muted text on the page |
-| ink-2 | surface | 7.12 | Muted text, column headers |
-| ink-2 | paper-2 | 6.15 | Muted text in the well, hints |
-| ink-2 | ok / warn / danger tint | 6.40 / 6.43 / 6.40 | Muted text in notices |
-| accent | paper | 6.19 | Links |
-| accent | surface | 6.63 | Links in tables and panels |
-| accent | paper-2 | 5.73 | Links on hover rows |
+| ink | paper | 15.58 | Body text |
+| ink | surface | 17.69 | Panels, tables |
+| ink | paper-2 | 14.22 | Value well, tags |
+| ink | accent-tint | 15.46 | Current nav item |
+| ink | warn-tint | 15.97 | Text in a caution notice |
+| ink-2 | paper | 6.85 | Muted text on the page |
+| ink-2 | surface | 7.77 | Muted text, column headers |
+| ink-2 | paper-2 | 6.25 | Muted text in the well, hints |
+| ink-2 | ok-tint / warn-tint / danger-tint | 6.99 / 7.02 / 6.97 | Muted text in notices |
+| accent | paper | 5.89 | Links |
+| accent | surface | 6.69 | Links in tables and panels |
+| accent | paper-2 | 5.38 | Links on hover rows |
 | accent | accent-tint | 5.85 | Current badge |
-| accent | warn / danger tint | 5.99 / 5.97 | Links in notices |
-| accent-strong | surface | 8.97 | Link hover |
-| accent-ink | accent | 6.63 | Primary button |
-| accent-ink | accent-strong | 8.97 | Primary button hover |
-| accent-ink | danger | 6.55 | Danger button |
-| accent-ink | danger-strong | 8.76 | Danger button hover |
-| ok | ok-tint | 6.37 | Active badge, saved notice |
-| ok | surface | 7.08 | Allowed |
-| warn | warn-tint | 6.33 | Expiring badge, caution notice |
-| danger | danger-tint | 5.90 | Expired badge, error notice |
-| danger | surface | 6.55 | Field errors, outlined Delete, tile figures |
-| danger | paper | 6.12 | Field errors on the page |
-| chrome-ink | chrome | 14.23 | Top bar text |
-| chrome-muted | chrome | 7.76 | Top bar labels |
-| chrome-link | chrome | 9.69 | Top bar links |
-| chrome-ink / chrome-muted / chrome-link | chrome-2 | 11.61 / 6.34 / 7.91 | Vault switcher name, label and link |
-| rule-strong | chrome | 3.63 | Vault switcher border (3:1) |
-| chrome-muted | chrome-2 | 6.34 | Search icon and account icon (3:1) |
-| accent | paper / paper-2 | 6.19 / 5.73 | Pin star (3:1) |
-| ink-2 | paper | 6.64 | Column headers on the paper header row, nav group labels |
-| ink | paper-2 | 13.83 | Info notice, toolbar button hover, More menu hover |
-| danger | surface | 6.55 | Delete in the More menu |
+| accent | warn-tint / danger-tint | 6.04 / 6.00 | Links in notices |
+| accent-strong | surface | 9.02 | Link hover |
+| accent-ink | accent | 6.69 | Primary button |
+| accent-ink | accent-strong | 9.02 | Primary button hover |
+| accent-ink | danger | 6.63 | Danger button |
+| accent-ink | danger-strong | 9.24 | Danger button hover |
+| ok | ok-tint | 6.68 | Active badge, saved notice |
+| ok | surface | 7.43 | Allowed |
+| warn | warn-tint | 6.39 | Expiring badge, caution notice |
+| danger | danger-tint | 5.95 | Expired badge, error notice |
+| danger | surface | 6.63 | Field errors, outlined Delete, tile figures |
+| danger | paper | 5.84 | Field errors on the page |
+| chrome-ink | chrome | 17.65 | Top bar text |
+| chrome-muted | chrome | 8.40 | Top bar labels |
+| chrome-link | chrome | 10.65 | Top bar links |
+| chrome-ink / chrome-muted / chrome-link | chrome-2 | 15.46 / 7.36 / 9.33 | Vault switcher name, label and link |
+| rule-strong | chrome | 4.51 | Vault switcher border (3:1) |
+| chrome-muted | chrome-2 | 7.36 | Search icon and account icon (3:1) |
+| accent | paper / paper-2 | 5.89 / 5.38 | Pin star (3:1) |
+| ink-2 | paper | 6.85 | Column headers on the paper header row, nav group labels |
+| ink | paper-2 | 14.22 | Info notice, toolbar button hover, More menu hover |
+| danger | surface | 6.63 | Delete in the More menu |
 | rule-strong | surface | 4.28 | Input and secondary button borders (3:1) |
-| rule-strong | paper | 3.99 | Same, on the page (3:1) |
-| rule-strong | paper-2 | 3.70 | Value well border (3:1) |
-| focus | paper | 8.38 | Focus ring (3:1) |
-| focus | surface | 8.97 | Focus ring (3:1) |
-| focus | paper-2 | 7.76 | Focus ring (3:1) |
-| chrome-focus | chrome | 10.47 | Focus ring in the top bar (3:1) |
-| surface | accent / danger | 6.63 / 6.55 | The ring's offset gap against a filled button (3:1) |
+| rule-strong | paper | 3.77 | Same, on the page (3:1) |
+| rule-strong | paper-2 | 3.44 | Value well border (3:1) |
+| focus | paper | 5.89 | Focus ring (3:1) |
+| focus | surface | 6.69 | Focus ring (3:1) |
+| focus | paper-2 | 5.38 | Focus ring (3:1) |
+| chrome-focus | chrome | 10.76 | Focus ring in the top bar (3:1) |
+| surface | accent / danger | 6.69 / 6.63 | The ring's offset gap against a filled button (3:1) |
+| rail-ink | rail / rail-hover / rail-active | 14.30 / 12.31 / 11.15 | Rail text |
+| rail-muted | rail / rail-hover | 6.05 / 5.21 | Rail group labels, icons |
+| rail-accent | rail-active | 4.89 | The bar beside the current rail item (3:1) |
 
 Badge glyphs are drawn in the badge's text colour, so they share its ratio.
 `--color-rule` is only used for hairlines that separate rows; the text and
@@ -220,7 +237,7 @@ heights and three weights.
 ## Page header
 
 - **Breadcrumb**: `nav.breadcrumb` with `aria-label="Breadcrumb"`, an `ol` of
-  links at `--text-caption` (each at least 24px wide) separated by a CSS chevron, the last item a
+  links at `--text-caption` (each at least 24 by 24px) separated by a CSS chevron, the last item a
   `span` with `aria-current="page"`. Item pages: Vaults > vault > Secrets >
   name. It replaces every "Back to" link.
 - **Title row**: the h1 (`--text-title`), then status badges, then the Pin
@@ -376,7 +393,8 @@ padding above and below each row. It stacks below 30rem.
 - Danger action (`button.button-danger`, the final confirm): danger fill.
 - Text links: accent, underlined, 2px from the baseline, in running text.
 - Disabled controls: native `disabled`, 0.55 opacity and a not-allowed cursor.
-- Button labels never wrap.
+- Button labels don't wrap, except on a small screen, where one that holds
+  a long name would run out of its button.
 
 ## Notices and empty states
 

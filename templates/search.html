@@ -13,7 +13,7 @@
 </div>
 
 <form class="filters" method="get" action="/search" role="search">
-  <div class="fpill"><label for="q">Search for</label><input id="q" name="q" type="search" class="fpill-wide" value="{{ query.q }}" maxlength="{{ max_query }}" list="tag-filter-options" aria-describedby="q-help"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="q-help">name, env=prod or content type</span>{% call ui::filter_options(tag_options) %}{% endcall %}</div>
+  <div class="fpill"><label for="q">Search for</label><input id="q" name="q" type="search" class="fpill-wide" value="{{ query.q }}" maxlength="{{ max_query }}" list="tag-filter-options" aria-describedby="q-help{% if too_long %} q-error" aria-invalid="true{% endif %}"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="q-help">name, env=prod or content type</span>{% call ui::filter_options(tag_options) %}{% endcall %}</div>
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
       {% if !query.vault.is_empty() && vault_names.is_empty() %}<option value="{{ query.vault }}" selected>{{ query.vault }}</option>{% endif %}
@@ -31,7 +31,7 @@
 </form>
 
 {% if too_long %}
-<div class="notice notice-error"><p>That search is too long. Use up to {{ max_query }} characters.</p></div>
+<div class="notice notice-error"><p id="q-error">That search is too long. Use up to {{ max_query }} characters.</p></div>
 {% elif !searched %}
 <div class="empty-state"><p>Type part of a name, a tag or a content type, then Search.</p></div>
 {% else %}

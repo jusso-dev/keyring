@@ -879,3 +879,66 @@ async fn environments_pages_have_labels_headings_and_landmarks() {
     page_basics(&html, "/environments/set error");
     assert!(html.contains("tabindex=\"-1\" data-error-summary"));
 }
+
+/// The reason asked for when a limit is loosened: its error is on the field,
+/// and it is only required when it is needed.
+#[tokio::test]
+async fn a_missing_reason_for_loosening_a_limit_is_on_its_field() {
+    let w = support::world_with(&[
+        ("KEYRING_REQUIRE_REASON", "reveal"),
+        ("KEYRING_REASON_TICKET_PATTERN", "CHG[0-9]{4}"),
+    ])
+    .await;
+    w.kv.state.put_with("db-password", "x", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    let path = "/v/kv-test/secrets/db-password/edit";
+    let (_, html) = w.page(path).await;
+    let tag = |html: &str, id: &str| {
+        let at = html.find(&format!("<input id=\"{id}\"")).unwrap();
+        html[at..at + html[at..].find('>').unwrap()].to_owned()
+    };
+    for id in ["reason", "ticket"] {
+        assert!(
+            !tag(&html, id).contains(" required"),
+            "{id}: only if loosened"
+        );
+    }
+    let field = |name: &str| support::hidden_value(&html, name).unwrap();
+    let (version, updated) = (field("version"), field("updated"));
+    let fields = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("enabled", "on"),
+        ("reveal", ""),
+    ];
+    let res = w.post(path, &fields).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = support::body_text(res).await;
+    for id in ["reason", "ticket"] {
+        let t = tag(&html, id);
+        assert!(t.contains("aria-invalid=\"true\""), "{t}");
+        assert!(t.contains(&format!(" {id}-error\"")), "{t}");
+        assert!(html.contains(&format!("id=\"{id}-error\"")), "{id}");
+        assert!(html.contains(&format!("href=\"#{id}\"")), "in the summary");
+    }
+}
+
+/// What is picked, or wrong, is said and not only shown.
+#[tokio::test]
+async fn state_is_never_only_a_colour() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "x");
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let (_, html) = w.page("/environments?parity=missing").await;
+    assert_eq!(html.matches(" tile-active").count(), 1);
+    assert!(html.contains("<a class=\"tile tile-active\" aria-current=\"true\""));
+    let (_, html) = w.page(&format!("/search?q={}", "a".repeat(101))).await;
+    assert!(html.contains("aria-describedby=\"q-help q-error\" aria-invalid=\"true\""));
+    assert!(html.contains("<p id=\"q-error\">That search is too long."));
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(!html.contains("q-error") && !html.contains("aria-invalid"));
+    // Sharing is off, so the page has nothing about it.
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(html.contains("#access-and-sharing\">Access</a>"), "{html}");
+}

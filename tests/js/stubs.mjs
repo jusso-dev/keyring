@@ -208,7 +208,7 @@ export class Element {
 
 // A fake clock. Timers only run when the test moves time on, so a test can
 // also model a background tab, where the clock moves but timers don't fire.
-class Clock {
+export class Clock {
   constructor() {
     this.now = 1_000_000;
     this.timers = new Map();
@@ -267,9 +267,8 @@ export class Clipboard {
 // children)` makes an element. Then run app.js (or `script`) against it.
 export function page(
   build,
-  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", storage } = {},
+  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", storage, tabs, clock = new Clock() } = {},
 ) {
-  const clock = new Clock();
   const doc = {
     activeElement: null,
     visibilityState: "visible",
@@ -310,6 +309,23 @@ export function page(
     win.fetch = (url, opts) => {
       fetches.push({ url, opts });
       return (fetch || (() => Promise.resolve({ status: 204, redirected: false })))(url, opts);
+    };
+  }
+  // Other tabs of the same browser: pages given the same list. A message
+  // goes to every one but the sender. `asleep` holds a tab's messages.
+  if (tabs) {
+    win.BroadcastChannel = class {
+      constructor() {
+        tabs.push(this);
+        this.held = [];
+      }
+      postMessage(data) {
+        for (const t of tabs) if (t !== this) t.asleep ? t.held.push({ data }) : t.onmessage({ data });
+      }
+      wake() {
+        this.asleep = false;
+        for (const e of this.held.splice(0)) this.onmessage(e);
+      }
     };
   }
   const ctx = vm.createContext({

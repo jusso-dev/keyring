@@ -70,7 +70,7 @@
         count.textContent = q && shown !== 0
           ? shown + " of " + rows.length + " " + noun + " on this page " +
             (shown === 1 ? "matches." : "match.") +
-            (paged ? " Press Filter to search every page." : "")
+            (paged ? " Choose Apply to search every page." : "")
           : "";
         if (empty && shown === 0) {
           empty.textContent = emptyText;
@@ -326,6 +326,7 @@
     var box = document.createElement("div");
     box.className = "notice notice-warn idle-notice";
     var text = document.createElement("p");
+    text.setAttribute("tabindex", "-1");
     var stay = document.createElement("button");
     stay.type = "button";
     stay.textContent = "Stay signed in";
@@ -340,15 +341,29 @@
     var main = document.getElementById("main") || body;
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
-    function reset() {
-      deadline = Date.now() + limit * 1000;
+    function reset(at) {
+      deadline = at + limit * 1000;
       state = "";
       box.hidden = true;
       clearTimeout(text.keyringSay);
       text.textContent = "";
       done.textContent = "";
     }
+    // Tabs share one session, and a page loaded in any keeps it going. Each
+    // says when it used it. One that was asleep is told late: count from then.
+    var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
+    function used() {
+      reset(Date.now());
+      if (tabs) tabs.postMessage(Date.now());
+    }
+    if (tabs) tabs.onmessage = function (e) {
+      if (e.data + limit * 1000 > deadline) {
+        reset(e.data);
+        check();
+      }
+    };
     function signedOut() {
+      if (document.activeElement === stay) text.focus();
       state = "out";
       stay.hidden = true;
       box.hidden = false;
@@ -380,7 +395,7 @@
         .then(function (res) {
           // An ended session is redirected to the sign-in page instead.
           if (res.status === 204) {
-            reset();
+            used();
             done.textContent = "You're still signed in.";
             done.focus();
           } else if (res.redirected || res.status === 401) {
@@ -391,7 +406,7 @@
         }, failed);
     });
 
-    reset();
+    used();
     setInterval(check, 15000);
     document.addEventListener("visibilitychange", check);
   }
@@ -403,25 +418,6 @@
   if (summary) {
     summary.focus();
   }
-
-  // A table wrapper is a tab stop, for keyboard scrolling, only while its
-  // table is wider than the box. Without this script every one is a stop.
-  var wraps = document.querySelectorAll("[data-table-wrap]");
-  var resizing = null;
-  function fit() {
-    wraps.forEach(function (w) {
-      if (w.scrollWidth > w.clientWidth) {
-        w.setAttribute("tabindex", "0");
-      } else {
-        w.removeAttribute("tabindex");
-      }
-    });
-  }
-  fit();
-  window.addEventListener("resize", function () {
-    clearTimeout(resizing);
-    resizing = setTimeout(fit, 150);
-  });
 
   // Characters left under a field with maxlength. Without the script the
   // line says the limit; the server checks it either way.

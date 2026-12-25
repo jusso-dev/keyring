@@ -168,6 +168,8 @@ pub struct Shell {
     pub password_policy: crate::password_policy::PasswordPolicy,
     /// `KEYRING_REQUIRE_OWNER`, for the owner field.
     pub require_owner: bool,
+    /// `KEYRING_SHARING` is on.
+    pub sharing: bool,
 }
 
 /// What the reason fields on a form need to know.
@@ -301,6 +303,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             shell.reason = ReasonAsk::from_config(config);
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;
+            shell.sharing = config.sharing;
         }
         Ok(shell)
     }

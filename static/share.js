@@ -47,7 +47,14 @@
     var timer = null;
     var asked = 0;
     var B = window.KeyringBehaviors;
-    var combo = B ? B.combobox(input, list, { choose: function (b) { b.click(); }, clear: function () { hidden.value = ""; clear(); status.textContent = ""; } }) : null;
+    var combo = B ? B.combobox(input, list, { choose: function (b) { b.click(); }, clear: function () { hidden.value = ""; stop(); clear(); status.textContent = ""; } }) : null;
+
+    // Drop a search still waiting, or still on its way: it would reopen the
+    // list.
+    function stop() {
+      clearTimeout(timer);
+      asked++;
+    }
 
     function clear() {
       while (list.firstChild) {
@@ -58,12 +65,7 @@
     }
 
     function choose(r) {
-      // A search still waiting, or still on its way, would reopen the list.
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      asked++;
+      stop();
       hidden.value = r.id;
       input.value = r.name || r.mail || r.upn || r.id;
       clear();
@@ -131,9 +133,7 @@
     input.addEventListener("input", function () {
       // Typing again drops the earlier pick, so a stale ID is never sent.
       hidden.value = "";
-      if (timer) {
-        clearTimeout(timer);
-      }
+      clearTimeout(timer);
       var q = input.value.trim().slice(0, MAX);
       if (q.length < MIN || GUID_RE.test(q.toLowerCase()) || q.indexOf("@") > 0) {
         asked++;

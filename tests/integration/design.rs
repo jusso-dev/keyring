@@ -1,0 +1,160 @@
+//! The colour tables in design.md against static/style.css: the same
+//! tokens, and every contrast ratio worked out again and high enough.
+
+use std::collections::BTreeMap;
+
+const CSS: &str = include_str!("../../static/style.css");
+const DESIGN: &str = include_str!("../../design.md");
+
+/// Lightness (0 to 1), chroma and hue in degrees.
+type Oklch = (f64, f64, f64);
+
+/// `--color-<name>` to its OKLCH value, as written and as numbers.
+fn tokens() -> BTreeMap<&'static str, (&'static str, Oklch)> {
+    CSS.lines()
+        .filter_map(|l| l.trim().strip_prefix("--color-"))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, value)| {
+            let value = value.split(';').next().unwrap().trim();
+            let numbers: Vec<f64> = value
+                .strip_prefix("oklch(")
+                .and_then(|v| v.strip_suffix(')'))
+                .unwrap_or_else(|| panic!("--color-{name} isn't oklch(): {value}"))
+                .split_whitespace()
+                .map(|n| n.trim_end_matches('%').parse().unwrap())
+                .collect();
+            assert_eq!(numbers.len(), 3, "--color-{name}: {value}");
+            (name, (value, (numbers[0] / 100.0, numbers[1], numbers[2])))
+        })
+        .collect()
+}
+
+/// The colour as a screen shows it: 8-bit sRGB.
+/// <https://bottosson.github.io/posts/oklab/>
+fn srgb((l, c, h): Oklch) -> [u8; 3] {
+    let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+    [
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
+    ]
+    .map(|x| {
+        let x = x.clamp(0.0, 1.0);
+        let e = if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (e * 255.0).round() as u8
+    })
+}
+
+/// WCAG 2 relative luminance.
+fn luminance(rgb: [u8; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|v| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: Oklch, b: Oklch) -> f64 {
+    let (a, b) = (luminance(srgb(a)), luminance(srgb(b)));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The cells of each table row that has four.
+fn rows() -> impl Iterator<Item = [&'static str; 4]> {
+    DESIGN.lines().filter_map(|l| {
+        let cells: Vec<&str> = l
+            .strip_prefix("| ")?
+            .strip_suffix(" |")?
+            .split(" | ")
+            .collect();
+        cells.try_into().ok()
+    })
+}
+
+#[test]
+fn the_contrast_maths_is_right() {
+    let (black, white) = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0));
+    assert_eq!(srgb(white), [255; 3]);
+    assert!((contrast(black, white) - 21.0).abs() < 0.001);
+    // #777777 on white, the usual example of a near miss.
+    let grey = (luminance([0x77; 3]) + 0.05).recip() * 1.05;
+    assert!((grey - 4.48).abs() < 0.01, "{grey}");
+}
+
+#[test]
+fn every_colour_is_in_the_design_as_the_stylesheet_has_it() {
+    let tokens = tokens();
+    let mut seen = Vec::new();
+    for [names, values, hexes, _] in rows().filter(|r| r[0].starts_with("`--color-")) {
+        let mut names = names.split(" / ").map(|n| n.trim_matches('`'));
+        let first = names.next().unwrap().strip_prefix("--color-").unwrap();
+        // `--color-ok` / `-tint` / `-rule`.
+        let all: Vec<String> = std::iter::once(first.to_owned())
+            .chain(names.map(|suffix| format!("{first}{suffix}")))
+            .collect();
+        let values: Vec<&str> = values.split(" / ").map(|v| v.trim_matches('`')).collect();
+        let hexes: Vec<&str> = hexes.split(" / ").map(|v| v.trim_matches('`')).collect();
+        assert_eq!(
+            (values.len(), hexes.len()),
+            (all.len(), all.len()),
+            "{first}"
+        );
+        for ((name, value), hex) in all.iter().zip(values).zip(hexes) {
+            let (css, colour) = tokens
+                .get(name.as_str())
+                .unwrap_or_else(|| panic!("--color-{name} isn't in static/style.css"));
+            assert_eq!(value, *css, "--color-{name}");
+            let [r, g, b] = srgb(*colour);
+            assert_eq!(hex, format!("#{r:02x}{g:02x}{b:02x}"), "--color-{name}");
+            seen.push(name.clone());
+        }
+    }
+    for name in tokens.keys() {
+        assert!(
+            seen.iter().any(|s| s == name),
+            "--color-{name} isn't in design.md"
+        );
+    }
+}
+
+#[test]
+fn every_contrast_ratio_is_as_stated_and_enough() {
+    let tokens = tokens();
+    let known = |names: &str| {
+        let list: Vec<&'static str> = names
+            .split(" / ")
+            .filter_map(|n| tokens.get_key_value(n).map(|(k, _)| *k))
+            .collect();
+        (list.len() == names.split(" / ").count()).then_some(list)
+    };
+    let mut checked = 0;
+    for [front, back, ratios, place] in rows() {
+        let (Some(front), Some(back)) = (known(front), known(back)) else {
+            continue;
+        };
+        let need = if place.contains("(3:1)") { 3.0 } else { 4.5 };
+        let ratios: Vec<&str> = ratios.split(" / ").collect();
+        assert_eq!(ratios.len(), front.len() * back.len(), "{place}");
+        let pairs = front
+            .iter()
+            .flat_map(|f| back.iter().map(move |b| (*f, *b)));
+        for ((f, b), stated) in pairs.zip(ratios) {
+            let actual = contrast(tokens[f].1, tokens[b].1);
+            assert_eq!(format!("{actual:.2}"), stated, "{f} on {b}");
+            assert!(actual >= need, "{f} on {b} is {actual:.2}, needs {need}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "only {checked} pairs read");
+}

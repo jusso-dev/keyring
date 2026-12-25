@@ -251,11 +251,33 @@
     return { refresh: refresh, close: close };
   }
 
+  // A table wrapper is a tab stop, for keyboard scrolling, only while its
+  // table is wider than the box. Without this script every one is a stop.
+  function tableStops(wraps) {
+    var resizing = null;
+    function fit() {
+      wraps.forEach(function (w) {
+        if (w.scrollWidth > w.clientWidth) {
+          w.setAttribute("tabindex", "0");
+        } else {
+          w.removeAttribute("tabindex");
+        }
+      });
+    }
+    fit();
+    window.addEventListener("resize", function () {
+      clearTimeout(resizing);
+      resizing = setTimeout(fit, 150);
+    });
+  }
+
   window.KeyringBehaviors = { recover: recover, combobox: combobox, menu: menu };
 
   try {
     list(document.querySelectorAll("details[data-behavior=\"menu\"]")).forEach(menu);
+    tableStops(list(document.querySelectorAll("[data-table-wrap]")));
   } catch (e) {
-    // The menus work without it: they are <details> elements.
+    // Menus are <details> elements and wrappers start as tab stops, so both
+    // work without it.
   }
 })();

@@ -9,7 +9,7 @@
   --color-paper-2: oklch(92.6% 0.013 255);
   --color-surface: oklch(100% 0 0);
   --color-rule: oklch(88.5% 0.013 255);
-  --color-rule-strong: oklch(68% 0.019 255);
+  --color-rule-strong: oklch(58% 0.019 255);
   /* Text */
   --color-ink: oklch(21% 0.024 258);
   --color-ink-2: oklch(44% 0.025 256);
@@ -103,6 +103,11 @@
 /* A backstop for reflow: clip, not hidden, so sticky still works. Tables
    scroll inside their own wrapper. */
 html, body { overflow-x: clip; }
+/* What a link in the page or a failed form goes to stays clear of the top
+   bar, which is stuck there (and isn't on a small screen, below). A field
+   brings its label and help with it. */
+html { scroll-padding-top: calc(var(--bar-height) + var(--space-sm)); }
+.stacked :is(input, select, textarea) { scroll-margin-top: 4rem; }
 body {
   margin: 0;
   font-size: var(--text-body);
@@ -390,7 +395,7 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   text-decoration: none;
   display: inline-block;
   min-width: 1.5rem;
-  padding: 2px 0;
+  padding: 4px 0;
   font-weight: 500;
 }
 .breadcrumb a:hover { color: var(--color-accent); text-decoration: underline; }
@@ -1442,6 +1447,19 @@ textarea[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: i
 .button-secondary + .field-help { display: inline; }
 .actions form { margin: 0; }
 
+/* Links that stand on their own, not in a sentence or a table, are at
+   least 24px tall. */
+.vault-picker a,
+.site-header .button-link,
+.horizon-links a,
+.chart-head a,
+.section-head > a,
+.actions > a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h-sm);
+}
+
 /* View switches */
 .view-switch { display: flex; flex-wrap: wrap; gap: 0 var(--space-3xs); margin: 0 0 var(--space-sm); border-bottom: 1px solid var(--color-rule); max-width: none; }
 .view-switch a {
@@ -1813,7 +1831,10 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
   .nav-icon { display: none; }
   .side-nav a { border-left: none; border-radius: var(--radius) var(--radius) 0 0; border-bottom: 3px solid transparent; padding: var(--space-3xs) var(--space-2xs); }
   .side-nav a[aria-current="page"] { border-bottom-color: var(--color-rail-accent); }
+  html { scroll-padding-top: 0; }
   .site-header { position: static; flex-wrap: wrap; padding: var(--space-2xs) var(--space-sm); }
+  /* A label holding a long name wraps rather than run out of its button. */
+  .button, button { white-space: normal; }
   .account { margin-left: 0; flex-wrap: wrap; white-space: normal; min-width: 0; max-width: 100%; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
   .site-search { margin-left: 0; width: 100%; }

@@ -27,6 +27,7 @@ mod certs_read;
 mod certs_upload;
 mod defender;
 mod descriptions;
+mod design;
 mod docs;
 mod environments;
 mod eventgrid_webhook;

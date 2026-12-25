@@ -71,11 +71,11 @@
 {% endfor %}
 
 <div class="tiles">
-  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}" href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">Total secrets</span></a>
-  <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}{% if counts.missing > 0 %} tile-error{% endif %}" href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
-  <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}{% if counts.attention > 0 %} tile-warn{% endif %}" href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
-  <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}{% if counts.drift > 0 %} tile-warn{% endif %}" href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
-  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}" href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">In sync</span></a>
+  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}"{% if query.parity.is_empty() %} aria-current="true"{% endif %} href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">Total secrets</span></a>
+  <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}{% if counts.missing > 0 %} tile-error{% endif %}"{% if query.parity == "missing" %} aria-current="true"{% endif %} href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
+  <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}{% if counts.attention > 0 %} tile-warn{% endif %}"{% if query.parity == "attention" %} aria-current="true"{% endif %} href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
+  <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}{% if counts.drift > 0 %} tile-warn{% endif %}"{% if query.parity == "drift" %} aria-current="true"{% endif %} href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
+  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">In sync</span></a>
 </div>
 
 <form class="filters" method="get" action="/environments" role="search" data-live-filter="env-table">

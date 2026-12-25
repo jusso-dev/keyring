@@ -47,6 +47,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - With a reveal limit set elsewhere, adding a 15th other tag got Key Vault's error page and lost the form, instead of a message on the field.
 - An import file cut off in the middle of its last line end added a carriage return to the last value, and `export` followed by a tab became part of the name.
 - CSV downloads guard full-width `=`, `+`, `-` and `@`, which some spreadsheets read as formulas.
+- Accessibility: text box, select and filter borders are dark enough to see (they had fallen to 2.3:1 to 2.9:1; the least is now 3.4:1). A link to a field with an error no longer leaves it behind the top bar. The reason asked for when loosening a reveal limit has its error on the field. Standalone links are at least 24px tall, long button labels wrap on a small screen, and the picked environment tile and a too-long search are said as well as shown.
+- A tab left open said "You have been signed out" while you were working in another tab. Tabs now tell each other when the session was used. Focus is no longer lost when the notice's button goes.
+- Escape in the share picker didn't cancel a search on its way, so the list opened under an empty box.
+- The Access tab said "Access and sharing" with sharing off.
 - Copying onto an existing secret cleared its content type, start date, expiry date or tags when their box was ticked but the source had none, or had an expiry that had passed. The review said they would stay; now they do. A date that wouldn't fit one the target keeps is refused.
 - Setting a value on a secret that already exists could wipe the rest of it. **Set across environments** and **Import secrets** wrote a new version with only what the form or file gave, so its owner, description, other tags, content type and expiry were lost and a disabled secret was turned back on. A copy onto an existing secret, and uploading a new version of a certificate, lost tags the same way. What is left blank now stays as it is, and the pages say so. An expiry that has passed isn't kept, as with a rollback.
 - A `.env` line with only a comment for a value (`API_KEY= # set in prod`) was imported with the comment as the secret. It now counts as having no value.
@@ -85,6 +89,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - Secret values in non-ASCII text were refused below Key Vault's real limit. Key Vault allows 25,600 characters counted in UTF-16 code units, not 25 KB of UTF-8, and the create, edit, import, multi-environment and typed-secret checks now count the same way (#170).
 
 ### Added
+- `design.md`'s colour and contrast tables, stale since the console redesign, match the stylesheet, and a test works them out again from it.
 - **Threat model** (`docs/threat-model.md`, README "Threat model"): a diagram of trust boundaries and where each threat is stopped, drawn by `tools/docs/build-threat-model.py`, and all 39 STRIDE threats with what stops them and what is left.
 - **OpenSSF Scorecard workflow** (`.github/workflows/scorecard.yml`) with pinned action SHAs, minimal token permissions, SARIF upload to GitHub Code Scanning and a public Scorecard badge in `README.md`.
 - **Azure VM & Confidential VM packaging (`infra/vm/`) and IMDS managed identity support**:

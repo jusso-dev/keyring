@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { page, settle } from "./stubs.mjs";
+import { Clock, page, settle } from "./stubs.mjs";
 
 // Let a `say()` land: it empties the region, then fills it 100 ms later.
 async function spoken(p) {
@@ -88,7 +88,7 @@ test("the live filter points at the server search when there are more pages", ()
   p.clock.advance(300);
   assert.equal(
     p.main.querySelector(".visually-hidden").textContent,
-    "1 of 2 secrets on this page matches. Press Filter to search every page.",
+    "1 of 2 secrets on this page matches. Choose Apply to search every page.",
   );
 });
 
@@ -188,6 +188,50 @@ test("a keepalive that finds the session gone says so", async () => {
   assert.match(notice(p).querySelector("p").textContent, /You have been signed out/);
 });
 
+test("focus on Stay signed in moves to the message when the button goes", async () => {
+  const p = idle({ fetch: () => Promise.resolve({ status: 200, redirected: true }) });
+  p.clock.advance(57 * 60_000);
+  stay(p).focus();
+  stay(p).click();
+  await spoken(p);
+  assert.equal(p.doc.activeElement, notice(p).querySelector("p"));
+});
+
+test("a session used in another tab isn't called signed out", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  clock.advance(56 * 60_000);
+  assert.equal(notice(a).hidden, false, "warned");
+  const b = idle({ clock, tabs });
+  assert.equal(notice(a).hidden, true, "a page loaded in another tab");
+  clock.advance(56 * 60_000);
+  assert.equal(notice(a).hidden, false);
+  assert.equal(notice(b).hidden, false);
+  stay(b).click();
+  await settle();
+  assert.equal(notice(a).hidden, true, "Stay signed in, in another tab");
+  clock.advance(61 * 60_000);
+  assert.equal(stay(a).hidden, true, "nothing in any tab for an hour");
+  assert.equal(stay(b).hidden, true);
+});
+
+test("a tab told late counts from when the session was used", () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  tabs[0].asleep = true;
+  clock.advance(30 * 60_000);
+  idle({ clock, tabs });
+  clock.advance(40 * 60_000);
+  assert.equal(stay(a).hidden, true, "it hasn't heard");
+  tabs[0].wake();
+  assert.equal(notice(a).hidden, true, "20 minutes left");
+  clock.advance(16 * 60_000);
+  assert.equal(notice(a).hidden, false);
+  assert.equal(stay(a).hidden, false, "warned, not signed out");
+});
+
 test("a keepalive that can't reach Keyring can be tried again", async () => {
   const p = idle({ fetch: () => Promise.reject(new Error("offline")) });
   p.clock.advance(57 * 60_000);
@@ -197,12 +241,13 @@ test("a keepalive that can't reach Keyring can be tried again", async () => {
   assert.match(notice(p).querySelector("p").textContent, /Couldn't reach Keyring/);
 });
 
-// Table wrappers as the _ui.html table_wrap macro renders them.
+// Table wrappers as the _ui.html table_wrap macro renders them (static/behaviors.js).
 function tables(widths) {
   return page((h) =>
     widths.map(([scrollWidth, clientWidth]) =>
       h("div", { class: "table-wrap", role: "region", tabindex: "0", "data-table-wrap": "", scrollWidth, clientWidth }),
     ),
+    { script: "behaviors.js" },
   );
 }
 

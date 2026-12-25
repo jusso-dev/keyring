@@ -78,6 +78,36 @@ test("a pick cancels the search still waiting, so the list stays closed", async 
   assert.match(status.textContent, /Picked Blair/);
 });
 
+test("Escape cancels a search still waiting or on its way", async () => {
+  const found = { status: 200, json: () => Promise.resolve({ results: [{ id: BLAIR, name: "Blair", mail: "", upn: "", type: "Person" }] }) };
+  for (const onItsWay of [false, true]) {
+    let answerNow;
+    const p = page(
+      (h) => [
+        h("form", { "data-share-picker": "/v/kv-test/share/people" }, [
+          h("input", { type: "hidden", "data-share-principal": "" }),
+          h("input", { id: "who", "data-share-query": "" }),
+          h("p", { "data-share-status": "" }),
+          h("ul", { "data-share-results": "", hidden: true }),
+        ]),
+      ],
+      { script: ["behaviors.js", "share.js"], fetch: () => new Promise((r) => (answerNow = () => r(found))) },
+    );
+    const { input, list, status } = parts(p.main);
+    input.value = "bla";
+    input.dispatch("input");
+    if (onItsWay) p.clock.advance(400);
+    input.dispatch("keydown", { key: "Escape", preventDefault() {} });
+    p.clock.advance(400);
+    if (onItsWay) answerNow();
+    await settle();
+    assert.equal(p.fetches.length, onItsWay ? 1 : 0);
+    assert.equal(input.value, "");
+    assert.equal(list.hidden, true, `on its way: ${onItsWay}`);
+    assert.equal(status.textContent, "");
+  }
+});
+
 test("short queries, emails and object IDs don't search, and typing drops a pick", async () => {
   const { main, clock, fetches } = form(answer({ results: [] }));
   const { hidden } = parts(main);
