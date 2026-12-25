@@ -73,6 +73,30 @@ async fn detail_shows_public_key_as_pem_and_jwk() {
     assert!(html.contains(EC_PEM.lines().nth(1).unwrap()));
 }
 
+/// A start date is set in the portal or the CLI. Until it comes Key Vault
+/// won't sign, encrypt or wrap with the key, so "Active" would be wrong.
+#[tokio::test]
+async fn a_key_that_hasnt_started_isnt_active() {
+    let w = support::world().await;
+    let now = keyring::azure::secrets::now_ts();
+    let starts = now + 10 * 86_400 + 60;
+    w.kv.state
+        .add_key_with("next-key", "RSA", |v| v.nbf = Some(starts));
+    w.kv.state
+        .add_key_with("this-key", "RSA", |v| v.nbf = Some(now - 60));
+    let date = keyring::dates::format_datetime(starts);
+    for (key, waits) in [("next-key", true), ("this-key", false)] {
+        let (_, html) = w.page(&format!("/v/kv-test/keys/{key}")).await;
+        assert_eq!(html.contains(">Not active yet<"), waits, "{key}: {html}");
+        assert_eq!(html.contains(">Active<"), !waits, "{key}: {html}");
+        let says = format!(
+            "<dt>Active from</dt><dd>{date} (in 10 days). Until then it only decrypts, unwraps and verifies.</dd>"
+        );
+        assert_eq!(html.contains(&says), waits, "{key}: {html}");
+        assert_eq!(html.contains("Active from"), waits, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn create_with_defaults_in_one_step() {
     let w = support::world().await;

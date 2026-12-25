@@ -25,6 +25,8 @@ pub(crate) struct KeyVersion {
     /// Moved by "Update Key", as on a real vault.
     pub updated: i64,
     pub exp: Option<i64>,
+    /// A start date, which only other tools set.
+    pub nbf: Option<i64>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -116,6 +118,9 @@ fn attrs(v: &KeyVersion) -> Value {
     let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": "Recoverable+Purgeable"});
     if let Some(e) = v.exp {
         a["exp"] = json!(e);
+    }
+    if let Some(n) = v.nbf {
+        a["nbf"] = json!(n);
     }
     a
 }
@@ -506,6 +511,7 @@ impl KvState {
             created: super::keyvault::BASE_TIME,
             updated: super::keyvault::BASE_TIME,
             exp: None,
+            nbf: None,
             tags: BTreeMap::new(),
         });
     }

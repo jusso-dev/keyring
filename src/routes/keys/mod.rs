@@ -106,6 +106,10 @@ pub(super) struct KeyRow {
     pub expires: String,
     pub expires_note: String,
     pub expiry: ExpiryState,
+    /// Its start date, with how far off, when it has one that is still to
+    /// come. Until then Key Vault won't sign, encrypt or wrap with it. Set
+    /// outside Keyring.
+    pub starts: Option<String>,
     /// Tags, without the description, owner and notify.
     pub tags: Vec<(String, String)>,
     /// The note in the `description` tag, or empty.
@@ -142,6 +146,10 @@ impl KeyRow {
                 .map(|e| dates::relative_days(e, now))
                 .unwrap_or_default(),
             expiry: a.expiry_state(now),
+            starts: a.not_before.filter(|n| *n > now).map(|n| {
+                let left = dates::relative_days(n, now);
+                format!("{} ({left})", dates::format_datetime(n))
+            }),
             tags: meta.tags,
             description: meta.description,
             owners: meta.owners,

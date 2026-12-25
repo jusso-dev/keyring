@@ -76,6 +76,8 @@ pub(super) struct CertRow {
     pub thumbprint: String,
     pub expires: String,
     pub expires_note: String,
+    /// It is valid only from a day still to come.
+    pub not_yet_valid: bool,
     pub expiry: CertExpiry,
     pub created: String,
     pub created_at: Option<i64>,
@@ -116,6 +118,7 @@ impl CertRow {
                 .expires
                 .map(|e| dates::relative_days(e, now))
                 .unwrap_or_default(),
+            not_yet_valid: a.not_yet_valid(now),
             expiry: cert_expiry(a.expires, now),
             created: a.created.map(dates::format_datetime).unwrap_or_default(),
             created_at: a.created,

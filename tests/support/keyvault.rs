@@ -219,6 +219,7 @@ impl KvState {
             created: t,
             updated: t,
             exp: None,
+            nbf: None,
             tags: BTreeMap::new(),
         };
         edit(&mut v);

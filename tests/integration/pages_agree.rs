@@ -89,14 +89,17 @@ fn fill(kv: &KvState, rng: &mut Rng) {
     for n in 0..14 {
         if rng.usize(3) > 0 {
             let (ends, made) = when(rng);
+            let starts = [None, None, Some(made), Some(now + DAY)][rng.usize(4)];
             let t = tags(rng);
             let on = rng.usize(5) > 0;
             kv.put_with(&format!("s-{n}"), "x", |v| {
                 (v.exp, v.created, v.updated, v.tags, v.enabled) = (ends, made, made, t, on);
+                v.nbf = starts;
             });
         }
         if rng.usize(4) == 0 {
             let (ends, made) = when(rng);
+            let starts = [None, None, Some(made), Some(now + DAY)][rng.usize(4)];
             let t = tags(rng);
             let on = rng.usize(5) > 0;
             let der = support::pem_first_cert(support::TEST_CERT_PEM);
@@ -108,16 +111,19 @@ fn fill(kv: &KvState, rng: &mut Rng) {
                 |v| {
                     v.exp = Some(ends.unwrap_or(now + 500 * DAY));
                     (v.created, v.updated, v.tags, v.enabled) = (made, made, t, on);
+                    v.nbf = starts;
                 },
             );
             kv.add_backing_secret(&name, &v, "x", "application/x-pkcs12".into());
         }
         if rng.usize(4) == 0 {
             let (ends, made) = when(rng);
+            let starts = [None, None, Some(made), Some(now + DAY)][rng.usize(4)];
             let t = tags(rng);
             let on = rng.usize(5) > 0;
             kv.add_key_with(&format!("k-{n}"), "RSA", |v| {
                 (v.exp, v.created, v.updated, v.tags, v.enabled) = (ends, made, made, t, on);
+                v.nbf = starts;
             });
         }
     }
@@ -431,4 +437,69 @@ async fn search_finds_what_the_lists_find() {
     }
     assert!(bad.is_empty(), "{hits} hits; {bad:?}");
     assert!(hits > 300, "{hits}");
+}
+
+/// The badges in the row that links to `item`, one of a list's rows.
+fn badges(html: &str, item: &str) -> Vec<String> {
+    let row = html
+        .split("<tr")
+        .find(|r| r.contains(&format!("href=\"{item}\"")))
+        .unwrap_or_else(|| panic!("no row for {item}"));
+    badges_in(row)
+}
+
+fn badges_in(html: &str) -> Vec<String> {
+    html.split("<span class=\"badge ")
+        .skip(1)
+        .map(|b| words(&b[b.find('>').unwrap() + 1..b.find("</span>").unwrap()]))
+        // Under Expires, not a status.
+        .filter(|b| b != "No expiry")
+        .collect()
+}
+
+/// An item has the same status in its vault's list, on its own page, in
+/// Search and on Environments.
+#[tokio::test]
+async fn an_item_has_one_status() {
+    const VAULTS: [&str; 2] = ["kv-pay-dev", "kv-pay-prod"];
+    let mut rng = Rng::from_env(0x5eed_0014);
+    let mut seen = BTreeSet::new();
+    for _ in 0..4 {
+        let states: Vec<Arc<KvState>> = VAULTS.iter().map(|_| Arc::default()).collect();
+        for s in &states {
+            fill(s, &mut rng);
+        }
+        let w = support::world_of_vaults_with(VAULTS.into_iter().zip(states).collect(), &[]).await;
+        let (_, search) = w.page("/search?q=-").await;
+        let (_, matrix) = w
+            .page(&format!("/environments?vaults={}", VAULTS.join(",")))
+            .await;
+        for v in VAULTS {
+            for kind in ["secrets", "certificates", "keys"] {
+                let (_, list) = w.page(&format!("/v/{v}/{kind}")).await;
+                for name in names(&list, v) {
+                    let item = format!("/v/{v}/{name}");
+                    let listed = badges(&list, &item);
+                    let (_, own) = w.page(&item).await;
+                    let own = badges_in(between(&own, "<div class=\"badges\">", "</div>"));
+                    assert_eq!(own, listed, "{item}: its own page");
+                    // Search leaves out how old the value is.
+                    let mut status = listed.clone();
+                    status.retain(|b| !b.starts_with("Not changed"));
+                    assert_eq!(badges(&search, &item), status, "{item}: Search");
+                    if name.starts_with("secrets/s-") {
+                        let cell = between(&matrix, &format!("<a href=\"{item}\""), "</td>");
+                        assert_eq!(badges_in(cell), listed, "{item}: Environments");
+                    }
+                    seen.insert((kind, status.join(", ")));
+                }
+            }
+        }
+    }
+    for kind in ["secrets", "certificates", "keys"] {
+        for status in ["Active", "Expired", "Not active yet", "Disabled"] {
+            let got = seen.contains(&(kind, status.to_owned()));
+            assert!(got, "no {kind} was {status}: {seen:?}");
+        }
+    }
 }

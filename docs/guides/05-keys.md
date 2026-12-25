@@ -46,7 +46,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 6. Open the key.
 
-   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. "Safe to share. The private key never leaves Key Vault."
+   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. "Safe to share. The private key never leaves Key Vault." A key given a start date in the portal or the CLI is marked **Not active yet** and shows **Active from** until that date.
 
    ![A key's page.](../images/screenshots/key-detail.png)
 

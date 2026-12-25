@@ -41,7 +41,7 @@
     <tr data-filter-text="{{ row.filter_text }}"{% if !row.enabled %} class="row-muted"{% endif %}>
       <td><input type="checkbox" id="pick-{{ row.name }}" name="item" value="{{ row.name }}" form="bulk-form"><label for="pick-{{ row.name }}" class="visually-hidden">Select {{ row.name }}</label></td>
       <th scope="row" class="cell-fluid"><a class="item-name clip clip-lg" href="{{ shell.vault_prefix() }}/keys/{{ row.name }}">{{ row.name }}</a></th>
-      <td class="cell-wrap">{{ ui::status(row.enabled, row.is_expired(), row.is_expiring(), false, false, row.managed) }}{% if !row.stale.is_empty() %} <span class="badge badge-warn">{{ row.stale }}</span>{% endif %}</td>
+      <td class="cell-wrap">{{ ui::status(row.enabled, row.is_expired(), row.is_expiring(), false, row.starts.is_some(), row.managed) }}{% if !row.stale.is_empty() %} <span class="badge badge-warn">{{ row.stale }}</span>{% endif %}</td>
       <td class="note-cell col-p2 cell-fluid">{{ ui::note_cell(row.description) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(row.owners.owner_shown()) }}</td>
       <td class="nowrap col-p3">{{ ui::or_none(row.created) }}</td>

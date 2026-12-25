@@ -52,7 +52,6 @@ pub(super) struct Status {
     pub within30: bool,
     /// Certificates only: their list shows a 90 day band too.
     pub within90: bool,
-    /// Secrets only, as on the secrets list.
     pub not_yet: bool,
     pub managed: bool,
 }
@@ -70,7 +69,7 @@ impl Status {
                 && !expired
                 && !within30
                 && left.is_some_and(|d| d <= 90 * DAY),
-            not_yet: i.kind == ItemType::Secret && i.not_before.is_some_and(|n| n > now),
+            not_yet: i.not_before.is_some_and(|n| n > now),
             managed: i.managed,
         }
     }
