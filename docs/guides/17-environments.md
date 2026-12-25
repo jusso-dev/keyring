@@ -29,7 +29,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 2. Switch to another workload group using the tabs at the top, or open **Choose vaults to compare** (up to 8), tick the vaults you want, and select **Compare selected**.
 
-3. Look at the summary tiles across the top: **Total secrets**, **Missing in an environment**, **Needs attention**, **Metadata differs** and **In sync**. Select any tile to filter the table to those rows.
+3. Look at the summary tiles across the top: **Total secrets**, **Missing in an environment**, **Needs attention**, **Metadata differs** and **In sync**. Select any tile to filter the table to those rows. The tiles count what matches the search, tag and owner filters.
 
    Rows with problems sit at the top: missing secrets first, then expired, expiring, disabled or stale secrets, then metadata differences (such as a different owner, content type, reveal limit or enabled state between environments), then secrets that are in sync.
 

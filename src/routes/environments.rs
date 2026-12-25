@@ -102,11 +102,9 @@ impl EnvQuery {
             || self.mine_on()
     }
 
+    /// The filters but for the parity picked.
     fn matches(&self, row: &MatrixRow, upn: Option<&str>) -> bool {
         if self.mine_on() && !row.owned_by(upn) {
-            return false;
-        }
-        if !self.parity.is_empty() && row.parity.slug() != self.parity {
             return false;
         }
         let q = self.q.trim().to_ascii_lowercase();
@@ -114,6 +112,18 @@ impl EnvQuery {
             return false;
         }
         row.has_tag(&self.tag)
+    }
+
+    /// Keep the rows that match, and count them for the tiles before the
+    /// parity picked is applied: a tile's link keeps the other filters, so
+    /// its number is how many rows it opens.
+    fn apply(&self, rows: &mut Vec<MatrixRow>, upn: Option<&str>) -> MatrixCounts {
+        rows.retain(|r| self.matches(r, upn));
+        let counts = MatrixCounts::of(rows);
+        if !self.parity.is_empty() {
+            rows.retain(|r| r.parity.slug() == self.parity);
+        }
+        counts
     }
 }
 
@@ -288,6 +298,8 @@ struct MatrixPage {
     rows: Vec<MatrixRow>,
     pager: Pager,
     counts: MatrixCounts,
+    /// There is no secret in what was read, whatever the filters.
+    none_found: bool,
     query: EnvQuery,
     vaults_csv: String,
     asked: Asked,
@@ -457,12 +469,9 @@ pub(super) async fn page(
         .filter_options()
     };
 
-    let upn = session.0.user.username.clone();
-    let rows: Vec<MatrixRow> = matrix
-        .rows
-        .into_iter()
-        .filter(|r| query.matches(r, upn.as_deref()))
-        .collect();
+    let none_found = matrix.rows.is_empty();
+    let mut rows = matrix.rows;
+    let counts = query.apply(&mut rows, session.0.user.username.as_deref());
 
     let enc = crate::auth::return_to::encode;
     let groups: Vec<GroupTab> = sel
@@ -511,7 +520,8 @@ pub(super) async fn page(
         columns: matrix.columns,
         rows,
         pager,
-        counts: matrix.counts,
+        counts,
+        none_found,
         query,
         vaults_csv,
         asked: sel.asked,
@@ -554,8 +564,7 @@ pub(super) async fn csv(
     let picked = repeated_vaults(uri.query());
     let sel = select_vaults(all, &query.group, &query.vaults, &picked);
     let mut matrix = load_matrix(&state, &session, &sel.selected).await;
-    let upn = session.0.user.username.clone();
-    matrix.rows.retain(|r| query.matches(r, upn.as_deref()));
+    query.apply(&mut matrix.rows, session.0.user.username.as_deref());
 
     Ok(crate::routes::forms::csv_response(
         "keyring-environments.csv",

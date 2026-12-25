@@ -33,8 +33,8 @@
 </form>
 <p class="toolbar-meta"><strong>{{ total }} certificate{% if total != 1 %}s{% endif %}</strong>
   {% if expired > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=expired">{{ expired }} expired</a>{% endif %}
-  {% if within30 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=30">{{ within30 }} expiring within 30 days</a>{% endif %}
-  {% if within90 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=90">{{ within90 }} more within 90 days</a>{% endif %}
+  {% if within30 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=30">{{ within30 }} {% if expired > 0 %}expired or {% endif %}expiring within 30 days</a>{% endif %}
+  {% if within90 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=90">{{ within90 }} {% if expired > 0 %}expired or {% endif %}expiring within 90 days</a>{% endif %}
 </p>
 {% if rows.is_empty() %}
 <div class="empty-state"><p>No certificates match. Try a shorter search or clear the filters.</p></div>

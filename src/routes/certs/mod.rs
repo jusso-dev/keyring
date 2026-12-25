@@ -261,8 +261,12 @@ pub(super) async fn list(
         .collect();
     let total = all.len();
     let expired = all.iter().filter(|r| r.is_expired()).count();
-    let within30 = all.iter().filter(|r| r.within30()).count();
-    let within90 = all.iter().filter(|r| r.within90()).count();
+    // As the filters they link to: each takes in the ones before it.
+    let at_least = |own: usize, before: usize| if own > 0 { own + before } else { 0 };
+    let only30 = all.iter().filter(|r| r.within30()).count();
+    let only90 = all.iter().filter(|r| r.within90()).count();
+    let within30 = at_least(only30, expired);
+    let within90 = at_least(only90, only30 + expired);
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),

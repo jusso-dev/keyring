@@ -38,10 +38,11 @@ async fn list_shows_expiry_bands_and_thumbprints() {
     let (status, html) = w.page("/v/kv-test/certificates").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("5 certificates"));
+    // Each says what its own filter lists, below.
     assert!(
-        html.contains("1 expired")
-            && html.contains("1 expiring within 30 days")
-            && html.contains("1 more within 90 days")
+        html.contains(">1 expired<")
+            && html.contains(">2 expired or expiring within 30 days<")
+            && html.contains(">3 expired or expiring within 90 days<")
     );
     assert!(html.contains("badge-error\">Expired"));
     assert!(html.contains("Expires within 30 days"));

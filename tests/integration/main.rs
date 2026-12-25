@@ -27,6 +27,7 @@ mod bulk_changes;
 mod certs_lifecycle;
 mod certs_read;
 mod certs_upload;
+mod counts_agree;
 mod defender;
 mod descriptions;
 mod design;

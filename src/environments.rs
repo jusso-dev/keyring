@@ -434,7 +434,7 @@ impl MatrixRow {
     }
 }
 
-/// Summary counts across every row in the matrix (before filtering).
+/// How many rows there are of each parity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MatrixCounts {
     pub total: usize,
@@ -442,6 +442,19 @@ pub struct MatrixCounts {
     pub missing: usize,
     pub attention: usize,
     pub drift: usize,
+}
+
+impl MatrixCounts {
+    pub fn of(rows: &[MatrixRow]) -> Self {
+        let n = |p: Parity| rows.iter().filter(|r| r.parity == p).count();
+        Self {
+            total: rows.len(),
+            complete: n(Parity::Complete),
+            missing: n(Parity::Missing),
+            attention: n(Parity::Attention),
+            drift: n(Parity::Drift),
+        }
+    }
 }
 
 /// One vault column in the matrix.
@@ -458,7 +471,6 @@ pub struct MatrixColumn {
 pub struct Matrix {
     pub columns: Vec<MatrixColumn>,
     pub rows: Vec<MatrixRow>,
-    pub counts: MatrixCounts,
     /// Names a certificate holds, in lower case, and the columns it holds
     /// them in. A name held only by certificates has no row.
     managed: BTreeMap<String, BTreeSet<usize>>,
@@ -535,7 +547,6 @@ impl Matrix {
         }
 
         let mut rows = Vec::with_capacity(by_name.len());
-        let mut counts = MatrixCounts::default();
 
         for (key, (display_name, present_map)) in by_name {
             let held = managed.get(&key);
@@ -643,19 +654,14 @@ impl Matrix {
             }
 
             let parity = if has_missing {
-                counts.missing += 1;
                 Parity::Missing
             } else if has_attention {
-                counts.attention += 1;
                 Parity::Attention
             } else if !drift_notes.is_empty() {
-                counts.drift += 1;
                 Parity::Drift
             } else {
-                counts.complete += 1;
                 Parity::Complete
             };
-            counts.total += 1;
 
             rows.push(MatrixRow {
                 name: display_name,
@@ -683,7 +689,6 @@ impl Matrix {
         Self {
             columns,
             rows,
-            counts,
             managed,
         }
     }
@@ -1080,11 +1085,12 @@ mod tests {
         );
 
         let m = Matrix::build(cols, &items, now, 365);
-        assert_eq!(m.counts.total, 4);
-        assert_eq!(m.counts.missing, 1);
-        assert_eq!(m.counts.attention, 1);
-        assert_eq!(m.counts.drift, 1);
-        assert_eq!(m.counts.complete, 1);
+        let counts = MatrixCounts::of(&m.rows);
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.missing, 1);
+        assert_eq!(counts.attention, 1);
+        assert_eq!(counts.drift, 1);
+        assert_eq!(counts.complete, 1);
         // Sorted: missing, attention, drift, complete.
         assert_eq!(m.rows[0].name, "only-in-dev");
         assert_eq!(m.rows[0].parity, Parity::Missing);
