@@ -657,11 +657,16 @@ impl VaultItemCounts {
     }
 }
 
+/// A whole percentage. 100 means all of them and 0 none, so one left out of
+/// many is 99, never rounded away.
 fn pct(part: usize, total: usize) -> u32 {
-    if total == 0 {
+    if part == 0 || total == 0 {
         return 0;
     }
-    ((part as f64 / total as f64) * 100.0).round() as u32
+    if part >= total {
+        return 100;
+    }
+    (((part as f64 / total as f64) * 100.0).round() as u32).clamp(1, 99)
 }
 
 fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
@@ -1115,8 +1120,9 @@ impl OrgSnapshot {
         let posture_score = if scored.is_empty() {
             0
         } else {
-            (scored.iter().map(|&p| u64::from(p)).sum::<u64>() as f64 / scored.len() as f64).round()
-                as u32
+            // Rounded as pct() is: 100 only when every control is.
+            let sum: usize = scored.iter().map(|&p| p as usize).sum();
+            pct(sum, scored.len() * 100)
         };
         let (posture_label, posture_badge) = if total_vaults == 0 {
             ("No vaults", "badge-muted")
@@ -1349,7 +1355,7 @@ impl OrgSnapshot {
             top,
         };
 
-        // Executive remediation action items
+        // Executive remediation action items, the most pressing first.
         let mut actions = Vec::new();
         if open.high + open.medium > 0 {
             actions.push(ActionItem {
@@ -1406,6 +1412,15 @@ impl OrgSnapshot {
                 href: "/vault-health",
             });
         }
+        if vaults_off > 0 {
+            actions.push(ActionItem {
+                priority: "High",
+                badge_class: "badge-error",
+                title: format!("Turn on Defender for Key Vault for {}", count(vaults_off, "vault")),
+                detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
+                href: "/defender",
+            });
+        }
         let open_net = network_known.saturating_sub(pass_network);
         if open_net > 0 {
             actions.push(ActionItem {
@@ -1414,15 +1429,6 @@ impl OrgSnapshot {
                 title: format!("Restrict public network access on {}", count(open_net, "Key Vault")),
                 detail: "Set default firewall action to Deny or disable public access and route workloads and Keyring over Azure Private Endpoints.".to_owned(),
                 href: "/vault-health",
-            });
-        }
-        if vaults_off > 0 {
-            actions.push(ActionItem {
-                priority: "High",
-                badge_class: "badge-error",
-                title: format!("Turn on Defender for Key Vault for {}", count(vaults_off, "vault")),
-                detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
-                href: "/defender",
             });
         }
         let unowned_vaults = total_vaults.saturating_sub(pass_owners);
@@ -1920,6 +1926,129 @@ mod tests {
             .collect();
         let t = Thresholds::default();
         OrgSnapshot::build(vaults, items, &skipped, vaults.len(), t, d, 1_760_000_000)
+    }
+
+    /// 100% is every one of them. One credential in hundreds with no expiry
+    /// must not round to that, in its own control or in the score.
+    #[test]
+    fn a_percentage_never_rounds_away_the_last_few() {
+        let cases = [
+            (0, 0, 0),
+            (0, 400, 0),
+            (1, 400, 1),
+            (1, 3, 33),
+            (2, 3, 67),
+            (399, 400, 99),
+            (400, 400, 100),
+        ];
+        for (part, total, p) in cases {
+            assert_eq!(pct(part, total), p, "{part} of {total}");
+        }
+        let now = 1_760_000_000;
+        let items: Vec<Item> = (0..400)
+            .map(|i| {
+                let ends = (i > 0).then_some(now + 200 * DAY);
+                make_item("kv-a", &format!("s{i}"), ItemType::Secret, ends, now)
+            })
+            .collect();
+        let vault = make_vault("kv-a", "prod", true, true, true);
+        let snap = snapshot(&[vault], &items, &[], &all_read());
+        let expiry = snap.controls.iter().find(|c| c.total == 400).unwrap();
+        assert_eq!((expiry.passed, expiry.pct), (399, 99), "{}", expiry.label);
+        assert_eq!(snap.posture_score, 99);
+    }
+
+    /// Whatever is in the estate, the report's parts add up to each other
+    /// and its actions come in the order of their priorities.
+    #[test]
+    fn the_parts_of_a_report_add_up() {
+        let now = 1_760_000_000;
+        // A small fixed sequence, so a failure repeats.
+        let mut seed = 26_122_026_u64;
+        let mut below = |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for case in 0..400 {
+            let vaults: Vec<Vault> = (0..below(5))
+                .map(|i| {
+                    let env = ["prod", "dev", "test", ""][below(4) as usize];
+                    let mut v = make_vault(
+                        &format!("kv-{i}"),
+                        env,
+                        below(2) == 0,
+                        below(2) == 0,
+                        below(2) == 0,
+                    );
+                    v.rbac = below(3) > 0;
+                    v.health.soft_delete = [Some(true), Some(false), None][below(3) as usize];
+                    v
+                })
+                .collect();
+            let mut items = Vec::new();
+            for v in &vaults {
+                for n in 0..below(9) {
+                    let kind =
+                        [ItemType::Secret, ItemType::Certificate, ItemType::Key][below(3) as usize];
+                    let days = below(500) as i64 - 100;
+                    let ends = (below(4) > 0).then_some(now + days * DAY);
+                    let made = now - below(800) as i64 * DAY;
+                    let mut i = make_item(&v.name, &format!("i{n}"), kind, ends, made);
+                    i.enabled = below(5) > 0;
+                    i.managed = below(6) == 0;
+                    items.push(i);
+                }
+            }
+            let skipped: Vec<&str> = vaults
+                .iter()
+                .map(|v| v.name.as_str())
+                .filter(|_| below(4) == 0)
+                .collect();
+            let plan = ["Standard", "Free"][below(2) as usize];
+            let d = Defender::from_rows(Ok(vec![("sub-1".into(), plan.into())]), Ok(vec![]));
+            let s = snapshot(&vaults, &items, &skipped, &d);
+
+            let shown = items.iter().filter(|i| !i.managed).count();
+            let on = items.iter().filter(|i| !i.managed && i.enabled).count();
+            assert_eq!(s.total_items, shown, "case {case}");
+            assert_eq!(s.disabled, shown - on, "case {case}");
+            let sum = |v: Vec<usize>| v.into_iter().sum::<usize>();
+            let donut = sum(s.health_donut.iter().map(|x| x.count).collect());
+            assert_eq!(donut, shown, "case {case}: the ring");
+            let bars = sum(s.horizon.iter().map(|x| x.count).collect());
+            assert_eq!(bars, on, "case {case}: the horizon");
+            let rows = sum(s.vault_rows.iter().map(|x| x.total_items).collect());
+            assert_eq!(rows, shown, "case {case}: the vaults");
+            let envs = sum(s.env_distribution.iter().map(|x| x.total_items).collect());
+            assert_eq!(envs, shown, "case {case}: the environments");
+            assert_eq!(s.vault_rows.len(), vaults.len(), "case {case}");
+            assert_eq!(s.prod_vaults + s.non_prod_vaults, vaults.len());
+
+            for c in &s.controls {
+                assert!(c.passed <= c.total, "case {case}: {}", c.label);
+                let (all, none) = (c.passed == c.total && c.total > 0, c.passed == 0);
+                assert_eq!(c.pct == 100, all, "case {case}: {}", c.label);
+                assert_eq!(c.pct == 0, none, "case {case}: {}", c.label);
+            }
+            let perfect = s.controls.iter().all(|c| c.passed == c.total);
+            let any = s.controls.iter().any(|c| c.total > 0);
+            assert_eq!(s.posture_score == 100, perfect && any, "case {case}");
+
+            for r in &s.vault_rows {
+                let unread = skipped.contains(&r.name.as_str()) || r.soft_delete.is_none();
+                assert!(!unread || r.risk_label != "Low", "case {case}: {}", r.name);
+            }
+            let rank = |p: &str| {
+                ["Critical", "High", "Medium", "Standard"]
+                    .iter()
+                    .position(|x| *x == p)
+            };
+            let order: Vec<_> = s.actions.iter().map(|a| rank(a.priority)).collect();
+            assert!(order.iter().all(Option::is_some), "case {case}");
+            assert!(order.is_sorted(), "case {case}: {:?}", s.actions);
+        }
     }
 
     /// A control nobody could read isn't in the score, so the score says how

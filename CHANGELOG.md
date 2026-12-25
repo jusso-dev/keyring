@@ -74,6 +74,8 @@ If you deployed the VM or Terraform templates from `main` before a release, `all
 - Uploading or creating a certificate while a request for the same name was in progress blamed a deleted certificate that wasn't there. The page says what the request is and leads to it. Names being recovered or deleted are told apart as well.
 - PIM doesn't end access in its first five minutes, so revoking a share just made by mistake failed with only Azure's code to go by. The page says that the person can still read the secret, when to try again, and that disabling the secret stops them. Turning a role off too soon, and asking for one twice, are explained as well.
 - "Cancel this request" could never work on a certificate request that had failed, because Key Vault only takes a request to cancel for one in progress. It is now "Remove this request", and does. One that was issued meanwhile is said to be, and cancelling one with an issuer says that the issuer may still issue it.
+- The executive report and Home rounded 399 of 400 credentials up to "100%", in the control and in the security posture score. 100% is only said when it is all of them, and 0% when it is none.
+- The executive report listed "Restrict public network access" (Medium) above "Turn on Defender for Key Vault" (High). Its actions come in the order of their priorities.
 - An owner tag that isn't a plain address was cut off in a list, with no way to see the rest. Its cell opens like the others.
 - **Share** was offered on a secret with a reveal limit, and **Copy to another vault** on a disabled one, where each is always refused.
 - An item that isn't there offered only **Try again**. It leads to the list it isn't in as well.
