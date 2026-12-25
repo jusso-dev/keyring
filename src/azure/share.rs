@@ -32,7 +32,7 @@ use crate::auth::session::Session;
 use crate::azure::audit::is_safe_resource_id;
 use crate::azure::authz::{AUTHORIZATION_API, is_guid, list_all, role_guid};
 use crate::azure::client::acknowledged;
-use crate::azure::pim::{Outcome, PIM_API, parse_time};
+use crate::azure::pim::{Answer, Outcome, PIM_API, parse_time};
 use crate::azure::{AzureClient, AzureError, Resource};
 
 /// Key Vault Secrets User: read a secret's value. The only role Keyring
@@ -204,7 +204,7 @@ pub async fn grant_pim(
     session: &Session,
     management_url: &str,
     g: &Grant<'_>,
-) -> Result<Outcome, AzureError> {
+) -> Result<Answer, AzureError> {
     let scope = g.checked()?;
     let role = role_definition_id(g.vault_id);
     let text = marker(g.sharer_oid, g.until);
@@ -230,9 +230,7 @@ pub async fn grant_pim(
     let reply: StatusReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, &body)
         .await?;
-    Ok(Outcome::of(
-        reply.properties.status.as_deref().unwrap_or_default(),
-    ))
+    Answer::read(reply.properties.status)
 }
 
 /// PIM `AdminRemove` for a share Keyring made through PIM.
@@ -244,7 +242,7 @@ pub async fn revoke_pim(
     secret: &str,
     principal_id: &str,
     sharer_oid: &str,
-) -> Result<Outcome, AzureError> {
+) -> Result<Answer, AzureError> {
     let scope = secret_scope(vault_id, secret).ok_or(AzureError::Unreadable)?;
     if !is_guid(principal_id) || !is_guid(sharer_oid) {
         return Err(AzureError::Unreadable);
@@ -267,9 +265,7 @@ pub async fn revoke_pim(
     let reply: StatusReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, &body)
         .await?;
-    Ok(Outcome::of(
-        reply.properties.status.as_deref().unwrap_or_default(),
-    ))
+    Answer::read(reply.properties.status)
 }
 
 #[derive(Serialize)]
@@ -500,7 +496,7 @@ fn standing(rows: Vec<Wrapped<RequestProps>>) -> Vec<PimShare> {
         let done = p
             .status
             .as_deref()
-            .is_some_and(|s| Outcome::of(s) == Outcome::Done);
+            .is_some_and(|s| Outcome::of(s) == Some(Outcome::Done));
         let created = p.created_on.as_deref().and_then(parse_time);
         match p.request_type.as_deref() {
             // `Revoked` on a request to assign means it was taken back.

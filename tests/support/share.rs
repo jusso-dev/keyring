@@ -364,7 +364,7 @@ pub(crate) fn answer(
                 principal_type: "User".into(),
                 description: None,
             });
-        } else if p["requestType"] == "AdminRemove" {
+        } else if p["requestType"] == "AdminRemove" && status == "Provisioned" {
             let pid = p["principalId"].as_str().unwrap_or_default().to_owned();
             s.assignments
                 .retain(|a| !(a.scope.eq_ignore_ascii_case(&scope) && a.principal_id == pid));

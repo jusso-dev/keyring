@@ -840,9 +840,9 @@ pub(super) async fn activate(
     };
     match sent {
         Err(_) => Err(in_doubt(&session.0, shell, &vault, true)),
-        Ok(Ok(status)) => {
+        Ok(Ok(pim::Answer { outcome, status })) => {
             session.0.forget_permissions();
-            Ok(match Outcome::of(&status) {
+            Ok(match outcome {
                 Outcome::Done => {
                     render(&result(Outcome::Done, "Role turned on", status)).into_response()
                 }
@@ -1448,29 +1448,27 @@ pub(super) async fn deactivate(
     )
     .await;
     match sent {
-        Ok(Ok(status)) if Outcome::of(&status) != Outcome::Refused => {
+        Ok(Ok(pim::Answer { outcome, status })) => {
             session.0.forget_permissions();
-            let mut res = Redirect::to(&mine).into_response();
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::success(
+            let said = match outcome {
+                Outcome::Done => Flash::success(
                     "Role turned off. Key Vault can take a few minutes to see the change.",
                 ),
-            );
-            Ok(res)
-        }
-        Ok(Ok(status)) => {
-            crate::audit::end(AuditOutcome::Denied, &status);
+                Outcome::Waiting => {
+                    crate::audit::end(AuditOutcome::Success, &status);
+                    Flash::success(
+                        "Asked PIM to turn the role off. Someone has to approve it first, so the role is still on.",
+                    )
+                }
+                Outcome::Refused => {
+                    crate::audit::end(AuditOutcome::Denied, &status);
+                    Flash::error(format!(
+                        "PIM didn't turn the role off. It answered {status}."
+                    ))
+                }
+            };
             let mut res = Redirect::to(&mine).into_response();
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::error(format!(
-                    "PIM didn't turn the role off. It answered {}.",
-                    crate::audit::safe_code(&status)
-                )),
-            );
+            flash::set(&state, &mut res, &said);
             Ok(res)
         }
         Ok(Err(

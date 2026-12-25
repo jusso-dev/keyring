@@ -15,6 +15,7 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::audit::{MAX_ROWS, Range};
 use crate::azure::audit_keyring::{self, KeyringEvent, KeyringQuery};
+use crate::azure::pim;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::forms::FieldErrors;
@@ -49,6 +50,8 @@ pub(super) struct Row {
     /// Recorded as failed, but Azure gave no clear answer, or the request
     /// ended before one came, so it may have been done.
     pub unknown: bool,
+    /// Taken by PIM, which waits for someone to approve it.
+    pub waiting: bool,
     pub reason_code: String,
     pub client_ip: String,
     /// Free text a person typed. Askama escapes it.
@@ -74,6 +77,7 @@ impl Row {
             outcome: e.outcome.clone(),
             unknown: [crate::audit::OUTCOME_UNKNOWN, crate::audit::CANCELLED]
                 .contains(&e.reason_code.as_str()),
+            waiting: pim::Outcome::of(&e.reason_code) == Some(pim::Outcome::Waiting),
             reason_code: e.reason_code.clone(),
             client_ip: e.client_ip.clone(),
             reason: e.reason.clone(),

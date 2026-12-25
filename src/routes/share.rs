@@ -38,7 +38,7 @@ use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::authz::{self, is_guid};
 use crate::azure::graph::{self, GraphProblem, Principal};
-use crate::azure::pim::Outcome;
+use crate::azure::pim::{Answer, Outcome};
 use crate::azure::secrets::{is_managed, now_ts};
 use crate::azure::share::{self, Path as SharePath};
 use crate::notify::share::{self as share_notify, Side};
@@ -550,9 +550,15 @@ pub(crate) async fn grant(
     )
     .await;
     let (path, waiting) = match pim {
-        Ok(Ok(Outcome::Done)) => (SharePath::Pim, false),
-        Ok(Ok(Outcome::Waiting)) => (SharePath::Pim, true),
-        Ok(Ok(Outcome::Refused)) => {
+        Ok(Ok(Answer { outcome, status })) if outcome != Outcome::Refused => {
+            let waiting = outcome == Outcome::Waiting;
+            if waiting {
+                // Nobody has access yet.
+                crate::audit::end(crate::audit::Outcome::Success, &status);
+            }
+            (SharePath::Pim, waiting)
+        }
+        Ok(Ok(_)) => {
             crate::audit::end(crate::audit::Outcome::Failed, "pim_refused");
             return Err(no_store(
                 PageError::new(
@@ -1243,25 +1249,41 @@ pub(crate) async fn revoke(
             share::revoke_plain(&state.azure, &session.0, &url, &vault_id, &name, &a.name),
         )
         .await
-        .map(|r| r.map(|_| Outcome::Done)),
-        Found::Pim(p) => {
-            tokio::time::timeout(
-                REQUEST_TIMEOUT,
-                share::revoke_pim(
-                    &state.azure,
-                    &session.0,
-                    &url,
-                    &vault_id,
-                    &name,
-                    &p.principal_id,
-                    &me,
-                ),
-            )
-            .await
-        }
+        .map(|r| r.map(|()| None)),
+        Found::Pim(p) => tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            share::revoke_pim(
+                &state.azure,
+                &session.0,
+                &url,
+                &vault_id,
+                &name,
+                &p.principal_id,
+                &me,
+            ),
+        )
+        .await
+        .map(|r| r.map(Some)),
+    };
+    let revoked = |msg: String| {
+        let mut res = Redirect::to(&back).into_response();
+        flash::set(&state, &mut res, &Flash::success(msg));
+        res
     };
     match done {
-        Ok(Ok(Outcome::Refused)) => {
+        Ok(Ok(Some(Answer {
+            outcome: Outcome::Waiting,
+            status,
+        }))) => {
+            crate::audit::end(crate::audit::Outcome::Success, &status);
+            Ok(revoked(format!(
+                "Asked to revoke the share of {name}. PIM needs someone to approve it first, so the person still has access."
+            )))
+        }
+        Ok(Ok(Some(Answer {
+            outcome: Outcome::Refused,
+            ..
+        }))) => {
             crate::audit::end(crate::audit::Outcome::Failed, "pim_refused");
             Err(no_store(
                 PageError::new(
@@ -1272,17 +1294,9 @@ pub(crate) async fn revoke(
             )
             .into())
         }
-        Ok(Ok(_)) => {
-            let mut res = Redirect::to(&back).into_response();
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::success(format!(
-                    "Revoked the share of {name}. Azure can take a few minutes to apply it."
-                )),
-            );
-            Ok(res)
-        }
+        Ok(Ok(_)) => Ok(revoked(format!(
+            "Revoked the share of {name}. Azure can take a few minutes to apply it."
+        ))),
         Ok(Err(e)) => Err(azure_refused(shell, &e, Asked::Revoke, lead, &back, &back)),
         Err(_) => Err(timed_out(shell, &back)),
     }

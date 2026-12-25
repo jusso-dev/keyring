@@ -14,7 +14,7 @@ use support::fault::{Broken, Fault};
 use support::ingestion::{self, MockIngestion};
 
 /// Wait for every event so far to arrive, and return those after `skip`.
-async fn events(
+pub(crate) async fn events(
     w: &support::World,
     ingest: &MockIngestion,
     skip: usize,

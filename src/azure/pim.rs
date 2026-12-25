@@ -293,7 +293,7 @@ fn waiting(p: InstanceProps) -> Option<Pending> {
     let activating = p
         .request_type
         .is_some_and(|t| t.eq_ignore_ascii_case("SelfActivate"));
-    (activating && Outcome::of(&status) == Outcome::Waiting).then_some(())?;
+    (activating && Outcome::of(&status) == Some(Outcome::Waiting)).then_some(())?;
     Some(Pending {
         scope: p.scope,
         role: role_guid(&p.role_definition_id)?.to_ascii_lowercase(),
@@ -408,10 +408,10 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// From ARM's `status`. Unknown values count as refused, so Keyring
-    /// never says a role is on when it can't tell.
-    pub fn of(status: &str) -> Self {
-        match status {
+    /// From ARM's `status`. `None` for a word Keyring doesn't know: ARM took
+    /// the request, and what became of it can't be told.
+    pub fn of(status: &str) -> Option<Self> {
+        Some(match status {
             "Provisioned"
             | "Granted"
             | "ScheduleCreated"
@@ -427,8 +427,33 @@ impl Outcome {
             "PendingApproval" | "PendingApprovalProvisioning" | "PendingAdminDecision" => {
                 Self::Waiting
             }
-            _ => Self::Refused,
-        }
+            "Denied"
+            | "AdminDenied"
+            | "Failed"
+            | "FailedAsResourceIsLocked"
+            | "Canceled"
+            | "TimedOut"
+            | "Invalid" => Self::Refused,
+            _ => return None,
+        })
+    }
+}
+
+/// How ARM answered a request, and its own word for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub outcome: Outcome,
+    /// One of the words [`Outcome::of`] knows, such as `PendingApproval`.
+    pub status: String,
+}
+
+impl Answer {
+    /// Unreadable without a status Keyring knows, so the caller says that the
+    /// request may have gone through, and not that it did or didn't.
+    pub(super) fn read(status: Option<String>) -> Result<Self, AzureError> {
+        let status = status.ok_or(AzureError::Unreadable)?;
+        let outcome = Outcome::of(&status).ok_or(AzureError::Unreadable)?;
+        Ok(Self { outcome, status })
     }
 }
 
@@ -502,13 +527,12 @@ pub struct Activation<'a> {
 
 /// `PUT {scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{new GUID}`
 /// with `requestType` `SelfActivate`, at the eligibility's own scope.
-/// Returns ARM's `status`, checked to be a plain word.
 pub async fn activate(
     azure: &AzureClient,
     session: &Session,
     management_url: &str,
     a: &Activation<'_>,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     let e = a.eligibility;
     if !is_guid(a.principal_id) || !(1..=HARD_MAX_MINUTES).contains(&a.minutes) {
         return Err(AzureError::Unreadable);
@@ -543,7 +567,7 @@ pub async fn deactivate(
     management_url: &str,
     principal_id: &str,
     active: &Active,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     if !is_guid(principal_id) {
         return Err(AzureError::Unreadable);
     }
@@ -567,7 +591,7 @@ async fn send(
     management_url: &str,
     scope: &str,
     body: &RequestBody<'_>,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     if !is_safe_scope(scope) || !is_safe_id(body.properties.role_definition_id) {
         return Err(AzureError::Unreadable);
     }
@@ -578,11 +602,7 @@ async fn send(
     let reply: RequestReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, body)
         .await?;
-    Ok(reply
-        .properties
-        .status
-        .filter(|s| is_word(s))
-        .unwrap_or_else(|| "Unknown".to_owned()))
+    Answer::read(reply.properties.status)
 }
 
 /// The ARM error code PIM gives when the activation needs a stronger
@@ -935,20 +955,25 @@ mod tests {
 
     #[test]
     fn outcomes() {
-        assert_eq!(Outcome::of("Provisioned"), Outcome::Done);
-        assert_eq!(Outcome::of("Granted"), Outcome::Done);
-        assert_eq!(Outcome::of("PendingApproval"), Outcome::Waiting);
-        assert_eq!(Outcome::of("PendingAdminDecision"), Outcome::Waiting);
+        assert_eq!(Outcome::of("Provisioned"), Some(Outcome::Done));
+        assert_eq!(Outcome::of("Granted"), Some(Outcome::Done));
+        assert_eq!(Outcome::of("PendingApproval"), Some(Outcome::Waiting));
+        assert_eq!(Outcome::of("PendingAdminDecision"), Some(Outcome::Waiting));
         for s in [
             "Denied",
             "Failed",
+            "FailedAsResourceIsLocked",
             "AdminDenied",
             "TimedOut",
             "Invalid",
             "Canceled",
-            "Whatever",
         ] {
-            assert_eq!(Outcome::of(s), Outcome::Refused, "{s}");
+            assert_eq!(Outcome::of(s), Some(Outcome::Refused), "{s}");
+        }
+        // Neither a yes nor a no.
+        for s in [None, Some(""), Some("Whatever"), Some("provisioned")] {
+            assert_eq!(s.and_then(Outcome::of), None, "{s:?}");
+            assert!(Answer::read(s.map(str::to_owned)).is_err(), "{s:?}");
         }
     }
 

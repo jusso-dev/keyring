@@ -95,16 +95,19 @@ async fn shows_keyring_events_read_as_the_person() {
 
 /// "Failed" is only for what certainly wasn't done. A change Azure gave no
 /// clear answer to is recorded as failed with a reason code that says so.
+/// "Done" isn't for what still waits for an approval.
 #[tokio::test]
-async fn a_change_that_may_have_been_made_isnt_shown_as_failed() {
-    for (code, badge) in [
-        ("outcome_unknown", "badge-warn\">Unknown"),
-        ("cancelled", "badge-warn\">Unknown"),
-        ("item_busy", "badge-muted\">Failed"),
-        ("ForbiddenByRbac", "badge-muted\">Failed"),
+async fn the_result_says_what_the_reason_code_adds() {
+    for (outcome, code, badge) in [
+        ("failed", "outcome_unknown", "badge-warn\">Unknown"),
+        ("failed", "cancelled", "badge-warn\">Unknown"),
+        ("failed", "item_busy", "badge-muted\">Failed"),
+        ("failed", "ForbiddenByRbac", "badge-muted\">Failed"),
+        ("success", "PendingApproval", "badge-warn\">Needs approval"),
+        ("success", "no_change", "badge-ok\">Done"),
     ] {
         let w = world().await;
-        let mut e = event("kv-test", "secret.set", "failed");
+        let mut e = event("kv-test", "secret.set", outcome);
         e.push(("ReasonCode", json!(code)));
         *w.arm.state.keyring_rows.lock().unwrap() = vec![e];
         let (_, html) = w.page("/v/kv-test/audit/keyring").await;

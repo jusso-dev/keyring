@@ -31,7 +31,12 @@ async fn world_with(extra: &[(&'static str, String)]) -> World {
         ("KEYRING_TEST_GRAPH_URL", graph.url()),
     ];
     env.extend(extra.iter().cloned());
-    let w = support::world_configured(env, |_| {}).await;
+    let w = support::world_configured(env, |c| {
+        if let Some(sink) = &mut c.audit_sink {
+            sink.tuning.flush_every = std::time::Duration::from_millis(5);
+        }
+    })
+    .await;
     *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
     w.kv.state.put("db-password", VALUE);
     graph.add(Person::user(USER_OID, "Alex Example", "alex@example.com"));
@@ -1027,6 +1032,81 @@ async fn a_revoke_that_fails_says_what_is_left() {
             status != 500,
             "{status}: {html}"
         );
+    }
+}
+
+/// PIM takes a request and answers with a word. Done, waiting for someone,
+/// and refused are three different things on the page and in the audit log,
+/// and a word Keyring doesn't know is none of them.
+#[tokio::test]
+async fn what_pim_answers_is_what_is_said_and_logged() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let unclear = "Keyring can&#39;t tell if that worked";
+    let unknown = keyring::audit::OUTCOME_UNKNOWN;
+    for (answer, shared, revoked, outcome, code) in [
+        (
+            "Provisioned",
+            "Shared db-password with",
+            "Revoked the share of db-password",
+            "success",
+            "",
+        ),
+        (
+            "PendingApproval",
+            "Asked to share db-password with",
+            "so the person still has access",
+            "success",
+            "PendingApproval",
+        ),
+        (
+            "Denied",
+            "<h1>Not shared</h1>",
+            "<h1>Not revoked</h1>",
+            "failed",
+            "pim_refused",
+        ),
+        ("SomethingNew", unclear, unclear, "failed", unknown),
+        ("", unclear, unclear, "failed", unknown),
+    ] {
+        let World { mut w, .. } = world_with(&sink).await;
+        let signed_in = w.cookie.clone();
+        for (action, says) in [("share.grant", shared), ("share.revoke", revoked)] {
+            let revoke = action == "share.revoke";
+            w.cookie.clone_from(&signed_in);
+            if revoke {
+                // One to revoke.
+                w.arm.state.share.lock().unwrap().pim_status = None;
+                share_with(&w, BLAIR, "", &in_days(5)).await;
+            }
+            let skip = crate::audit_truth::events(&w, &ingest, 0, 0).await.len();
+            w.arm.state.share.lock().unwrap().pim_status = Some(answer);
+            let res = if revoke {
+                w.post(
+                    "/v/kv-test/secrets/db-password/share/revoke",
+                    &[("principal", BLAIR), ("confirm_name", "db-password")],
+                )
+                .await
+            } else {
+                share_with(&w, BLAIR, "", &in_days(5)).await
+            };
+            let html = if let Some(flash) = support::flash_cookie(&res) {
+                assert_eq!(location(&res), "/v/kv-test/secrets/db-password");
+                w.cookie = format!("{signed_in}; {flash}");
+                w.page("/v/kv-test/secrets/db-password").await.1
+            } else {
+                body_text(res).await
+            };
+            assert!(html.contains(says), "{action} {answer:?}: {html}");
+            let rows = crate::audit_truth::events(&w, &ingest, skip, 1).await;
+            assert_eq!(rows.len(), 1, "{action} {answer:?}");
+            assert_eq!(rows[0]["Action"], action);
+            assert_eq!(rows[0]["Outcome"], outcome, "{action} {answer:?}");
+            let got = rows[0]["ReasonCode"].as_str().unwrap_or_default();
+            assert_eq!(got, code, "{action} {answer:?}");
+            assert_eq!(rows[0]["SharePrincipalId"], BLAIR);
+        }
     }
 }
 

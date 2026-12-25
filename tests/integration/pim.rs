@@ -358,6 +358,22 @@ async fn request_refused() {
     let html = body_text(w.post(FORM, &form_fields(&[])).await).await;
     assert!(html.contains("Nothing was turned on"), "{html}");
 
+    // A word Keyring doesn't know is neither a yes nor a no.
+    for unknown in [
+        serde_json::json!({"properties": {"status": "SomethingNew"}}),
+        serde_json::json!({"properties": {}}),
+        serde_json::json!({}),
+    ] {
+        reply(&w, 201, unknown.clone());
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{unknown}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("Keyring can&#39;t tell if the role was turned on"),
+            "{unknown}: {html}"
+        );
+    }
+
     // A policy rule ARM names puts the person back on the form.
     reply(
         &w,
@@ -508,18 +524,28 @@ async fn no_clear_answer_from_pim_is_not_called_a_failure() {
         html.contains("Keyring can&#39;t tell if the role was turned off"),
         "{html}"
     );
-    // A refusal is a refusal, and says so on My access.
+    // A refusal is a refusal, and says so on My access. Waiting is neither.
     let signed_in = w.cookie.clone();
     for (status, body, says) in [
         (
             403,
             serde_json::json!({"error": {"code": "AuthorizationFailed", "message": "private"}}),
-            "Azure gave the code AuthorizationFailed.",
+            "PIM didn&#39;t turn the role off. Azure gave the code AuthorizationFailed.",
         ),
         (
             201,
             serde_json::json!({"properties": {"status": "Denied"}}),
-            "It answered Denied.",
+            "PIM didn&#39;t turn the role off. It answered Denied.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "PendingApproval"}}),
+            "Someone has to approve it first, so the role is still on.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "Revoked"}}),
+            "Role turned off.",
         ),
     ] {
         reply(&w, status, body);
@@ -528,7 +554,6 @@ async fn no_clear_answer_from_pim_is_not_called_a_failure() {
         let flash = support::flash_cookie(&res).expect("a message");
         w.cookie = format!("{signed_in}; {flash}");
         let (_, html) = w.page("/v/kv-test/my-access").await;
-        assert!(html.contains("PIM didn&#39;t turn the role off."), "{html}");
         assert!(html.contains(says), "{html}");
     }
 }
