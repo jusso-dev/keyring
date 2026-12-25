@@ -72,6 +72,21 @@ async fn slow_headers_are_cut_off() {
     assert!(n == 0 || text.starts_with("HTTP/1.1 408"), "{text}");
 }
 
+/// The next request's headers have the same time to arrive, so a connection
+/// nobody is using doesn't keep its place under the cap.
+#[tokio::test]
+async fn idle_connections_are_closed() {
+    let (addr, _tx, _handle) = start().await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    assert!(health(&mut s).await.starts_with("HTTP/1.1 200"));
+    let idle = Instant::now();
+    let limit = keyring::serve::HEADER_READ_TIMEOUT;
+    let mut buf = [0u8; 1];
+    let closed = tokio::time::timeout(limit + Duration::from_secs(5), s.read(&mut buf)).await;
+    assert_eq!(closed.expect("still open").unwrap_or(0), 0);
+    assert!(idle.elapsed() >= limit - Duration::from_secs(1));
+}
+
 async fn start_with(
     limits: keyring::serve::Limits,
 ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {

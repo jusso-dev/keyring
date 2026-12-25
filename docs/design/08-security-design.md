@@ -114,7 +114,7 @@ Threats T25 to T34, and controls C23 to C27, were added in version 1.1 for reque
 - **Access shows object IDs, not names**, and app registration credentials aren't shown. The Access page and the access review make no Graph call. Only sharing uses Graph, delegated, for names (decision D24).
 - **A plain share has no end date in Azure** (T30), and the gates that would slow a stolen session's shares are off by default (T29).
 - **Activity and access request emails** go to addresses set in tags that people with tag write control; the allow-list is what holds them to the organisation (T25, T26).
-- **The connection cap is shared** by every client; idle connections and slow bodies are limited only by the request limit and connection age.
+- **The connection cap is shared** by every client; slow bodies are limited only by the request limit and connection age. Idle connections are closed after 10 seconds.
 - **Pinned names outlive a closed tab** until the next sign-out or Clear.
 - **Zeroising covers Keyring's own copies** of tokens, not those inside `reqwest` and `serde_json`.
 - **A panic** gives that one request a 500 page; sessions survive it.

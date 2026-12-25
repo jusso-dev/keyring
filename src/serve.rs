@@ -2,7 +2,8 @@
 //!
 //! Like `axum::serve`, plus limits on slow or greedy clients:
 //! - request headers must arrive within [`HEADER_READ_TIMEOUT`], so a client
-//!   trickling headers can't hold a connection open;
+//!   trickling headers can't hold a connection open. The wait for the next
+//!   request counts, so an idle connection closes after that long too;
 //! - at most [`MAX_CONNECTIONS`] connections are open at once. Past that,
 //!   new ones wait in the listen backlog instead of using up file handles;
 //! - a connection is asked to close after [`MAX_CONNECTION_AGE`], and is cut
