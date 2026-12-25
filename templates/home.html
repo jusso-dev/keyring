@@ -60,20 +60,20 @@
 
     <a class="kpi-card kpi-accent" href="/search">
       <div class="kpi-top"><span class="kpi-label">Managed credentials</span></div>
-      <div class="kpi-value">{{ s.total_items }}</div>
-      <div class="kpi-sub">{{ crate::text::count(s.secrets_count, "secret") }} · {{ crate::text::count(s.certs_count, "cert") }} · {{ crate::text::count(s.keys_count, "key") }}</div>
+      <div class="kpi-value">{{ s.tally(s.total_items) }}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ crate::text::count(s.secrets_count, "secret") }} · {{ crate::text::count(s.certs_count, "cert") }} · {{ crate::text::count(s.keys_count, "key") }}{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.expired > 0 || s.expiring_warn > 0 %}kpi-danger{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry">
       <div class="kpi-top"><span class="kpi-label">Expired or within {{ s.expiry_warn_days }} days</span></div>
-      <div class="kpi-value">{{ s.expired + s.expiring_warn }}</div>
-      <div class="kpi-sub">{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days</div>
+      <div class="kpi-value">{{ s.tally(s.expired + s.expiring_warn) }}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ s.expired }} expired · {{ s.expiring_warn }} within {{ s.expiry_warn_days }} days{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.neglected > 0 %}kpi-warn{% elif s.skipped_vaults == 0 %}kpi-ok{% endif %}" href="/expiry/age">
       <div class="kpi-top"><span class="kpi-label">Stale or no expiry</span></div>
-      <div class="kpi-value">{{ s.neglected }}</div>
-      <div class="kpi-sub">{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry</div>
+      <div class="kpi-value">{{ s.tally(s.neglected) }}</div>
+      <div class="kpi-sub">{% if s.items_unread() %}No vault could be read{% else %}{{ s.stale }} over {{ s.stale_after_days }} days old · {{ s.no_expiry }} no expiry{% endif %}</div>
     </a>
 
     <a class="kpi-card {% if s.defender.open.high > 0 %}kpi-danger{% elif s.defender.open.total() > 0 || s.defender.vaults_off > 0 %}kpi-warn{% elif s.defender.alerts_error.is_some() || s.defender.vaults_unknown > 0 %}kpi-accent{% else %}kpi-ok{% endif %}" href="/defender">
@@ -239,8 +239,8 @@
         <th scope="row"><a class="item-name" href="/v/{{ v.name }}/secrets">{{ v.name }}</a></th>
         <td><span class="badge {% if v.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ v.env_label }}</span></td>
         <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
-        <td>{{ v.total_items }}</td>
-        <td>{{ v.expired }} / {{ v.expiring_30 }}</td>
+        <td>{{ v.items() }}</td>
+        <td>{{ v.expiring() }}</td>
         <td class="cell-wrap">{{ v.issues_summary }}</td>
       </tr>
       {% endfor %}

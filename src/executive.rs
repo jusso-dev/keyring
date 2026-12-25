@@ -415,6 +415,27 @@ pub struct VaultRiskRow {
     pub issues_summary: String,
 }
 
+impl VaultRiskRow {
+    fn counted(&self, shown: String) -> String {
+        match self.read_error {
+            None => shown,
+            Some(_) if self.total_items == 0 => "Not read".to_owned(),
+            Some(_) => format!("\u{2265}{shown}"),
+        }
+    }
+
+    /// How many secrets, certificates and keys: at least that many when some
+    /// couldn't be listed.
+    pub(crate) fn items(&self) -> String {
+        self.counted(self.total_items.to_string())
+    }
+
+    /// Expired, then expiring within 30 days.
+    pub(crate) fn expiring(&self) -> String {
+        self.counted(format!("{} / {}", self.expired, self.expiring_30))
+    }
+}
+
 /// Prioritised executive remediation item.
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionItem {
@@ -586,6 +607,24 @@ fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
 }
 
 impl OrgSnapshot {
+    /// Not one secret, certificate or key was read, of any vault.
+    pub(crate) fn items_unread(&self) -> bool {
+        self.total_vaults > 0 && self.read_vaults == 0 && self.total_items == 0
+    }
+
+    /// A headline count of secrets, certificates or keys: at least `n` when
+    /// a vault couldn't be read in full, and no number when none could.
+    pub(crate) fn tally(&self, n: impl std::borrow::Borrow<usize>) -> String {
+        let n = *n.borrow();
+        if self.items_unread() {
+            "Not read".to_owned()
+        } else if self.skipped_vaults > 0 {
+            format!("\u{2265}{n}")
+        } else {
+            n.to_string()
+        }
+    }
+
     pub(crate) fn build(
         vaults: &[Vault],
         items: &[Item],

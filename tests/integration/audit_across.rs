@@ -509,3 +509,58 @@ async fn a_vault_in_an_accented_resource_group_is_said_to_be_missing() {
         "{csv}"
     );
 }
+
+/// "No refused requests" is a claim about logs. With none read, or some
+/// missing, the page doesn't make it for them.
+#[tokio::test]
+async fn an_empty_report_claims_no_more_than_was_read() {
+    let w = support::world().await;
+    setup(&w);
+    w.arm.state.workspace_events.lock().unwrap().clear();
+    let empty = |html: &str| {
+        let at = html.find("class=\"empty-state\"").expect("an empty report");
+        html[at..at + html[at..].find("</div>").unwrap()].to_owned()
+    };
+    let nothing = "No vault&#39;s audit log was read";
+    let part = ", in the logs that were read";
+    for (report, says) in [
+        ("refused", "No refused requests in this time range"),
+        ("deletes", "Nothing in this time range"),
+        ("reads", "Nothing in this time range"),
+    ] {
+        let page = format!("/audit?report={report}");
+        // kv-quiet sends its log nowhere.
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = Vec::new();
+        let (_, html) = w.page(&page).await;
+        assert!(
+            empty(&html).contains(&format!("{says}{part}.")),
+            "{report}: {html}"
+        );
+        // Every workspace refuses.
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/shared".into(), 403),
+            ("/workspaces/own".into(), 403),
+        ];
+        let (_, html) = w.page(&page).await;
+        let said = empty(&html);
+        assert!(
+            said.contains(nothing) && !said.contains(says),
+            "{report}: {said}"
+        );
+        assert!(!html.contains("Covers 0"), "{html}");
+    }
+    // Everything read, and nothing there.
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = Vec::new();
+    w.arm
+        .state
+        .vaults
+        .lock()
+        .unwrap()
+        .retain(|v| v["name"] != "kv-quiet");
+    let (_, html) = w.page("/audit?report=refused").await;
+    let said = empty(&html);
+    assert!(
+        said.contains("No refused requests in this time range."),
+        "{said}"
+    );
+}

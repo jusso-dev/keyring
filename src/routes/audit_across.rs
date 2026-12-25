@@ -473,6 +473,20 @@ impl AcrossPage {
     fn is_grouped(&self) -> bool {
         self.report.is_some_and(Report::grouped)
     }
+
+    /// Said in place of an empty report when no vault's log was read: an
+    /// empty one would read as nothing having happened.
+    fn nothing_read(&self) -> &'static str {
+        "No vault's audit log was read, so this report can't say what happened."
+    }
+
+    /// Some of what the person can see isn't in the report.
+    fn left_out(&self) -> bool {
+        self.capped_vaults
+            || !(self.no_logging.is_empty()
+                && self.settings_not_read.is_empty()
+                && self.workspaces_not_read.is_empty())
+    }
 }
 
 fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> AcrossPage {

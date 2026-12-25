@@ -234,3 +234,55 @@ async fn one_of_each_is_one_secret_not_one_secrets() {
         assert!(body.contains(says), "{path}: {body}");
     }
 }
+
+/// The headline figures are what people quote, so each says "at least" when
+/// a vault was left out, and none is given when nothing was read.
+#[tokio::test]
+async fn headline_figures_claim_no_more_than_was_read() {
+    let pages = ["/", "/reports/executive", "/reports/executive/export"];
+    let figures = |html: &str| -> String {
+        ["kpi-value\">", "kpi-num\">", "kpi-sub\">"]
+            .iter()
+            .flat_map(|c| html.split(*c).skip(1))
+            .map(|v| v.split('<').next().unwrap().to_owned() + "|")
+            .collect()
+    };
+    for (what, refused, credentials, expired) in [
+        ("read", None, "3|", "0|"),
+        ("in part", Some("/keys"), "\u{2265}2|", "\u{2265}0|"),
+        ("not at all", Some(""), "Not read|", "Not read|"),
+    ] {
+        let w = crate::hardening::seeded().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        if let Some(path) = refused {
+            w.kv.state.fail_each.lock().unwrap().push((
+                axum::http::Method::GET,
+                path.into(),
+                403,
+                "ForbiddenByRbac",
+            ));
+        }
+        for page in pages {
+            let (_, html) = w.page(page).await;
+            let shown = figures(&html);
+            assert!(shown.contains(credentials), "{what} {page}: {shown}");
+            assert!(shown.contains(expired), "{what} {page}: {shown}");
+            let none = what == "not at all";
+            assert_eq!(
+                shown.contains("No vault could be read"),
+                none,
+                "{what} {page}: {shown}"
+            );
+            assert_eq!(shown.contains("0 expired"), !none, "{what} {page}: {shown}");
+            // The vault's own row.
+            assert_eq!(html.contains("<td>Not read</td>"), none, "{what} {page}");
+        }
+        let (_, report) = w.page("/reports/executive/export").await;
+        let says = match what {
+            "read" => "this estate holds <strong>3</strong>",
+            "in part" => "this estate holds at least <strong>2</strong>",
+            _ => "what this estate holds could not be read for this report.",
+        };
+        assert!(report.contains(says), "{what}: {report}");
+    }
+}

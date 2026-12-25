@@ -237,7 +237,7 @@
     {% endif %}
 
     <h2>Executive summary</h2>
-    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, this estate holds <strong>{{ snap.total_items }}</strong> managed credential{{ crate::text::s(snap.total_items) }} ({{ crate::text::count(snap.secrets_count, "secret") }}, {{ crate::text::count(snap.certs_count, "certificate") }} and {{ crate::text::count(snap.keys_count, "cryptographic key") }}). Overall security posture is rated <strong>{{ snap.posture_label }} ({{ snap.posture_score }}%)</strong> across {{ snap.controls.len() }} core governance controls.{% if !snap.defender.nothing_read() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
+    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, {% if snap.items_unread() %}what this estate holds could not be read for this report.{% else %}this estate holds {% if snap.skipped_vaults > 0 %}at least {% endif %}<strong>{{ snap.total_items }}</strong> managed credential{{ crate::text::s(snap.total_items) }} ({{ crate::text::count(snap.secrets_count, "secret") }}, {{ crate::text::count(snap.certs_count, "certificate") }} and {{ crate::text::count(snap.keys_count, "cryptographic key") }}).{% endif %} Overall security posture is rated <strong>{{ snap.posture_label }} ({{ snap.posture_score }}%)</strong> across {{ snap.controls.len() }} core governance controls.{% if !snap.defender.nothing_read() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
 
     <div class="kpis">
       <div class="kpi {% if snap.posture_score >= 80 %}ok{% elif snap.posture_score >= 55 %}warn{% else %}danger{% endif %}">
@@ -252,13 +252,13 @@
       </div>
       <div class="kpi">
         <div class="kpi-lbl">Credentials</div>
-        <div class="kpi-num">{{ snap.total_items }}</div>
-        <div class="kpi-sub">{{ snap.secrets_count }}S · {{ snap.certs_count }}C · {{ snap.keys_count }}K</div>
+        <div class="kpi-num">{{ snap.tally(snap.total_items) }}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read{% else %}{{ snap.secrets_count }}S · {{ snap.certs_count }}C · {{ snap.keys_count }}K{% endif %}</div>
       </div>
       <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
         <div class="kpi-lbl">Expired or within {{ snap.expiry_warn_days }} days</div>
-        <div class="kpi-num">{{ snap.expired + snap.expiring_warn }}</div>
-        <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.expiring_warn }} soon</div>
+        <div class="kpi-num">{{ snap.tally(snap.expired + snap.expiring_warn) }}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read{% else %}{{ snap.expired }} expired · {{ snap.expiring_warn }} soon{% endif %}</div>
       </div>
       {% if snap.defender.nothing_read() %}
       <div class="kpi warn">
@@ -275,8 +275,8 @@
       {% endif %}
       <div class="kpi {% if snap.neglected > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
         <div class="kpi-lbl">Stale or no expiry</div>
-        <div class="kpi-num">{{ snap.neglected }}</div>
-        <div class="kpi-sub">{{ snap.stale }} over {{ snap.stale_after_days }} days old · {{ snap.no_expiry }} no expiry</div>
+        <div class="kpi-num">{{ snap.tally(snap.neglected) }}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read{% else %}{{ snap.stale }} over {{ snap.stale_after_days }} days old · {{ snap.no_expiry }} no expiry{% endif %}</div>
       </div>
     </div>
 
@@ -421,8 +421,8 @@
           <th scope="row">{{ v.name }}</th>
           <td><span class="badge {% if v.is_prod %}badge-warn{% else %}{% endif %}">{{ v.env_label }}</span></td>
           <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
-          <td>{{ v.total_items }}</td>
-          <td>{{ v.expired }} / {{ v.expiring_30 }}</td>
+          <td>{{ v.items() }}</td>
+          <td>{{ v.expiring() }}</td>
           <td>{% if v.rbac %}Pass{% else %}Warn{% endif %}</td>
           <td>{% if v.purge_protection %}Pass{% else %}Warn{% endif %}</td>
           <td>{% match v.network_restricted %}{% when Some(true) %}Pass{% when Some(false) %}Warn{% when None %}Unknown{% endmatch %}</td>

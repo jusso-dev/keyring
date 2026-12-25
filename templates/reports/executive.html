@@ -120,13 +120,13 @@
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Managed credentials</span>
-        <div class="kpi-value">{{ snap.total_items }}</div>
-        <div class="kpi-sub">{{ crate::text::count(snap.secrets_count, "secret") }} · {{ crate::text::count(snap.certs_count, "cert") }} · {{ crate::text::count(snap.keys_count, "key") }}</div>
+        <div class="kpi-value">{{ snap.tally(snap.total_items) }}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read{% else %}{{ crate::text::count(snap.secrets_count, "secret") }} · {{ crate::text::count(snap.certs_count, "cert") }} · {{ crate::text::count(snap.keys_count, "key") }}{% endif %}</div>
       </div>
       <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
         <span class="kpi-label">Expired or within {{ snap.expiry_warn_days }} days</span>
-        <div class="kpi-value">{{ snap.expired + snap.expiring_warn }}</div>
-        <div class="kpi-sub">{{ snap.expired }} expired · {{ snap.expiring_warn }} within {{ snap.expiry_warn_days }} days</div>
+        <div class="kpi-value">{{ snap.tally(snap.expired + snap.expiring_warn) }}</div>
+        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read{% else %}{{ snap.expired }} expired · {{ snap.expiring_warn }} within {{ snap.expiry_warn_days }} days{% endif %}</div>
       </div>
     </div>
 
@@ -181,7 +181,7 @@
           <th scope="row" class="item-name">{{ v.name }}</th>
           <td><span class="badge {% if v.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ v.env_label }}</span></td>
           <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
-          <td>{{ v.total_items }}</td>
+          <td>{{ v.items() }}</td>
           <td class="cell-wrap">{{ v.issues_summary }}</td>
         </tr>
         {% endfor %}
