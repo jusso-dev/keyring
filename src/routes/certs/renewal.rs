@@ -22,7 +22,9 @@ use crate::routes::error::{Need, PageResult, rejection_message};
 use crate::routes::forms::FieldErrors;
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 use super::create::{default_renew_days, lifetime_actions};
 use super::{api, current_vault};
@@ -269,7 +271,13 @@ pub(crate) async fn save(
                 FieldErrors::new(),
                 Some(m),
             )),
-            None => Err(azure_problem(shell, &e, Need::ManageCertificates, &path)),
+            None => Err(write_problem(
+                shell,
+                &e,
+                Need::ManageCertificates,
+                &path,
+                &path,
+            )),
         },
     }
 }

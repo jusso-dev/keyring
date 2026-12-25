@@ -232,6 +232,22 @@ impl Problem {
         )
     }
 
+    /// A change was sent and Key Vault gave no clear answer (see
+    /// [`AzureError::may_have_applied`]). It may have worked, so this sends
+    /// the person to `check`, a local path that shows whether it did, and
+    /// never back to the form to do it twice.
+    pub fn in_doubt(check: &str) -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "Keyring can't tell if that worked",
+            "Key Vault didn't give a clear answer, so the change may or may not have been made. Check before you try again. If nothing changed, you may need to wait up to 5 minutes, because Keyring holds the item in case the first change is still going through.",
+        )
+        .with_next(NextStep::Go {
+            url: return_to::sanitise(Some(check)),
+            label: "Check it now",
+        })
+    }
+
     /// Map a failed Azure call. `need` says what the person was doing, so a
     /// 403 can name the missing role.
     pub fn from_azure(err: &AzureError, need: Need) -> Self {

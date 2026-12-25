@@ -917,3 +917,90 @@ async fn a_client_hanging_up_mid_write_does_not_lock_the_item() {
         .await;
     assert_ne!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Every single write that Key Vault answers with a server error says it
+/// may have worked, and links to where that shows, never back to the form.
+#[tokio::test]
+async fn a_write_in_doubt_says_so_and_links_to_the_item() {
+    use axum::http::Method;
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-password", "old");
+    s.put("other", "old");
+    s.put("doomed", "old");
+    s.put("gone", "old");
+    s.soft_delete("gone");
+    s.add_key_with("app-key", "RSA", |_| {});
+    s.add_cert("web-tls", true, "UEZY");
+    let fail = |m: Method, path: &str| {
+        s.fail_each
+            .lock()
+            .unwrap()
+            .push((m, path.into(), 500, "InternalServerError"));
+    };
+    fail(Method::PUT, "/secrets/");
+    fail(Method::PATCH, "/secrets/");
+    fail(Method::DELETE, "/secrets/");
+    fail(Method::POST, "/recover");
+    fail(Method::POST, "/keys/");
+    fail(Method::PATCH, "/certificates/");
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "/v/kv-test/secrets/-/new",
+            vec![("name", "fresh"), ("value", "x"), ("enabled", "on")],
+            "/v/kv-test/secrets/fresh",
+        ),
+        (
+            "/v/kv-test/secrets/db-password/value",
+            vec![
+                ("value", "new"),
+                ("enabled", "on"),
+                ("version", &version),
+                ("updated", &updated),
+            ],
+            "/v/kv-test/secrets/db-password/versions",
+        ),
+        (
+            "/v/kv-test/secrets/other/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/secrets/other",
+        ),
+        (
+            "/v/kv-test/secrets/doomed/delete",
+            vec![("confirm_name", "doomed")],
+            "/v/kv-test/secrets",
+        ),
+        (
+            "/v/kv-test/secrets/-/deleted/gone/recover",
+            vec![],
+            "/v/kv-test/secrets/-/deleted",
+        ),
+        (
+            "/v/kv-test/keys/app-key/rotate",
+            vec![],
+            "/v/kv-test/keys/app-key",
+        ),
+        (
+            "/v/kv-test/certificates/web-tls/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/certificates/web-tls",
+        ),
+    ];
+    for (path, fields, check) in cases {
+        let res = w.post(path, &fields).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{path}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("may or may not have been made"),
+            "{path}: {html}"
+        );
+        assert!(
+            html.contains(&format!("href=\"{check}\">Check it now</a>")),
+            "{path}: {html}"
+        );
+        assert!(!html.contains("Try again<"), "{path}: {html}");
+        assert!(!html.contains("private detail"), "{path}");
+    }
+}

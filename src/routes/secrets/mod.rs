@@ -27,7 +27,7 @@ use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, vault_path};
-pub(super) use crate::routes::vault_ctx::{azure_problem, checked_name};
+pub(super) use crate::routes::vault_ctx::{azure_problem, checked_name, write_problem};
 
 /// One row in the list, ready to show.
 pub(super) struct SecretRow {

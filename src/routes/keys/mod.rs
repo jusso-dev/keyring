@@ -25,7 +25,9 @@ use crate::routes::items::{CommonListFilter, ItemMeta, tag_suggestions};
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    self, azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 /// The page for a key that belongs to a certificate. Key Vault makes and
 /// changes these keys itself, so Keyring won't change them directly.
@@ -461,6 +463,6 @@ pub(super) async fn toggle(
             let done = if enable { "Enabled" } else { "Disabled" };
             Ok(redirect_with(&state, &path, format!("{done} {name}.")))
         }
-        Err(e) => Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
+        Err(e) => Err(write_problem(shell, &e, Need::ManageKeys, &path, &path)),
     }
 }

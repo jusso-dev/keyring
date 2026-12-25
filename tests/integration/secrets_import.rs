@@ -358,3 +358,36 @@ async fn importing_over_a_secret_keeps_what_the_file_leaves_blank() {
     assert_eq!(v.tags["owner"], "sam@example.com");
     assert_eq!(v.tags["env"], "test", "what the file says wins");
 }
+
+/// Key Vault gave no clear answer to one write, and refused another. Only
+/// the refused one is said not to have been written.
+#[tokio::test]
+async fn a_write_with_no_clear_answer_is_unknown_not_failed() {
+    let w = support::world().await;
+    for (name, status, code) in [
+        ("/secrets/unsure$", 503, "ServiceUnavailable"),
+        ("/secrets/bad$", 400, "BadParameter"),
+    ] {
+        w.kv.state.fail_each.lock().unwrap().push((
+            axum::http::Method::PUT,
+            name.into(),
+            status,
+            code,
+        ));
+    }
+    let (_, html) = preview(&w, b"unsure=a\nbad=b\ngood=c\n", ".env").await;
+    let (status, html) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Imported 1 secret "), "{html}");
+    assert!(html.contains("1 secret wasn't written"), "{html}");
+    assert!(
+        html.contains("Keyring can't tell whether 1 secret was written"),
+        "{html}"
+    );
+    assert!(html.contains(">Unknown<") && html.contains(">Failed<"));
+    assert!(
+        html.contains("<a href=\"/v/kv-test/secrets/unsure\">unsure</a>"),
+        "a link to check it: {html}"
+    );
+    assert!(!html.contains("private detail"));
+}

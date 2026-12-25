@@ -39,7 +39,7 @@ use crate::azure::secrets::{
 };
 use crate::dates;
 use crate::routes::assets::render;
-use crate::routes::batch::{self, Deadlines, Ran};
+use crate::routes::batch::{self, Deadlines, Failure, Ran};
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::hints;
 use crate::routes::lifecycle::Kind;
@@ -817,7 +817,8 @@ pub(crate) enum Done {
     Failed,
     /// Not sent: Keyring ran out of time first.
     NotStarted,
-    /// Sent, but Keyring stopped waiting for the answer.
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
     Unknown,
 }
 
@@ -837,6 +838,8 @@ struct ResultsPage {
     rows: Vec<ResultRow>,
     changed: usize,
     not_changed: usize,
+    /// Items that may or may not have been changed.
+    unknown: usize,
 }
 
 /// What one item's work came to.
@@ -913,7 +916,10 @@ pub(crate) async fn apply<K: Which>(
                     .inspect_err(audit::note_azure_error)?;
                 match plan(kind, &op, &cur) {
                     Plan::Change(words, body) => {
-                        guard.write(api.write(kind, &cur, body)).await?;
+                        guard
+                            .write(api.write(kind, &cur, body))
+                            .await
+                            .map_err(Failure::of_write)?;
                         Ok(Worked::Changed(words))
                     }
                     Plan::NoChange(words) => {
@@ -967,7 +973,8 @@ pub(crate) async fn apply<K: Which>(
         };
         audit::end(outcome, code);
     }
-    let not_changed = rows.len() - changed;
+    let unknown = rows.iter().filter(|r| r.done == Done::Unknown).count();
+    let not_changed = rows.len() - changed - unknown;
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -977,18 +984,20 @@ pub(crate) async fn apply<K: Which>(
             rows,
             changed,
             not_changed,
+            unknown,
         })
         .into_response(),
     ))
 }
 
 /// The result and its reason, never Azure's message.
-fn outcome(kind: Kind, ran: Ran<Worked, AzureError>) -> (Done, String) {
+fn outcome(kind: Kind, ran: Ran<Worked, Failure>) -> (Done, String) {
     match ran {
         Ran::Done(Ok(Worked::Changed(w))) => (Done::Changed, w),
         Ran::Done(Ok(Worked::NoChange(w))) => (Done::NoChange, w),
         Ran::Done(Ok(Worked::Blocked(w))) => (Done::Blocked, w),
-        Ran::Done(Err(e)) => failed(kind, &e),
+        Ran::Done(Err(Failure::NotDone(e))) => failed(kind, &e),
+        Ran::Done(Err(Failure::InDoubt)) => (Done::Unknown, batch::in_doubt(kind.noun())),
         Ran::NotStarted => (
             Done::NotStarted,
             "Not sent: Keyring ran out of time. Select the rest and try again.".into(),

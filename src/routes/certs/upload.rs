@@ -34,7 +34,7 @@ use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
+use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path, write_problem};
 use crate::secret::Secret;
 use crate::x509;
 
@@ -793,7 +793,13 @@ pub(crate) async fn confirm(
             .returning_to(&vault_path(&vault, "/certificates/-/upload")),
         )
         .into()),
-        Err(err) => Err(azure_problem(shell, &err, Need::ManageCertificates, &vault_path(&vault, "/certificates/-/upload"))),
+        Err(err) => Err(write_problem(
+            shell,
+            &err,
+            Need::ManageCertificates,
+            &vault_path(&vault, "/certificates/-/upload"),
+            &vault_path(&vault, &format!("/certificates/{name}")),
+        )),
     }
 }
 

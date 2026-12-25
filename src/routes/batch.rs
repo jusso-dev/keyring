@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::audit::ItemEvents;
+use crate::azure::AzureError;
 
 /// Items worked on at once.
 pub(crate) const CONCURRENCY: usize = 4;
@@ -47,6 +48,41 @@ pub(crate) enum Ran<T, E> {
     NotStarted,
     /// Started, but Keyring stopped waiting. Its event says `cancelled`.
     Unknown,
+}
+
+/// Why one item's work failed.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// Nothing changed: a read before the write failed, or Azure refused it.
+    NotDone(AzureError),
+    /// The write was sent and Key Vault gave no clear answer, so it may
+    /// have been done (see [`AzureError::may_have_applied`]).
+    InDoubt,
+}
+
+impl Failure {
+    /// For the error from the write itself. Every other error is
+    /// [`Self::NotDone`], through `From`.
+    pub(crate) fn of_write(err: AzureError) -> Self {
+        if err.may_have_applied() {
+            Self::InDoubt
+        } else {
+            Self::NotDone(err)
+        }
+    }
+}
+
+impl From<AzureError> for Failure {
+    fn from(err: AzureError) -> Self {
+        Self::NotDone(err)
+    }
+}
+
+/// What a results page says about a write that is in doubt.
+pub(crate) fn in_doubt(noun: &str) -> String {
+    format!(
+        "Key Vault didn't give a clear answer. Open the {noun} to see whether it changed before you try again."
+    )
 }
 
 /// Run `work` on each `(name, item)`, [`CONCURRENCY`] at a time, and say how

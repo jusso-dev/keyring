@@ -60,7 +60,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 11. Select **Save across environments**.
 
-    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing**, and finish that environment.
+    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, **Unknown** if Key Vault gave no clear answer (open the secret to check), or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing**, and finish that environment.
 
 ## What Keyring checks
 

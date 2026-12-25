@@ -17,7 +17,9 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::secrets::{SecretRow, api, azure_problem, checked_name, current_vault};
+use crate::routes::secrets::{
+    SecretRow, api, azure_problem, checked_name, current_vault, write_problem,
+};
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::vault_path;
 
@@ -356,6 +358,12 @@ pub(crate) async fn rollback(
             );
             Ok(res)
         }
-        Err(err) => Err(azure_problem(shell, &err, Need::ManageSecrets, &back)),
+        Err(err) => Err(write_problem(
+            shell,
+            &err,
+            Need::ManageSecrets,
+            &back,
+            &back,
+        )),
     }
 }

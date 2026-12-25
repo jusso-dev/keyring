@@ -22,7 +22,7 @@ use crate::routes::flash;
 use crate::routes::hints::{Action, Hints};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{azure_problem, vault_path};
+use crate::routes::vault_ctx::{vault_path, write_problem};
 
 /// What kind of item, for wording and URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,7 +414,13 @@ pub(crate) fn purge_problem(
     if is_purge_protection_error(err) {
         PageError::new(shell, purge_protected_problem(kind, vault, name)).into()
     } else {
-        azure_problem(shell, err, need, &kind.deleted_url(vault, name))
+        write_problem(
+            shell,
+            err,
+            need,
+            &kind.deleted_url(vault, name),
+            &kind.deleted_list_url(vault),
+        )
     }
 }
 

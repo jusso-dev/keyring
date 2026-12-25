@@ -37,7 +37,9 @@ use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, TagField, TagPost};
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    self, azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 /// What the form posts.
 #[derive(Deserialize, Default)]
@@ -481,11 +483,12 @@ pub(crate) async fn save<E: Editable>(
             &item,
             format!("Saved changes to {name}."),
         )),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             E::WRITE,
             &vault_path(&vault, &format!("{}/{name}/details", E::KIND.base())),
+            &item,
         )),
     }
 }

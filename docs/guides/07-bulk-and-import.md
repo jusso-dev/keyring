@@ -42,7 +42,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 5. Select the button that names the change, such as "Set the tag env=prod on 2 secrets".
 
-   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through.
+   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again.
 
 ### Import secrets from a file
 
@@ -61,7 +61,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 9. Fill in **Reason** if asked, and select **Import** and the count. Or select **Start again** to forget the file.
 
-   The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**.
+   The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**. Open a secret marked **Unknown** to see whether it was written before you import it again.
 
    Keyring keeps the file in memory only, until you import it, start again, or 10 minutes pass. After that, choose the file again.
 

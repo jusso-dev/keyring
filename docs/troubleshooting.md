@@ -57,6 +57,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | "You don't have access" | The page names the role to ask for, for example Key Vault Secrets User. For access-policy vaults, ask for the matching access policy |
 | "This vault is blocked from here" | The vault firewall doesn't allow Keyring's address. Add it, or use a private endpoint |
 | "Can't reach this vault" | The vault probably has public access off. See [private-vaults.md](private-vaults.md) |
+| "Keyring can't tell if that worked" | Key Vault gave no clear answer to a change (a server error or a lost connection), so it may have been made. Select **Check it now** before you try again. If nothing changed, the item may say it "cannot be changed right now" for up to 5 minutes |
 | "Azure asked Keyring to slow down" | Key Vault throttles busy vaults. Keyring already waits and retries a couple of times; wait a few seconds and try again |
 | Expiry dashboard or search lists vaults it couldn't read | Each one says why. Usually a missing role or a private vault. "Not read in time" means the vault took over 20 seconds or the page reached its one minute limit; pick that vault on its own to see it |
 | Search or the expiry dashboard doesn't show a change made outside Keyring | Each vault's list is kept for a minute in your session. Wait a minute and search again. Changes made in Keyring show straight away |

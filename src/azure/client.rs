@@ -14,6 +14,25 @@ use crate::auth::session::Session;
 use crate::azure::token::{Resource, TokenBroker, TokenError};
 use crate::http::HttpError;
 
+/// A call that got no answer, or only part of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkFailure {
+    /// The cause, with no address and nothing that was sent.
+    detail: String,
+    /// The connection was made, so Azure may have had the request.
+    sent: bool,
+}
+
+/// A failure after the request was sent, the cautious reading.
+impl From<&str> for NetworkFailure {
+    fn from(detail: &str) -> Self {
+        Self {
+            detail: detail.to_owned(),
+            sent: true,
+        }
+    }
+}
+
 /// What went wrong calling Azure. Mapped to plain English by the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AzureError {
@@ -29,9 +48,24 @@ pub enum AzureError {
         message: Option<String>,
     },
     /// Couldn't reach Azure.
-    Network(String),
+    Network(NetworkFailure),
     /// Azure's answer wasn't what we expected.
     Unreadable,
+}
+
+impl AzureError {
+    /// For the error from a write: might Azure have made the change anyway?
+    /// True after a server error, a connection lost once the request could
+    /// have been sent, or an answer Keyring couldn't read. A refusal (4xx),
+    /// no connection at all, or no token to send, means it didn't.
+    pub(crate) fn may_have_applied(&self) -> bool {
+        match self {
+            Self::Network(n) => n.sent,
+            Self::Unreadable => true,
+            Self::Status { status, .. } => matches!(status, 500..=599),
+            Self::Token(_) => false,
+        }
+    }
 }
 
 impl std::fmt::Display for AzureError {
@@ -45,7 +79,7 @@ impl std::fmt::Display for AzureError {
                     code.as_deref().unwrap_or("")
                 )
             }
-            Self::Network(m) => write!(f, "network error: {m}"),
+            Self::Network(n) => write!(f, "network error: {}", n.detail),
             Self::Unreadable => f.write_str("unreadable response from Azure"),
         }
     }
@@ -56,12 +90,6 @@ impl std::error::Error for AzureError {}
 impl From<TokenError> for AzureError {
     fn from(e: TokenError) -> Self {
         Self::Token(e)
-    }
-}
-
-impl From<HttpError> for AzureError {
-    fn from(e: HttpError) -> Self {
-        Self::Network(e.to_string())
     }
 }
 
@@ -304,9 +332,10 @@ fn method_path(method: &Method, url: &str) -> String {
 
 /// Log a failed connection with its cause, and turn it into an error.
 fn network(resource: Resource, method: &Method, url: &str, err: reqwest::Error) -> AzureError {
-    let err = HttpError::from(err);
-    tracing::warn!(resource = ?resource, request = %method_path(method, url), error = %err, "could not reach Azure");
-    AzureError::from(err)
+    let sent = !err.is_connect();
+    let detail = HttpError::from(err).to_string();
+    tracing::warn!(resource = ?resource, request = %method_path(method, url), error = %detail, "could not reach Azure");
+    AzureError::Network(NetworkFailure { detail, sent })
 }
 
 /// Log an answer Keyring couldn't read, and turn it into an error.
@@ -360,6 +389,63 @@ pub fn quota_resets_after(header: Option<&reqwest::header::HeaderValue>) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unclear_answers_leave_a_write_in_doubt() {
+        let status = |status| AzureError::Status {
+            status,
+            code: None,
+            message: None,
+        };
+        for unclear in [
+            AzureError::Network("timed out".into()),
+            AzureError::Unreadable,
+            status(500),
+            status(503),
+            status(599),
+        ] {
+            assert!(unclear.may_have_applied(), "{unclear}");
+        }
+        for clear in [
+            AzureError::Token(TokenError::SignInAgain),
+            AzureError::Network(NetworkFailure {
+                detail: "connection refused".into(),
+                sent: false,
+            }),
+            status(400),
+            status(403),
+            status(409),
+            status(429),
+            status(499),
+        ] {
+            assert!(!clear.may_have_applied(), "{clear}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_never_made_is_told_from_one_that_was_lost() {
+        let http = crate::http::client(false).unwrap();
+        let fail = async |url: &str| {
+            let err = http.put(url).send().await.unwrap_err();
+            network(Resource::KeyVault, &Method::PUT, url, err)
+        };
+        // A port nothing listens on: bound, then let go.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/secrets/x", closed.local_addr().unwrap());
+        drop(closed);
+        assert!(!fail(&url).await.may_have_applied());
+
+        // Takes the request, then hangs up without an answer.
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/secrets/x", taken.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = taken.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+        });
+        assert!(fail(&url).await.may_have_applied());
+    }
 
     #[test]
     fn resource_graph_quota_header() {

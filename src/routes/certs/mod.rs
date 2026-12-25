@@ -26,7 +26,9 @@ use crate::routes::keys::section_note;
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    self, azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 use crate::x509;
 
 /// Name checks for a new certificate.
@@ -555,7 +557,13 @@ pub(super) async fn toggle(
             let done = if enable { "Enabled" } else { "Disabled" };
             Ok(redirect_with(&state, &path, format!("{done} {name}.")))
         }
-        Err(e) => Err(azure_problem(shell, &e, Need::ManageCertificates, &path)),
+        Err(e) => Err(write_problem(
+            shell,
+            &e,
+            Need::ManageCertificates,
+            &path,
+            &path,
+        )),
     }
 }
 

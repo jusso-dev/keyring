@@ -798,3 +798,33 @@ async fn an_expiry_before_the_kept_start_date_is_refused() {
     assert!(html.contains("start date would be on or after"), "{html}");
     assert_eq!(w.prod.current("db-pass").unwrap().value, "old");
 }
+
+/// A vault whose write got no clear answer is its own outcome, neither
+/// written nor "not written", with a link to check.
+#[tokio::test]
+async fn a_vault_with_no_clear_answer_is_unknown() {
+    let w = multi_world(&[]).await;
+    w.dev.fail_each.lock().unwrap().push((
+        Method::PUT,
+        "/secrets/db-pass".into(),
+        500,
+        "InternalServerError",
+    ));
+    let fields = [
+        ("vaults", "kv-payments-dev,kv-payments-test"),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "NewDev!11"),
+        ("env-vault-2", "kv-payments-test"),
+        ("env-val-2", "NewTest!22"),
+        ("enabled", "1"),
+    ];
+    let (status, html) = w.post("/environments/set", &fields).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("1 environment written, 1 unknown."), "{html}");
+    assert!(html.contains(">Unknown<"), "{html}");
+    assert!(
+        html.contains("<a href=\"/v/kv-payments-dev/secrets/db-pass\">Open in kv-payments-dev</a>"),
+        "{html}"
+    );
+}

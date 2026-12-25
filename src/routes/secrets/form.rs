@@ -282,11 +282,16 @@ impl Properties {
     /// After [`Self::over`]: would the version start on or after its expiry?
     /// A pair the secret already has is left alone.
     pub(crate) fn dates_clash(&self, versions: &[SecretItem]) -> bool {
-        let dates = |a: &Attributes| (a.not_before, a.expires);
-        let new = dates(&self.attributes);
-        matches!(new, (Some(start), Some(end)) if start >= end)
-            && versions.first().map(|v| dates(&v.attributes)) != Some(new)
+        dates_clash(&self.attributes, versions)
     }
+}
+
+/// See [`Properties::dates_clash`].
+pub(crate) fn dates_clash(new: &Attributes, versions: &[SecretItem]) -> bool {
+    let dates = |a: &Attributes| (a.not_before, a.expires);
+    let new = dates(new);
+    matches!(new, (Some(start), Some(end)) if start >= end)
+        && versions.first().map(|v| dates(&v.attributes)) != Some(new)
 }
 
 /// Said when a date that was given and one that was kept don't fit.

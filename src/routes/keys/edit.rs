@@ -23,7 +23,9 @@ use crate::routes::lifecycle::redirect_with;
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 use super::{api, current_vault, unmanaged_key};
 
@@ -382,11 +384,12 @@ pub(crate) async fn create(
                     Some(m),
                 ))
             }
-            None => Err(azure_problem(
+            None => Err(write_problem(
                 shell,
                 &e,
                 Need::ManageKeys,
                 &vault_path(&vault, "/keys/-/new"),
+                &vault_path(&vault, &format!("/keys/{name}")),
             )),
         },
     }
@@ -455,12 +458,10 @@ pub(crate) async fn rotate(
                 ),
             ))
         }
-        Err(e) => Err(azure_problem(
-            shell,
-            &e,
-            Need::ManageKeys,
-            &vault_path(&vault, &format!("/keys/{name}")),
-        )),
+        Err(e) => {
+            let path = vault_path(&vault, &format!("/keys/{name}"));
+            Err(write_problem(shell, &e, Need::ManageKeys, &path, &path))
+        }
     }
 }
 
@@ -768,7 +769,7 @@ pub(crate) async fn save_rotation(
                 unsupported,
                 Some(m),
             )),
-            None => Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
+            None => Err(write_problem(shell, &e, Need::ManageKeys, &path, &path)),
         },
     }
 }

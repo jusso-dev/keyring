@@ -258,6 +258,7 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
     // pim/result.html from the handlers in src/routes/.
     ("Auditing is unavailable", "src/routes/audit_gate.rs"),
     ("Can't reach this vault", "src/routes/error.rs"),
+    ("Check it now", "src/routes/error.rs"),
     ("Confirm it's you", "src/routes/step_up.rs"),
     (
         "Key Vault couldn't do that right now",

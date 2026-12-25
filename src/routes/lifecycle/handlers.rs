@@ -17,7 +17,7 @@ use crate::routes::error::{Halt, Need, PageResult};
 use crate::routes::forms::CsrfForm;
 use crate::routes::paging::PageQuery;
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name};
+use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, write_problem};
 
 use super::{DeletedRow, Kind, Recovery};
 
@@ -171,11 +171,12 @@ pub(crate) async fn delete<L: Lifecycle>(
             &L::KIND.list_url(&vault),
             L::deleted_message(&name, recovery),
         )),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             L::MANAGE,
             &L::KIND.item_url(&vault, &name),
+            &L::KIND.list_url(&vault),
         )),
     }
 }
@@ -252,11 +253,12 @@ pub(crate) async fn recover<L: Lifecycle>(
         .await
     {
         Ok(()) => Ok(super::recovered(&state, L::KIND, &vault, &name)),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             L::MANAGE,
             &L::KIND.deleted_url(&vault, &name),
+            &L::KIND.deleted_list_url(&vault),
         )),
     }
 }

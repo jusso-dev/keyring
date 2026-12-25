@@ -26,7 +26,9 @@ use crate::routes::lifecycle::redirect_with;
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 use super::{api, current_vault, new_name_problem};
 
@@ -568,11 +570,12 @@ pub(crate) async fn create(
                     Some(m),
                 ))
             }
-            None => Err(azure_problem(
+            None => Err(write_problem(
                 shell,
                 &e,
                 Need::ManageCertificates,
                 &vault_path(&vault, "/certificates/-/new"),
+                &vault_path(&vault, &format!("/certificates/{name}")),
             )),
         },
     }
@@ -603,7 +606,13 @@ pub(crate) async fn cancel_pending(
             &path,
             format!("Cancelled the request for {name}."),
         )),
-        Err(e) => Err(azure_problem(shell, &e, Need::ManageCertificates, &path)),
+        Err(e) => Err(write_problem(
+            shell,
+            &e,
+            Need::ManageCertificates,
+            &path,
+            &path,
+        )),
     }
 }
 

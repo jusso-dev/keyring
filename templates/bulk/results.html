@@ -7,10 +7,14 @@
 <div class="title-row"><h1>Changed {% if changed == 1 %}1 {{ kind.noun() }}{% else %}{{ changed }} {{ kind.plural() }}{% endif %} <span class="muted">in {{ vault }}</span></h1></div>
 <p class="page-desc">{{ change }}.</p>
 </div>
-{% if not_changed == 0 %}
+{% if not_changed == 0 && unknown == 0 %}
 <p class="notice notice-ok">Every {{ kind.noun() }} was changed.</p>
-{% else %}
+{% endif %}
+{% if not_changed > 0 %}
 <p class="notice notice-warn">{% if not_changed == 1 %}1 {{ kind.noun() }} wasn't{% else %}{{ not_changed }} {{ kind.plural() }} weren't{% endif %} changed. Each is listed below with why.</p>
+{% endif %}
+{% if unknown > 0 %}
+<p class="notice notice-warn">Keyring can't tell whether {% if unknown == 1 %}1 {{ kind.noun() }} was{% else %}{{ unknown }} {{ kind.plural() }} were{% endif %} changed. Open each one marked Unknown to check before you try again.</p>
 {% endif %}
 
 {% call ui::table_wrap("results-table-caption") %}

@@ -594,3 +594,79 @@ async fn an_unchecked_target_is_never_written_over() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(t.writes(), 0);
 }
+
+/// Onto an existing secret, a ticked box with nothing behind it brings
+/// nothing, so what's there stays, as the review says.
+#[tokio::test]
+async fn a_ticked_box_with_nothing_to_bring_keeps_the_targets_details() {
+    let t = two(&[]).await;
+    t.source.put_with("db-password", VALUE, |v| {
+        // Its expiry has passed, which is never brought either.
+        v.exp = Some(1_700_000_000);
+    });
+    t.target.put_with("db-password", "old", |v| {
+        v.content_type = Some("text/x-target".into());
+        v.nbf = Some(1_600_000_000);
+        v.exp = Some(4_000_000_000);
+        v.tags.insert("owner".into(), "sam@example.com".into());
+    });
+    let html = body_text(t.w.get(REVIEW).await).await;
+    assert!(
+        html.contains("Whatever you don't bring stays as it is there"),
+        "{html}"
+    );
+    assert!(!html.contains("<strong>replace</strong>"), "{html}");
+    let (status, page) = confirm_reviewed(&t, &html).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+    let v = t.target.current("db-password").unwrap();
+    assert_eq!(v.value, VALUE);
+    assert_eq!(v.content_type.as_deref(), Some("text/x-target"));
+    assert_eq!((v.nbf, v.exp), (Some(1_600_000_000), Some(4_000_000_000)));
+    assert_eq!(v.tags["owner"], "sam@example.com");
+}
+
+/// A start date that would land on or after the expiry the target keeps is
+/// refused on the review and on the post, not written or quietly dropped.
+#[tokio::test]
+async fn a_date_that_does_not_fit_the_targets_is_refused() {
+    let t = two(&[]).await;
+    t.source
+        .put_with("db-password", VALUE, |v| v.nbf = Some(4_000_000_000));
+    t.target
+        .put_with("db-password", "old", |v| v.exp = Some(3_900_000_000));
+    let res = t.w.get(REVIEW).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("start date would be on or after"), "{html}");
+    assert!(!html.contains(">Copy to kv-prod<"), "{html}");
+    // Posted anyway, with the stamp another review would have given.
+    let bare = format!("{COPY}/review?to_vault=kv-prod&to_name=db-password&enabled=on");
+    let html = body_text(t.w.get(&bare).await).await;
+    let (status, page) = confirm_reviewed(&t, &html).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{page}");
+    assert!(page.contains("Nothing was copied"), "{page}");
+    assert_eq!(t.writes(), 0);
+    assert_eq!(t.target.current("db-password").unwrap().value, "old");
+}
+
+/// A server error on the write leaves it in doubt: never "nothing was
+/// written", and the button goes to where the answer is.
+#[tokio::test]
+async fn a_target_write_with_no_clear_answer_is_not_called_a_failure() {
+    let t = two(&[]).await;
+    t.target.fail_each.lock().unwrap().push((
+        Method::PUT,
+        "/secrets/db-copy$".into(),
+        500,
+        "InternalServerError",
+    ));
+    let (status, html) = post(&t, COPY, &all_fields("db-copy")).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(html.contains("may or may not have been copied"), "{html}");
+    assert!(!html.contains("Nothing was written there"), "{html}");
+    assert!(
+        html.contains("href=\"/v/kv-prod/secrets/db-copy/versions\">Check it now</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("C0py-Me") && !html.contains("private detail"));
+}

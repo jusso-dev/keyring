@@ -874,6 +874,9 @@ pub(super) enum EnvWriteStatus {
     BlockedTyped,
     Denied,
     Failed,
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
+    Unknown,
 }
 
 struct EnvResultRow {
@@ -892,6 +895,8 @@ struct ResultsPage {
     rows: Vec<EnvResultRow>,
     written: usize,
     failed: usize,
+    /// Vaults that may or may not have been written.
+    unknown: usize,
     compare_url: String,
 }
 
@@ -939,6 +944,9 @@ impl WriteError {
                 EnvWriteStatus::Failed,
                 "Couldn't verify existing secret metadata in Key Vault, so this vault wasn't written.".to_owned(),
             ),
+            Self::Write(e) if e.may_have_applied() => {
+                (EnvWriteStatus::Unknown, batch::in_doubt("secret"))
+            }
             Self::Write(e) if denied(e) => (
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault.".to_owned(),
@@ -1482,7 +1490,7 @@ pub(super) async fn apply(
             Ok(Ok(Wrote::Blocked(status, why))) => (status, why),
             Ok(Err(e)) => e.words(),
             Err(_) => (
-                EnvWriteStatus::Failed,
+                EnvWriteStatus::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written."
                     .to_owned(),
             ),
@@ -1505,7 +1513,11 @@ pub(super) async fn apply(
         crate::audit::end(outcome, code);
     }
 
-    let failed = tried - written;
+    let unknown = rows
+        .iter()
+        .filter(|r| r.status == EnvWriteStatus::Unknown)
+        .count();
+    let failed = tried - written - unknown;
     let compare_url = format!(
         "/environments?vaults={}&q={}",
         enc(&selected_csv),
@@ -1519,6 +1531,7 @@ pub(super) async fn apply(
             rows,
             written,
             failed,
+            unknown,
             compare_url,
         })
         .into_response(),

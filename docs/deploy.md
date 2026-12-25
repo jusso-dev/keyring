@@ -731,7 +731,7 @@ confirms deletion of the pending operation.
 
 A write keeps running when the browser disconnects, and releases its claim
 when Key Vault answers. A write whose outcome is unknown (a Key Vault server
-error, a network failure, a crashed replica, or a write Keyring stopped at the
+error, a connection lost after it was made, a crashed replica, or a write Keyring stopped at the
 90 second request limit or a bulk change's deadline) keeps its item blocked for
 a bounded 5 minute TTL (`x-ms-meta-expires_at` on shared blobs) so in-flight
 requests cannot overlap, then self-heals automatically on the next write

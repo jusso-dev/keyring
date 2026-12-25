@@ -43,6 +43,22 @@ pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &s
     PageError::new(shell, Problem::from_azure(err, need).returning_to(path)).into()
 }
 
+/// The page for the error from a guarded write. When Key Vault may have
+/// made the change anyway it says so and links to `check`, where the person
+/// can see. Otherwise it is [`azure_problem`], with "Try again" to `path`.
+pub(crate) fn write_problem(
+    shell: Shell,
+    err: &AzureError,
+    need: Need,
+    path: &str,
+    check: &str,
+) -> Halt {
+    if err.may_have_applied() {
+        return PageError::new(shell, Problem::in_doubt(check)).into();
+    }
+    azure_problem(shell, err, need, path)
+}
+
 /// Key Vault object names (secrets, certificates, keys): 1 to 127 letters,
 /// digits and hyphens, not starting with a hyphen.
 ///

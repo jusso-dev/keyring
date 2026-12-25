@@ -38,7 +38,7 @@ use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
 use super::import_file::{self, Format, MAX_FILE_BYTES, MAX_ROWS};
 use super::{api, current_vault};
 
-use crate::routes::batch::{self, Deadlines, Ran};
+use crate::routes::batch::{self, Deadlines, Failure, Ran};
 
 const IMPORT_PATH: &str = "/secrets/-/import";
 
@@ -124,7 +124,8 @@ pub(crate) enum Written {
     Failed,
     /// Not sent: Keyring ran out of time first.
     NotStarted,
-    /// Sent, but Keyring stopped waiting for the answer.
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
     Unknown,
 }
 
@@ -149,6 +150,8 @@ struct ResultsPage {
     rows: Vec<ResultRow>,
     written: usize,
     not_written: usize,
+    /// Rows that may or may not have been written.
+    unknown: usize,
 }
 
 fn import_page(shell: Shell, vault: String, errors: FieldErrors) -> Response {
@@ -508,8 +511,8 @@ pub(crate) struct ConfirmForm {
 /// went, in the same order. A row whose write began writes one `secret.import`
 /// event (`cancelled` if Keyring stopped waiting for it). A row that never
 /// reached Key Vault, because no write could start before `start`, writes no
-/// event and is [`Written::NotStarted`]. Only a write cut off in flight is
-/// [`Written::Unknown`].
+/// event and is [`Written::NotStarted`]. Only a write cut off in flight, or
+/// one Key Vault gave no clear answer to, is [`Written::Unknown`].
 pub(crate) async fn write_rows<F, Fut>(
     rows: Vec<PendingSecret>,
     events: ItemEvents,
@@ -518,7 +521,7 @@ pub(crate) async fn write_rows<F, Fut>(
 ) -> Vec<(Written, String)>
 where
     F: Fn(PendingSecret) -> Fut + Clone + Send + 'static,
-    Fut: std::future::Future<Output = Result<(), AzureError>> + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), Failure>> + Send + 'static,
 {
     let exists: Vec<bool> = rows.iter().map(|r| r.expected.is_some()).collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
@@ -569,7 +572,12 @@ pub(crate) fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Opti
 }
 
 /// What one write came to, and the reason code for the results page.
-fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
+fn outcome_of(res: &Result<(), Failure>, exists: bool) -> (Written, String) {
+    let res = match res {
+        Ok(()) => Ok(()),
+        Err(Failure::InDoubt) => return (Written::Unknown, batch::in_doubt("secret")),
+        Err(Failure::NotDone(e)) => Err(e),
+    };
     match res {
         Err(AzureError::Status { code: Some(code), .. })
             if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
@@ -688,7 +696,7 @@ pub(crate) async fn confirm(
                 let current = match api.versions(&row.name).await {
                     Ok(c) => c,
                     Err(AzureError::Status { status: 404, .. }) => Vec::new(),
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 };
                 if current.iter().any(|v| v.managed == Some(true))
                     || head_stamp(&current) != row.expected
@@ -699,13 +707,15 @@ pub(crate) async fn confirm(
                             status: 409,
                             code: None,
                             message: None,
-                        });
+                        }
+                        .into());
                     }
                     return Err(AzureError::Status {
                         status: 412,
                         code: None,
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 let props = Properties {
                     content_type: row.content_type,
@@ -722,7 +732,8 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("DatesClash".into()),
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 if props.tags.len() > crate::routes::secrets::form::MAX_TAGS {
                     crate::audit::refuse(crate::audit::Refusal::TagLimit);
@@ -730,7 +741,8 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("TagLimit".into()),
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 let body = SetSecret {
                     value: row.value,
@@ -741,7 +753,11 @@ pub(crate) async fn confirm(
                     },
                     tags: Some(props.tags),
                 };
-                guard.write(api.set(&row.name, &body)).await.map(|_| ())
+                guard
+                    .write(api.set(&row.name, &body))
+                    .await
+                    .map(|_| ())
+                    .map_err(Failure::of_write)
             }
         },
     )
@@ -784,7 +800,8 @@ pub(crate) async fn confirm(
         crate::audit::end(outcome, code);
     }
 
-    let not_written = out.len() - written;
+    let unknown = out.iter().filter(|r| r.result == Written::Unknown).count();
+    let not_written = out.len() - written - unknown;
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -792,6 +809,7 @@ pub(crate) async fn confirm(
             rows: out,
             written,
             not_written,
+            unknown,
         })
         .into_response(),
     ))
@@ -876,7 +894,8 @@ mod tests {
                         status: 403,
                         code: None,
                         message: None,
-                    })
+                    }
+                    .into())
                 } else {
                     Ok(())
                 }
@@ -900,11 +919,11 @@ mod tests {
     #[test]
     fn outcomes() {
         let st = |status| {
-            Err(AzureError::Status {
+            Err(Failure::NotDone(AzureError::Status {
                 status,
                 code: None,
                 message: Some("private detail".into()),
-            })
+            }))
         };
         assert_eq!(outcome_of(&Ok(()), false).0, Written::Created);
         assert_eq!(outcome_of(&Ok(()), true).0, Written::NewVersion);
@@ -913,5 +932,24 @@ mod tests {
         let (r, why) = outcome_of(&st(500), false);
         assert_eq!(r, Written::Failed);
         assert!(!why.contains("private detail"), "never Azure's message");
+        // The same 500 from the write itself may have been done.
+        let (r, why) = outcome_of(
+            &Err(Failure::of_write(AzureError::Status {
+                status: 500,
+                code: None,
+                message: Some("private detail".into()),
+            })),
+            false,
+        );
+        assert_eq!(r, Written::Unknown);
+        assert!(why.contains("before you try again"), "{why}");
+        assert!(!why.contains("private detail"), "never Azure's message");
+        // A write Azure refused is a plain failure.
+        let refused = Failure::of_write(AzureError::Status {
+            status: 400,
+            code: None,
+            message: None,
+        });
+        assert_eq!(outcome_of(&Err(refused), true).0, Written::Failed);
     }
 }

@@ -35,7 +35,7 @@ use crate::azure::AzureError;
 use crate::azure::secrets::{Attributes, SecretItem, SetSecret, now_ts};
 use crate::azure::vaults::{self, is_valid_vault_name};
 use crate::routes::assets::render;
-use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
 use crate::routes::secrets::reveal::{managed_problem, no_store};
@@ -168,6 +168,8 @@ struct ReviewPage {
     expiry_dropped: bool,
     /// `KEYRING_REQUIRE_OWNER` is on and the copy would have no owner.
     owner_missing: bool,
+    /// [`DATES_CLASH`], when a date brought doesn't fit one kept there.
+    dates_clash: Option<&'static str>,
     /// The source's reveal limit. `none` refuses the copy.
     limit: crate::reveal_limit::Limit,
     /// The limit the copy will carry: the source's or the target's,
@@ -181,6 +183,7 @@ impl ReviewPage {
             self.at_target,
             AtTarget::Deleted | AtTarget::Managed | AtTarget::Unknown
         ) && !self.owner_missing
+            && self.dates_clash.is_none()
             && !self.limit.refuses_reveal()
     }
 
@@ -203,6 +206,9 @@ fn owner_missing(item: &SecretItem, bring: Bring, require: bool) -> bool {
 
 /// Said when a copy would have no owner while the policy is on.
 const OWNER_MISSING: &str = "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one. Give the source an owner with Edit details and bring its tags, then copy it. Nothing was copied.";
+
+/// Said when a date the copy brings doesn't fit one the target keeps.
+const DATES_CLASH: &str = "The start date would be on or after the expiry date, counting the one the secret there already has. Untick Start and expiry dates, or change the dates first.";
 
 fn form_path(vault: &str, name: &str) -> String {
     vault_path(vault, &format!("/secrets/{name}/copy"))
@@ -488,6 +494,7 @@ async fn review_inner(
         has_dates: a.not_before.is_some() || a.expires.is_some(),
         expiry_dropped: a.expires.is_some_and(|e| e <= now_ts()),
         owner_missing: owner_missing(&item, Bring::from_form(&f), state.config.require_owner),
+        dates_clash: dates_clash(&item, Bring::from_form(&f), &at_target).then_some(DATES_CLASH),
         at_target,
         to_vault: target.vault,
         to_name: target.name,
@@ -523,8 +530,8 @@ fn refused(
 /// expiry isn't brought: a copy that had already expired couldn't be used.
 /// The reveal limit always goes, ticked or not: the source's, or the
 /// target's current one (`target_tags`) when that is stricter, so no
-/// option makes a copy with a weaker `keyring-reveal` than either. Tags that
-/// aren't brought stay as the target has them.
+/// option makes a copy with a weaker `keyring-reveal` than either. Tags stay
+/// as the target has them when they aren't brought, or there are none to.
 fn body_for(
     item: &SecretItem,
     value: crate::secret::Secret,
@@ -532,7 +539,7 @@ fn body_for(
     target_tags: &std::collections::BTreeMap<String, String>,
 ) -> SetSecret {
     let a = &item.attributes;
-    let base = if bring.tags {
+    let base = if bring.tags && !item.tags().is_empty() {
         item.tags().clone()
     } else {
         target_tags.clone()
@@ -562,24 +569,54 @@ fn body_for(
     }
 }
 
-/// Onto a secret that already exists, a content type or dates that weren't
-/// brought stay as they are there, bar an expiry that has passed.
-fn keep_targets(body: &mut SetSecret, bring: Bring, target: &SecretItem) {
-    if !bring.content_type {
+/// Onto a secret that already exists, a content type or date the copy
+/// doesn't bring stays as it is there, bar an expiry that has passed. That
+/// is one left unticked, one the source doesn't have, or a passed expiry.
+fn keep_targets(body: &mut SetSecret, target: &SecretItem) {
+    if body.content_type.is_none() {
         // A Keyring type there describes the old value, not this one.
         body.content_type = target.content_type.clone().filter(|c| {
             crate::secret_types::classify(Some(c)) == crate::secret_types::ContentKind::Plain
         });
     }
-    if !bring.dates {
-        body.attributes.not_before = target.attributes.not_before;
-        body.attributes.expires = target.attributes.expires.filter(|e| *e > now_ts());
-    }
+    let (new, old) = (&mut body.attributes, &target.attributes);
+    new.not_before = new.not_before.or(old.not_before);
+    new.expires = new.expires.or(old.expires.filter(|e| *e > now_ts()));
+}
+
+/// Would a date the copy brings not fit one it leaves in place there?
+fn dates_clash(item: &SecretItem, bring: Bring, at_target: &AtTarget) -> bool {
+    let AtTarget::Exists(versions) = at_target else {
+        return false;
+    };
+    let mut body = body_for(
+        item,
+        crate::secret::Secret::new(String::new()),
+        bring,
+        &std::collections::BTreeMap::new(),
+    );
+    keep_targets(&mut body, &versions[0]);
+    crate::routes::secrets::form::dates_clash(&body.attributes, versions)
 }
 
 /// "Not copied", with the role to ask for on a 403, or Key Vault's error
 /// code. Never Key Vault's message.
 fn not_copied(shell: Shell, err: &AzureError, name: &str, t: &Target, back: &str) -> Halt {
+    if err.may_have_applied() {
+        let problem = Problem::new(
+            StatusCode::BAD_GATEWAY,
+            "Keyring can't tell if it was copied",
+            format!(
+                "Key Vault in {} didn't give a clear answer, so {name} may or may not have been copied there as {}. Nothing changed in this vault. Check there before you copy it again.",
+                t.vault, t.name
+            ),
+        )
+        .with_next(NextStep::Go {
+            url: vault_path(&t.vault, &format!("/secrets/{}/versions", t.name)),
+            label: "Check it now",
+        });
+        return no_store(PageError::new(shell, problem).into_response()).into();
+    }
     let lead = format!(
         "{name} wasn't copied to {}. Nothing was written there, and nothing changed in this vault.",
         t.vault
@@ -822,7 +859,18 @@ async fn apply_inner(
     source.tags = Some(source_tags);
     let mut body = body_for(&source, bundle.value, Bring::from_form(&f), &target_tags);
     if let AtTarget::Exists(v) = &at_target {
-        keep_targets(&mut body, Bring::from_form(&f), &v[0]);
+        keep_targets(&mut body, &v[0]);
+        // The review refuses this too; the source may have changed since.
+        if crate::routes::secrets::form::dates_clash(&body.attributes, v) {
+            drop(body);
+            return Err(refused(
+                shell,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Not copied",
+                format!("{DATES_CLASH} Nothing was copied."),
+                &back,
+            ));
+        }
     }
     if body
         .tags

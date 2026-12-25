@@ -20,7 +20,7 @@ use crate::routes::forms::{FieldErrors, ToggleForm};
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::form::{self, SecretForm};
 use crate::routes::secrets::reveal::no_store;
-use crate::routes::secrets::{api, azure_problem, checked_name, current_vault};
+use crate::routes::secrets::{api, azure_problem, checked_name, current_vault, write_problem};
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField};
 use crate::routes::used_by::{self, UsedBy};
@@ -452,11 +452,12 @@ pub(crate) async fn create(
                 Some(name),
             ))
         }
-        Err(err) => Err(azure_problem(
+        Err(err) => Err(write_problem(
             shell,
             &err,
             Need::ManageSecrets,
             &vault_path(&vault, "/secrets/-/new"),
+            &vault_path(&vault, &format!("/secrets/{name}")),
         )),
     }
 }
@@ -631,11 +632,12 @@ pub(crate) async fn set_value(
             &vault_path(&vault, &format!("/secrets/{name}")),
             format!("Saved a new version of {name}. The old value is still in its versions."),
         )),
-        Err(err) => Err(azure_problem(
+        Err(err) => Err(write_problem(
             shell,
             &err,
             Need::ManageSecrets,
             &vault_path(&vault, &format!("/secrets/{name}/value")),
+            &vault_path(&vault, &format!("/secrets/{name}/versions")),
         )),
     }
 }
@@ -765,12 +767,8 @@ async fn update_current(
         .await
         .map(|_| ())
         .map_err(|err| {
-            azure_problem(
-                shell,
-                &err,
-                Need::ManageSecrets,
-                &vault_path(vault, &format!("/secrets/{name}")),
-            )
+            let path = vault_path(vault, &format!("/secrets/{name}"));
+            write_problem(shell, &err, Need::ManageSecrets, &path, &path)
         })
 }
 

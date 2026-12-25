@@ -413,3 +413,29 @@ async fn a_certificate_just_created_can_be_changed_in_bulk() {
     let (_, html) = post(&w, "/v/kv-test/certificates/-/bulk/apply", &f).await;
     assert!(html.contains("Changed 1 certificate"), "{html}");
 }
+
+/// A change Key Vault gave no clear answer to isn't counted as not made.
+#[tokio::test]
+async fn a_change_with_no_clear_answer_is_unknown_not_failed() {
+    let w = support::world().await;
+    w.kv.state.put("unsure", VALUE);
+    w.kv.state.put("good", VALUE);
+    w.kv.state.fail_each.lock().unwrap().push((
+        Method::PATCH,
+        "/secrets/unsure/".into(),
+        500,
+        "InternalServerError",
+    ));
+    let mut f = items(&["unsure", "good"]);
+    f.extend([("op", "tag_set"), ("tag_name", "env"), ("tag_value", "x")]);
+    let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Changed 1 secret "), "{html}");
+    assert!(
+        html.contains("Keyring can't tell whether 1 secret was changed"),
+        "{html}"
+    );
+    assert!(!html.contains("wasn't changed"), "{html}");
+    assert!(!html.contains("Every secret was changed"), "{html}");
+    assert!(html.contains(">Unknown<"), "{html}");
+}
