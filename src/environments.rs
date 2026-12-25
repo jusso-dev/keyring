@@ -679,7 +679,8 @@ impl Matrix {
     }
 
     /// Export the matrix to CSV (names and properties only, never values).
-    pub fn to_csv(&self) -> String {
+    /// `left_out` is each vault asked for that isn't a column, and why.
+    pub fn to_csv(&self, left_out: &[(String, &'static str)]) -> String {
         let total_cols = 3 + self.columns.len() * 4;
         let mut w = CsvWriter::with_header("", self.rows.len() * (total_cols * 16) + 256);
         w.raw("Secret");
@@ -739,6 +740,9 @@ impl Matrix {
             if let Some(why) = &col.read_error {
                 w.not_read(&col.vault, why, total_cols);
             }
+        }
+        for (vault, why) in left_out {
+            w.not_read(vault, why, total_cols);
         }
         w.into_string()
     }
@@ -1023,7 +1027,7 @@ mod tests {
         assert_eq!(m.rows[3].name, "in-sync");
         assert_eq!(m.rows[3].parity, Parity::Complete);
 
-        let csv = m.to_csv();
+        let csv = m.to_csv(&[]);
         assert!(csv.contains("only-in-dev,Missing in an environment"));
         assert!(csv.contains("Missing"));
     }

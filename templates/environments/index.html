@@ -54,6 +54,9 @@
   </form>
 </details>
 
+{% if !not_visible.is_empty() %}
+<p class="notice notice-warn">Not compared, because {% if not_visible.len() == 1 %}it isn't one{% else %}they aren't any{% endif %} of the vaults you can see: {% for v in not_visible %}<span class="item-name">{{ v }}</span>{% if !loop.last %}, {% endif %}{% endfor %}. {% if not_visible.len() == 1 %}It{% else %}They{% endif %} may have been deleted or renamed, or you may have lost access.</p>
+{% endif %}
 {% if capped %}
 <p class="notice notice-warn">Showing the first {{ max_vaults }} vaults in this selection. Use <strong>Choose vaults to compare</strong> to pick a different set.</p>
 {% endif %}

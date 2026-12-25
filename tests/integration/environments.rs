@@ -954,3 +954,59 @@ async fn a_pem_key_that_lost_its_line_breaks_is_refused() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(w.dev.current("signing").unwrap().value, whole);
 }
+
+/// A saved comparison says which of its vaults it left out, on the page and
+/// in the file, so it never looks whole without them.
+#[tokio::test]
+async fn vaults_left_out_of_a_comparison_are_named() {
+    let w = multi_world(&[]).await;
+    w.dev.put("db-pass", "x");
+    let vaults = "kv-payments-dev,KV-GONE,kv-gone,kv-payments-dev,not%20a%20name";
+    let (status, html) = w.get(&format!("/environments?vaults={vaults}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Not compared, because it isn't one"),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches("<span class=\"item-name\">KV-GONE</span>")
+            .count(),
+        1
+    );
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    let last = csv.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("KV-GONE,NOT READ,Not one of the vaults you can see"),
+        "{csv}"
+    );
+    assert_eq!(csv.matches("NOT READ").count(), 1, "{csv}");
+}
+
+/// A group by name, in any case, and the cap: the vaults past it are named
+/// in the file, and they are the ones nearest production.
+#[tokio::test]
+async fn a_group_can_be_picked_and_a_large_one_is_capped() {
+    let w = multi_world(&[]).await;
+    w.dev.put("db-pass", "x");
+    let (_, html) = w.get("/environments?group=PAYMENTS").await;
+    assert!(html.contains("aria-current=\"page\">payments "));
+    assert!(html.contains(">db-pass<"));
+    let (_, html) = w.get("/environments?group=nothing").await;
+    assert!(html.contains("No vaults selected"), "{html}");
+
+    let rows = (0..9)
+        .map(|i| {
+            let mut v = support::vault_row(&format!("kv-app{i}"), "sub-nonprod", true);
+            v["tags"] = json!({"app": "big", "env": if i == 4 { "prod" } else { "dev" }});
+            v
+        })
+        .collect();
+    *w._arm.state.vaults.lock().unwrap() = rows;
+    let (_, html) = w.get("/environments?group=big").await;
+    assert!(html.contains("Showing the first 8 vaults"), "{html}");
+    let (_, csv) = w.get("/environments.csv?group=big").await;
+    assert!(
+        csv.contains("kv-app4,NOT READ,Past the 8 vaults one comparison holds"),
+        "{csv}"
+    );
+}

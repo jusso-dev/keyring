@@ -41,6 +41,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - The downloaded executive report's expiry chart had no text version, and its tables no captions or row headers.
 - Searching the audit log for a person by their object ID, which is what the Access pages show, never found anything. Audit and Audit across vaults now match it (the whole ID, or part of it from 8 characters).
 - Audit events, callers and Defender alerts within the same second could be listed out of order, because Azure leaves trailing zeros off a time's fraction.
+- A saved comparison link for **Environments** quietly dropped a vault you can no longer see, and the CSV didn't say when a comparison stopped at 8 vaults. Both now name what was left out.
+- Downloading a certificate's private key from an address that wrote its name in another case failed with "Page not found".
 - Saving a key's rotation policy or a certificate's renewal setting overwrote a change someone else saved after the form was opened. It now stops and asks you to open the form again, as the other edit forms do.
 - **Set across environments** corrupted a pasted PEM key, because its masked box holds one line. That is now refused, and the form says so. The form also promised to write names a certificate or a typed secret holds, and showed a certificate's name as Missing, and with `KEYRING_REQUIRE_OWNER` a blank owner was refused even where every secret had one to keep.
 - A certificate create refused by Keyring's own checks could be recorded as denied by Azure, when the person can't list issuers. The 64 character limit on a certificate's main name counted bytes.

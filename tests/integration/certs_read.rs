@@ -333,3 +333,48 @@ async fn private_key_download_checks_the_token_before_key_vault() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(w.kv.state.log.lock().unwrap().is_empty());
 }
+
+/// A PEM certificate comes down as the PEM Key Vault holds, key and all.
+#[tokio::test]
+async fn a_pem_certificate_downloads_as_pem() {
+    let w = support::world().await;
+    let pem = "-----BEGIN PRIVATE KEY-----\nS0VZ\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nQ0VSVA==\n-----END CERTIFICATE-----\n";
+    w.kv.state.add_cert("web-tls", true, pem);
+    {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        certs.get_mut("web-tls").unwrap().policy["secret_props"]["contentType"] =
+            "application/x-pem-file".into();
+        let mut secrets = w.kv.state.secrets.lock().unwrap();
+        for v in &mut secrets.get_mut("web-tls").unwrap().versions {
+            v.content_type = Some("application/x-pem-file".into());
+        }
+    }
+    let path = "/v/kv-test/certificates/web-tls/download-key";
+    let (_, html) = w.page(path).await;
+    assert!(html.contains("a PEM file"));
+    let res = w.post(path, &[("confirm_name", "web-tls")]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/x-pem-file");
+    assert_eq!(
+        res.headers()["content-disposition"],
+        "attachment; filename=\"web-tls.pem\""
+    );
+    assert_eq!(body_text(res).await, pem);
+}
+
+/// Key Vault's stored file isn't base64: said, not sent on as a file.
+#[tokio::test]
+async fn an_unreadable_pfx_is_an_error_page() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "not base64!");
+    let res = w
+        .post(
+            "/v/kv-test/certificates/web-tls/download-key",
+            &[("confirm_name", "web-tls")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(html.contains("unreadable file"), "{html}");
+    assert!(!html.contains("not base64!"), "never the value");
+}

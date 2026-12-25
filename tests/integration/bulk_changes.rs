@@ -439,3 +439,52 @@ async fn a_change_with_no_clear_answer_is_unknown_not_failed() {
     assert!(!html.contains("Every secret was changed"), "{html}");
     assert!(html.contains(">Unknown<"), "{html}");
 }
+
+/// With every change in doubt, the audit event doesn't claim none was made.
+#[tokio::test]
+async fn the_audit_event_never_calls_a_change_in_doubt_none() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let leak = |s: String| -> &'static str { s.leak() };
+    let w = support::world_with(&[
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID,
+        ),
+        ("IDENTITY_ENDPOINT", leak(identity.endpoint())),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER),
+        (
+            "KEYRING_AUDIT_INGESTION_ENDPOINT",
+            "https://keyring-x1.australiaeast-1.ingest.monitor.azure.com",
+        ),
+        ("KEYRING_AUDIT_DCR_ID", support::ingestion::DCR_ID),
+        ("KEYRING_AUDIT_STREAM", support::ingestion::STREAM),
+        ("KEYRING_TEST_AUDIT_INGESTION_URL", leak(ingest.url())),
+    ])
+    .await;
+    for (name, status, code) in [
+        ("unsure", 500, "InternalServerError"),
+        ("refused", 400, "BadParameter"),
+    ] {
+        w.kv.state.put(name, VALUE);
+        w.kv.state.fail_each.lock().unwrap().push((
+            Method::PATCH,
+            format!("/secrets/{name}/"),
+            status,
+            code,
+        ));
+        let mut f = items(&[name]);
+        f.extend([("op", "tag_set"), ("tag_name", "env"), ("tag_value", "x")]);
+        let (status, _) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let codes: Vec<String> = ingest
+        .state
+        .rows()
+        .iter()
+        .filter(|r| r["ItemName"].is_null())
+        .map(|r| r["ReasonCode"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes, ["partly_changed", "none_changed"]);
+}

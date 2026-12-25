@@ -209,7 +209,8 @@ fn pfx_step_up(
 }
 
 /// True when `sid` is `{vault}/secrets/{name}/{version}` on this vault:
-/// same origin (host in any case), the exact name, and a hex version.
+/// same origin (host in any case), this name (Key Vault ignores its case,
+/// so an address may differ from what the vault has) and a hex version.
 pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool {
     if !crate::azure::paging::same_vault(vault_url, sid) {
         return false;
@@ -232,7 +233,9 @@ pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool 
         .strip_prefix("/secrets/")
         .map(|r| r.split('/').collect::<Vec<_>>())
     {
-        Some(parts) => matches!(parts.as_slice(), [n, v] if *n == name && is_valid_version(v)),
+        Some(parts) => {
+            matches!(parts.as_slice(), [n, v] if n.eq_ignore_ascii_case(name) && is_valid_version(v))
+        }
         None => false,
     }
 }
@@ -360,6 +363,11 @@ mod tests {
         assert!(is_backing_secret(
             vault,
             "api",
+            &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
+        ));
+        assert!(is_backing_secret(
+            vault,
+            "API",
             &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
         ));
         // Key Vault may write the host in another case, or with :443.

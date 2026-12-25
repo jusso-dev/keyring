@@ -113,7 +113,13 @@ struct Selection {
     active_group: Option<String>,
     /// True when the requested selection had more than `MAX_COMPARE_VAULTS`.
     capped: bool,
+    /// Vaults asked for but not in `selected`, and why, so a comparison
+    /// never looks whole without them.
+    left_out: Vec<(String, &'static str)>,
 }
+
+const NOT_VISIBLE: &str = "Not one of the vaults you can see";
+const PAST_THE_CAP: &str = "Past the 8 vaults one comparison holds";
 
 fn select_vaults(
     all: Vec<Vault>,
@@ -138,23 +144,21 @@ fn select_vaults(
         Vec::new()
     };
 
-    let mut capped = false;
+    let mut left_out = Vec::new();
     let (mut selected, active_group) = if !requested.is_empty() {
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
         for name in requested {
-            if let Some(ev) = all_vaults
+            if !is_valid_vault_name(&name) || !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            match all_vaults
                 .iter()
                 .find(|v| v.vault.name.eq_ignore_ascii_case(&name))
-                && seen.insert(ev.vault.name.to_ascii_lowercase())
             {
-                matched.push(ev.clone());
+                Some(ev) => matched.push(ev.clone()),
+                None => left_out.push((name, NOT_VISIBLE)),
             }
-        }
-        environments::sort_env_vaults(&mut matched);
-        if matched.len() > MAX_COMPARE_VAULTS {
-            matched.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
         }
         (matched, None)
     } else if !group_param.trim().is_empty() {
@@ -162,38 +166,29 @@ fn select_vaults(
             .iter()
             .find(|g| g.name.eq_ignore_ascii_case(group_param.trim()))
         {
-            let mut v = g.vaults.clone();
-            if v.len() > MAX_COMPARE_VAULTS {
-                v.truncate(MAX_COMPARE_VAULTS);
-                capped = true;
-            }
-            (v, Some(g.name.clone()))
+            (g.vaults.clone(), Some(g.name.clone()))
         } else {
             (Vec::new(), None)
         }
     } else if let Some(first) = groups.first() {
-        let mut v = first.vaults.clone();
-        if v.len() > MAX_COMPARE_VAULTS {
-            v.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
-        }
-        (v, Some(first.name.clone()))
+        (first.vaults.clone(), Some(first.name.clone()))
     } else {
-        let mut v = all_vaults.clone();
-        if v.len() > MAX_COMPARE_VAULTS {
-            v.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
-        }
-        (v, None)
+        (all_vaults.clone(), None)
     };
 
     environments::sort_env_vaults(&mut selected);
+    let capped = selected.len() > MAX_COMPARE_VAULTS;
+    if capped {
+        let past = selected.split_off(MAX_COMPARE_VAULTS);
+        left_out.extend(past.into_iter().map(|v| (v.vault.name, PAST_THE_CAP)));
+    }
     Selection {
         groups,
         all_vaults,
         selected,
         active_group,
         capped,
+        left_out,
     }
 }
 
@@ -230,6 +225,8 @@ struct MatrixPage {
     query: EnvQuery,
     vaults_csv: String,
     capped: bool,
+    /// Vaults asked for that the person can't see.
+    not_visible: Vec<String>,
     max_vaults: usize,
     tag_options: Vec<String>,
     csv_url: String,
@@ -453,6 +450,12 @@ pub(super) async fn page(
         query,
         vaults_csv,
         capped: sel.capped,
+        not_visible: sel
+            .left_out
+            .into_iter()
+            .filter(|(_, why)| *why == NOT_VISIBLE)
+            .map(|(vault, _)| vault)
+            .collect(),
         max_vaults: MAX_COMPARE_VAULTS,
         tag_options,
         csv_url,
@@ -490,7 +493,7 @@ pub(super) async fn csv(
 
     Ok(crate::routes::forms::csv_response(
         "keyring-environments.csv",
-        matrix.to_csv(),
+        matrix.to_csv(&sel.left_out),
     ))
 }
 
@@ -1592,13 +1595,18 @@ pub(super) async fn apply(
         rows.push(row);
     }
 
+    let unknown = rows
+        .iter()
+        .filter(|r| r.status == EnvWriteStatus::Unknown)
+        .count();
     if written < tried {
         let outcome = if written == 0 && all_denied {
             Outcome::Denied
         } else {
             Outcome::Failed
         };
-        let code = if written == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if written + unknown == 0 {
             "none_written"
         } else {
             "partly_written"
@@ -1606,10 +1614,6 @@ pub(super) async fn apply(
         crate::audit::end(outcome, code);
     }
 
-    let unknown = rows
-        .iter()
-        .filter(|r| r.status == EnvWriteStatus::Unknown)
-        .count();
     let failed = tried - written - unknown;
     let compare_url = format!(
         "/environments?vaults={}&q={}",

@@ -959,6 +959,7 @@ pub(crate) async fn apply<K: Which>(
         .iter()
         .filter(|r| !matches!(r.done, Done::Changed | Done::NoChange))
         .collect();
+    let unknown = rows.iter().filter(|r| r.done == Done::Unknown).count();
     // The request's own event says how the change as a whole went.
     if !failed.is_empty() {
         let outcome = if changed == 0 && failed.iter().all(|r| r.done == Done::Denied) {
@@ -966,14 +967,14 @@ pub(crate) async fn apply<K: Which>(
         } else {
             Outcome::Failed
         };
-        let code = if changed == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if changed + unknown == 0 {
             "none_changed"
         } else {
             "partly_changed"
         };
         audit::end(outcome, code);
     }
-    let unknown = rows.iter().filter(|r| r.done == Done::Unknown).count();
     let not_changed = rows.len() - changed - unknown;
     Ok(no_store(
         render(&ResultsPage {

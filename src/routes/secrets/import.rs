@@ -781,6 +781,7 @@ pub(crate) async fn confirm(
         why: s.reason,
     }));
 
+    let unknown = out.iter().filter(|r| r.result == Written::Unknown).count();
     // The request's own event says how the import as a whole went.
     if written < tried {
         let all_denied = out
@@ -792,7 +793,8 @@ pub(crate) async fn confirm(
         } else {
             Outcome::Failed
         };
-        let code = if written == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if written + unknown == 0 {
             "none_written"
         } else {
             "partly_written"
@@ -800,7 +802,6 @@ pub(crate) async fn confirm(
         crate::audit::end(outcome, code);
     }
 
-    let unknown = out.iter().filter(|r| r.result == Written::Unknown).count();
     let not_written = out.len() - written - unknown;
     Ok(no_store(
         render(&ResultsPage {
