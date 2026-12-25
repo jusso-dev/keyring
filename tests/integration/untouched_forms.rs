@@ -241,3 +241,100 @@ async fn saving_an_untouched_rotation_policy_changes_nothing() {
         assert_eq!(kept(&after), kept(&policy));
     }
 }
+
+/// Forms that can come back with something to fix, and the fields each never
+/// repeats: a secret's value, or any part of a typed one.
+const RETURNED: [(&str, &[&str]); 11] = [
+    ("/v/kv-test/secrets/-/new", &["value"]),
+    (
+        "/v/kv-test/secrets/-/new?type=login",
+        &["url", "username", "password", "notes"],
+    ),
+    ("/v/kv-test/secrets/db-password/edit", &[]),
+    ("/v/kv-test/secrets/db-password/value", &["value"]),
+    ("/v/kv-test/secrets/db-password/share", &[]),
+    ("/v/kv-test/certificates/-/new", &[]),
+    ("/v/kv-test/certificates/web-tls/details", &[]),
+    ("/v/kv-test/certificates/web-tls/renewal", &[]),
+    ("/v/kv-test/keys/-/new", &[]),
+    ("/v/kv-test/keys/app-key/rotation", &[]),
+    ("/environments/set?vaults=kv-test", &["env-val-1"]),
+];
+
+const TYPED: [&str; 13] = [
+    "bad name!",
+    "x",
+    "2020-01-01",
+    "-5",
+    "999999",
+    "a, b",
+    "ann@example.com",
+    "not an address",
+    "line one\r\nline two",
+    "<b>",
+    "\"q\" & 'q'",
+    "keyring-reveal",
+    "\u{e9}\u{1f511}",
+];
+
+/// A form that comes back with an error still has everything that was typed,
+/// so nobody starts again for one wrong field. A secret value is the
+/// exception: it is never sent back to the page.
+#[tokio::test]
+async fn a_form_with_an_error_keeps_what_was_typed() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let r = &mut Rng::from_env(0x5eed_0007);
+    let mut returned = 0;
+    for _ in 0..cases() / 10 {
+        for (path, secret) in RETURNED {
+            let (status, html) = w.page(path).await;
+            if status == StatusCode::NOT_FOUND {
+                // An earlier round got everything right.
+                continue;
+            }
+            assert_eq!(status, StatusCode::OK, "{path}");
+            let action = path.split('?').next().unwrap();
+            let mut form = untouched_form(&html, action);
+            for (name, value) in &mut form {
+                let area = html.contains(&format!("<textarea id=\"{name}\""));
+                let text = area
+                    || ["text", "number", "password", "search"]
+                        .iter()
+                        .any(|t| html.contains(&format!("name=\"{name}\" type=\"{t}\"")));
+                if text && r.usize(2) == 0 {
+                    let typed = *r.pick(&TYPED);
+                    *value = if area {
+                        typed.to_owned()
+                    } else {
+                        typed.replace("\r\n", "")
+                    };
+                }
+            }
+            let fields: Vec<(&str, &str)> = form
+                .iter()
+                .filter(|(k, _)| k != "csrf")
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let res = w.post(action, &fields).await;
+            if res.status() != StatusCode::UNPROCESSABLE_ENTITY {
+                continue;
+            }
+            returned += 1;
+            let html = support::body_text(res).await;
+            let back = untouched_form(&html, action);
+            for (name, value) in fields {
+                let got = back
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str());
+                if secret.contains(&name) {
+                    assert_eq!(got, Some(""), "{path} repeats {name}");
+                } else {
+                    assert_eq!(got, Some(value), "{path} lost {name}");
+                }
+            }
+        }
+    }
+    assert!(returned > cases() / 2, "only {returned} forms came back");
+}
