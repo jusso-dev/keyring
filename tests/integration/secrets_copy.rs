@@ -639,6 +639,30 @@ async fn the_review_names_the_stricter_reveal_limit() {
     }
 }
 
+/// The reveal limit is a tag in Key Vault but not one of the tags a person
+/// sees, so a source with nothing else has none to put in the target's place.
+/// The copy took the target's owner and every other tag off it.
+#[tokio::test]
+async fn a_reveal_limit_alone_doesnt_replace_the_targets_tags() {
+    let t = two(&[]).await;
+    t.source.put_with("db-password", VALUE, |v| {
+        v.tags.insert("keyring-reveal".into(), "copy-only".into());
+    });
+    let theirs = [("env", "prod"), ("owner", "ann@example.com")];
+    let theirs = theirs.map(|(k, v)| (k.to_owned(), v.to_owned()));
+    t.target
+        .put_with("db-password", "old", |v| v.tags = theirs.clone().into());
+    let html = body_text(t.w.get(REVIEW).await).await;
+    assert!(html.contains("The copy brings the value."), "{html}");
+    assert!(!html.contains("The tags you bring"), "{html}");
+    assert!(html.contains("reveal limit <strong>copy only"), "{html}");
+    let (status, _) = confirm_reviewed(&t, &html).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let mut want = std::collections::BTreeMap::from(theirs);
+    want.insert("keyring-reveal".into(), "copy-only".into());
+    assert_eq!(t.target.current("db-password").unwrap().tags, want);
+}
+
 /// When the review can't look at the target there is nothing to agree to,
 /// and a post without a stamp never lands on an existing secret.
 #[tokio::test]

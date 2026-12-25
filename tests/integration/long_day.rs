@@ -31,6 +31,28 @@ struct Model {
     deleted: BTreeMap<String, Vec<Version>>,
 }
 
+/// The tag that holds a reveal limit.
+const LIMIT: &str = "keyring-reveal";
+
+type Tags = BTreeMap<String, String>;
+
+/// How strict a limit is: none of it, copy only, or no reveal at all.
+fn strict(tags: &Tags) -> usize {
+    match tags.get(LIMIT).map(String::as_str) {
+        None => 0,
+        Some("copy-only") => 1,
+        Some(_) => 2,
+    }
+}
+
+/// `tags` with the stricter of its own limit and that of `other`.
+fn carry(mut tags: Tags, other: &Tags) -> Tags {
+    if strict(other) > strict(&tags) {
+        tags.insert(LIMIT.into(), other[LIMIT].clone());
+    }
+    tags
+}
+
 impl Version {
     /// What becomes of a secret given this from outside its own pages, by
     /// Set across environments or an import: what is given wins, what is
@@ -40,6 +62,7 @@ impl Version {
         let or = |a: String, b: &String| if a.is_empty() { b.clone() } else { a };
         let mut tags = now.tags.clone();
         tags.extend(self.tags);
+        let tags = carry(tags, &now.tags);
         Version {
             value: self.value,
             content_type: or(self.content_type, &now.content_type),
@@ -132,14 +155,19 @@ fn set_tag(form: &mut Form, name: &str, value: &str) {
 
 /// One random change to the fields of a form about `now`, made to both.
 fn change(r: &mut Rng, form: &mut Form, now: &mut Version) {
-    match r.usize(6) {
+    match r.usize(7) {
         0 => {
             let (k, v) = (*r.pick(&TAGS), format!("v{}", r.usize(4)));
             set_tag(form, k, &v);
             now.tags.insert(k.into(), v);
         }
         1 => {
-            if let Some(k) = now.tags.keys().find(|k| *k != "description").cloned() {
+            if let Some(k) = now
+                .tags
+                .keys()
+                .find(|k| *k != "description" && *k != LIMIT)
+                .cloned()
+            {
                 let row = form
                     .iter()
                     .find_map(|(f, v)| (*v == k).then(|| f.strip_prefix("tag-name-")).flatten())
@@ -149,6 +177,13 @@ fn change(r: &mut Rng, form: &mut Form, now: &mut Version) {
                 put(form, &format!("tag-value-{row}"), "");
                 now.tags.remove(&k);
             }
+        }
+        6 => {
+            // Never looser: that asks for a reason and a fresh sign-in.
+            let limits = ["copy-only", "none"];
+            let limit = limits[r.usize(2).max(strict(&now.tags).saturating_sub(1))];
+            put(form, "reveal", limit);
+            now.tags.insert(LIMIT.into(), limit.into());
         }
         2 => {
             let note = format!("Note {} & <b>", r.usize(9));
@@ -202,8 +237,10 @@ async fn copy(
     }
     let (_, html) = w.page(&review).await;
     let action = format!("/v/{}/secrets/{name}/copy", VAULTS[from]);
-    let can =
-        source.enabled && !m[to].deleted.contains_key(new_name) && (from, name) != (to, new_name);
+    let can = source.enabled
+        && strict(&source.tags) < 2
+        && !m[to].deleted.contains_key(new_name)
+        && (from, name) != (to, new_name);
     let said = format!("copy {from}/{name} to {to}/{new_name}, {ct} {tags} {dates} {on}");
     assert_eq!(
         html.contains(&format!("action=\"{action}\"")),
@@ -222,9 +259,12 @@ async fn copy(
     if ct && !source.content_type.is_empty() {
         v.content_type = source.content_type;
     }
-    if tags && !source.tags.is_empty() {
-        v.tags = source.tags;
+    let (theirs, ours) = (v.tags.clone(), source.tags);
+    // The limit isn't one of the tags: it goes whatever is ticked.
+    if tags && ours.keys().any(|k| k != LIMIT) {
+        v.tags = ours.clone();
     }
+    v.tags = carry(carry(v.tags, &theirs), &ours);
     if dates && !source.expires.is_empty() {
         v.expires = source.expires;
     }
@@ -519,6 +559,7 @@ async fn a_long_day_leaves_what_the_model_says() {
                     }
                     let mut v = versions.last().unwrap().clone();
                     (v.value, v.content_type) = (old.value, old.content_type);
+                    v.tags = carry(v.tags, &old.tags);
                     versions.push(v);
                     ("roll back", to.clone(), untouched_form(&html, &to), true)
                 }
@@ -581,14 +622,15 @@ async fn a_long_day_leaves_what_the_model_says() {
             }
             if let Some(v) = m.live.get(name).and_then(|v| v.last()) {
                 let (status, html) = send(&w, &format!("{at}/reveal"), &vec![]).await;
-                assert_eq!(status == 200, v.enabled, "{said}: reveal");
+                let can = v.enabled && strict(&v.tags) < 2;
+                assert_eq!(status == 200, can, "{said}: reveal");
                 let shown = v
                     .value
                     .replace('&', "&#38;")
                     .replace('<', "&#60;")
                     .replace('"', "&#34;")
                     .replace('\'', "&#39;");
-                assert_eq!(html.contains(&shown), v.enabled, "{said}: {html}");
+                assert_eq!(html.contains(&shown), can, "{said}: {html}");
             }
         }
     }

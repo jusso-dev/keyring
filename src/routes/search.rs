@@ -381,6 +381,11 @@ mod tests {
         let mut s = item(ItemType::Secret, "s");
         s.not_before = Some(NOW + DAY);
         assert!(Status::of(&s, NOW).not_yet);
+        // At the second itself it has started, and has ended.
+        s.not_before = Some(NOW);
+        assert!(!Status::of(&s, NOW).not_yet);
+        s.expires = Some(NOW);
+        assert!(Status::of(&s, NOW).expired && !Status::of(&s, NOW).within30);
     }
 
     #[test]

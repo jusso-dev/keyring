@@ -1937,6 +1937,24 @@ mod tests {
         assert_eq!(snap.posture_score, 99);
     }
 
+    /// A vault's risk at the edges of its bands, and one whose alerts
+    /// couldn't be read, which is never a green Low.
+    #[test]
+    fn a_vaults_risk_has_the_right_name() {
+        let row = |net_deny, owned, d: &Defender| {
+            let v = make_vault("kv-a", "prod", true, net_deny, owned);
+            let s = snapshot(&[v], &[], &[], d);
+            (s.vault_rows[0].risk_score, s.vault_rows[0].risk_label)
+        };
+        assert_eq!(row(true, true, &all_read()), (0, "Low"));
+        assert_eq!(row(true, false, &all_read()), (2, "Low"));
+        // Open to the internet, in production: 5, where Medium begins.
+        assert_eq!(row(false, true, &all_read()), (5, "Medium"));
+        let not_read = Defender::not_read("No role");
+        assert_eq!(row(true, true, &not_read), (0, "Unknown"));
+        assert_eq!(row(false, true, &not_read), (5, "Medium"));
+    }
+
     /// Whatever is in the estate, the report's parts add up to each other
     /// and its actions come in the order of their priorities.
     #[test]

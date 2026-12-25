@@ -86,6 +86,23 @@ async fn empty_and_forbidden() {
     assert!(html.contains("Key Vault Reader role on this vault"));
 }
 
+/// A count is only there with something of its own in it: one expired and
+/// nothing on its way isn't also "1 expired or expiring within 30 days".
+#[tokio::test]
+async fn a_count_with_nothing_of_its_own_is_left_out() {
+    let w = support::world().await;
+    let der = support::pem_first_cert(support::TEST_CERT_PEM);
+    for (name, days) in [("gone", -1), ("later", 300)] {
+        let p = support::certs::default_policy(false, false);
+        w.kv.state.add_cert_version(name, der.clone(), p, |v| {
+            v.exp = Some(now() + days * DAY);
+        });
+    }
+    let (_, html) = w.page("/v/kv-test/certificates").await;
+    assert!(html.contains(">1 expired</a>"), "{html}");
+    assert!(!html.contains("days</a>"), "{html}");
+}
+
 #[tokio::test]
 async fn detail_shows_subject_policy_and_versions() {
     let w = support::world().await;

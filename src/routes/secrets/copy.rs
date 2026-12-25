@@ -231,6 +231,13 @@ fn owner_missing(item: &SecretItem, bring: Bring, require: bool) -> bool {
     require && !(bring.tags && crate::owner::owner_of(item.tags()).is_some())
 }
 
+/// How many tags there are to bring. The reveal limit isn't one: it always
+/// goes, and the pages show it apart from the tags.
+fn tags_to_bring(item: &SecretItem) -> usize {
+    let limit = |k: &&String| crate::reveal_limit::is_tag(k);
+    item.tags().keys().filter(|k| !limit(k)).count()
+}
+
 /// Said when a copy would have no owner while the policy is on.
 const OWNER_MISSING: &str = "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one. Give the source an owner with Edit details and bring its tags, then copy it. Nothing was copied.";
 
@@ -531,7 +538,7 @@ async fn review_inner(
         carried,
         bring: Bring::from_form(&f),
         content_type: item.content_type.clone().unwrap_or_default(),
-        tag_count: item.tags().len(),
+        tag_count: tags_to_bring(&item),
         has_start: a.not_before.is_some(),
         has_expiry: a.expires.is_some(),
         expiry_dropped: a.expires.is_some_and(|e| e <= now_ts()),
@@ -581,7 +588,7 @@ fn body_for(
     target_tags: &std::collections::BTreeMap<String, String>,
 ) -> SetSecret {
     let a = &item.attributes;
-    let base = if bring.tags && !item.tags().is_empty() {
+    let base = if bring.tags && tags_to_bring(item) > 0 {
         item.tags().clone()
     } else {
         target_tags.clone()
