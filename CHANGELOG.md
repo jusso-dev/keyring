@@ -71,6 +71,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, with where to look if their diagnostic setting changed lately, and a report where every log is silent says that it can't tell what happened.
 - "Copy to this vault" on a secret's page could be the row's vault or the page's. It says which, as "Copy to dev".
 - The pages that ask before a delete or disable give the item's description and owner, so "ask us first" is read in time, and both name the vault.
+- After a mistyped name, the page that asks before a share is revoked said "They will lose" the role, not who. It names them again, and the delete page still has the vault's retention period.
 - On a phone, **My access** had its buttons out of sight and **Expiry** its dates. The date is now beside the name, on a wide screen too.
 - The **Notify** and **Owner** fields say what Keyring emails those people about, or that it doesn't. A reveal limit left alone in **Set across environments** says that the one there is kept, and copying a secret says that its description, owner and notify list are among its tags.
 - A secret opened with other capitals in its name was a second item under **Recently opened**, and its pin didn't show. Key Vault takes either as the same name.

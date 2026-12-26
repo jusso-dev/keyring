@@ -332,6 +332,14 @@ async fn revoke_a_plain_share_and_a_pim_share() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // The same page again, so it still says whose access would end.
+    let again = body_text(res).await;
+    assert!(again.contains("Nothing was revoked."), "{again}");
+    assert_eq!(
+        html.matches("Blair Example").count(),
+        again.matches("Blair Example").count()
+    );
+    assert_eq!(hidden_value(&again, "assignment"), Some(name.clone()));
     assert!(!writes(&w).iter().any(|(m, _)| m == "DELETE"));
     let res = w
         .post(
@@ -506,6 +514,64 @@ async fn refusals_before_anything_changes() {
             .unwrap()
             .ends_with(SECRETS_USER)
     );
+}
+
+/// A search of the audit log for one of these codes finds every share that the
+/// rule stopped.
+#[tokio::test]
+async fn a_refused_share_is_logged_with_the_rule_that_refused_it() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let World { w, .. } = world_with(&crate::audit_sink::sink_settings(&ingest, &identity)).await;
+    w.kv.state.put_with("limited", "x", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let ok = in_days(7);
+    let past = in_days(-1);
+    let to = |who| [("principal", who), ("until", ok.as_str())];
+    let cases = [
+        ("db-password/share", to(USER_OID).to_vec(), "share_to_self"),
+        ("db-password/share", to(M365).to_vec(), "share_principal"),
+        ("db-password/share", to("Blair").to_vec(), "share_principal"),
+        ("db-password/share", to("").to_vec(), "invalid_request"),
+        (
+            "db-password/share",
+            vec![("principal", BLAIR), ("until", past.as_str())],
+            "share_date",
+        ),
+        ("limited/share", to(BLAIR).to_vec(), "share_not_allowed"),
+        ("web-tls/share", to(BLAIR).to_vec(), "managed_item"),
+        (
+            "db-password/share/revoke",
+            vec![("principal", BLAIR), ("confirm_name", "db")],
+            "typed_name_mismatch",
+        ),
+        (
+            "db-password/share/revoke",
+            vec![("principal", BLAIR), ("confirm_name", "db-password")],
+            "invalid_request",
+        ),
+    ];
+    for (path, fields, _) in &cases {
+        let res = w.post(&format!("/v/kv-test/secrets/{path}"), fields).await;
+        assert!(res.status().is_client_error(), "{path} {fields:?}");
+    }
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", false)];
+    let res = share_with(&w, BLAIR, "", &ok).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let codes: Vec<&str> = rows
+        .iter()
+        .map(|r| {
+            assert_eq!(r["Outcome"], "refused", "{r}");
+            r["ReasonCode"].as_str().unwrap()
+        })
+        .collect();
+    let mut want: Vec<&str> = cases.iter().map(|(_, _, code)| *code).collect();
+    want.push("share_not_allowed");
+    assert_eq!(codes, want);
 }
 
 #[tokio::test]

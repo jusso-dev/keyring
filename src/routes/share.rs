@@ -1171,16 +1171,29 @@ pub(crate) async fn revoke_form(
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Secrets, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let (shell, _, found) = revoke_target(
+    ask_to_revoke(
         &state,
         &session,
         shell,
-        &vault,
-        &name,
-        &q.assignment,
-        &q.principal,
+        (&vault, &name),
+        (&q.assignment, &q.principal),
+        None,
     )
-    .await?;
+    .await
+}
+
+/// The revoke confirmation, the first time or, with an `error`, again. Who it
+/// is comes from Azure each time, so nothing posted is shown.
+async fn ask_to_revoke(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    (vault, name): (&str, &str),
+    (assignment, principal): (&str, &str),
+    error: Option<String>,
+) -> PageResult {
+    let (shell, _, found) =
+        revoke_target(state, session, shell, vault, name, assignment, principal).await?;
     let pid = found.principal().to_owned();
     let names = graph::names(
         &state.azure,
@@ -1199,18 +1212,21 @@ pub(crate) async fn revoke_form(
         Found::Plain(a) => (a.name.clone(), String::new()),
         Found::Pim(p) => (String::new(), p.principal_id.clone()),
     };
-    Ok(no_store(
-        render(&RevokePage {
-            shell,
-            vault,
-            name,
-            who,
-            assignment,
-            principal,
-            error: None,
-        })
-        .into_response(),
-    ))
+    let status = if error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    let page = RevokePage {
+        shell,
+        vault: vault.to_owned(),
+        name: name.to_owned(),
+        who,
+        assignment,
+        principal,
+        error,
+    };
+    Ok(no_store((status, render(&page)).into_response()))
 }
 
 pub(crate) async fn revoke(
@@ -1229,32 +1245,16 @@ pub(crate) async fn revoke(
     let shell = crate::routes::step_up::require(&state, &session.0, shell, &back, &back)?;
     if f.confirm_name.trim() != name {
         crate::audit::refuse(Refusal::TypedNameMismatch);
-        let page = RevokePage {
+        let said = crate::routes::confirm::ConfirmError::mismatch(&name, "revoked");
+        return ask_to_revoke(
+            &state,
+            &session,
             shell,
-            vault,
-            who: String::new(),
-            assignment: f
-                .assignment
-                .trim()
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit() || *c == '-')
-                .take(36)
-                .collect(),
-            principal: f
-                .principal
-                .trim()
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit() || *c == '-')
-                .take(36)
-                .collect(),
-            error: Some(crate::routes::confirm::ConfirmError::mismatch(
-                &name, "revoked",
-            )),
-            name,
-        };
-        return Ok(no_store(
-            (StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response(),
-        ));
+            (&vault, &name),
+            (&f.assignment, &f.principal),
+            Some(said),
+        )
+        .await;
     }
     let (shell, scope, found) = revoke_target(
         &state,
