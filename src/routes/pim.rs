@@ -957,6 +957,8 @@ pub(super) async fn activate(
                     if code.as_deref() == Some("RoleAssignmentExists") =>
                 {
                     session.0.forget_permissions();
+                    // Nothing was turned on, for this long or any other.
+                    crate::audit::end(AuditOutcome::Success, "no_change");
                     // The request set no end time, so the page names none.
                     let mut page = result(Outcome::Done, "This role is already on", String::new());
                     page.minutes = String::new();

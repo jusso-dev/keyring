@@ -57,6 +57,10 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- A Conditional Access policy on Key Vault itself, met only after sign-in, was called a fault in Keyring's app registration on every vault page. The page says that it is a policy, and to ask which.
+- Vault owners were emailed that a PIM role had been turned on, and for how long, when it was on already and nothing had changed.
+- With Entra ID down and a person's sign-in due for renewal, a page that reads from several services waited out one timeout for each in turn. They share the first one's answer.
+- Audit events: an item held by another change said `WriteInProgress` and not `item_busy` when set across environments, and a renewal setting that Key Vault took but didn't keep was logged as refused by Keyring. It is `failed` with `not_applied`.
 - Reloading the results of an import said "That import has expired" and to choose the file again, which would have imported it twice. It says that the form was sent already, and leads to the secrets.
 - The user guides, the deployment guide, the operating procedures, the README and the developer guide were read against the program and the templates, sentence by sentence, and some eighty statements corrected. Among them: email from your own domain needs `notifyDomainVerified` set to `false` for the first deployment, `stepUpMaxAge` needs the `auth_time` claim first, the test of the refusals email couldn't have sent one, and an Azure VM is replaced to change a setting.
 - A session that a new sign-in took the place of ended with no audit event, and one ended to make room for another was logged as run out. `session.expired` now has the reason `replaced` or `too_many_sessions`.

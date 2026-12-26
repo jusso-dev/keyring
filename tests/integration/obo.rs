@@ -563,3 +563,47 @@ async fn callers_queued_behind_a_failed_exchange_share_its_error() {
         .unwrap();
     assert_eq!(h.idp.state.requests_of(OBO_GRANT).len(), 2);
 }
+
+/// The person's own token has run out and Entra doesn't renew it: calls for
+/// four services at once ask once between them, and don't wait their turn to
+/// each be told the same.
+#[tokio::test]
+async fn callers_queued_behind_a_failed_refresh_share_its_error() {
+    let h = harness_with(Duration::ZERO, Some("user-refresh")).await;
+    *h.idp.state.grant_error.lock().unwrap() = Some(("temporarily_unavailable", 90033));
+    *h.idp.state.token_delay.lock().unwrap() = Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let broker = h.state.azure_broker();
+    let ask = |resource| broker.token_for(&h.session, resource);
+    let (a, b, c, d) = tokio::join!(
+        ask(Resource::KeyVault),
+        ask(Resource::Management),
+        ask(Resource::LogAnalytics),
+        ask(Resource::Graph),
+    );
+    for r in [a, b, c, d] {
+        assert!(r.is_err());
+    }
+    assert_eq!(h.idp.state.requests_of("refresh_token").len(), 1);
+    assert!(started.elapsed() < Duration::from_millis(600));
+    // One made afterwards tries again.
+    *h.idp.state.grant_error.lock().unwrap() = None;
+    *h.idp.state.token_delay.lock().unwrap() = Duration::ZERO;
+    ask(Resource::Management).await.unwrap();
+    assert_eq!(h.idp.state.requests_of("refresh_token").len(), 2);
+}
+
+/// A policy on Key Vault itself, such as a compliant device, is only met or
+/// not at the exchange. The page sends the admin to the policy, as the
+/// sign-in page does, not to the app registration.
+#[tokio::test]
+async fn a_policy_that_blocks_azure_is_said_to_be_one() {
+    let w = support::world().await;
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 53000));
+    let (status, html) = w.page("/v/kv-test/secrets").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains("sign-in rules weren&#39;t met"), "{html}");
+    assert!(html.contains("which Conditional Access policy applies"));
+    assert!(html.contains("invalid_grant (AADSTS53000)"), "{html}");
+    assert!(!html.contains("app registration"), "{html}");
+}

@@ -361,6 +361,19 @@ impl Problem {
                 "Keyring isn't allowed to reach Azure for you yet.",
             )
             .with_hint("Ask your admin to grant admin consent for the Keyring app registration in Entra ID."),
+            // As the sign-in page says it.
+            TokenError::PolicyNotMet { code } => Self::new(
+                StatusCode::FORBIDDEN,
+                "Your organisation's sign-in rules weren't met",
+                "Entra ID didn't let Keyring reach Azure for you, for example because of the device or place you're signing in from. Signing in again won't change that.",
+            )
+            .with_hint(format!(
+                "Ask your admin which Conditional Access policy applies. Entra ID gave the code {code}."
+            ))
+            .with_next(NextStep::Go {
+                url: "/".into(),
+                label: "Back to home",
+            }),
             TokenError::Refused { code } => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Microsoft sign-in said no",

@@ -267,6 +267,7 @@ pub(crate) async fn save(
         // #187, and an empty action list), so say nothing changed rather than
         // report a change that didn't happen.
         Ok(policy) if !applied(&actions, &policy.lifetime_actions) => {
+            crate::audit::end(crate::audit::Outcome::Failed, "not_applied");
             let mut errors = FieldErrors::new();
             errors.push(
                 "renewal",

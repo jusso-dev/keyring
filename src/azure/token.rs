@@ -141,6 +141,16 @@ pub struct TokenCache {
     /// The last failed exchange per resource, so callers that were waiting
     /// on it get the same answer instead of each trying again in turn.
     failed: Mutex<HashMap<Resource, (Instant, TokenError)>>,
+    /// The last failed refresh of the user's own token, for callers for any
+    /// resource that were waiting on it.
+    refresh_failed: Mutex<Option<(Instant, TokenError)>>,
+}
+
+/// `failure` for somebody who began to wait at `since`, if it came after that.
+fn failed_since(failure: Option<&(Instant, TokenError)>, since: Instant) -> Option<TokenError> {
+    failure
+        .filter(|(at, _)| *at >= since && at.elapsed() < FAILURE_MEMORY)
+        .map(|(_, e)| e.clone())
 }
 
 impl TokenCache {
@@ -166,10 +176,7 @@ impl TokenCache {
 
     /// The failure of a call that finished after `since`, if there was one.
     fn failure_since(&self, resource: Resource, since: Instant) -> Option<TokenError> {
-        crate::lock(&self.failed)
-            .get(&resource)
-            .filter(|(at, _)| *at >= since && at.elapsed() < FAILURE_MEMORY)
-            .map(|(_, e)| e.clone())
+        failed_since(crate::lock(&self.failed).get(&resource), since)
     }
 
     fn set_failure(&self, resource: Resource, err: Option<&TokenError>) {
@@ -214,6 +221,10 @@ pub enum TokenError {
     MfaStillNeeded { code: String },
     /// An admin has to consent to Keyring calling this API for the user.
     ConsentNeeded,
+    /// A Conditional Access policy that signing in again won't meet, such as a
+    /// device that isn't compliant. A policy on one service, such as Key
+    /// Vault, is only asked about here, after a sign-in that went well.
+    PolicyNotMet { code: String },
     /// Entra refused for another reason. `code` is the OAuth error code.
     Refused { code: String },
     /// Couldn't reach Entra ID.
@@ -230,6 +241,7 @@ impl TokenError {
             }
             Self::MfaStillNeeded { .. } => "Entra ID keeps asking for a stronger sign-in",
             Self::ConsentNeeded => "Your organisation hasn't approved Keyring for this yet",
+            Self::PolicyNotMet { .. } => "Your organisation's sign-in rules weren't met",
             Self::Refused { .. } => "Entra ID wouldn't let Keyring act for you",
             Self::Unreachable(_) => "Keyring couldn't reach Entra ID. Try again in a moment",
         }
@@ -245,6 +257,7 @@ impl fmt::Display for TokenError {
                 write!(f, "MFA still required after asking for it: {code}")
             }
             Self::ConsentNeeded => f.write_str("consent required"),
+            Self::PolicyNotMet { code } => write!(f, "sign-in policy not met: {code}"),
             Self::Refused { code } => write!(f, "token request refused: {code}"),
             Self::Unreachable(m) => write!(f, "token endpoint unreachable: {m}"),
         }
@@ -292,9 +305,8 @@ fn token_error(failure: &TokenFailure, mfa_asked: bool) -> TokenError {
         }
         EntraAdvice::SignInAgain => TokenError::SignInAgain,
         EntraAdvice::ConsentNeeded => TokenError::ConsentNeeded,
-        EntraAdvice::Configuration { code } | EntraAdvice::PolicyNotMet { code } => {
-            TokenError::Refused { code }
-        }
+        EntraAdvice::PolicyNotMet { code } => TokenError::PolicyNotMet { code },
+        EntraAdvice::Configuration { code } => TokenError::Refused { code },
         // Not expected on a back-channel request.
         EntraAdvice::Cancelled => TokenError::Refused { code: error },
     }
@@ -376,10 +388,16 @@ impl TokenBroker {
         }
         // One refresh at a time, so concurrent refreshes don't race on
         // which rotated refresh token is kept.
-        let _guard = session.azure_tokens.refreshing.lock().await;
+        let cache = &session.azure_tokens;
+        let started = Instant::now();
+        let _guard = cache.refreshing.lock().await;
         let tokens = session.tokens();
         if is_fresh(&tokens) {
             return Ok(tokens);
+        }
+        // As for an exchange: whoever waited on one that failed shares it.
+        if let Some(err) = failed_since(crate::lock(&cache.refresh_failed).as_ref(), started) {
+            return Err(err);
         }
         let Some(refresh) = tokens.refresh_token.as_ref() else {
             return Err(TokenError::SignInAgain);
@@ -394,7 +412,10 @@ impl TokenBroker {
                     ("scope", scope.as_str()),
                 ],
             )
-            .await?;
+            .await
+            .inspect_err(|e| {
+                *crate::lock(&cache.refresh_failed) = Some((Instant::now(), e.clone()));
+            })?;
         let refreshed = UserTokens {
             access_token: Secret::new(ok.access_token),
             expires_at: expiry_from(ok.expires_in.map(Duration::from_secs), SystemTime::now()),

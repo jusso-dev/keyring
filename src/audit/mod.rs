@@ -863,7 +863,9 @@ pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
             (Outcome::Denied, "mfa_still_needed".into())
         }
         AzureError::Token(TokenError::ConsentNeeded) => (Outcome::Denied, "consent_needed".into()),
-        AzureError::Token(TokenError::Refused { code }) => (Outcome::Denied, code.clone()),
+        AzureError::Token(TokenError::PolicyNotMet { code } | TokenError::Refused { code }) => {
+            (Outcome::Denied, code.clone())
+        }
         AzureError::Token(TokenError::Unreachable(_)) => {
             (Outcome::Failed, "entra_unreachable".into())
         }

@@ -1154,7 +1154,6 @@ async fn write_one(
         .writes
         .acquire(&api.session.who(), &api.vault_url, name)
         .await
-        .inspect_err(crate::audit::note_azure_error)
         .map_err(|e| WriteError::Claim(NoClaim::of(&e).unwrap_or(NoClaim::Unreachable)))?;
     let versions = match api.versions(name).await {
         Ok(v) => v,

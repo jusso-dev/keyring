@@ -389,3 +389,45 @@ async fn the_event_says_which_version_it_was() {
         assert_eq!(rows[0]["ItemVersion"], version.as_str(), "{path}");
     }
 }
+
+/// An event says what became of a request, in Keyring's own codes: held by
+/// another change, and taken by Key Vault but not acted on.
+#[tokio::test]
+async fn a_held_item_and_an_ignored_change_have_codes_of_their_own() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    // One change is still with Key Vault, and holds the secret.
+    let busy = ("/secrets/db-password".to_owned(), 500, "InternalError");
+    let fault = (Method::PUT, busy.0, busy.1, busy.2);
+    w.kv.state.fail_each.lock().unwrap().push(fault);
+    let set = [
+        ("vaults", "kv-test"),
+        ("name", "db-password"),
+        ("env-vault-1", "kv-test"),
+        ("env-val-1", "a-value"),
+        ("enabled", "1"),
+    ];
+    w.post("/environments/set", &set).await;
+    let before = events(&w, &ingest, 0, 2).await.len();
+    let res = w.post("/environments/set", &set).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let rows = events(&w, &ingest, before, 2).await;
+    let item = rows.iter().find(|r| r["ItemName"] == "db-password");
+    assert_eq!(item.unwrap()["ReasonCode"], "item_busy", "{rows:#?}");
+
+    // Key Vault answers 200 and keeps the renewal it had.
+    let skip = ingest.state.rows().len();
+    w.kv.state.add_cert("web-tls", false, "x");
+    *w.kv.state.cert_extra.keep_lifetime_actions.lock().unwrap() = true;
+    let form = [("renewal", "email"), ("renew_days", "14")];
+    let res = w
+        .post_seen("/v/kv-test/certificates/web-tls/renewal", &form)
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rows = events(&w, &ingest, skip, 1).await;
+    let row = &rows[0];
+    assert_eq!(row["Outcome"], "failed", "{row}");
+    assert_eq!(row["ReasonCode"], "not_applied", "{row}");
+}

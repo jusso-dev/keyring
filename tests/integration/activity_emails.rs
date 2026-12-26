@@ -578,6 +578,34 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     let _ = VAULT_ID;
 }
 
+/// The role was on before: nothing was turned on, for any time, so nobody is
+/// told that it was.
+#[tokio::test]
+async fn a_role_that_was_already_on_is_no_news() {
+    let (w, acs) = world_with("role-use", &[]).await;
+    owners(&w, "lead@example.com");
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.eligible = vec![(RG.into(), SECRETS_USER.into(), SCHEDULE.into())];
+        let rules = pim_rules("PT8H", true, false, false);
+        m.pim.policies.insert(SECRETS_USER.into(), rules);
+        let exists = json!({"error": {"code": "RoleAssignmentExists", "message": "x"}});
+        m.pim.reply = Some((409, exists));
+    }
+    let form = [
+        ("role", SECRETS_USER),
+        ("scope", RG),
+        ("schedule", SCHEDULE),
+        ("back", "/v/kv-test/secrets"),
+        ("minutes", "90"),
+        ("justification", "Fixing a thing"),
+    ];
+    let res = w.post("/v/kv-test/my-access/activate", &form).await;
+    let html = support::body_text(res).await;
+    assert!(html.contains("This role is already on"), "{html}");
+    none(&acs).await;
+}
+
 /// Deleted, purged or changed in bulk, a secret, a certificate or a key: the
 /// email says which.
 #[tokio::test]
