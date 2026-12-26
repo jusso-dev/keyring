@@ -92,7 +92,16 @@ pub(super) async fn read(
     session: &CurrentSession,
     wanted: Vec<String>,
 ) -> Fanned<Arc<Vec<Item>>> {
-    let limits = state.fanout;
+    read_within(state, session, wanted, state.fanout).await
+}
+
+/// The same, for a page that waits less, or more.
+pub(super) async fn read_within(
+    state: &AppState,
+    session: &CurrentSession,
+    wanted: Vec<String>,
+    limits: Limits,
+) -> Fanned<Arc<Vec<Item>>> {
     fanout::read_each_within(
         wanted,
         |vault| {

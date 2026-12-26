@@ -7,7 +7,7 @@
 KeyringAudit_CL
 | where TimeGenerated > ago(window + delay + step)
 | where Outcome == "refused" and ReasonCode in ("csrf", "cross_site")
-| summarize Refused = count(), Reasons = make_set(ReasonCode, 5), Actions = make_set(Action, 10),
+| summarize Refused = dcount(EventId), Reasons = make_set(ReasonCode, 5), Actions = make_set(Action, 10),
     UserAgents = make_set(UserAgent, 5), take_any(ActorObjectId, ActorUpn),
     LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated), LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
     by ClientIp

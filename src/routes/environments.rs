@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::fanout::{Limits, Skipped};
+use crate::azure::fanout::{self, Limits, Skipped};
 use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::write_lock::NoClaim;
@@ -156,6 +156,8 @@ struct Selection {
 }
 
 const NOT_VISIBLE: &str = "Not one of the vaults you can see";
+const NO_GROUP: &str =
+    "No group of this name among the vaults you can see now. A group needs two vaults";
 const PAST_THE_CAP: &str = "Past the 8 vaults one comparison holds";
 
 fn select_vaults(
@@ -215,6 +217,7 @@ fn select_vaults(
             };
             (g.vaults.clone(), Some(g.name.clone()))
         } else {
+            left_out.push((group_param.trim().to_owned(), NO_GROUP));
             (Vec::new(), None)
         }
     } else if let Some(first) = groups.first() {
@@ -307,6 +310,8 @@ struct MatrixPage {
     capped: bool,
     /// Vaults asked for that the person can't see.
     not_visible: Vec<String>,
+    /// The group asked for, when there is none of that name now.
+    no_group: Option<String>,
     max_vaults: usize,
     tag_options: Vec<String>,
     csv_url: String,
@@ -518,6 +523,11 @@ pub(super) async fn page(
     };
     let clear_url = sel.asked.link("/environments");
 
+    let no_group = sel
+        .left_out
+        .iter()
+        .find(|(_, why)| *why == NO_GROUP)
+        .map(|(group, _)| group.clone());
     Ok(render(&MatrixPage {
         shell,
         groups,
@@ -537,6 +547,7 @@ pub(super) async fn page(
             .filter(|(_, why)| *why == NOT_VISIBLE)
             .map(|(vault, _)| vault)
             .collect(),
+        no_group,
         max_vaults: MAX_COMPARE_VAULTS,
         tag_options,
         csv_url,
@@ -1094,6 +1105,9 @@ impl WriteError {
             Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
             Self::Check(AzureError::Token(t)) | Self::Write(AzureError::Token(t)) => {
                 (EnvWriteStatus::Failed, format!("{}.", t.in_short()))
+            }
+            Self::Check(e) | Self::Write(e) if e.blocked_by_network() => {
+                (EnvWriteStatus::Failed, fanout::FIREWALL.to_owned())
             }
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,

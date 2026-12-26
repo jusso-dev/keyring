@@ -1415,6 +1415,52 @@ async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
     );
 }
 
+/// A vault that is closed to Keyring's network isn't one that needs a role.
+#[tokio::test]
+async fn a_firewall_is_not_called_a_missing_role() {
+    for method in [Method::GET, Method::PUT] {
+        let w = multi_world(&[]).await;
+        let path = "/secrets/db-pass".into();
+        let refusal = (method.clone(), path, 403, "ForbiddenByFirewall");
+        w.dev.fail_each.lock().unwrap().push(refusal);
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "NewDev!11"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", "NewTest!22"),
+            ("enabled", "1"),
+        ];
+        let (status, html) = w.post("/environments/set", &fields).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        let html = html.replace("&#39;", "'");
+        assert!(
+            html.contains("firewall doesn't let Keyring in"),
+            "{method}: {html}"
+        );
+        assert!(
+            !html.contains("Needs Key Vault Secrets Officer"),
+            "{method}: {html}"
+        );
+    }
+}
+
+/// A bookmark of a group can outlive it: a group needs two vaults. An empty
+/// file, or page, would say that there are no secrets in it.
+#[tokio::test]
+async fn a_group_that_is_gone_is_said_to_be() {
+    let w = multi_world(&[]).await;
+    let (status, html) = w.get("/environments?group=billing").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = html.replace("&#39;", "'");
+    assert!(html.contains("There's no group called"), "{html}");
+    let (_, csv) = w.get("/environments.csv?group=billing").await;
+    assert!(csv.contains("NOT READ") && csv.contains("billing"), "{csv}");
+    let (_, csv) = w.get("/environments.csv?group=payments").await;
+    assert!(!csv.contains("No group"), "{csv}");
+}
+
 /// A typed expiry is checked against the start date the secret keeps.
 #[tokio::test]
 async fn an_expiry_before_the_kept_start_date_is_refused() {

@@ -1134,6 +1134,7 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
                 kind.noun()
             ),
         ),
+        e if e.blocked_by_network() => (Done::Failed, crate::azure::fanout::FIREWALL.to_owned()),
         AzureError::Status {
             status: 401 | 403, ..
         } => (
@@ -1193,6 +1194,12 @@ mod tests {
                 azure(403, Some("Forbidden")),
                 Done::Denied,
                 "That needs the Key Vault Crypto Officer role.",
+            ),
+            // No role gets through a firewall.
+            (
+                azure(403, Some("ForbiddenByFirewall")),
+                Done::Failed,
+                "The vault's firewall doesn't let Keyring in",
             ),
             (
                 azure(429, Some("Throttled")),

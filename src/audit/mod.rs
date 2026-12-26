@@ -902,6 +902,22 @@ pub fn note_outcome_unknown() {
     });
 }
 
+/// Ask Azure for a change with `ask`. Cut off before the answer, by a limit or
+/// by Keyring stopping, it is in doubt: Azure may be making it.
+pub async fn in_doubt_if_cut_off<T>(ask: impl std::future::Future<Output = T>) -> T {
+    /// Dropped, and not forgotten, when it was cut off.
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            note_outcome_unknown();
+        }
+    }
+    let asked = Asked;
+    let answer = ask.await;
+    std::mem::forget(asked);
+    answer
+}
+
 /// Whether [`note_outcome_unknown`] was said of this request, or of an item
 /// whose own part of it ([`ItemEvents::run`]) was cut off with it.
 pub fn is_outcome_unknown() -> bool {

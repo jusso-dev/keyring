@@ -270,6 +270,13 @@ fn the_query_reads_only_table_columns() {
         assert!(COLUMNS.iter().any(|k| k.name == c));
         assert!(q.contains(c));
     }
+    // A batch whose answer was lost is sent again, with the same IDs. Each
+    // event counts once, and before the row limit is applied.
+    let once = q
+        .find("| summarize take_any(*) by EventId, TimeGenerated")
+        .unwrap();
+    assert!(once < q.find("| take ").unwrap());
+    assert!(COLUMNS.iter().any(|k| k.name == "EventId"));
 }
 
 #[tokio::test]

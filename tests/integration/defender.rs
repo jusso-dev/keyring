@@ -126,7 +126,21 @@ async fn home_shows_defender_alerts_and_unprotected_vaults() {
     let (status, html) = w.page("/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("<h2 id=\"defender-heading\">Defender alerts</h2>"));
-    assert!(html.contains("<p>1 open: 1 high.</p>"), "{html}");
+    // The other open one names no vault, and is on the Defender page.
+    let says = "<p>1 open: 1 high. One open alert is on no vault you can see now.</p>";
+    assert!(html.contains(says), "{html}");
+    let csv = body_text(w.get("/reports/executive/export?format=csv").await).await;
+    assert!(
+        csv.contains("1 more open on no vault that can be seen now"),
+        "{csv}"
+    );
+    // One that leaves vaults out on purpose doesn't call them unseen.
+    let prod = body_text(
+        w.get("/reports/executive/export?format=csv&scope=prod")
+            .await,
+    )
+    .await;
+    assert!(!prod.contains("on no vault"), "{prod}");
     assert!(
         html.contains("<span>Defender for Key Vault</span> <span>2 of 3</span>"),
         "{html}"

@@ -1490,6 +1490,68 @@ async fn what_pim_answers_is_what_is_said_and_logged() {
     }
 }
 
+/// Keyring's own time limit can end a share or a revoke that Azure is still
+/// working on. It may have been made: a guest may be reading the secret. The
+/// event says so, or no alert would ever count it.
+#[tokio::test]
+async fn a_share_cut_off_by_the_time_limit_is_in_doubt() {
+    use support::fault::{Broken, Fault};
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let World { mut w, .. } = world_with(&sink).await;
+    share_with(&w, BLAIR, "", &in_days(5)).await;
+    w.state.request_limit = std::time::Duration::from_millis(1500);
+    w.app = keyring::app(w.state.clone());
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::writes(Broken::Hang));
+    let revoke = [("principal", BLAIR), ("confirm_name", "db-password")];
+    let path = "/v/kv-test/secrets/db-password/share/revoke";
+    for (n, res) in [
+        share_with(&w, GUEST, "", &in_days(5)).await,
+        w.post(path, &revoke).await,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+        let html = body_text(res).await;
+        assert!(html.contains("may or may not have been made"), "{html}");
+        let rows = crate::audit_truth::events(&w, &ingest, 1 + n, 1).await;
+        assert_eq!(rows[0]["ReasonCode"], keyring::audit::OUTCOME_UNKNOWN);
+    }
+}
+
+/// Once Azure has made the share, nothing that follows undoes it.
+#[tokio::test]
+async fn a_share_that_was_made_is_logged_as_made_however_slow_the_rest() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let acs = support::acs::start().await;
+    let mut env = crate::audit_sink::sink_settings(&ingest, &identity).to_vec();
+    env.extend([
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-mail.australia.communication.azure.com".into(),
+        ),
+        (
+            "KEYRING_NOTIFY_SENDER",
+            "DoNotReply@mail.example.com".into(),
+        ),
+        ("KEYRING_NOTIFY_TYPES", "shares".into()),
+        ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+    ]);
+    let World { mut w, graph } = world_with(&env).await;
+    w.state.request_limit = std::time::Duration::from_millis(1500);
+    w.app = keyring::app(w.state.clone());
+    // Time for the look-up of who it is for, and the share, but not for the
+    // sharer's own address after it.
+    *graph.state.by_id_delay.lock().unwrap() = std::time::Duration::from_millis(900);
+    let res = share_with(&w, BLAIR, "", &in_days(5)).await;
+    assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+    let rows = crate::audit_truth::events(&w, &ingest, 0, 1).await;
+    assert_eq!(rows[0]["Outcome"], "success", "{}", rows[0]);
+}
+
 /// PIM's list failing is said, since a share made through it then looks
 /// like someone else's. A tenant without PIM has none to miss.
 #[tokio::test]

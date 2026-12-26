@@ -147,6 +147,29 @@ async fn vaults_sharing_a_workspace_are_one_query() {
     assert_eq!(diag, 4, "each vault's settings read once");
 }
 
+/// Two vaults can log to one workspace by its two kinds of table. It is asked
+/// twice, and is one workspace, read or not.
+#[tokio::test]
+async fn a_workspace_with_two_kinds_of_table_is_one() {
+    let w = support::world().await;
+    setup(&w);
+    w.arm.state.diagnostics_for.lock().unwrap()[1] =
+        ("kv-b".into(), Some(settings_to("shared", false)));
+    let (_, html) = w.page("/audit?report=reads").await;
+    assert!(
+        html.contains("Covers 3 vaults through 2 Log Analytics workspaces."),
+        "{html}"
+    );
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/shared".into(), 403)];
+    let csv = body_text(w.get("/audit.csv?report=reads&range=7d").await).await;
+    let unread: Vec<&str> = csv
+        .lines()
+        .filter(|l| l.contains("NOT READ") && l.contains("shared"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{csv}");
+    assert!(unread[0].contains("kv-a, kv-b"), "{csv}");
+}
+
 #[tokio::test]
 async fn a_vault_with_no_diagnostics_is_listed() {
     let w = support::world().await;

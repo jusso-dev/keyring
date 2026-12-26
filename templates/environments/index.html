@@ -53,6 +53,9 @@
   </form>
 </details>
 
+{% if let Some(g) = no_group %}
+<p class="notice notice-warn">There's no group called <span class="item-name">{{ g }}</span> among the vaults you can see now. A group needs two vaults, so one of its may have been deleted or renamed, or you may have lost access to it.</p>
+{% endif %}
 {% if !not_visible.is_empty() %}
 <p class="notice notice-warn">Not compared, because {% if not_visible.len() == 1 %}it isn't one{% else %}they aren't any{% endif %} of the vaults you can see: {% for v in not_visible %}<span class="item-name">{{ v }}</span>{% if !loop.last %}, {% endif %}{% endfor %}. {% if not_visible.len() == 1 %}It{% else %}They{% endif %} may have been deleted or renamed, or you may have lost access.</p>
 {% endif %}

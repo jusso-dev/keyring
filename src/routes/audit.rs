@@ -144,6 +144,8 @@ pub(super) struct Loaded {
     pub denied: usize,
     /// Workspaces that failed some other way (throttling, a 5xx, no answer).
     pub failed: usize,
+    /// Workspaces that aren't there (404).
+    pub gone: usize,
     partial_workspaces: Vec<String>,
     unread_workspaces: Vec<String>,
     /// The day of the vault's first event, when it leaves part of the time
@@ -153,7 +155,7 @@ pub(super) struct Loaded {
 
 impl Loaded {
     fn unread(&self) -> usize {
-        self.denied + self.failed
+        self.denied + self.failed + self.gone
     }
 
     fn partial_notice(&self) -> Option<String> {
@@ -185,11 +187,23 @@ impl Loaded {
         if self.unread() == 0 {
             return None;
         }
-        let why = match (self.denied, self.failed) {
-            (_, 0) => "you don't have the Log Analytics Reader role on it",
-            (0, _) => "Azure didn't answer in time or returned an error. Try again in a minute",
-            _ => {
+        let why = match (self.denied, self.failed, self.gone) {
+            (_, 0, 0) => "you don't have the Log Analytics Reader role on it",
+            (0, _, 0) => "Azure didn't answer in time or returned an error. Try again in a minute",
+            (0, 0, _) => {
+                "it wasn't found. It may have been deleted, or be in another tenant, and the vault's diagnostic settings still name it"
+            }
+            (_, _, 0) => {
                 "you don't have the Log Analytics Reader role on some, and others returned an error"
+            }
+            (0, _, _) => {
+                "some weren't found and may have been deleted, and others returned an error"
+            }
+            (_, 0, _) => {
+                "you don't have the Log Analytics Reader role on some, and others weren't found and may have been deleted"
+            }
+            _ => {
+                "you don't have the Log Analytics Reader role on some, others weren't found and may have been deleted, and others returned an error"
             }
         };
         let (n, m) = (self.unread(), self.workspaces);
@@ -329,6 +343,7 @@ pub(super) async fn load(
     let mut denied = 0;
     let mut failure = None;
     let mut failed = 0;
+    let mut gone = 0;
     let ws_count = workspaces.len();
     let mut set = tokio::task::JoinSet::new();
     for ws in workspaces {
@@ -357,7 +372,11 @@ pub(super) async fn load(
             Ok((ws_id, Err(e))) => {
                 tracing::warn!(error = %e, "audit workspace query failed");
                 unread_workspaces.push(ws_id);
-                failed += 1;
+                if matches!(e, AzureError::Status { status: 404, .. }) {
+                    gone += 1;
+                } else {
+                    failed += 1;
+                }
                 failure.get_or_insert(e);
             }
             Err(_) => {
@@ -369,7 +388,7 @@ pub(super) async fn load(
     if denied == ws_count {
         return Ok(Err(Unavailable::WorkspaceAccess));
     }
-    if denied + failed == ws_count
+    if denied + failed + gone == ws_count
         && let Some(e) = failure
     {
         return Err(e);
@@ -389,6 +408,7 @@ pub(super) async fn load(
         unread_workspaces,
         denied,
         failed,
+        gone,
         since,
     }))
 }

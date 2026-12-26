@@ -32,7 +32,7 @@ query: |
   KeyringAudit_CL
   | where TimeGenerated > ago(window + delay + step)
   | where Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key") and Outcome == "success"
-  | summarize Reveals = count(), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
+  | summarize Reveals = dcount(EventId), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
       ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
       FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
       LastArrived = max(coalesce(ingestion_time(), TimeGenerated))

@@ -212,6 +212,10 @@ pub struct ReportOptions {
     pub report_title: String,
     pub prepared_by: String,
     pub period: String,
+    /// `period` is the month the report is made in, and not one that somebody
+    /// typed.
+    #[serde(skip)]
+    pub this_month: bool,
     pub theme: ReportTheme,
     pub scope: ReportScope,
     pub white_label: bool,
@@ -247,6 +251,7 @@ impl ReportOptions {
                 title
             },
             prepared_by: clean_brand_text(prepared_by, MAX_BRAND_TEXT),
+            this_month: period_clean.is_empty() || period_clean == default_period,
             period: if period_clean.is_empty() {
                 default_period.to_owned()
             } else {
@@ -262,7 +267,8 @@ impl ReportOptions {
         }
     }
 
-    /// URL query string for bookmarkable continuous reporting links.
+    /// URL query string for bookmarkable continuous reporting links. This
+    /// month isn't in it: opened in another, the report is that month's.
     pub fn query_string(&self) -> String {
         let enc = crate::auth::return_to::encode;
         format!(
@@ -270,7 +276,11 @@ impl ReportOptions {
             enc(&self.client_name),
             enc(&self.report_title),
             enc(&self.prepared_by),
-            enc(&self.period),
+            if self.this_month {
+                String::new()
+            } else {
+                enc(&self.period)
+            },
             self.theme.slug(),
             self.scope.slug(),
             if self.white_label { "1" } else { "0" },
@@ -286,6 +296,22 @@ impl ReportOptions {
             ""
         } else {
             &self.client_name
+        }
+    }
+
+    /// Who made it for whom, at its foot. With Keyring's name left off and no
+    /// other given, it names nobody.
+    pub fn made_by(&self) -> String {
+        let named = !self.prepared_by.is_empty() || !self.white_label;
+        let by = if named {
+            format!(" by {}", self.display_issuer())
+        } else {
+            String::new()
+        };
+        match (by.is_empty(), self.client_name.is_empty()) {
+            (true, true) => self.report_title.clone(),
+            (_, true) => format!("Prepared{by}"),
+            (_, false) => format!("Prepared{by} for {}", self.client_name),
         }
     }
 
@@ -538,6 +564,9 @@ pub struct DefenderSummary {
     /// subscription has no plan row the person can read and no alert came
     /// back. `open` then counts only what was read: at least, not exactly.
     pub vaults_alerts_unread: usize,
+    /// Open alerts that aren't on any of the vaults counted: on one that was
+    /// deleted since, or that Defender doesn't name.
+    pub open_elsewhere: usize,
     /// The most urgent open alerts, for Home.
     pub top: Vec<AlertBrief>,
 }
@@ -554,14 +583,24 @@ impl DefenderSummary {
     /// How many alerts are open, for Home, and never more than was read.
     pub(crate) fn headline(&self) -> String {
         let partly = self.vaults_alerts_unread > 0;
-        match self.open.total() {
-            _ if self.nothing_read() => "Keyring couldn't read Defender's alerts.".to_owned(),
+        let here = match self.open.total() {
+            _ if self.nothing_read() => {
+                return "Keyring couldn't read Defender's alerts.".to_owned();
+            }
+            0 if self.open_elsewhere > 0 => {
+                "No open alerts on the vaults you can see now.".to_owned()
+            }
             0 if partly => "No open alerts, where Keyring could read them.".to_owned(),
             0 => "No open alerts.".to_owned(),
             n => {
                 let least = if partly { "At least " } else { "" };
                 format!("{least}{n} open: {}.", self.open.breakdown())
             }
+        };
+        match self.open_elsewhere {
+            0 => here,
+            1 => format!("{here} One open alert is on no vault you can see now."),
+            n => format!("{here} {n} open alerts are on no vault you can see now."),
         }
     }
 }
@@ -1226,6 +1265,10 @@ fn defender_summary(d: &Defender, vaults: &[Vault], s: &SettingCounts) -> Defend
         .filter(|a| a.vault.as_ref().is_some_and(|v| ours.contains(v)))
         .cloned()
         .collect();
+    let open_elsewhere = (d.alerts.iter().flatten())
+        .filter(|a| a.status.is_open())
+        .filter(|a| a.vault.as_ref().is_none_or(|v| !ours.contains(v)))
+        .count();
     let mut open = SeverityCounts::default();
     for a in mine.iter().filter(|a| a.status.is_open()) {
         open.add(a.severity);
@@ -1248,6 +1291,7 @@ fn defender_summary(d: &Defender, vaults: &[Vault], s: &SettingCounts) -> Defend
         vaults_unknown: s.defender_unknown,
         alerts_error: d.alerts.as_ref().err().cloned(),
         vaults_alerts_unread: s.alerts_unread,
+        open_elsewhere,
         top,
     }
 }
@@ -1641,21 +1685,40 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     ]);
 
     let score_str = format!("{}%", snap.posture_score);
-    let total_i = snap.total_items.to_string();
-    let exp_s = snap.expired.to_string();
-    let exp30_s = snap.expiring_30.to_string();
-    let stale_s = snap.stale.to_string();
-    let noexp_s = snap.no_expiry.to_string();
+    // As the Defender row below: at least that many when a vault couldn't be
+    // read in full, and nothing when none could.
+    let found = |n: usize| match (snap.items_unread(), snap.skipped_vaults > 0) {
+        (true, _) => String::new(),
+        (false, true) => format!(">={n}"),
+        (false, false) => n.to_string(),
+    };
+    let total_i = found(snap.total_items);
+    let exp_s = found(snap.expired);
+    let exp30_s = found(snap.expiring_30);
+    let stale_s = found(snap.stale);
+    let noexp_s = found(snap.no_expiry);
     let subs_s = count(snap.subscriptions, "subscription");
     let posture_s = format!("{} ({score_str})", snap.posture_label);
     let summary_detail = format!(
-        "{} ({} read, {} skipped); {}, {}, {}. Posture score: {}{}",
+        "{} ({} read, {} skipped); {}. Posture score: {}{}",
         count(snap.total_vaults, "vault"),
         snap.read_vaults,
         snap.skipped_vaults,
-        count(snap.secrets_count, "secret"),
-        count(snap.certs_count, "cert"),
-        count(snap.keys_count, "key"),
+        if snap.items_unread() {
+            "secrets, certs and keys NOT READ".to_owned()
+        } else {
+            format!(
+                "{}{}, {}, {}",
+                if snap.skipped_vaults > 0 {
+                    "at least "
+                } else {
+                    ""
+                },
+                count(snap.secrets_count, "secret"),
+                count(snap.certs_count, "cert"),
+                count(snap.keys_count, "key")
+            )
+        },
         snap.score_basis().to_lowercase(),
         snap.label_note()
             .map_or(String::new(), |n| format!(". {n}"))
@@ -1713,6 +1776,10 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
             d.vaults_unknown
         ),
     };
+    let defender_detail = match d.open_elsewhere {
+        0 => defender_detail,
+        n => format!("{defender_detail}; {n} more open on no vault that can be seen now"),
+    };
     let open_s = if d.alerts_error.is_some() {
         String::new()
     } else if d.vaults_alerts_unread > 0 {
@@ -1760,11 +1827,16 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let yn = |b: bool| if b { "Pass" } else { "Warn" };
     let known = |b: Option<bool>| b.map_or("Unknown", yn);
     for v in &snap.vault_rows {
-        let ti = v.total_items.to_string();
-        let ex = v.expired.to_string();
-        let e30 = v.expiring_30.to_string();
-        let st = v.stale.to_string();
-        let ne = v.no_expiry.to_string();
+        let found = |n: usize| match (&v.read_error, v.total_items) {
+            (Some(_), 0) => String::new(),
+            (Some(_), _) => format!(">={n}"),
+            (None, _) => n.to_string(),
+        };
+        let ti = found(v.total_items);
+        let ex = found(v.expired);
+        let e30 = found(v.expiring_30);
+        let st = found(v.stale);
+        let ne = found(v.no_expiry);
         let mut detail = match &v.read_error {
             Some(err) => format!("NOT READ: {err}; {}", v.issues_summary),
             None => v.issues_summary.clone(),
@@ -2333,6 +2405,7 @@ mod tests {
             vaults_unknown: 1,
             alerts_error: None,
             vaults_alerts_unread: unread,
+            open_elsewhere: 0,
             top: Vec::new(),
         };
         assert!(of(3).nothing_read());
@@ -2749,6 +2822,7 @@ mod tests {
             "only alerts on vaults in the snapshot"
         );
         assert_eq!(snap.defender.top.len(), 1);
+        assert_eq!(snap.defender.open_elsewhere, 1, "and not lost");
         assert_eq!(snap.defender.vaults_off, 2);
         assert_eq!(snap.expiring_warn, 1, "45 days is inside a 60-day window");
         assert_eq!(
@@ -2799,6 +2873,97 @@ mod tests {
             row.contains("PARTLY READ: alerts not read for 2 vaults,"),
             "{row}"
         );
+    }
+
+    /// A sum over vaults that weren't read is at least that much, and one
+    /// over none is no number. "0 expired" would be read as good news.
+    #[test]
+    fn the_csv_has_no_zero_for_what_wasnt_read() {
+        let now = 1_760_000_000_i64;
+        let vaults = [
+            make_vault("kv-a", "prod", true, true, true),
+            make_vault("kv-b", "prod", true, true, true),
+        ];
+        let gone = make_item("kv-a", "gone", ItemType::Secret, Some(now - DAY), now);
+        let unread = |vault: &str| Skipped {
+            vault: vault.into(),
+            reason: "You don't have a Key Vault role on it".into(),
+        };
+        let opts = ReportOptions::sanitized(
+            "", "", "", "", "", "", false, true, true, true, true, "Nov 2026",
+        );
+        for (skipped, summary, a, b) in [
+            (vec![], "1,1,0", "1,1,0", "0,0,0"),
+            (vec![unread("kv-b")], ">=1,>=1,>=0", "1,1,0", ",,"),
+            (vec![unread("kv-a"), unread("kv-b")], ",,", ",,", ",,"),
+        ] {
+            let items = if skipped.len() == 2 {
+                vec![]
+            } else {
+                vec![gone.clone()]
+            };
+            let t = Thresholds::default();
+            let snap =
+                OrgSnapshot::build(&vaults, &items, &skipped, 2, t, &Defender::default(), now);
+            let csv = to_csv(&snap, &opts, "now");
+            let cells = |first: &str| {
+                let row = csv.lines().find(|l| l.starts_with(first)).expect(first);
+                let cells: Vec<&str> = row.split(',').collect();
+                cells[5..8].join(",")
+            };
+            assert_eq!(cells("Summary,"), summary, "{csv}");
+            assert_eq!(cells("Vault,kv-a,"), a, "{csv}");
+            assert_eq!(cells("Vault,kv-b,"), b, "{csv}");
+            assert_eq!(csv.contains("keys NOT READ"), skipped.len() == 2, "{csv}");
+        }
+    }
+
+    /// The address is for a bookmark. This month's name in it would be on the
+    /// cover of every later month's report.
+    #[test]
+    fn a_reports_address_has_a_period_only_when_one_was_typed() {
+        let with = |period: &str| {
+            let o = ReportOptions::sanitized(
+                "", "", "", period, "", "", false, true, true, true, true, "Dec 2026",
+            );
+            (o.period.clone(), o.query_string())
+        };
+        for left_alone in ["", "Dec 2026"] {
+            let (shown, address) = with(left_alone);
+            assert_eq!(shown, "Dec 2026");
+            assert!(address.contains("&period=&"), "{address}");
+        }
+        let (shown, address) = with("Q4 2026");
+        assert_eq!(shown, "Q4 2026");
+        assert!(address.contains("&period=Q4"), "{address}");
+    }
+
+    #[test]
+    fn a_reports_foot_names_only_who_was_named() {
+        for (by, client, white_label, says) in [
+            ("", "", false, "Prepared by Keyring"),
+            ("", "Contoso", false, "Prepared by Keyring for Contoso"),
+            ("Acme", "Contoso", true, "Prepared by Acme for Contoso"),
+            ("Acme", "", true, "Prepared by Acme"),
+            ("", "Contoso", true, "Prepared for Contoso"),
+            ("", "", true, "Key Vault security report"),
+        ] {
+            let o = ReportOptions::sanitized(
+                client,
+                "",
+                by,
+                "",
+                "",
+                "",
+                white_label,
+                true,
+                true,
+                true,
+                true,
+                "Dec 2026",
+            );
+            assert_eq!(o.made_by(), says);
+        }
     }
 
     #[test]

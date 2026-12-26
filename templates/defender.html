@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Defender alerts") }}</ol></nav>
 <div class="title-row"><h1>Defender alerts</h1>{% if open.high > 0 %}<span class="badge badge-error">{{ open.high }} high</span>{% endif %}</div>
-<p class="page-desc">What Microsoft Defender for Key Vault has seen on the vaults you can see: every open alert, and those closed in the last {{ alert_days }} days.</p>
+<p class="page-desc">What Microsoft Defender for Key Vault has seen on the vaults you can see: every open alert, and closed ones that were raised in the last {{ alert_days }} days.</p>
 {% call ui::about() %}
 <p>Defender for Key Vault is a plan in Microsoft Defender for Cloud. When it's on for a subscription, it raises an alert when a vault is used in an unusual way: secrets listed and read in bulk, access from a suspicious address or from Tor, or an unusual access policy change.</p>
 <p>Keyring reads the alerts and each subscription's plan from Azure Resource Graph, as you. You see the alerts for the subscriptions where you have Security Reader or Reader. Keyring doesn't change alerts: dismiss or resolve them in Defender for Cloud.</p>

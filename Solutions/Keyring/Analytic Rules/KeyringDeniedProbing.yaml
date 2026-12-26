@@ -43,7 +43,7 @@ query: |
   | where TimeGenerated > ago(window + delay + step)
   | where Outcome == "denied" and isnotempty(Vault)
   | where ReasonCode in ("ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied", "Forbidden", "AuthorizationFailed", "InsufficientPermissions")
-  | summarize Denied = count(), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
+  | summarize Denied = dcount(EventId), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
       Actions = make_set(Action, 10), ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
       NotSets = countif(Action !in ("secret.set", "secret.create")), Names = dcount(tolower(ItemName)),
       FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),

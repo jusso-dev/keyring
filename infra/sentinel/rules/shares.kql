@@ -13,7 +13,7 @@ KeyringAudit_CL
 | where Outcome == "success" or ReasonCode in ("outcome_unknown", "cancelled")
 | extend PrincipalType = tostring(column_ifexists("SharePrincipalType", "")),
     PrincipalId = tostring(column_ifexists("SharePrincipalId", ""))
-| summarize Shares = count(), Guests = countif(PrincipalType == "guest"),
+| summarize Shares = dcount(EventId), Guests = dcountif(EventId, PrincipalType == "guest"),
     Recipients = make_set(PrincipalId, 20), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
     ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
     FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),

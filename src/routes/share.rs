@@ -33,7 +33,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::AppState;
-use crate::audit::Refusal;
+use crate::audit::{Refusal, in_doubt_if_cut_off};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::authz::{self, is_guid};
@@ -55,6 +55,9 @@ use crate::routes::vault_ctx::{self, check_csrf, checked_name, vault_path};
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Time for the share or revoke request itself.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest wait for the sharer's own address, once the share is made.
+const TELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default end date, days from today.
 pub(crate) const DEFAULT_DAYS: i64 = 7;
 
@@ -604,7 +607,7 @@ pub(crate) async fn grant(
     let lead = format!("{name} wasn't shared. Nothing changed in Azure.");
     let pim = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        share::grant_pim(&state.azure, &session.0, url, &g),
+        in_doubt_if_cut_off(share::grant_pim(&state.azure, &session.0, url, &g)),
     )
     .await;
     let (path, waiting) = match pim {
@@ -635,7 +638,7 @@ pub(crate) async fn grant(
         Ok(Err(e)) if share::falls_back(&e) => {
             match tokio::time::timeout(
                 REQUEST_TIMEOUT,
-                share::grant_plain(&state.azure, &session.0, url, &g),
+                in_doubt_if_cut_off(share::grant_plain(&state.azure, &session.0, url, &g)),
             )
             .await
             {
@@ -672,7 +675,12 @@ pub(crate) async fn grant(
     // While PIM waits for an approval nobody has access yet, so nobody is
     // told they do.
     if !waiting {
-        send_emails(&state, &session, &vault, &name, &to, &me, until, path).await;
+        // The share is made, whatever becomes of telling them.
+        crate::audit::succeed();
+        let telling = send_emails(&state, &session, &vault, &name, &to, &me, until, path);
+        if tokio::time::timeout(TELL_TIMEOUT, telling).await.is_err() {
+            tracing::info!("share: the sharer's address took too long to read; no receipt sent");
+        }
     }
 
     let who = if to.display_name.is_empty() {
@@ -1327,13 +1335,20 @@ pub(crate) async fn revoke(
     let done = match &found {
         Found::Plain(a) => tokio::time::timeout(
             REQUEST_TIMEOUT,
-            share::revoke_plain(&state.azure, &session.0, &url, &vault_id, &name, &a.name),
+            in_doubt_if_cut_off(share::revoke_plain(
+                &state.azure,
+                &session.0,
+                &url,
+                &vault_id,
+                &name,
+                &a.name,
+            )),
         )
         .await
         .map(|r| r.map(|()| None)),
         Found::Pim(p) => tokio::time::timeout(
             REQUEST_TIMEOUT,
-            share::revoke_pim(
+            in_doubt_if_cut_off(share::revoke_pim(
                 &state.azure,
                 &session.0,
                 &url,
@@ -1341,7 +1356,7 @@ pub(crate) async fn revoke(
                 &name,
                 &p.principal_id,
                 &me,
-            ),
+            )),
         )
         .await
         .map(|r| r.map(Some)),

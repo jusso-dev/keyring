@@ -72,17 +72,14 @@ impl Limits {
 /// [`reason`] for a refusal that a role would lift.
 pub const NO_ROLE: &str = "You don't have a Key Vault role on it";
 
+/// Of one item in a list of results, when the vault's own network rules
+/// refused it.
+pub const FIREWALL: &str = "The vault's firewall doesn't let Keyring in, so nothing was changed. Ask whoever looks after the vault.";
+
 /// Plain words for why a vault couldn't be read. Never Azure's message.
 pub fn reason(err: &AzureError) -> String {
     match err {
-        AzureError::Status {
-            status: 403, code, ..
-        } if code
-            .as_deref()
-            .is_some_and(|c| c == "ForbiddenByFirewall" || c == "ForbiddenByConnection") =>
-        {
-            "Blocked by the vault's firewall".into()
-        }
+        e if e.blocked_by_network() => "Blocked by the vault's firewall".into(),
         AzureError::Status { status: 403, .. } => NO_ROLE.into(),
         AzureError::Status { status: 429, .. } => {
             "Azure was throttling requests. Try again in a minute".into()

@@ -72,6 +72,12 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     4, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-three", "secret", "a", "kv-82", "", "",
     3, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-one", "secret", "a", "kv-83", "", "",
     2, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-two", "secret", "a", "kv-84", "", "",
+    // Quinn read two secrets. The batch was sent twice, as Azure's answer to
+    // the first was lost: four rows, and two events.
+    14, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "a", "kv-95", "", "",
+    14, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "a", "kv-95", "", "",
+    13, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "b", "kv-96", "", "",
+    13, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "b", "kv-96", "", "",
     // Forged and cross-site posts from one address (five), a typed name
     // mismatch six times from another, and one forged post from a third.
     12, "request.refused", "refused", "cross_site", "", "", "192.0.2.66", "curl", "", "", "", "", "", "",
@@ -110,7 +116,9 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     7, "share.grant", "failed", "outcome_unknown", "i9", "ivy@example.com", "192.0.2.90", "Edge", "kv-one", "secret", "s8", "", "p-guest2", "guest",
     6, "share.grant", "denied", "AuthorizationFailed", "j10", "jo@example.com", "192.0.2.91", "Edge", "kv-one", "secret", "s9", "", "p-guest3", "guest",
 ]
-| extend TimeGenerated = ago(MinutesAgo * 1m)
+// Each row its own event, but for the ones that are the same to the letter.
+| extend TimeGenerated = ago(MinutesAgo * 1m),
+    EventId = strcat(MinutesAgo, Action, ReasonCode, ActorObjectId, ClientIp, Vault, ItemName, KvRequestId, SharePrincipalId)
 | project-away MinutesAgo;
 // Key Vault's log, already in the shape of infra/sentinel/rules/keyvault-*.kql.
 let KeyVaultRows = datatable(MinutesAgo:int, ResourceId:string, OperationName:string, Item:string,

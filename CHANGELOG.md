@@ -78,6 +78,20 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **My access** offered to activate and to request roles on a vault that uses access policies, where no role opens anything, and owners were emailed to grant one. The page says so, and offers neither.
 - Turning a PIM role on again just after turning it off said that it was already on. Azure may still be ending it, and the page says that too. When PIM's settings couldn't be read, the pages no longer say what they are.
 - Sharing with an address that two accounts have, such as a person's own and their admin account, said that nobody has it.
+- A share, a revoke or a PIM role that Keyring's time limit cut off was logged as a plain failure, though Azure may have gone through with it, and the Sentinel rule on shares never counted it. It is logged as in doubt, and the page says to check. A share that was made is logged as made, however long the emails take.
+- When Azure took a batch of audit events and its answer was lost, the batch was sent again, and **Keyring activity** and the Sentinel rules counted each event in it twice. They count it once. Deploy the Sentinel rules again.
+- A vault whose log goes to a workspace that was deleted was told to try again in a minute. The page says that the workspace wasn't found.
+- A report across vaults counted a workspace twice when vaults log to it in both kinds of table.
+- A vault whose firewall refuses Keyring was said to need a role, in the results of **Set across environments**, a bulk change and an import. No role helps with that, and they say so.
+- Home and the executive report said "No open alerts" when Defender had one on a vault that was deleted since, or that it doesn't name. They count those apart.
+- **Defender alerts** said that it shows alerts closed in the last 90 days. It shows closed ones that were raised in the last 90.
+- The executive report's CSV had 0 for the items, expired and old ones of vaults that couldn't be read. It has no number, or "at least" one.
+- The address of an executive report had the month in it that it was made in, so a bookmark opened in January made January's report with "Dec 2026" on its cover. The month is there only when somebody typed one.
+- A report with Keyring's name left off, and no other given, ended with "Prepared by Security report".
+- A vault with a name like `kv-pay-prod-dr` wasn't counted as production, and was in a group of its own on **Environments**.
+- A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
+- With seven or more vaults that never answer, Home showed no summary at all, however often it was reloaded. It shows what it could read.
+- The vault list said that audit logs were off when they only go somewhere other than Log Analytics.
 - An access request for one item told the owner to grant the role on the vault's **Access control** page, and led there: a role given there reaches everything in the vault. The email says to give it on that item, and leads to the vault's list of them.
 - A refusal on one of an item's own pages, such as **Set new value**, could only ask for the role on the whole vault. It can ask for the item alone.
 - An access request sent from **My access** was emailed as coming from somebody Key Vault had refused.

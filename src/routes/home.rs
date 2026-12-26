@@ -6,6 +6,7 @@ use axum::response::Html;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
+use crate::azure::fanout::Limits;
 use crate::azure::{AzureError, vaults};
 use crate::executive::{OrgSnapshot, ReportScope};
 use crate::routes::assets::render;
@@ -16,6 +17,13 @@ use crate::routes::shell::{Section, Shell};
 /// rendering the navigation shell without charts. Shorter than the 60-second
 /// report fan-out deadline and covers the list of vaults as well.
 const HOME_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long Home waits for one vault, and for all of them. A few behind a
+/// network that never answers are said to be unread, and the rest are shown:
+/// waiting out [`HOME_SNAPSHOT_TIMEOUT`] would show none, each time.
+const HOME_VAULT_TIMEOUT: Duration = Duration::from_secs(4);
+const HOME_VAULTS_DEADLINE: Duration = Duration::from_secs(9);
+const _: () = assert!(HOME_VAULTS_DEADLINE.as_secs() < HOME_SNAPSHOT_TIMEOUT.as_secs());
 
 #[derive(Template)]
 #[template(path = "home.html")]
@@ -39,7 +47,14 @@ pub(super) async fn index(
     let (snapshot, no_summary) = match tokio::time::timeout(HOME_SNAPSHOT_TIMEOUT, async {
         let url = &state.config.management_url;
         let vaults = vaults::recent_vaults(&state.azure, &session.0, url, "").await?;
-        Ok::<_, AzureError>(load_org_snapshot(&state, &session, ReportScope::All, &vaults).await)
+        let limits = Limits {
+            vault_timeout: state.fanout.vault_timeout.min(HOME_VAULT_TIMEOUT),
+            deadline: state.fanout.deadline.min(HOME_VAULTS_DEADLINE),
+            ..state.fanout
+        };
+        Ok::<_, AzureError>(
+            load_org_snapshot(&state, &session, ReportScope::All, &vaults, limits).await,
+        )
     })
     .await
     {

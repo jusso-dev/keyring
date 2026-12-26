@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
+use crate::azure::fanout::Limits;
 use crate::azure::secrets::now_ts;
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::environments::EnvLabel;
@@ -36,6 +37,7 @@ pub(crate) async fn load_org_snapshot(
     session: &CurrentSession,
     scope: ReportScope,
     all_vaults: &[Vault],
+    limits: Limits,
 ) -> OrgSnapshot {
     let now = now_ts();
     // Asked for production only, a vault nobody labelled would go missing
@@ -62,7 +64,7 @@ pub(crate) async fn load_org_snapshot(
                 skipped: Vec::new(),
             }
         } else {
-            every_vault::read(state, session, wanted).await
+            every_vault::read_within(state, session, wanted, limits).await
         }
     };
     let (read, defender) = tokio::join!(
@@ -77,7 +79,7 @@ pub(crate) async fn load_org_snapshot(
         .cloned()
         .collect();
 
-    let snapshot = OrgSnapshot::build(
+    let mut snapshot = OrgSnapshot::build(
         &matching,
         &items,
         &read.skipped,
@@ -86,6 +88,10 @@ pub(crate) async fn load_org_snapshot(
         &defender,
         now,
     );
+    // Alerts on vaults that this report was told to leave out aren't lost.
+    if scope != ReportScope::All || snapshot.capped {
+        snapshot.defender.open_elsewhere = 0;
+    }
     OrgSnapshot {
         unlabelled_left_out: left_out,
         ..snapshot
@@ -206,7 +212,7 @@ pub(super) async fn page(
             .into());
         }
     };
-    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults).await;
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults, state.fanout).await;
     let continuous_url = format!(
         "{}/reports/executive?{}",
         state.config.base_url.trim_end_matches('/'),
@@ -250,7 +256,7 @@ pub(super) async fn export(
             .into());
         }
     };
-    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults).await;
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults, state.fanout).await;
     let generated_utc = format_generated_utc(now);
     let slug = safe_filename_slug(&opts.client_name, opts.white_label);
 

@@ -25,7 +25,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::AppState;
-use crate::audit::{Outcome as AuditOutcome, Refusal};
+use crate::audit::{Outcome as AuditOutcome, Refusal, in_doubt_if_cut_off};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::auth::session::Session;
@@ -887,12 +887,12 @@ pub(super) async fn activate(
     let shell = spend_once(&session, &once, shell, (&mine, "Open My access"))?;
     let sent = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        pim::activate(
+        in_doubt_if_cut_off(pim::activate(
             &state.azure,
             &session.0,
             &state.config.management_url,
             &request,
-        ),
+        )),
     )
     .await;
     // PIM said no, so the same form may be tried again.
@@ -1550,13 +1550,13 @@ pub(super) async fn deactivate(
     };
     let sent = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        pim::deactivate(
+        in_doubt_if_cut_off(pim::deactivate(
             &state.azure,
             &session.0,
             &state.config.management_url,
             &principal,
             &active,
-        ),
+        )),
     )
     .await;
     match sent {

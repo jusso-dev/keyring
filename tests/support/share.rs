@@ -76,6 +76,8 @@ pub(crate) struct GraphState {
     /// Fail group calls only, as when `GroupMember.Read.All` isn't
     /// consented.
     pub groups_fail: Mutex<Option<(u16, &'static str)>>,
+    /// Wait this long before one person or group by ID.
+    pub by_id_delay: Mutex<std::time::Duration>,
     /// Every request: method, path and decoded query, and its
     /// `ConsistencyLevel` header.
     pub requests: Mutex<Vec<(String, String, Option<String>)>>,
@@ -196,6 +198,8 @@ async fn graph(
         .strip_prefix("/v1.0/users/")
         .or_else(|| path.strip_prefix("/v1.0/groups/"))
     {
+        let wait = *s.by_id_delay.lock().unwrap();
+        tokio::time::sleep(wait).await;
         return match of_kind.iter().find(|p| p.id.eq_ignore_ascii_case(id)) {
             Some(p) if groups => json_response(StatusCode::OK, p.group_json()),
             Some(p) => json_response(StatusCode::OK, p.user_json()),

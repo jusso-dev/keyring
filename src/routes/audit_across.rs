@@ -255,6 +255,8 @@ async fn load(
         v.join(", ")
     };
     let mut ok = Vec::new();
+    // One workspace is asked twice when its vaults log to two tables.
+    let mut workspaces_read = std::collections::HashSet::new();
     let mut workspaces_not_read = Vec::new();
     let mut vaults_read = std::collections::HashSet::new();
     // Vaults that sent something, and ones whose log wasn't read whole.
@@ -280,6 +282,7 @@ async fn load(
                         reason: "Azure returned partial results. Some events may be missing".into(),
                     });
                 }
+                workspaces_read.insert(group.workspace.resource_id.to_ascii_lowercase());
                 ok.push(a.rows.answer);
             }
             Err(e) => {
@@ -313,7 +316,15 @@ async fn load(
             },
         });
     }
-    workspaces_not_read.sort_by(|a, b| a.name.cmp(&b.name));
+    workspaces_not_read
+        .sort_by(|a, b| (&a.name, &a.reason, &a.vaults).cmp(&(&b.name, &b.reason, &b.vaults)));
+    workspaces_not_read.dedup_by(|next, kept| {
+        let same = next.name == kept.name && next.reason == kept.reason;
+        if same && next.vaults != kept.vaults {
+            kept.vaults = format!("{}, {}", kept.vaults, next.vaults);
+        }
+        same
+    });
     // Sign-in trouble (consent for Log Analytics, an expired session) is
     // the same for every workspace: show it as the page's error.
     if ok.is_empty()
@@ -327,13 +338,12 @@ async fn load(
         .map(|id| vault_name(&names, id))
         .collect();
     silent.sort();
-    let workspaces_read = ok.len();
     let (answer, capped) = audit_across::merge(ok, q.report.grouped());
     Ok(Loaded {
         answer,
         capped,
         vaults_read: vaults_read.len(),
-        workspaces_read,
+        workspaces_read: workspaces_read.len(),
         silent,
         no_logging,
         settings_not_read,

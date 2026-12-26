@@ -39,7 +39,7 @@ const GROUP_TAGS: [&str; 6] = [
 
 /// Common vault name suffixes mapped to their normalised environment label.
 /// The first that fits counts, so what only ends in `-prod` comes before it.
-const NAME_SUFFIXES: [(&str, &str); 27] = [
+const NAME_SUFFIXES: [(&str, &str); 30] = [
     ("-non-production", "nonprod"),
     ("-nonproduction", "nonprod"),
     ("-non-prod", "nonprod"),
@@ -66,6 +66,9 @@ const NAME_SUFFIXES: [(&str, &str); 27] = [
     ("-production", "prod"),
     ("-prod", "prod"),
     ("-prd", "prod"),
+    ("-production-dr", "prod dr"),
+    ("-prod-dr", "prod dr"),
+    ("-prd-dr", "prod dr"),
     ("-dr", "dr"),
 ];
 
@@ -903,6 +906,8 @@ mod tests {
             ("KV-Payments-PROD", Some(("KV-Payments", "prod"))),
             ("kv-payments-non-prod", Some(("kv-payments", "nonprod"))),
             ("kv-payments-dr", Some(("kv-payments", "dr"))),
+            ("kv-payments-prod-dr", Some(("kv-payments", "prod dr"))),
+            ("kv-payments-prd-dr", Some(("kv-payments", "prod dr"))),
             ("a-dr", Some(("a", "dr"))),
             ("-dr", None),
             ("-prod", None),

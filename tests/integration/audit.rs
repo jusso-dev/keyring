@@ -256,6 +256,13 @@ async fn workspaces_that_cannot_be_read_are_reported() {
     assert!(html.contains("Viewed secret value"));
     assert!(html.contains("returned an error"));
 
+    // One that was deleted won't be back in a minute.
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs-b".into(), 404)];
+    let (status, html) = w.page("/v/kv-test/audit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("It may have been deleted"), "{html}");
+    assert!(!html.contains("Try again in a minute"), "{html}");
+
     // Every workspace failing is still an error page.
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
         ("/workspaces/logs-a".into(), 503),

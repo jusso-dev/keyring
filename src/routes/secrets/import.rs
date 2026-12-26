@@ -652,6 +652,9 @@ fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, 
             };
             (written, why.says(Kind::Secret, name))
         }
+        Err(e) if e.blocked_by_network() => {
+            (Written::Failed, crate::azure::fanout::FIREWALL.to_owned())
+        }
         Err(AzureError::Status {
             status: 401 | 403, ..
         }) => (
@@ -1017,6 +1020,12 @@ mod tests {
                 azure(403, "Forbidden"),
                 Written::Denied,
                 "Key Vault Secrets Officer",
+            ),
+            // No role gets through a firewall.
+            (
+                azure(403, "ForbiddenByConnection"),
+                Written::Failed,
+                "The vault's firewall doesn't let Keyring in",
             ),
             (
                 azure(429, "Throttled"),

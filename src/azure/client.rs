@@ -57,6 +57,16 @@ pub enum AzureError {
 }
 
 impl AzureError {
+    /// The vault doesn't take connections from where Keyring is. No role
+    /// changes that.
+    pub fn blocked_by_network(&self) -> bool {
+        matches!(
+            self,
+            Self::Status { status: 403, code: Some(c), .. }
+                if matches!(c.as_str(), "ForbiddenByFirewall" | "ForbiddenByConnection")
+        )
+    }
+
     /// For the error from a write: might Azure have made the change anyway?
     /// True after a server error, a connection lost once the request could
     /// have been sent, or an answer Keyring couldn't read. A refusal (4xx),

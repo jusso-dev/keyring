@@ -52,7 +52,7 @@ query: |
       LocalHour >= workStart and LocalHour < workEnd,
       LocalHour >= workStart or LocalHour < workEnd)
   | where not(InHours) or LocalDay !in (workDays)
-  | summarize Events = count(), Items = make_set(ItemName, 100), Outcomes = make_set(Outcome, 5),
+  | summarize Events = dcount(EventId), Items = make_set(ItemName, 100), Outcomes = make_set(Outcome, 5),
       ReasonCodes = make_set(ReasonCode, 10), ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
       LocalTime = min(LocalTime), FirstTime = min(TimeGenerated), TimeGenerated = max(TimeGenerated)
       by ActorObjectId, Action, Vault

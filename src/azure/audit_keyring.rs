@@ -83,7 +83,9 @@ impl KeyringQuery {
         })
     }
 
-    /// The KQL. Values only appear as escaped string literals in `let`
+    /// The KQL. A batch that Azure took, but whose answer was lost, is sent
+    /// again, so an event can be in the table twice: `EventId` tells. Values
+    /// only appear as escaped string literals in `let`
     /// lines; the rest is fixed text.
     pub fn kql(&self) -> String {
         let lit = |v: &Option<String>| kql_string(v.as_deref().unwrap_or(""));
@@ -98,6 +100,7 @@ impl KeyringQuery {
              | where isempty(itemName) or ItemName =~ itemName\n\
              | where isempty(act) or Action == act\n\
              | where isempty(who) or ActorUpn contains who or ActorObjectId =~ who\n\
+             | summarize take_any(*) by EventId, TimeGenerated\n\
              | project {columns}\n\
              | order by TimeGenerated desc\n\
              | take {MAX_ROWS}",

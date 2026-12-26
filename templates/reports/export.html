@@ -150,7 +150,7 @@
   </main>
 
   <footer class="footer">
-    <span>Prepared by {{ opts.display_issuer() }}{% if !opts.display_client().is_empty() %} for {{ opts.display_client() }}{% endif %}</span>
+    <span>{{ opts.made_by() }}</span>
     <span>Made from settings, counts and dates. No secret value was read.</span>
   </footer>
 </div>

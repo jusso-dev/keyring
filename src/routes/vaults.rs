@@ -57,11 +57,12 @@ struct VaultList {
 }
 
 impl VaultList {
-    /// Some vault here sends its audit logs nowhere Keyring can read.
+    /// Some vault here keeps no audit log. One that sends it elsewhere than to
+    /// Log Analytics has one, though Keyring can't read it.
     fn any_audit_off(&self) -> bool {
         self.vaults
             .iter()
-            .any(|(_, a)| matches!(a, AuditBadge::Off | AuditBadge::Elsewhere))
+            .any(|(_, a)| matches!(a, AuditBadge::Off))
     }
 }
 

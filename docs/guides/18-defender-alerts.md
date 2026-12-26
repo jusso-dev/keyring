@@ -35,7 +35,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
    | **Tactic** | The MITRE ATT&CK tactic Defender gives, such as `CredentialAccess` |
    | **Open in Azure** | The alert in the Azure portal, with Defender's full details and remediation steps |
 
-4. Narrow the list with **Vault**, **Severity** and **Status**, then select **Apply**. Pick **Open, resolved and dismissed** in **Status** to see closed alerts from the last 90 days as well.
+4. Narrow the list with **Vault**, **Severity** and **Status**, then select **Apply**. Pick **Open, resolved and dismissed** in **Status** to see closed alerts as well, if they were raised in the last 90 days.
 
 5. Select **Download CSV** for a spreadsheet of the alerts you're looking at.
 

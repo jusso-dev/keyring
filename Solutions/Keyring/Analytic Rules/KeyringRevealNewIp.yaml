@@ -47,7 +47,7 @@ query: |
   | where isnotempty(ActorObjectId) and isnotempty(ClientIp)
   | join kind=leftsemi People on ActorObjectId
   | join kind=leftanti Known on ActorObjectId, ClientIp
-  | summarize Reads = count(), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
+  | summarize Reads = dcount(EventId), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
       take_any(ActorUpn, UserAgent), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated)
       by ActorObjectId, ClientIp
 entityMappings:

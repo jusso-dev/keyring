@@ -34,7 +34,7 @@
     {% if snap.defender.vaults_off > 0 %}<dd class="muted">Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}</dd>{% endif %}
     {% else %}
     <dd><strong>{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</strong></dd>
-    <dd class="muted">{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}</dd>
+    <dd class="muted">{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}{% if snap.defender.open_elsewhere > 0 %}. {{ snap.defender.open_elsewhere }} more on no vault you can see now{% endif %}</dd>
     {% endif %}
   </div>
   <div>

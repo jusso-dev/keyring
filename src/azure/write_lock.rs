@@ -473,9 +473,7 @@ impl WriteLocks {
     ) -> Result<Cancelled, AzureError> {
         let key = item_key(vault_url, name);
         if let Some(claim) = self.pending_claim(&key).await {
-            let sent = Sent;
-            let answer = cancel.await;
-            std::mem::forget(sent);
+            let answer = crate::audit::in_doubt_if_cut_off(cancel).await;
             let cancelled = answer.inspect_err(|e| {
                 if e.may_have_applied() {
                     crate::audit::note_outcome_unknown();
@@ -500,16 +498,6 @@ impl WriteLocks {
             PendingClaim::Shared(claim) => claim.release().await,
             PendingClaim::Local(local) => self.remove_local_if_same(key, &local),
         }
-    }
-}
-
-/// Held while a change without a [`WriteGuard`] is with Key Vault. Dropped, and
-/// not forgotten, when the request is cut off before the answer.
-struct Sent;
-
-impl Drop for Sent {
-    fn drop(&mut self) {
-        crate::audit::note_outcome_unknown();
     }
 }
 
