@@ -1116,6 +1116,28 @@ mod tests {
         assert!(csv.contains("Missing"));
     }
 
+    /// What a search looks in keeps each vault's fields apart, so words from
+    /// the end of one and the start of the next aren't a match.
+    #[test]
+    fn a_search_never_matches_across_two_vaults() {
+        let column = |vault: &str| MatrixColumn {
+            vault: vault.into(),
+            env: EnvLabel::of(&self::vault(vault, &[])),
+            read_error: None,
+        };
+        let item =
+            |vault: &str, tag: (&str, &str)| vec![secret(vault, "api-key", true, None, &[tag])];
+        let items = BTreeMap::from([
+            ("kv-dev".to_owned(), item("kv-dev", ("team", "red"))),
+            ("kv-prod".to_owned(), item("kv-prod", ("cost", "blue"))),
+        ]);
+        let columns = vec![column("kv-dev"), column("kv-prod")];
+        let row = &Matrix::build(columns, &items, 1_790_000_000, 365).rows[0];
+        let own = |tag| crate::routes::tag_rows::filter_text("", [tag], "text/plain");
+        let (dev, prod) = (own(("team", "red")), own(("cost", "blue")));
+        assert_eq!(row.filter_text, format!("api-key\n{dev}\n{prod}"));
+    }
+
     #[test]
     fn duplicate_value_check_flags_shared_secrets_without_leaking_values() {
         let s1 = Secret::new("same-secret-123");

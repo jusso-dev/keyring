@@ -2025,6 +2025,25 @@ mod tests {
         );
     }
 
+    /// The tallest bar is the full height, the others are to its scale, and
+    /// one with nothing in it is only a line.
+    #[test]
+    fn expiry_bars_are_to_scale() {
+        let now = 1_760_000_000;
+        let mut items = Vec::new();
+        for (n, days) in [(40, 10), (20, 60), (1, 120)] {
+            items.extend((0..n).map(|i| {
+                let name = format!("d{days}-{i}");
+                let at = Some(now + days * DAY);
+                make_item("kv-a", &name, ItemType::Secret, at, now)
+            }));
+        }
+        let v = make_vault("kv-a", "prod", true, true, true);
+        let snap = snapshot(&[v], &items, &[], &all_read());
+        let bars: Vec<_> = snap.horizon.iter().map(|b| (b.count, b.height)).collect();
+        assert_eq!(bars, [(0, 3), (40, 112), (20, 56), (1, 8), (0, 3), (0, 3)]);
+    }
+
     /// Whatever is in the estate, the report's parts add up to each other
     /// and its actions come in the order of their priorities.
     #[test]

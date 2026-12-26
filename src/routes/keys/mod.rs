@@ -461,3 +461,24 @@ pub(super) async fn detail(
     })
     .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key is active from its start, that second included.
+    #[test]
+    fn a_key_starts_later_only_until_it_starts() {
+        let now = 1_790_000_000;
+        let starts = |nbf: i64| {
+            let item = serde_json::json!({
+                "kid": "https://kv.vault.azure.net/keys/k",
+                "attributes": {"enabled": true, "nbf": nbf},
+            });
+            KeyRow::from_item(&serde_json::from_value(item).unwrap(), now).starts
+        };
+        assert_eq!(starts(now - 1), None);
+        assert_eq!(starts(now), None);
+        assert!(starts(now + 1).is_some());
+    }
+}

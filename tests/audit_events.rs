@@ -1046,6 +1046,31 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(whole["outcome"], "failed");
     assert_eq!(whole["reason_code"], "partly_changed");
     assert!(!format!("{events:?}").contains("private detail"));
+    // The same form sent twice, as a reload of its answer does.
+    for (sent, outcome, code) in [
+        ("first", "success", None),
+        ("again", "refused", Some("invalid_request")),
+    ] {
+        post(
+            &w,
+            "/v/kv-test/secrets/-/bulk/apply",
+            &w.csrf,
+            &[
+                ("once", "5b1e3f0a-6c1d-4a86-9a51-0d2f6a7b8c9d"),
+                ("item", "bulk-a"),
+                ("op", "tag_set"),
+                ("tag_name", "rota"),
+                ("tag_value", "days"),
+            ],
+            &[SAME_SITE],
+        )
+        .await;
+        let events = capture.take_events();
+        let whole = events.iter().find(|e| e.get("item_name").is_none());
+        assert_eq!(whole.unwrap()["outcome"], outcome, "{sent}");
+        assert_eq!(whole.unwrap()["reason_code"].as_str(), code, "{sent}");
+        assert_eq!(events.len(), if code.is_none() { 2 } else { 1 }, "{sent}");
+    }
     // Disable without the count typed: one refused event, nothing sent.
     let kv_calls = w.kv.state.log.lock().unwrap().len();
     let status = post(
@@ -1085,6 +1110,16 @@ async fn audited_routes_write_exactly_one_event() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let ev = capture.one_event("managed");
+    assert_eq!(ev["reason_code"], "managed_item");
+
+    // Nor can a deleted one be recovered without its certificate.
+    w.kv.state.soft_delete("managed-one");
+    let recover = "/v/kv-test/secrets/-/deleted/managed-one/recover";
+    let status = post(&w, recover, &w.csrf, &[], &[SAME_SITE]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let ev = capture.one_event("managed, deleted");
+    assert_eq!(ev["action"], "secret.recover");
+    assert_eq!(ev["outcome"], "refused");
     assert_eq!(ev["reason_code"], "managed_item");
 
     // --- A cross-site post ----------------------------------------------
