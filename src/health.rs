@@ -10,7 +10,6 @@ use crate::config::Thresholds;
 use crate::csv::CsvWriter;
 use crate::defender::{PlanState, VaultDefender};
 use crate::expiry::Item;
-use crate::text::them;
 
 /// The result of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +164,15 @@ pub(crate) struct Finding {
 }
 
 impl Finding {
+    /// A warning's two halves: what is wrong, and what to do about it. What
+    /// couldn't be checked has only the first.
+    pub(crate) fn halves(&self) -> (&str, &str) {
+        match self.status {
+            Status::Warn => self.detail.rsplit_once(": ").unwrap_or((&self.detail, "")),
+            _ => (&self.detail, ""),
+        }
+    }
+
     fn pass(kind: Kind) -> Self {
         Self {
             kind,
@@ -338,10 +346,7 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         };
         Finding::warn(
             Kind::ExpiringSoon,
-            format!(
-                "{what}{partly}: renew or replace {it} before the apps that use {it} fail",
-                it = them(l.expired + l.expiring)
-            ),
+            format!("{what}{partly}: renew or replace each one before the apps that use it fail"),
         )
     } else if let Some(p) = &l.partly {
         Finding::unknown(Kind::ExpiringSoon, format!("{p}. The rest pass"))
@@ -352,11 +357,10 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         Finding::warn(
             Kind::NotCycled,
             format!(
-                "{} {} had a new value in {}{partly}: rotate {it}, or move the apps that use {it} to managed identities",
+                "{} {} had a new value in {}{partly}: rotate each one, or move the apps that use it to managed identities",
                 items(l.stale),
                 if l.stale == 1 { "hasn't" } else { "haven't" },
                 crate::age::stale_phrase(l.thresholds.stale_after_days),
-                it = them(l.stale)
             ),
         )
     } else if let Some(p) = &l.partly {
@@ -377,10 +381,9 @@ fn defender(d: &VaultDefender) -> Finding {
         return Finding::warn(
             Kind::Defender,
             format!(
-                "Defender has {n} open alert{} on it ({}): look into {} on the Defender alerts page",
+                "Defender has {n} open alert{} on it ({}): look into each one on the Defender alerts page",
                 if n == 1 { "" } else { "s" },
                 c.breakdown(),
-                them(n)
             ),
         );
     }

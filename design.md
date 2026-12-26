@@ -344,8 +344,9 @@ they are names to open.
   - `tests/integration/one_line_rows.rs` checks the main lists and both audit views
     carry these classes on those columns.
 - **Columns fit at 1440px with no sideways scroll.** The secrets list shows
-  Name, Status, Description, Owner, Content type, Value changed and
-  Expires; certificates show Name, Status, Description, Owner, Expires and
+  Name, Status, Description, Owner, Content type (without its
+  "application/"), Value changed and Expires, as dates alone;
+  certificates show Name, Status, Description, Owner, Expires and
   Thumbprint; keys show Name, Status, Description, Owner, Created and
   Expires. Tags are on each item's page and found with the Tag filter.
   The stale badge sits in the Status cell. As the table narrows the
@@ -501,6 +502,8 @@ padding above and below each row. It stacks below 30rem.
   rotate, never an error.
 - Columns: Name, Type, Vault, Value changed (date, "N days ago" muted, and
   the stale badge), Tags, Open.
+- Tables under one another (Expiry, Age, Search) share their column widths
+  (`table.same-cols`), so the columns line up down the page.
 - The stale badge, "Not changed in over a year" (or "over N days" when
   `KEYRING_STALE_AFTER_DAYS` isn't 365), is `badge-warn`. It shows in the
   Value changed cell on the age view and the secrets list, and beside the
@@ -517,6 +520,9 @@ padding above and below each row. It stacks below 30rem.
 
 ### Audit
 
+- Both views of a vault's audit open the same way, so the tabs don't move:
+  the description with a link to the reports across every vault, the tabs,
+  the filters with Download CSV at their right, then the count.
 - One ledger table. When (UTC), Who, What, Item, Result, From. Times are
   compact, tabular and don't wrap. Every cell is one line: What shows
   Azure's operation in plain words (the raw operation is in the CSV). Allowed and Accepted (202, queued by Key Vault) are ok-coloured
@@ -563,10 +569,12 @@ padding above and below each row. It stacks below 30rem.
 - Filters (one vault or all, and Download CSV), a one-line summary of
   warnings and unknowns, then one ledger table: a row per vault, a column
   per check, each cell a Pass, Warn or Unknown badge. A check left for the
-  one-vault view is muted text, "Pick this vault", not a badge.
-- Under it, "What to look at": a plain list, one line per warning or
-  unknown, with its badge, the vault in the UI font, the check, one sentence on
-  why it matters and what to do, and a link to Microsoft's guide.
+  one-vault view has no column until a vault is picked.
+- Under it, "What to look at": an `h3` per check that warns, with how many
+  vaults, one sentence on why it matters and what to do, a link to
+  Microsoft's guide, then the vaults, each a link to its own check. Advice
+  is given once however many vaults it is for. Last, "Couldn't be checked":
+  a line per reason with the checks and vaults it is for.
 - No score, no chart and no totals per vault. Unknown never reads as a pass.
 - On the vault list, the Audit logs column is plain "On", a warn badge
   "Off", or muted "Unknown" with the reason.
@@ -590,7 +598,8 @@ padding above and below each row. It stacks below 30rem.
 - Workspaces left out, workspaces with no events from the vault, and a
   partial answer are warn notices under the table.
 - One short muted line under the heading says what it is, with "See every
-  event". The count line over the table says that anything listed may
+  event" on a page that changes the item (the item's own page has the "Who
+  used it" tab). The count line over the table says that anything listed may
   break if the item changes; it stays visible.
 - Last, in every state, a closed `details.about`, "How this is worked
   out": what was looked at (workspaces answered of how many, the 30 days,

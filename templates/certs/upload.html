@@ -22,6 +22,7 @@
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/-/upload" enctype="multipart/form-data" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
 
+  <h2 class="form-heading">Basics</h2>
   {% let field_name = "file" %}
   <label for="file">Certificate file</label>
   <p class="field-help" id="file-help">.pfx, .p12 or .pem, up to {{ max_kb }} KB. A .pem needs the certificate and an unencrypted PKCS #8 key (BEGIN PRIVATE KEY).</p>
@@ -36,12 +37,14 @@
 
   {% call ui::name_field(form.name, "certificate") %}{% endcall %}
 
+  <h2 class="form-heading">Ownership and notes</h2>
   {% call ui::description_field(form.description, "certificate") %}{% endcall %}
 
   {% call ui::owner_fields(form.owners, form.tags.suggest.owners) %}{% endcall %}
 
   {% call ui::tag_field(form.tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
 
+  <h2 class="form-heading">Advanced</h2>
   <div class="checkbox">
     <input id="enabled" name="enabled" type="checkbox"{% if form.enabled %} checked{% endif %}>
     <label for="enabled">Enabled</label>

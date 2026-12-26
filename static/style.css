@@ -441,8 +441,9 @@ details.about > summary::before {
 }
 details.about > summary:hover { text-decoration: underline; }
 /* Findings under a vault: the badge is the bullet. */
-.health-list { list-style: none; margin: 0 0 var(--space-xs); padding: 0; }
-.health-list li { max-width: 88ch; padding: var(--space-3xs) 0; }
+p:has(+ .health-where) { margin-bottom: var(--space-3xs); }
+ul.health-where { margin: 0 0 var(--space-2xs); padding-left: var(--space-sm); }
+.health-where li { max-width: 88ch; padding: 2px 0; }
 /* Something to do, not something to read. */
 details.about-pick > summary::before { content: "+"; border-radius: var(--radius-sm); }
 details.about-pick[open] > summary::before { content: "\2212"; }
@@ -1147,15 +1148,41 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   /* A row's name, with room for a badge beside the start of it. */
   th.cell-fluid { min-width: 10rem; }
   td.cell-who { min-width: 9rem; }
-  td.cell-wide, .item-list th.cell-fluid { width: 26%; }
-  /* The 20 characters that ui::clip_more shows whole there. */
-  td.cell-wide { min-width: 12rem; }
-  .item-list td.owner-cell { width: 22%; }
+  td.cell-wide { width: 26%; }
+  /* The 26 characters that ui::clip_more shows whole there. */
+  td.cell-wide { min-width: 13.5rem; }
+  .item-list th.cell-fluid { width: 22%; }
+  .item-list td.owner-cell { width: 16%; }
+  .item-list td.note-cell { width: 18%; }
   td.cell-why, td.cell-item { min-width: 8.75rem; }
   td.cell-fluid:has(> .cell-more[open]) { max-width: none; }
   .cell-fluid > .clip, .cell-fluid > a.clip,
   .cell-fluid > .name-badge, .cell-fluid > .cell-more { max-width: 100%; }
   .cell-fluid .clip { min-width: 0; }
+}
+/* Tables under one another, a group or a vault in each: their columns line
+   up. A column that is hidden gives its share to the others. */
+@media (min-width: 64rem) {
+  .same-cols { table-layout: fixed; }
+  .expiry-cols th:nth-child(1) { width: 25%; }
+  .expiry-cols th:nth-child(2) { width: 9%; }
+  .expiry-cols th:nth-child(3) { width: 18%; }
+  .expiry-cols th:nth-child(4) { width: 18%; }
+  .expiry-cols th:nth-child(5) { width: 17%; }
+  .expiry-cols th:nth-child(6) { width: 13%; }
+  .age-cols th:nth-child(1) { width: 23%; }
+  .age-cols th:nth-child(2) { width: 9%; }
+  .age-cols th:nth-child(3) { width: 18%; }
+  .age-cols th:nth-child(4) { width: 20%; }
+  .age-cols th:nth-child(5) { width: 17%; }
+  .age-cols th:nth-child(6) { width: 13%; }
+  .search-cols th:nth-child(1) { width: 20%; }
+  .search-cols th:nth-child(2) { width: 9%; }
+  .search-cols th:nth-child(3) { width: 18%; }
+  .search-cols th:nth-child(4) { width: 14%; }
+  .search-cols th:nth-child(5) { width: 13%; }
+  .search-cols th:nth-child(6) { width: 9%; }
+  .search-cols th:nth-child(7) { width: 17%; }
 }
 table.check-grid thead th { white-space: normal; min-width: 0; vertical-align: bottom; }
 table.check-grid th, table.check-grid td { padding-left: 0.375rem; padding-right: 0.375rem; }
@@ -1582,7 +1609,7 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 .home-cards section { margin-top: 0; }
 .home-cards > div { display: grid; gap: var(--space-sm); }
 /* The expiry bars: each is a link to its group. */
-.horizon { display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr)); gap: var(--space-xs) var(--space-3xs); margin: 0; padding: 0; list-style: none; }
+.horizon { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-xs) var(--space-3xs); margin: 0; padding: 0; list-style: none; }
 .horizon div { padding: var(--space-3xs); text-align: center; }
 .horizon a { display: block; padding: var(--space-3xs); border-radius: var(--radius); color: var(--color-ink); text-align: center; text-decoration: none; }
 .horizon a:hover { background: var(--color-paper); }
@@ -1620,7 +1647,7 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 .report-theme-slate { --report: oklch(37.2% 0.039 257.3); }
 .report-theme-burgundy { --report: oklch(41% 0.15 10.3); }
 .report-theme-teal { --report: oklch(49.53% 0.0826 211.8); }
-.report-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-sm); margin: var(--space-sm) 0; }
+.report-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-sm); margin: var(--space-sm) 0; }
 .report-figures dt { color: var(--color-ink-2); }
 .report-figures dd { margin: 0; }
 .report-figures strong { font-size: var(--text-large); line-height: var(--lh-large); font-variant-numeric: tabular-nums; }
@@ -1668,6 +1695,7 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
   /* What fits beside a name is worth more than the end of a long one. */
   tbody th .clip-lg { max-width: 10rem; }
+  .horizon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .env-parity { display: none; }
   .env-why { display: block; }
   #env-table tbody th { min-width: 8rem; }
@@ -1684,6 +1712,7 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   .fpill input.fpill-num { flex: 0 1 4rem; }
   .fpill-check { flex: 0 1 auto; }
   .fpill-hint { flex: 0 1 auto; min-width: 0; white-space: normal; }
+  .fpill > input + .fpill-hint { flex: none; white-space: nowrap; }
   .fpill-check input { flex: none; width: 1rem; }
   .filters-end { margin-left: 0; }
   .menu-list { position: static; margin-top: var(--space-3xs); }

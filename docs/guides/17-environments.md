@@ -33,7 +33,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
    Rows with problems sit at the top: missing secrets first, then expired, expiring, disabled or stale secrets, then metadata differences (such as a different owner, content type or reveal limit between environments), then secrets that are in sync.
 
-4. Narrow the table with **Search**, **Tag**, **Parity** or **Owned by me**, then select **Apply** (or **Clear** to reset). A comparison of more than 100 secrets is split into pages; the tiles and the CSV count them all.
+4. Narrow the table with **Search**, **Tag** or **Owned by me**, then select **Apply** (or **Clear** to reset). A comparison of more than 100 secrets is split into pages; the tiles and the CSV count them all.
 
 5. Select **Download CSV** to save a parity report (`keyring-environments.csv`) for change approval or release readiness. Any vault you couldn't read is marked `NOT READ` in the file, and a secret that agrees everywhere else is **In sync where read**, so a partial export isn't mistaken for a complete check.
 

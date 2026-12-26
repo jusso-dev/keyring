@@ -17,41 +17,44 @@
 {% endif %}
 <form method="post" action="{{ shell.vault_prefix() }}/keys/-/new" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <h2 class="form-heading">Basics</h2>
   {% call ui::name_field(form.name, "key") %}{% endcall %}
-  {% call ui::description_field(form.description, "key") %}{% endcall %}
+  {% let field_name = "key_type" %}
+  <label for="key_type">Key type</label>
+  <p class="field-help" id="key_type-help">RSA 3072 is a good default. EC keys are smaller and faster but can only sign.</p>
+  <select id="key_type" name="key_type"{% call ui::aria("key_type", "key_type-help") %}{% endcall %}>
+    {% for (v, l) in key_types() %}<option value="{{ v }}"{% if form.key_type == *v %} selected{% endif %}>{{ l }}</option>{% endfor %}
+  </select>
+  {% include "_field_error.html" %}
+  <div class="checkbox">
+    <input id="hsm" name="hsm" type="checkbox"{% if form.hsm %} checked{% endif %} aria-describedby="hsm-help">
+    <label for="hsm">Protect with a hardware security module (HSM)</label>
+  </div>
+  <p class="field-help" id="hsm-help">Needs a Premium tier vault. Costs more per operation.</p>
 
+  <h2 class="form-heading">Expiry</h2>
+  {% let field_name = "expires" %}
+  <label for="expires">Expires <span class="muted">(optional)</span></label>
+  <p class="field-help" id="expires-help">A date in UTC. After the end of that day the key no longer signs, encrypts or wraps, but still verifies, decrypts and unwraps: disable it to stop those too. Leave blank for no expiry.</p>
+  <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
+  {% include "_field_error.html" %}
+
+  <h2 class="form-heading">Ownership and notes</h2>
+  {% call ui::description_field(form.description, "key") %}{% endcall %}
   {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
 
-  <details class="advanced"{% if !errors.is_empty() || azure_message.is_some() %} open{% endif %}>
-    <summary>Key type, operations, expiry and tags</summary>
-    {% let field_name = "key_type" %}
-    <label for="key_type">Key type</label>
-    <p class="field-help" id="key_type-help">RSA 3072 is a good default. EC keys are smaller and faster but can only sign.</p>
-    <select id="key_type" name="key_type"{% call ui::aria("key_type", "key_type-help") %}{% endcall %}>
-      {% for (v, l) in key_types() %}<option value="{{ v }}"{% if form.key_type == *v %} selected{% endif %}>{{ l }}</option>{% endfor %}
-    </select>
-    {% include "_field_error.html" %}
-    <div class="checkbox">
-      <input id="hsm" name="hsm" type="checkbox"{% if form.hsm %} checked{% endif %} aria-describedby="hsm-help">
-      <label for="hsm">Protect with a hardware security module (HSM)</label>
-    </div>
-    <p class="field-help" id="hsm-help">Needs a Premium tier vault. Costs more per operation.</p>
-    {% let field_name = "ops" %}
-    <fieldset id="ops"{% call ui::aria("ops", "ops-help") %}{% endcall %}>
-      <legend>Allowed to <span class="muted">(optional)</span></legend>
-      <p class="field-help" id="ops-help">Leave all unticked for the usual set for the key type.</p>
-      {% for (v, l) in operations() %}
-      <div class="checkbox"><input id="op-{{ v }}" name="ops" type="checkbox" value="{{ v }}"{% if op_checked(v) %} checked{% endif %}><label for="op-{{ v }}">{{ l }}</label></div>
-      {% endfor %}
-    </fieldset>
-    {% include "_field_error.html" %}
-    {% let field_name = "expires" %}
-    <label for="expires">Expires <span class="muted">(optional)</span></label>
-    <p class="field-help" id="expires-help">A date in UTC. After the end of that day the key no longer signs, encrypts or wraps, but still verifies, decrypts and unwraps: disable it to stop those too. Leave blank for no expiry.</p>
-    <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
-    {% include "_field_error.html" %}
-    {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
-  </details>
+  {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
+
+  <h2 class="form-heading">Advanced</h2>
+  {% let field_name = "ops" %}
+  <fieldset id="ops"{% call ui::aria("ops", "ops-help") %}{% endcall %}>
+    <legend>Allowed to <span class="muted">(optional)</span></legend>
+    <p class="field-help" id="ops-help">Leave all unticked for the usual set for the key type.</p>
+    {% for (v, l) in operations() %}
+    <div class="checkbox"><input id="op-{{ v }}" name="ops" type="checkbox" value="{{ v }}"{% if op_checked(v) %} checked{% endif %}><label for="op-{{ v }}">{{ l }}</label></div>
+    {% endfor %}
+  </fieldset>
+  {% include "_field_error.html" %}
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty() || azure_message.is_some()) %}{% endcall %}{% endif %}
   <div class="actions"><button type="submit">Create key</button><a href="{{ shell.vault_prefix() }}/keys">Cancel</a></div>
 </form>

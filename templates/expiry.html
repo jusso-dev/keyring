@@ -84,7 +84,7 @@
 <section aria-labelledby="group-{{ g.group.slug() }}">
   <h2 id="group-{{ g.group.slug() }}">{{ g.group.label() }} <span class="muted">({{ self.least() }}{{ g.count }}{% if g.disabled > 0 %}, {{ g.disabled }} disabled{% endif %})</span></h2>
   {% call ui::table_wrap("group-{}-caption"|format(g.group.slug())) %}
-  <table class="ledger one-line">
+  <table class="ledger one-line same-cols expiry-cols">
     <caption class="visually-hidden" id="group-{{ g.group.slug() }}-caption">{{ g.group.label() }}</caption>
     <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Vault</th><th scope="col">Expires</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th></tr></thead>
     <tbody>

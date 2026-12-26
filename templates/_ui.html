@@ -250,12 +250,13 @@
   {%- endif %}
 {%- endmacro -%}
 
-{#- An owner in a list cell. One short entry is shown as it is. Anything
-    longer, or more than one entry, is one line in a <details> summary
-    that opens to every entry with its link, so no address is out of
-    reach. -#}
+{#- An owner in a list cell. One short entry is shown as it is, and the
+    item's own page says when it isn't a plain address. Anything longer, or
+    more than one entry, is one line in a <details> summary that opens to
+    every entry with its link, so no address is out of reach. -#}
 {%- macro owner_cell(d) -%}
-{%- if d.fits(28) %}<span class="clip clip-lg">{% call owner_value(d) %}{% endcall %}</span>
+{%- if d.is_empty() %}<span class="muted">None</span>
+{%- elif d.fits(28) %}<span class="clip clip-lg">{% if let Some(href) = d.entries[0].mailto() %}<a href="{{ href }}">{{ d.entries[0].text() }}</a>{% else %}{{ d.entries[0].text() }}{% endif %}</span>
 {%- else %}<details class="cell-more"><summary><span class="clip clip-lg">{{ d.entries[0].text() }}</span>{% if d.entries.len() > 1 %} <span class="muted small">+{{ d.entries.len() - 1 }} more</span>{% endif %}<span class="visually-hidden"> Show every owner</span></summary><p>{% call owner_value(d) %}{% endcall %}</p></details>
 {%- endif -%}
 {%- endmacro -%}

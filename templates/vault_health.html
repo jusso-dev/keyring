@@ -1,12 +1,7 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% macro findings(list) %}
-  <ul class="health-list">
-    {% for f in list %}
-    <li><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span> <strong>{{ f.kind.label() }}</strong>: {{ f.detail }}. <a href="{{ f.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ f.kind.label() }}</span></a></li>
-    {% endfor %}
-  </ul>
-{% endmacro %}
+{% macro guide(kind) %}<a href="{{ kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ kind.label() }}</span></a>{% endmacro %}
+{% macro which(vaults, all) %}{% if all %}all {{ vaults.len() }} vaults{% else %}{% for v in vaults.iter() %}{% if !loop.first %}, {% endif %}<a class="item-name" href="/vault-health?vault={{ v }}">{{ v }}<span class="visually-hidden">: check it on its own</span></a>{% endfor %}{% endif %}{% endmacro %}
 {% block title %}Vault health - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -71,15 +66,23 @@
 {% if warnings + unknowns > 0 %}
 <section aria-labelledby="issues">
   <h2 id="issues">What to look at</h2>
-  {% let shared = self.everywhere() %}
-  {% if !shared.is_empty() %}
-  <h3>In all {{ rows.len() }} vaults <span class="muted">({{ shared.len() }})</span></h3>
-  {% call findings(shared) %}{% endcall %}
+  {% for t in self.to_do() %}
+  <h3>{{ t.kind.label() }}{% if !per_item_checks %} <span class="muted">({% if self.is_all(t.vaults) %}all {% endif %}{{ crate::text::count(t.vaults, "vault") }})</span>{% endif %}</h3>
+  {% for a in t.advice %}
+  {% if let Some((wrong, vaults)) = a.only() %}
+  <p>{{ wrong }}{% if !a.what.is_empty() %}: {{ a.what }}{% endif %}. {% call guide(t.kind) %}{% endcall %}</p>
+  {% if !per_item_checks && !self.is_all(vaults.len()) %}<p class="health-where">In {% call which(vaults, false) %}{% endcall %}.</p>{% endif %}
+  {% else %}
+  <p>{{ crate::text::upper_first(a.what) }}. {% call guide(t.kind) %}{% endcall %}</p>
+  <ul class="health-where">{% for (wrong, vaults) in a.wrong %}<li>{% call which(vaults, false) %}{% endcall %}: {{ crate::health::lower_first(wrong) }}</li>{% endfor %}</ul>
   {% endif %}
-  {% for r in rows %}{% let found = self.own(r) %}{% if !found.is_empty() %}
-  <h3>{% if per_item_checks %}<span class="item-name">{{ r.vault }}</span>{% else %}<a class="item-name" href="/vault-health?vault={{ r.vault }}">{{ r.vault }}<span class="visually-hidden">: check it on its own</span></a>{% endif %} <span class="muted">({{ found.len() }})</span></h3>
-  {% call findings(found) %}{% endcall %}
-  {% endif %}{% endfor %}
+  {% endfor %}
+  {% endfor %}
+  {% let unchecked = self.unchecked() %}
+  {% if !unchecked.is_empty() %}
+  <h3>Couldn't be checked</h3>
+  <ul class="health-where">{% for u in unchecked %}<li><strong>{{ u.labels() }}</strong>{% if !per_item_checks %} in {% call which(u.vaults, self.is_all(u.vaults.len())) %}{% endcall %}{% endif %}: {{ crate::health::lower_first(u.why) }}</li>{% endfor %}</ul>
+  {% endif %}
 </section>
 {% endif %}
 {% if per_item_checks %}<p class="muted">Certificate renewal and key rotation check up to {{ max_item_checks }} of each in the vault.</p>{% endif %}

@@ -13,32 +13,6 @@
 {% endcall %}
 </div>
 
-<section aria-labelledby="coverage-heading">
-  <h2 id="coverage-heading">Coverage</h2>
-  {% if let Some(why) = plans_error %}
-  <p class="notice notice-warn">Couldn't read the Defender plans: {{ why }}.</p>
-  {% elif plans.is_empty() %}
-  <p class="muted">You can't see any vaults yet, so there are no subscriptions to show.</p>
-  {% else %}
-  {% if plans_off > 0 %}<p class="notice notice-warn">Defender for Key Vault is off on {{ plans_off }} subscription{% if plans_off != 1 %}s{% endif %}. Nothing watches those vaults for unusual access. Turn on the Key Vault plan in Defender for Cloud, under Environment settings. <a href="https://learn.microsoft.com/azure/defender-for-cloud/defender-for-key-vault-introduction" rel="noopener noreferrer">Microsoft's guide</a></p>{% endif %}
-  {% call ui::table_wrap("plans-caption") %}
-  <table class="ledger one-line">
-    <caption class="visually-hidden" id="plans-caption">Defender for Key Vault on each subscription</caption>
-    <thead><tr><th scope="col">Subscription</th><th scope="col">Vaults you can see</th><th scope="col">Defender for Key Vault</th></tr></thead>
-    <tbody>
-      {% for p in plans %}
-      <tr>
-        <th scope="row" class="item-name">{{ p.subscription }}</th>
-        <td>{{ p.vaults }}</td>
-        <td class="cell-wrap"><span class="badge {{ p.plan.css() }}">{{ p.plan.label() }}</span>{% if !p.plan.reason().is_empty() %} <span class="muted small">{{ p.plan.reason() }}</span>{% endif %}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% endcall %}
-  {% endif %}
-</section>
-
 <section aria-labelledby="alerts-heading">
   <h2 id="alerts-heading">Alerts</h2>
   <form class="filters" method="get" action="/defender" role="search" aria-label="Filters">
@@ -64,7 +38,7 @@
   {% if !nothing_read() %}<p>{% if open.total() == 0 %}No open alerts{% else %}{% if plans_unknown > 0 %}At least {% endif %}{{ crate::text::count(open.total(), "open alert") }}: {{ open.breakdown() }}{% endif %}{% if plans_unknown > 0 %}, on the subscriptions Keyring could read{% endif %}.{% if capped %} Only the first {{ max_alerts }} alerts were read, open ones first.{% endif %}</p>{% endif %}
   {% if plans_unknown > 0 %}<p class="notice notice-warn">Keyring couldn't read Defender's plan for {{ plans_unknown }} subscription{% if plans_unknown != 1 %}s{% endif %}, so any alerts there may be missing from this list. Resource Graph only returns what you can read: you may need Security Reader there.</p>{% endif %}
   {% if rows.is_empty() %}
-  <div class="empty-state"><p>{% if nothing_read() %}No alerts were read.{% else %}No alerts match.{% endif %} Defender only raises alerts on subscriptions where its Key Vault plan is on.</p></div>
+  <div class="empty-state"><p>{% if nothing_read() %}No alerts were read.{% else %}No alerts match. Defender only raises alerts on subscriptions where its Key Vault plan is on.{% endif %}</p></div>
   {% else %}
   {% call ui::table_wrap("alerts-caption") %}
   <table class="ledger one-line">
@@ -86,6 +60,32 @@
   </table>
   {% endcall %}
   {% endif %}
+  {% endif %}
+</section>
+
+<section aria-labelledby="coverage-heading">
+  <h2 id="coverage-heading">Coverage</h2>
+  {% if let Some(why) = plans_error %}
+  <p class="notice notice-warn">Couldn't read the Defender plans: {{ why }}.</p>
+  {% elif plans.is_empty() %}
+  <p class="muted">You can't see any vaults yet, so there are no subscriptions to show.</p>
+  {% else %}
+  {% if plans_off > 0 %}<p class="notice notice-warn">Defender for Key Vault is off on {{ plans_off }} subscription{% if plans_off != 1 %}s{% endif %}. Nothing watches those vaults for unusual access. Turn on the Key Vault plan in Defender for Cloud, under Environment settings. <a href="https://learn.microsoft.com/azure/defender-for-cloud/defender-for-key-vault-introduction" rel="noopener noreferrer">Microsoft's guide</a></p>{% endif %}
+  {% call ui::table_wrap("plans-caption") %}
+  <table class="ledger one-line">
+    <caption class="visually-hidden" id="plans-caption">Defender for Key Vault on each subscription</caption>
+    <thead><tr><th scope="col">Subscription</th><th scope="col">Vaults you can see</th><th scope="col">Defender for Key Vault</th></tr></thead>
+    <tbody>
+      {% for p in plans %}
+      <tr>
+        <th scope="row" class="item-name">{{ p.subscription }}</th>
+        <td>{{ p.vaults }}</td>
+        <td class="cell-wrap"><span class="badge {{ p.plan.css() }}">{{ p.plan.label() }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endcall %}
   {% endif %}
 </section>
 {% endblock %}

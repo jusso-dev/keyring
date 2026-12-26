@@ -28,15 +28,14 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 2. Select **Create a key**.
 
-3. Fill in **Name**, and **Description**, **Owner** and **Notify** if you like.
+3. Fill in **Name**, and pick the **Key type**. RSA 3072 is the recommended default. "EC keys are smaller and faster but can only sign."
 
-4. To change the defaults, open **Key type, operations, expiry and tags**:
+4. Change the rest if you like:
 
-   - **Key type**: RSA 3072 is the recommended default. "EC keys are smaller and faster but can only sign."
    - **Protect with a hardware security module (HSM)**: needs a Premium tier vault.
-   - **Allowed to**: leave all unticked for the usual set for the key type.
    - **Expires**: a date in UTC, or blank for no expiry.
-   - The **Tags** rows.
+   - **Description**, **Owner** and **Notify**, and the **Tags** rows.
+   - **Allowed to**: leave all unticked for the usual set for the key type.
 
 5. Select **Create key**.
 
@@ -56,7 +55,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
    ![A key's rotation policy.](../images/screenshots/key-rotation.png)
 
-8. Under **Rotate**, pick **A number of days after each version is made** or **A number of days before each version expires**, and fill in **Rotate after or before** (days, at least 7).
+8. Under **Rotate**, pick **A number of days after each version is made** or **A number of days before each version expires**, and fill in **Number of days** (at least 7).
 
 9. Fill in **Each version expires after** (days, at least 28, longer than the rotation period) and **Send a near-expiry event** (days before expiry, at least 7). "Every field is optional: leave one blank to turn that part off."
 

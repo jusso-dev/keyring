@@ -18,10 +18,10 @@
 </div>
 {% endif %}
 
-
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/-/new" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
 
+  <h2 class="form-heading">Basics</h2>
   {% call ui::name_field(form.name, "certificate") %}{% endcall %}
 
   <label for="common_name">Main name (common name)</label>
@@ -47,11 +47,14 @@
   </select>
   {% let field_name = "issuer" %}{% include "_field_error.html" %}
 
+  <h2 class="form-heading">Ownership and notes</h2>
   {% call ui::description_field(form.description, "certificate") %}{% endcall %}
 
   {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
 
-  <details class="advanced"{% if errors.error_for("key").is_some() || errors.error_for("renew_days").is_some() || tags_error() || azure_message.is_some() %} open{% endif %}>
+  {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
+
+  <details class="advanced"{% if errors.error_for("key").is_some() || errors.error_for("renew_days").is_some() || azure_message.is_some() %} open{% endif %}>
     <summary>Key, format and renewal options</summary>
 
     <label for="key">Key type</label>
@@ -83,8 +86,6 @@
     <p class="field-help" id="renew_days-help">From 1 up to 27 days for each month the certificate is valid. Left blank, Keyring uses 30, or 27 for a one-month certificate.</p>
     <input id="renew_days" name="renew_days" type="number" min="1" value="{{ form.renew_days }}"{% call ui::aria("renew_days", "renew_days-help") %}{% endcall %}>
     {% let field_name = "renew_days" %}{% include "_field_error.html" %}
-
-    {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
   </details>
 
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty() || azure_message.is_some()) %}{% endcall %}{% endif %}

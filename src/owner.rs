@@ -425,11 +425,10 @@ pub struct Display {
 
 impl Display {
     /// True when the whole value fits a list cell as it is: at most one
-    /// entry, of at most `chars` characters, with no note after it.
-    /// Otherwise the cell opens to every entry and the note.
+    /// entry, of at most `chars` characters. Otherwise the cell opens to
+    /// every entry.
     pub fn fits(&self, chars: usize) -> bool {
-        !self.odd
-            && self.entries.len() <= 1
+        self.entries.len() <= 1
             && self
                 .entries
                 .iter()
@@ -588,7 +587,7 @@ mod tests {
         assert!(!Display::of(ann).fits(ann.len() - 1));
         assert!(!Display::of("ann@example.com, bo@example.com").fits(100));
         assert!(Display::of("").fits(0), "nothing to show");
-        assert!(!Display::of("platform").fits(100), "it has a note as well");
+        assert!(Display::of("platform").fits(100));
     }
 
     fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

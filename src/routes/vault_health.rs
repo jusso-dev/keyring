@@ -429,31 +429,118 @@ struct HealthPage {
     stale_after_days: u32,
 }
 
-impl HealthPage {
-    /// What to look at that is the same in every vault, word for word, such
-    /// as a setting of the one subscription they are in: said once.
-    fn everywhere(&self) -> Vec<&Finding> {
-        let Some((first, rest)) = self.rows.split_first() else {
-            return Vec::new();
-        };
-        let mut out = first.issues();
-        out.retain(|f| {
-            !rest.is_empty() && rest.iter().all(|r| r.issues().iter().any(|x| same(x, f)))
-        });
-        out
-    }
+/// What to do about one check.
+struct ToDo<'a> {
+    kind: Kind,
+    /// In how many vaults.
+    vaults: usize,
+    advice: Vec<Advice<'a>>,
+}
 
-    /// The rest of what to look at in one of them.
-    fn own<'a>(&self, r: &'a Row) -> Vec<&'a Finding> {
-        let shared = self.everywhere();
-        let mut out = r.issues();
-        out.retain(|f| !shared.iter().any(|x| same(x, f)));
-        out
+/// One piece of advice, and each thing it is for with the vaults that have it.
+struct Advice<'a> {
+    what: &'a str,
+    wrong: Vec<(&'a str, Vec<&'a str>)>,
+}
+
+impl<'a> Advice<'a> {
+    /// The one thing wrong, when it is the same wherever it is.
+    fn only(&self) -> Option<(&'a str, &[&'a str])> {
+        match self.wrong.as_slice() {
+            [(wrong, vaults)] => Some((wrong, vaults)),
+            _ => None,
+        }
     }
 }
 
-fn same(a: &Finding, b: &Finding) -> bool {
-    a.kind == b.kind && a.status == b.status && a.detail == b.detail
+/// Checks that couldn't be made, for one reason, in the same vaults.
+struct Unchecked<'a> {
+    kinds: Vec<Kind>,
+    why: &'a str,
+    vaults: Vec<&'a str>,
+}
+
+impl Unchecked<'_> {
+    fn labels(&self) -> String {
+        let labels: Vec<&str> = self.kinds.iter().map(|k| k.label()).collect();
+        labels.join(", ")
+    }
+}
+
+/// The entry of `list` that `key` picks out, added at the end if there isn't
+/// one: a grouping that keeps the order things came in.
+fn entry<T>(list: &mut Vec<T>, key: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> &mut T {
+    let at = list.iter().position(key).unwrap_or_else(|| {
+        list.push(new());
+        list.len() - 1
+    });
+    &mut list[at]
+}
+
+impl HealthPage {
+    /// What to do, a check at a time, so that advice is given once however
+    /// many vaults it is for.
+    fn to_do(&self) -> Vec<ToDo<'_>> {
+        let mut out: Vec<ToDo<'_>> = Vec::new();
+        for (at, kind) in self.kinds.into_iter().enumerate() {
+            let warned = self.rows.iter().filter_map(|r| {
+                let f = &r.findings[at];
+                (f.status == Status::Warn).then_some((r.vault.as_str(), f.halves()))
+            });
+            let mut advice: Vec<Advice<'_>> = Vec::new();
+            let mut vaults = 0;
+            for (vault, (wrong, what)) in warned {
+                vaults += 1;
+                let new = || Advice {
+                    what,
+                    wrong: Vec::new(),
+                };
+                let a = entry(&mut advice, |a| a.what == what, new);
+                let is = entry(&mut a.wrong, |w| w.0 == wrong, || (wrong, Vec::new()));
+                is.1.push(vault);
+            }
+            if vaults > 0 {
+                out.push(ToDo {
+                    kind,
+                    vaults,
+                    advice,
+                });
+            }
+        }
+        out
+    }
+
+    /// What couldn't be checked. A vault that refuses everything has one
+    /// reason for several checks, and several vaults often have the same.
+    fn unchecked(&self) -> Vec<Unchecked<'_>> {
+        let mut out: Vec<Unchecked<'_>> = Vec::new();
+        for r in &self.rows {
+            let mut here: Vec<(&str, Vec<Kind>)> = Vec::new();
+            let unknown = |f: &&Finding| f.status == Status::Unknown && !f.deferred;
+            for f in r.findings.iter().filter(unknown) {
+                let why = f.detail.as_str();
+                entry(&mut here, |h| h.0 == why, || (why, Vec::new()))
+                    .1
+                    .push(f.kind);
+            }
+            for (why, kinds) in here {
+                let same = |u: &Unchecked<'_>| u.why == why && u.kinds == kinds;
+                let new = || Unchecked {
+                    kinds: kinds.clone(),
+                    why,
+                    vaults: Vec::new(),
+                };
+                entry(&mut out, same, new).vaults.push(&r.vault);
+            }
+        }
+        out
+    }
+
+    /// True when that is all the vaults on a page that has several.
+    fn is_all(&self, vaults: impl std::borrow::Borrow<usize>) -> bool {
+        let vaults = *vaults.borrow();
+        vaults > 1 && vaults == self.rows.len()
+    }
 }
 
 fn csv_url(filter: &HealthFilter) -> String {

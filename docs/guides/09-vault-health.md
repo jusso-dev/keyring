@@ -40,7 +40,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 2. Pick one vault in **Vault** and select **Check** to run the certificate renewal and key rotation checks too, which need a call per item. Until then they have no column.
 
-3. Read **What to look at**. Under each vault, a warning names the check, what is wrong and what to do, with a link to Microsoft's guide. Select a vault's name to check it on its own.
+3. Read **What to look at**. Under each check it says what is wrong and what to do, with a link to Microsoft's guide, and names the vaults it is about. What Keyring couldn't check comes last, with the reason. Select a vault's name to check it on its own.
 
 4. Select **Download CSV** for a spreadsheet of the checks.
 

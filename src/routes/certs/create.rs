@@ -363,10 +363,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    /// A problem with the tags, so the options open to show it.
-    fn tags_error(&self) -> bool {
-        self.errors.iter().any(|e| e.field.starts_with("tag"))
-    }
     fn key_choices(&self) -> &'static [(&'static str, &'static str)] {
         &KEY_CHOICES
     }

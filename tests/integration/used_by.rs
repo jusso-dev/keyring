@@ -318,8 +318,10 @@ async fn a_new_diagnostic_setting_with_no_rows_yet_is_unknown() {
         let p = panel(&html);
         assert!(p.contains(NOT_ARRIVED), "{path}");
         assert!(p.contains("can&#39;t tell what uses this secret"), "{path}");
-        assert!(
+        // Nobody is changing it on its own page.
+        assert_eq!(
             p.contains("This doesn't stop you making a change."),
+            path != "/v/kv-test/secrets/db-password",
             "{path}"
         );
         assert!(!p.contains("No secret reads found"), "{path}");

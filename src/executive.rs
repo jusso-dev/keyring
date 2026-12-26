@@ -388,11 +388,7 @@ fn at_least(shown: String, none: bool, unread: usize) -> String {
 
 /// A vault's gaps on one line, with a capital to start it.
 fn sentence(gaps: &[&str]) -> String {
-    let all = gaps.join(", ");
-    let mut chars = all.chars();
-    chars
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+    crate::text::upper_first(&gaps.join(", "))
 }
 
 /// The gaps that every one of `rows` has, for a page to say once. None for

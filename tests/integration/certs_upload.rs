@@ -84,7 +84,7 @@ async fn pfx_with_password_previews_then_imports() {
         html.contains("CN=keyring.test"),
         "subject shown before confirming"
     );
-    assert!(html.contains("Valid until"));
+    assert!(html.contains("<dt>Expires</dt>"));
     assert!(html.contains("Nothing has been saved yet"));
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
     // The file and password never come back to the browser.

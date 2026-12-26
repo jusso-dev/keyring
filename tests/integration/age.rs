@@ -207,7 +207,7 @@ async fn secrets_list_shows_when_the_value_changed_and_filters_on_it() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("<th scope=\"col\" class=\"col-p1\">Value changed</th>"));
     assert!(!html.contains("<th scope=\"col\">Updated</th>"));
-    assert!(html.contains("800 days ago"));
+    assert!(!html.contains("days ago"), "the badge says as much");
     assert!(
         html.contains("<a href=\"/v/kv-test/secrets?older=365\">1 not changed in over a year</a>")
     );

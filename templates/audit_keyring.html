@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb("{}/audit"|format(shell.vault_prefix()), "Audit") }}{{ ui::crumb_here("Keyring activity") }}</ol></nav>
 <div class="title-row"><h1>Audit <span class="muted">for {{ vault }}</span></h1></div>
-<p class="page-desc">What people did in this vault through Keyring, and what Keyring refused. Times are in UTC.</p>
+<p class="page-desc">What people did in this vault through Keyring, and what Keyring refused. Times are in UTC. <a href="/audit">Reports across every vault</a></p>
 {% call ui::about() %}
 <p>Read as you, from Keyring's own audit table.</p>
 <p>What is each action in plain words. The Action filter lists each one with its code, such as <span class="mono">secret.bulk_update</span>, which is what Keyring writes to its audit table. Events with no one signed in, such as emails and Event Grid deliveries, show as Keyring, marked System.</p>
@@ -26,7 +26,7 @@
       <option value="">Any</option>
       {% for (a, label) in actions %}<option value="{{ a }}"{% if filter.action == *a %} selected{% endif %}>{{ label }} ({{ a }})</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or object ID</span></div>
+  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
@@ -46,6 +46,7 @@
 <div class="empty-state"><p>No events match. Try a longer time range or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
 {% if capped %}<p class="notice notice-warn">Showing the 500 most recent events. Narrow the filters to see older ones.</p>{% endif %}
+<p class="toolbar-meta"><strong>{{ crate::text::count(rows.len(), "event") }}</strong></p>
 {% call ui::table_wrap("keyring-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="keyring-caption">Keyring activity for {{ vault }}</caption>

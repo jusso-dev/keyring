@@ -29,13 +29,13 @@
     <legend>Rotate</legend>
     <div class="checkbox"><input id="rotate_when-create" name="rotate_when" type="radio" value="create"{% if !rotate_before_expiry() %} checked{% endif %}><label for="rotate_when-create">A number of days after each version is made</label></div>
     <div class="checkbox"><input id="rotate_when-expiry" name="rotate_when" type="radio" value="expiry"{% if rotate_before_expiry() %} checked{% endif %}><label for="rotate_when-expiry">A number of days before each version expires</label></div>
-    <p class="field-help" id="rotate_when-help">The second needs an expiry date on the key's current version. The policy sets one only on versions made after it, so rotate a key that has none once by hand.</p>
+    <p class="field-help" id="rotate_when-help">Counting back needs an expiry date on the key's current version. The policy sets one only on versions made after it, so rotate a key that has none once by hand.</p>
+    {% let field_name = "rotate_days" %}
+    <label for="rotate_days">Number of days <span class="muted">(optional)</span></label>
+    <p class="field-help" id="rotate_days-help">At least 7, and at least 7 fewer than the expiry below.</p>
+    <input id="rotate_days" name="rotate_days" type="number" min="7" max="36500" value="{{ form.rotate_days }}"{% call ui::aria("rotate_days", "rotate_days-help") %}{% endcall %}>
+    {% include "_field_error.html" %}
   </fieldset>
-  {% let field_name = "rotate_days" %}
-  <label for="rotate_days">Rotate after or before <span class="muted">(optional)</span></label>
-  <p class="field-help" id="rotate_days-help">Days. At least 7, and at least 7 fewer than the expiry below.</p>
-  <input id="rotate_days" name="rotate_days" type="number" min="7" max="36500" value="{{ form.rotate_days }}"{% call ui::aria("rotate_days", "rotate_days-help") %}{% endcall %}>
-  {% include "_field_error.html" %}
   {% let field_name = "expiry" %}
   <label for="expiry">Each version expires after <span class="muted">(optional)</span></label>
   <p class="field-help" id="expiry-help">Days. At least 28. Should be longer than the rotation period.</p>

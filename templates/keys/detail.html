@@ -115,7 +115,7 @@
   {% endif %}
 </section>
 
-{% include "_used_by.html" %}
+{% let changing = false %}{% include "_used_by.html" %}
 <section aria-labelledby="access-heading" id="access-and-sharing">
   <h2 id="access-heading">Access</h2>
   <p class="muted">Who can reach this key. <a href="{{ shell.vault_prefix() }}/access">Access to the whole vault</a></p>

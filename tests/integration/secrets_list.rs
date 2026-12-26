@@ -63,7 +63,7 @@ async fn marks_expired_expiring_disabled_and_not_yet_active() {
     assert!(html.contains("badge-error\">Expires within 30 days"));
     assert!(html.contains(">Disabled<"));
     assert!(html.contains("Not active yet"));
-    assert!(html.contains("in 3 days") || html.contains("in 2 days"));
+    assert!(!html.contains("in 3 days"), "the badge says it is soon");
 }
 
 #[tokio::test]

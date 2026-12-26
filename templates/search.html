@@ -57,7 +57,7 @@
 <section aria-labelledby="vault-{{ g.vault }}">
   <h2 id="vault-{{ g.vault }}"><span class="item-name">{{ g.vault }}</span> <span class="muted">({{ g.rows.len() }})</span></h2>
   {% call ui::table_wrap("vault-{}-caption"|format(g.vault)) %}
-  <table class="one-line">
+  <table class="one-line same-cols search-cols">
     <caption class="visually-hidden" id="vault-{{ g.vault }}-caption">Matches in {{ g.vault }}</caption>
     <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col" class="col-p2">Description</th><th scope="col">Owner</th><th scope="col" class="col-p3">Content type</th><th scope="col">Expires</th><th scope="col" class="col-p4">Tags</th></tr></thead>
     <tbody>

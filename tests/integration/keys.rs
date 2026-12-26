@@ -101,10 +101,10 @@ async fn a_key_that_hasnt_started_isnt_active() {
 async fn create_with_defaults_in_one_step() {
     let w = support::world().await;
     let (_, html) = w.page("/v/kv-test/keys/-/new").await;
-    assert!(
-        html.contains("<details class=\"advanced\">"),
-        "advanced options tucked away"
-    );
+    // What has to be decided comes first, and the rest has a default.
+    let at = |id: &str| html.find(&format!(" id=\"{id}\"")).unwrap();
+    assert!(at("name") < at("key_type") && at("key_type") < at("expires"));
+    assert!(at("expires") < at("description") && at("tags") < at("ops"));
     let res = w
         .post("/v/kv-test/keys/-/new", &[("name", "app-key")])
         .await;
