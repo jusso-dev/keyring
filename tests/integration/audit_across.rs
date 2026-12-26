@@ -649,7 +649,7 @@ async fn a_vault_whose_log_is_silent_is_named() {
         .retain(|e| !e.vault_id.ends_with("/kv-b"));
     let (_, html) = w.page(page).await;
     assert!(html.contains("db-password") && !html.contains("api-token"));
-    let at = html.find("No event of any kind came from").expect("a note");
+    let at = html.find("no event of any kind from").expect("a note");
     let said = &html[at..at + html[at..].find("</p>").unwrap()];
     assert!(
         said.contains(">kv-b</span>") && said.contains(note),
@@ -662,14 +662,14 @@ async fn a_vault_whose_log_is_silent_is_named() {
     // A log that wasn't read whole says nothing about who is silent.
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/shared".into(), 403)];
     let (_, html) = w.page(page).await;
-    assert!(!html.contains("No event of any kind"), "{html}");
+    assert!(!html.contains("no event of any kind"), "{html}");
     // All of them silent: there is nothing to report either way.
     w.arm.state.audit_fail_workspace.lock().unwrap().clear();
     w.arm.state.workspace_events.lock().unwrap().clear();
     for report in ["reads", "refused", "private-keys", "deletes"] {
         let (_, html) = w.page(&format!("/audit?report={report}")).await;
         assert!(
-            html.contains("No event of any kind has arrived from any of these vaults"),
+            html.contains("no event of any kind from any of these vaults"),
             "{report}: {html}"
         );
         assert!(!html.contains("Nothing in this time range"), "{report}");

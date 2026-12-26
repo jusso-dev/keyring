@@ -810,6 +810,7 @@ async fn create_self_signed(t: &Target, name: &str, months: u32) -> Created {
             issuer: Some(IssuerProps {
                 name: Some("Self".into()),
             }),
+            ..Policy::default()
         },
         attributes: Attributes {
             enabled: Some(true),

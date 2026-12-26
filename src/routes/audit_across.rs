@@ -138,8 +138,7 @@ fn workspace_reason(err: &AzureError) -> String {
 }
 
 /// Why a vault with no events is named.
-const SILENT: &str =
-    "Keyring can't tell a vault that nobody used from one whose events don't arrive.";
+const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too.";
 
 /// The last part of an ARM ID, for showing a workspace.
 fn last_segment(id: &str) -> &str {
@@ -695,7 +694,9 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         w.status_row(
             v,
             "NO EVENTS",
-            &format!("No event of any kind came from it in this time range. {SILENT}"),
+            &format!(
+                "The log Keyring read has no event of any kind from it in this time range. {SILENT}"
+            ),
             cols,
         );
     }

@@ -184,11 +184,7 @@ pub(crate) async fn pfx_form(
         .policy
         .as_ref()
         .is_some_and(|p| p.content_type() == "application/x-pem-file");
-    Ok(confirm_page(
-        shell,
-        pfx_view(&vault, &name, pem),
-        StatusCode::OK,
-    ))
+    Ok(confirm_page(shell, pfx_view(&vault, &name, pem)))
 }
 
 /// Step-up before a private key download. Comes back to the download's
@@ -276,7 +272,7 @@ pub(crate) async fn pfx(
         crate::audit::refuse(crate::audit::Refusal::TypedNameMismatch);
         let mut view = pfx_view(&vault, &name, pem);
         view.error = Some(confirm::ConfirmError::mismatch(&name, "downloaded"));
-        return Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into());
+        return Ok(confirm_page(shell, view));
     }
     // The backing secret URL comes from Key Vault; only use it if it's
     // exactly this certificate's secret on this vault.

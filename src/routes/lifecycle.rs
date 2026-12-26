@@ -45,6 +45,16 @@ impl Kind {
         }
     }
 
+    /// What somebody does to read one, after "when somebody". Empty for a
+    /// key, whose private part never leaves Key Vault.
+    pub(crate) fn read_in_words(self) -> &'static str {
+        match self {
+            Self::Secret => "shows or copies the value",
+            Self::Certificate => "downloads the private key",
+            Self::Key => "",
+        }
+    }
+
     pub(crate) fn plural(self) -> &'static str {
         match self {
             Self::Secret => "secrets",
@@ -143,7 +153,8 @@ struct ConfirmPage {
     confirm: ConfirmView,
 }
 
-pub(crate) fn confirm_page(shell: Shell, confirm: ConfirmView, status: StatusCode) -> Response {
+pub(crate) fn confirm_page(shell: Shell, confirm: ConfirmView) -> Response {
+    let status = status_of(&confirm);
     (status, render(&ConfirmPage { shell, confirm })).into_response()
 }
 
@@ -161,12 +172,22 @@ pub(crate) fn delete_page(
     confirm: ConfirmView,
     used_by: crate::routes::used_by::UsedBy,
 ) -> Response {
-    render(&DeleteConfirmPage {
+    let status = status_of(&confirm);
+    let page = DeleteConfirmPage {
         shell,
         confirm,
         used_by,
-    })
-    .into_response()
+    };
+    (status, render(&page)).into_response()
+}
+
+/// A confirmation shown again to somebody who mistyped the name is a 422.
+fn status_of(confirm: &ConfirmView) -> StatusCode {
+    if confirm.error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    }
 }
 
 #[derive(Template)]
@@ -312,13 +333,9 @@ impl Checked {
     }
 }
 
-pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
-    delete_view_for(kind, vault, name, Checked::default())
-}
-
-/// The delete confirmation, with the vault's real retention period when
-/// the caller has read it from the item.
-pub(crate) fn delete_view_for(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
+/// The delete confirmation, with what the item says of itself and the vault's
+/// real retention period.
+pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
     ConfirmView {
         heading: format!("Delete {name} in {vault}?"),
         about: found.about,
@@ -359,28 +376,26 @@ pub(crate) fn purge_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
     }
 }
 
-/// Check the form token and typed name. On a mismatch, show the confirm
-/// page again saying nothing was deleted. Delete and purge both delete, so
-/// the one verb fits both.
+/// Check the form token and typed name. For a mistyped one, gives what to say
+/// on the confirmation when it is shown again. Delete and purge both delete,
+/// so the one verb fits both.
 pub(crate) fn verify(
     session: &CurrentSession,
     vault: &str,
     form: &ConfirmForm,
     expected: &str,
     shell: Shell,
-    view: ConfirmView,
-) -> Result<Shell, Halt> {
+) -> Result<(Shell, Option<String>), Halt> {
     match confirm::verify(&session.0, vault, form, expected) {
-        Ok(()) => Ok(shell),
+        Ok(()) => Ok((shell, None)),
         Err(confirm::ConfirmError::StaleForm) => Err(PageError::new(
             shell,
             crate::routes::vault_ctx::stale_form_for(&session.0, vault, &form.csrf),
         )
         .into()),
-        Err(e) => {
-            let mut view = view;
-            view.error = Some(e.problem(expected, "deleted").message);
-            Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into())
+        Err(confirm::ConfirmError::NameMismatch) => {
+            let said = confirm::ConfirmError::mismatch(expected, "deleted");
+            Ok((shell, Some(said)))
         }
     }
 }
@@ -769,7 +784,7 @@ mod tests {
             recovery: seven,
             ..Checked::default()
         };
-        let view = delete_view_for(Kind::Secret, "kv", "db", found);
+        let view = delete_view(Kind::Secret, "kv", "db", found);
         assert!(view.warning.contains("for 7 days"), "{}", view.warning);
         assert!(!view.warning.contains("usually 90"));
         let s = Recovery::new(Some("Recoverable"), Some(90)).sentence(Kind::Key);

@@ -329,7 +329,6 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
         "That's already the current version",
         "src/routes/secrets/versions.rs",
     ),
-    ("The name didn't match", "src/routes/confirm.rs"),
     (
         "The private key can't be downloaded",
         "src/routes/certs/download.rs",

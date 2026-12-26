@@ -694,3 +694,173 @@ async fn a_visit_to_a_forms_address_leaves_no_event() {
         assert!(after.is_empty(), "strict: {strict}: {after:#?}");
     }
 }
+
+/// A rule of Keyring's own that turns a form down, and the code its event has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Reason,
+    Ticket,
+    TypedName,
+    Owner,
+    Password,
+    Managed,
+    Limited,
+}
+
+impl Rule {
+    const ALL: [Self; 7] = [
+        Self::Reason,
+        Self::Ticket,
+        Self::TypedName,
+        Self::Owner,
+        Self::Password,
+        Self::Managed,
+        Self::Limited,
+    ];
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Reason | Self::Ticket => "reason_required",
+            Self::TypedName => "typed_name_mismatch",
+            Self::Owner => "owner_required",
+            Self::Password => "password_policy",
+            Self::Managed => "managed_item",
+            Self::Limited => "reveal_limited",
+        }
+    }
+
+    /// The field that is wrong, and what it says instead.
+    fn spoils(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Reason => Some(("reason", "")),
+            Self::Ticket => Some(("ticket", "later")),
+            Self::TypedName => Some(("confirm_name", "oops")),
+            Self::Owner => Some(("owner", "")),
+            Self::Password => Some(("value", "short")),
+            Self::Managed | Self::Limited => None,
+        }
+    }
+
+    fn applies(self, pattern: &str, page: &str) -> bool {
+        let ends = |all: &[&str]| all.iter().any(|e| pattern.ends_with(e));
+        match self {
+            Self::Reason | Self::Ticket => true,
+            Self::TypedName => ends(&["/delete", "/purge", "/download-key"]),
+            Self::Owner => page.contains("name=\"owner\""),
+            Self::Password => page.contains("name=\"value\""),
+            // Live secrets and keys: a certificate's are changed on it.
+            Self::Managed => {
+                pattern.contains("/{name}/")
+                    && !pattern.contains("/certificates/")
+                    && !pattern.contains("/deleted/")
+            }
+            Self::Limited => ends(&["/reveal", "/copy", "/download-key"]),
+        }
+    }
+}
+
+/// A refused form's event says which of Keyring's rules it was, so a search of
+/// the log for one finds every form that it stopped.
+#[tokio::test]
+async fn the_event_for_a_refusal_says_which_rule_it_was() {
+    let mut tried = std::collections::BTreeMap::new();
+    for (pattern, _, post) in routes() {
+        let roles = ["/my-access/", "/share", "/-/bulk", "/-/upload", "/-/import"];
+        let other = roles.iter().any(|r| pattern.contains(r)) || pattern.ends_with("/cancel");
+        if !post || !pattern.starts_with("/v/") || other {
+            continue;
+        }
+        // One each: there is a limit on how much a person can ask in a minute.
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = audited_with(&ingest, &identity, &crate::hardening::STRICT).await;
+        crate::hardening::just_signed_in(&w);
+        let w = crate::hardening::seed(w).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        let mut skip = events(&w, &ingest, 0, 2).await.len();
+        let path = fill(&mut Rng::from_env(1), &pattern, true);
+        let mut good = crate::hardening::form_that_works(&w, &path, true).await;
+        good.push(("to_vault", "kv-test".into()));
+        good.push(("to_name", "copied".into()));
+        let page = support::body_text(w.get(&path).await).await;
+        for rule in Rule::ALL {
+            if !rule.applies(&pattern, &page) {
+                continue;
+            }
+            let mut form = good.clone();
+            let mut at = path.clone();
+            if let Some((field, bad)) = rule.spoils() {
+                form.retain(|(k, _)| *k != field);
+                form.push((field, bad.into()));
+            }
+            match rule {
+                Rule::Managed => {
+                    for name in ["db-password", "app-key"] {
+                        at = at.replace(name, "web-tls");
+                    }
+                    form.retain(|(k, _)| *k != "confirm_name");
+                    form.push(("confirm_name", "web-tls".into()));
+                }
+                Rule::Limited => limit_reveals(&w, true),
+                _ => {}
+            }
+            let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let before = crate::hardening::kv_snapshot(&w);
+            let status = w.post(&at, &fields).await.status();
+            assert_eq!(before, crate::hardening::kv_snapshot(&w), "{at}, {rule:?}");
+            limit_reveals(&w, false);
+            let rows = events(&w, &ingest, skip, 1).await;
+            skip += rows.len();
+            let what = format!("{at}, {rule:?} ({status}): {rows:#?}");
+            assert_eq!(rows.len(), 1, "one event: {what}");
+            assert_eq!(rows[0]["Outcome"], "refused", "{what}");
+            assert_eq!(rows[0]["ReasonCode"], rule.code(), "{what}");
+            assert_eq!(rows[0]["Vault"], "kv-test", "{what}");
+            *tried.entry(rule.code()).or_insert(0) += 1;
+        }
+    }
+    for (code, least) in [
+        ("reason_required", 40),
+        ("typed_name_mismatch", 7),
+        ("owner_required", 5),
+        ("password_policy", 2),
+        ("managed_item", 7),
+        ("reveal_limited", 3),
+    ] {
+        assert!(tried[code] >= least, "{tried:?}");
+    }
+}
+
+/// `keyring-reveal: none` on the secret and the certificate, or taken off.
+fn limit_reveals(w: &support::World, on: bool) {
+    let set = |tags: &mut std::collections::BTreeMap<String, String>| {
+        tags.remove("keyring-reveal");
+        if on {
+            tags.insert("keyring-reveal".into(), "none".into());
+        }
+    };
+    for v in &mut w
+        .kv
+        .state
+        .secrets
+        .lock()
+        .unwrap()
+        .get_mut("db-password")
+        .unwrap()
+        .versions
+    {
+        set(&mut v.tags);
+    }
+    for v in &mut w
+        .kv
+        .state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("web-tls")
+        .unwrap()
+        .versions
+    {
+        set(&mut v.tags);
+    }
+}

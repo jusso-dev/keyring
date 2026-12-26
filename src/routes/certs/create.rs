@@ -338,6 +338,7 @@ pub(crate) fn build(
                 }),
                 lifetime_actions,
                 issuer: Some(IssuerProps { name: Some(issuer) }),
+                attributes: None,
             },
             attributes: Attributes {
                 enabled: Some(true),

@@ -68,7 +68,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
 - A certificate set to renew by itself said so even when the day had gone by and it hadn't. Its page says which day that was, and to check the issuer.
 - When Azure had an error while Keyring read somebody's eligible roles, the page said that there was nothing to activate and to ask for an assignment. It says that the roles couldn't be read, and to try again.
-- A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, and a report where every log is silent says that it can't tell what happened.
+- A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, with where to look if their diagnostic setting changed lately, and a report where every log is silent says that it can't tell what happened.
 - "Copy to this vault" on a secret's page could be the row's vault or the page's. It says which, as "Copy to dev".
 - The pages that ask before a delete or disable give the item's description and owner, so "ask us first" is read in time, and both name the vault.
 - On a phone, **My access** had its buttons out of sight and **Expiry** its dates. The date is now beside the name, on a wide screen too.

@@ -50,7 +50,7 @@
   <h2 class="form-heading">Ownership and notes</h2>
   {% call ui::description_field(form.description, "certificate") %}{% endcall %}
 
-  {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
+  {% call ui::owner_fields(owners, tags.suggest.owners, crate::routes::lifecycle::Kind::Certificate) %}{% endcall %}
 
   {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
 

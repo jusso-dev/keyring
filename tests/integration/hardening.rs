@@ -319,6 +319,7 @@ async fn mutating_routes_list_is_complete() {
 #[tokio::test]
 async fn oversized_bodies_are_refused() {
     let w = support::world().await;
+    w.kv.state.put("db-password", "x");
     let big = "a".repeat(300 * 1024);
     let res = w
         .post(

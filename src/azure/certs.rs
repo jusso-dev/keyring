@@ -141,6 +141,9 @@ pub struct Policy {
     pub lifetime_actions: Vec<LifetimeAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<IssuerProps>,
+    /// When it was made and last changed. Key Vault's to set, never sent.
+    #[serde(default, skip_serializing)]
+    pub attributes: Option<Attributes>,
 }
 
 impl Policy {
@@ -184,7 +187,9 @@ impl Policy {
 
     /// The day a version with these attributes was to renew by itself, when it
     /// has gone by. Given a day's grace, as Key Vault doesn't say at what hour
-    /// it looks. `None` for one that doesn't renew by itself, or is disabled.
+    /// it looks, from that day or from the policy's last change if that came
+    /// after: a renewal turned on late isn't one that was missed. `None` for
+    /// one that doesn't renew by itself, or is disabled.
     pub fn renewal_missed(&self, of: &Attributes, now: i64) -> Option<i64> {
         const DAY: i64 = 86_400;
         let a = self.lifetime_actions.first()?;
@@ -200,7 +205,9 @@ impl Policy {
             }
             _ => return None,
         };
-        (due + DAY <= now).then_some(due)
+        let changed = self.attributes.as_ref().and_then(|a| a.updated);
+        let from = changed.map_or(due, |at| due.max(at));
+        (from + DAY <= now).then_some(due)
     }
 }
 
@@ -658,6 +665,17 @@ mod tests {
         assert_eq!(by_days.renewal_missed(&off, now), None);
         let dateless = Attributes::default();
         assert_eq!(by_days.renewal_missed(&dateless, now), None);
+        // Turned on after that day: it has a day from then.
+        let mut late = by_days.clone();
+        for (hours, want) in [(1, None), (23, None), (24, Some(now - DAY))] {
+            late.attributes = Some(Attributes {
+                updated: Some(now - hours * 3_600),
+                ..Attributes::default()
+            });
+            assert_eq!(late.renewal_missed(&of(29), now), want, "{hours} hours");
+        }
+        let sent = serde_json::to_value(&late).unwrap();
+        assert!(sent.get("attributes").is_none(), "{sent}");
     }
 
     #[test]
@@ -721,6 +739,7 @@ mod tests {
                 },
             }],
             issuer: None,
+            ..Policy::default()
         };
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(j["key_props"]["key_size"], 2048);

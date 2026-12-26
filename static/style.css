@@ -1781,10 +1781,21 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   thead th { hyphens: auto; }
   main :is(tbody th, .owner-cell) { min-width: 7rem !important; }
   main td:is(:has(.clip), :has(time)):not(.owner-cell) { min-width: 5.5rem !important; }
+  main td.note-cell:has(.clip) { min-width: 9rem !important; }
   main :is(.clip, .item-name, .mono) { white-space: normal !important; overflow-wrap: anywhere; }
   main :is(.clip, .item-name, .mono):not(th, td) { display: inline; max-width: none !important; overflow: visible; }
   .check-grid :is(th, td) { padding: var(--space-3xs) 0.125rem; }
   .check-grid .badge { padding: 0; border: 0; background: none; }
+  .tile-active .tile-label::after { content: " (listed below)"; }
+
+  /* A cell that is cut short on screen is printed whole. */
   .cell-more > summary { display: inline; }
   .cell-more > summary::after, .cell-more > p { display: none; }
+  @supports selector(::details-content) {
+    .cell-more::details-content { content-visibility: visible; }
+    .cell-more > summary { display: none; }
+    .cell-more > p { display: inline; }
+  }
+  .clip[aria-hidden]:has(+ span) { display: none !important; }
+  .clip[aria-hidden] + span { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; white-space: normal; overflow-wrap: anywhere; }
 }

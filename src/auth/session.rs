@@ -1307,6 +1307,89 @@ pub(crate) mod tests {
         assert!(newer.iter().all(|id| store.get_at(id, later).is_some()));
     }
 
+    /// Sessions made, used, signed out of and left for hours, in any order,
+    /// against a plain list of who has which. A session ends when it has run
+    /// out or made room for its person's newest, and never because somebody
+    /// else's did.
+    #[test]
+    fn the_store_agrees_with_a_plain_list() {
+        struct Known {
+            id: String,
+            who: usize,
+            made: Instant,
+            used: Instant,
+        }
+        let runs_out = |k: &Known| (k.made + ABSOLUTE_TIMEOUT).min(k.used + IDLE_TIMEOUT);
+        // The third has no object ID, and a `sub` that is the first's.
+        let people: [User; 3] = [person(1), person(2), {
+            let mut u = person(1);
+            u.subject.sub = u.subject.oid.take().unwrap();
+            u
+        }];
+        for seed in 0..200 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let store = SessionStore::default();
+            let mut known: Vec<Known> = Vec::new();
+            let mut ended: Vec<String> = Vec::new();
+            let mut now = Instant::now();
+            // Some histories are over in minutes, others take days.
+            let pace = 1 + rng.next(6);
+            for step in 0..150 {
+                now += Duration::from_secs([1, 20, 60, 600, 2_400, 5_000][rng.next(pace)]);
+                match rng.next(10) {
+                    0..5 => {
+                        let who = rng.next(people.len());
+                        let id = store.create_at(people[who].clone(), tokens(), now);
+                        known.retain(|k| runs_out(k) > now);
+                        let mine = known.iter().filter(|k| k.who == who);
+                        if mine.clone().count() == MAX_SESSIONS_PER_USER {
+                            let oldest = mine.min_by_key(|k| k.used).unwrap().id.clone();
+                            known.retain(|k| k.id != oldest);
+                            ended.push(oldest);
+                        }
+                        known.push(Known {
+                            id,
+                            who,
+                            made: now,
+                            used: now,
+                        });
+                    }
+                    5..8 if !known.is_empty() => {
+                        let at = rng.next(known.len());
+                        let lives = runs_out(&known[at]) > now;
+                        let got = store.get_at(&known[at].id, now);
+                        assert_eq!(got.is_some(), lives, "seed {seed}, step {step}");
+                        if let Some(s) = got {
+                            assert_eq!(s.user.subject, people[known[at].who].subject);
+                            known[at].used = now;
+                        } else {
+                            ended.push(known.remove(at).id);
+                        }
+                    }
+                    8 if !known.is_empty() => {
+                        let gone = known.remove(rng.next(known.len()));
+                        assert!(store.remove(&gone.id).is_some());
+                        ended.push(gone.id);
+                    }
+                    _ => {
+                        store.sweep_at(now);
+                        known.retain(|k| runs_out(k) > now);
+                    }
+                }
+                assert_eq!(store.len(), known.len(), "seed {seed}, step {step}");
+                let idx = rlock(&store.sessions);
+                assert!(known.iter().all(|k| idx.map.contains_key(&k.id)));
+                assert!(ended.iter().all(|id| !idx.map.contains_key(id)));
+                let mut owned: Vec<&String> = idx.by_owner.values().flatten().collect();
+                owned.sort();
+                let mut all: Vec<&String> = known.iter().map(|k| &k.id).collect();
+                all.sort();
+                assert_eq!(owned, all, "seed {seed}, step {step}");
+                assert!(idx.by_owner.values().all(|ids| !ids.is_empty()));
+            }
+        }
+    }
+
     /// With room for no more, a sign-in ends whichever session was idle the
     /// longest, whoever has it, and only that one.
     #[test]

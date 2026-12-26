@@ -45,7 +45,7 @@
   <p class="form-note">Where the secret already exists, what you leave blank here stays as it is. An expiry date that has passed is dropped, and a disabled secret stays disabled.</p>
 
   {% call ui::description_field(form.description, "secret") %}{% endcall %}
-  {% call ui::owner_fields(form.owners, owner_options) %}{% endcall %}
+  {% call ui::owner_fields(form.owners, owner_options, crate::routes::lifecycle::Kind::Secret) %}{% endcall %}
   {% call ui::reveal_field(form.reveal, "secret", "As it is now, or no limit on a new secret") %}{% endcall %}
 
   {% let field_name = "content_type" %}

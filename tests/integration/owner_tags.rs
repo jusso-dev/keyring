@@ -1104,6 +1104,21 @@ async fn the_owner_and_description_are_on_the_page_before_a_delete() {
             let h1 = html.split("<h1>").nth(1).unwrap().split("</h1>").next();
             assert!(h1.unwrap().ends_with("in kv-test?"), "{h1:?}");
         }
+        // The same page again for a mistyped name, but for what went wrong.
+        let at = format!("/v/kv-test/{item}/delete");
+        let (_, first) = w.page(&at).await;
+        let res = w.post(&at, &[("confirm_name", "oops")]).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{item}");
+        let again = support::body_text(res).await;
+        assert!(again.contains("Nothing was deleted."), "{again}");
+        let lines = |html: &str| -> Vec<String> {
+            html.lines()
+                .filter(|l| !l.contains("confirm_name"))
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(lines(&first), lines(&again), "{item}");
     }
     let (_, html) = w.page("/v/kv-test/secrets/plain/delete").await;
     assert!(!html.contains("Owner:") && !html.contains("item-note"));
@@ -1150,6 +1165,23 @@ async fn the_form_says_what_the_addresses_are_emailed_about() {
         assert_eq!(said.contains("doesn't email them"), !notify, "{said}");
         let said = help(&html, "owner");
         assert_eq!(said.contains("Keyring emails it when"), owner, "{said}");
+        // Of what can happen to this kind of item, and no other.
+        for (form, does) in [
+            ("secrets", Some("shows or copies the value")),
+            ("certificates", Some("downloads the private key")),
+            ("keys", None),
+        ] {
+            let (_, html) = w.page(&format!("/v/kv-test/{form}/-/new")).await;
+            let (list, one) = (help(&html, "notify"), help(&html, "owner"));
+            let when = does.map(|d| format!("somebody {d}"));
+            let says = |s: &str| when.as_ref().is_some_and(|w| s.contains(w));
+            assert_eq!(says(&list), notify && does.is_some(), "{list}");
+            assert_eq!(says(&one), owner && does.is_some(), "{one}");
+            if does.is_none() {
+                assert!(list.contains("doesn't email them about a key"), "{list}");
+                assert!(!one.contains("emails"), "{one}");
+            }
+        }
     }
 }
 

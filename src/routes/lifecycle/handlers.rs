@@ -7,7 +7,6 @@ use std::future::Future;
 
 use axum::Form;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
@@ -100,19 +99,29 @@ pub(crate) async fn delete_form<L: Lifecycle>(
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
+    ask_to_delete::<L>(&state, &session, shell, &vault, &name, None).await
+}
+
+/// The delete confirmation, the first time or, with an `error`, again.
+async fn ask_to_delete<L: Lifecycle>(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    name: &str,
+    error: Option<String>,
+) -> PageResult {
     // Check first, so a missing item gets its own page before the name is
     // asked for, and the warning can give the vault's real retention.
     // Who used it loads beside the check, within its own time limit.
     let (checked, used_by) = tokio::join!(
-        L::check_delete(&state, &session, &vault, &name, shell, Stage::Form),
-        crate::routes::used_by::for_item(&state, &session, &vault, L::KIND, &name),
+        L::check_delete(state, session, vault, name, shell, Stage::Form),
+        crate::routes::used_by::for_item(state, session, vault, L::KIND, name),
     );
     let (shell, found) = checked?;
-    Ok(super::delete_page(
-        shell,
-        super::delete_view_for(L::KIND, &vault, &name, found),
-        used_by,
-    ))
+    let mut view = super::delete_view(L::KIND, vault, name, found);
+    view.error = error;
+    Ok(super::delete_page(shell, view, used_by))
 }
 
 pub(crate) async fn delete<L: Lifecycle>(
@@ -124,14 +133,10 @@ pub(crate) async fn delete<L: Lifecycle>(
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = super::verify(
-        &session,
-        &vault,
-        &form,
-        &name,
-        shell,
-        super::delete_view(L::KIND, &vault, &name),
-    )?;
+    let (shell, mistyped) = super::verify(&session, &vault, &form, &name, shell)?;
+    if mistyped.is_some() {
+        return ask_to_delete::<L>(&state, &session, shell, &vault, &name, mistyped).await;
+    }
     let check = L::KIND.list_url(&vault);
     let guard =
         vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
@@ -299,7 +304,6 @@ pub(crate) async fn purge_form<L: Lifecycle>(
     Ok(super::confirm_page(
         shell,
         super::purge_view(L::KIND, &vault, &name),
-        StatusCode::OK,
     ))
 }
 
@@ -313,14 +317,12 @@ pub(crate) async fn purge<L: Lifecycle>(
     let shell = super::purge_allowed(&state, shell, L::KIND)?;
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = super::verify(
-        &session,
-        &vault,
-        &form,
-        &name,
-        shell,
-        super::purge_view(L::KIND, &vault, &name),
-    )?;
+    let (shell, mistyped) = super::verify(&session, &vault, &form, &name, shell)?;
+    if mistyped.is_some() {
+        let mut view = super::purge_view(L::KIND, &vault, &name);
+        view.error = mistyped;
+        return Ok(super::confirm_page(shell, view));
+    }
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
     let check = L::KIND.deleted_list_url(&vault);
     let guard =

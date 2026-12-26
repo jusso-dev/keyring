@@ -1177,12 +1177,14 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(ev["reason_code"], "purge_disabled");
 
     // --- Sign-in, a failed sign-in and session expiry --------------------
-    let w = support::world().await;
+    let w = support::world_with(&[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;
     capture.take_events();
     let get = |path: String, cookie: Option<String>| {
         let app = w.app.clone();
         async move {
-            let mut req = Request::get(path);
+            let mut req = Request::get(path)
+                .header("user-agent", "TestBrowser/2.0")
+                .header("x-forwarded-for", "203.0.113.9");
             if let Some(c) = cookie {
                 req = req.header("cookie", c);
             }
@@ -1252,6 +1254,9 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(ended["reason_code"], "replaced");
     assert_eq!(ended["session_ref"], old_ref);
     assert_eq!(ended["actor_oid"], OID);
+    // It was this browser's own session, so its details are on the event.
+    assert_eq!(ended["user_agent"], "TestBrowser/2.0");
+    assert_eq!(ended["client_ip"], "203.0.113.9");
     assert_ne!(of("session.sign_in")["session_ref"], old_ref);
     let res = get("/auth/callback?code=abc&state=forged".into(), None).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -1275,6 +1280,10 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(expired[0]["action"], "session.expired");
     assert_eq!(expired[0]["actor_oid"], OID);
     assert!(expired[0].get("reason_code").is_none(), "it ran out");
+    assert!(
+        expired[0].get("user_agent").is_none(),
+        "nobody's browser was there: {expired:#?}"
+    );
     // One more than a person may have: the one idle the longest makes room.
     let person = keyring::auth::session::User {
         name: "Alex Example".into(),
@@ -1285,17 +1294,30 @@ async fn audited_routes_write_exactly_one_event() {
             tid: None,
         },
     };
+    let tokens = || keyring::auth::session::UserTokens {
+        access_token: keyring::secret::Secret::new("x"),
+        expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        refresh_token: None,
+    };
     for _ in 0..=keyring::auth::session::MAX_SESSIONS_PER_USER {
-        let tokens = keyring::auth::session::UserTokens {
-            access_token: keyring::secret::Secret::new("x"),
-            expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(60),
-            refresh_token: None,
-        };
-        w.state.sessions.create(person.clone(), tokens);
+        w.state.sessions.create(person.clone(), tokens());
     }
     let made_room = capture.one_event("too many sessions");
     assert_eq!(made_room["action"], "session.expired");
     assert_eq!(made_room["reason_code"], "too_many_sessions");
+    // Expiry, found by the next sign-in: each of them has its event.
+    let later = std::time::Instant::now() + keyring::auth::session::IDLE_TIMEOUT;
+    w.state.sessions.create_at(person.clone(), tokens(), later);
+    let ran_out = capture.take_events();
+    assert_eq!(
+        ran_out.len(),
+        keyring::auth::session::MAX_SESSIONS_PER_USER,
+        "{ran_out:#?}"
+    );
+    for e in &ran_out {
+        assert_eq!(e["action"], "session.expired");
+        assert!(e.get("reason_code").is_none(), "it ran out: {e}");
+    }
 
     // --- Step-up: a sensitive action sent off to confirm it's you ------
     let w = seeded(&[("KEYRING_STEP_UP_AUTH_CONTEXT", "c1")]).await;
@@ -1369,6 +1391,7 @@ async fn audited_routes_write_exactly_one_event() {
         ev["actor_oid"], OID,
         "the ID token was verified, so who is known"
     );
+    assert_eq!(ev["actor_upn"], "alex@example.com");
 
     // --- The client's address behind a trusted proxy --------------------
     let w = seeded(&[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;

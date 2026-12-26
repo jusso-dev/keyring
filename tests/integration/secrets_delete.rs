@@ -5,7 +5,6 @@ use crate::support;
 use axum::http::StatusCode;
 use support::{body_text, location};
 
-/// The flash cookie a redirect set, as `name=value`.
 #[tokio::test]
 async fn delete_needs_the_name_typed() {
     let w = support::world().await;
