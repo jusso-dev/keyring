@@ -112,6 +112,25 @@ const checks = {
     await page.waitForFunction(() => document.getElementById("value").value.length > 8);
   },
 
+  // Shown by the stylesheet alone, from the option that is chosen.
+  async "a bulk change shows only the fields it has"(page) {
+    await page.goto(`${base}${vault}/secrets`);
+    await page.locator("details.bulk > summary").click();
+    const fields = page.locator("#bulk-form :is(input, select):not([type=hidden]):visible");
+    const shown = () => fields.evaluateAll((all) => all.map((e) => e.name));
+    for (const [op, names] of Object.entries({
+      tag_set: ["op", "tag_name", "tag_value"],
+      tag_remove: ["op", "tag_name"],
+      owner_set: ["op", "owner"],
+      expiry: ["op", "expires"],
+      disable: ["op"],
+      description_set: ["op", "description"],
+    })) {
+      await page.locator("#bulk-op").selectOption(op);
+      assert.deepEqual(await shown(), names, op);
+    }
+  },
+
   async "Escape closes a menu and goes back to its button"(page) {
     await page.goto(base + secret);
     const more = page.locator('details[data-behavior="menu"] > summary').first();

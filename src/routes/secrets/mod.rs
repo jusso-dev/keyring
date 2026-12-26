@@ -107,11 +107,8 @@ impl SecretRow {
         crate::secret_types::shown(&self.content_type)
     }
 
-    /// As [`Self::type_shown`], for a narrow column: "json" for
-    /// "application/json", as most content types start alike.
     pub(super) fn type_in_list(&self) -> &str {
-        let all = self.type_shown();
-        all.strip_prefix("application/").unwrap_or(all)
+        crate::secret_types::in_list(&self.content_type)
     }
 
     pub(super) fn is_expired(&self) -> bool {

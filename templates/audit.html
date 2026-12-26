@@ -34,7 +34,7 @@
       <option value="">Any</option>
       {% for (op, label) in operations %}<option value="{{ op }}"{% if filter.operation == *op %} selected{% endif %}>{{ label }}</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
+  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
@@ -75,9 +75,9 @@
     {% for r in rows %}
     <tr>
       <td class="cell-time">{{ ui::when(r.when) }}</td>
-      <td class="cell-fluid cell-wide">{% call ui::clip_more(r.who, "lg", 26, "name") %}{% endcall %}</td>
+      <td class="cell-fluid cell-wide">{% call ui::clip_more(r.who, "lg", 18, "name") %}{% endcall %}</td>
       <th scope="row"><span class="clip clip-lg">{{ r.what }}</span>{% if r.operation != r.what %}<span class="visually-hidden"> ({{ r.operation }})</span>{% endif %}</th>
-      <td class="item-name cell-fluid cell-wide">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "lg", 26, "name") %}{% endcall %}{% endif %}</td>
+      <td class="item-name cell-fluid cell-wide">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "lg", 18, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(r) %}{% endcall %}</td>
       <td class="mono small nowrap">{{ ui::or_none(r.client_ip) }}</td>
     </tr>

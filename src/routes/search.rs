@@ -229,7 +229,7 @@ pub(super) async fn page(
             kind: i.kind,
             name: i.name.clone(),
             status: Status::of(i, now),
-            content_type: crate::secret_types::shown(&i.content_type).to_owned(),
+            content_type: crate::secret_types::in_list(&i.content_type).to_owned(),
             expires: i.expires.map(dates::format_date).unwrap_or_default(),
             expires_note: i
                 .expires

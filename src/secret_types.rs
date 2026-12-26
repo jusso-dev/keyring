@@ -233,6 +233,13 @@ pub(crate) fn shown(content_type: &str) -> &str {
     }
 }
 
+/// As [`shown`], for a list's narrow column: "json" for "application/json",
+/// as most content types start alike.
+pub(crate) fn in_list(content_type: &str) -> &str {
+    let all = shown(content_type);
+    all.strip_prefix("application/").unwrap_or(all)
+}
+
 /// A stored value that isn't in its type's shape. Says nothing about the
 /// value, so it can't leak any of it.
 #[derive(Debug, PartialEq, Eq)]

@@ -138,7 +138,7 @@ These show the current Keyring app running against the mock Azure services from 
 
 Start from the home page, then open a vault or move straight to secrets, certificates, keys and reports.
 
-<img src="docs/images/screenshots/home.png" alt="Keyring home page with a security posture score, counts of vaults, credentials and what expires soon, charts of credential health and posture controls, and a menu of every page" width="800">
+<img src="docs/images/screenshots/home.png" alt="Home, with bars for how soon things expire, a line on Defender alerts, a security posture score with how many vaults meet each control, a table of the vaults to check first, and a menu of every page" width="800">
 
 ### Secrets
 
@@ -167,7 +167,7 @@ The form keeps non-secret fields and says what to fix, next to the field and in 
 
 Deleted secrets can be recovered until Key Vault removes them for good on the date shown.
 
-<img src="docs/images/screenshots/deleted.png" alt="Deleted secrets in kv-payments-prod: two secrets with the date each was deleted, the date it will be permanently deleted, a Recover button and a Details link" width="800">
+<img src="docs/images/screenshots/deleted.png" alt="Deleted secrets in kv-payments-prod: two secrets with the date each was deleted, the date it will be permanently deleted and a Recover button" width="800">
 </details>
 
 ### Certificates and keys
@@ -212,11 +212,11 @@ Beside it, **By time since the value changed** (`/expiry/age`) groups the same i
 
 <img src="docs/images/screenshots/expiry.png" alt="Expiry page with a count tile for each of expired, next 7 days, 8 to 30 days, 31 to 90 days, more than 90 days and no expiry set, then a table per group of secrets, certificates and keys from every vault" width="800">
 
-<img src="docs/images/screenshots/credential-age.png" alt="Age page with a count for each group, then secrets, keys and certificates grouped by how long since their value changed" width="800">
+<img src="docs/images/screenshots/credential-age.png" alt="Expiry page by time since the value changed, with a count for each group, then secrets, keys and certificates grouped by how long since their value changed" width="800">
 
 Vault health lists configuration warnings and unavailable checks across the vaults you can see.
 
-<img src="docs/images/screenshots/vault-health.png" alt="Vault health report with configuration checks, warnings and links to each vault" width="800">
+<img src="docs/images/screenshots/vault-health.png" alt="Vault health with a table of checks for each vault, then what to do about each check and the vaults it is for" width="800">
 
 Who read or changed what in a vault, from its diagnostic logs, in plain words.
 

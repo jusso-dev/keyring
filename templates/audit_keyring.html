@@ -26,7 +26,7 @@
       <option value="">Any</option>
       {% for (a, label) in actions %}<option value="{{ a }}"{% if filter.action == *a %} selected{% endif %}>{{ label }} ({{ a }})</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
+  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
