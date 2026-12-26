@@ -1288,6 +1288,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// One of a person's sessions running out doesn't take the others out of
+    /// what is counted.
+    #[test]
+    fn the_sessions_left_after_one_runs_out_still_count() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let old = store.create_at(person(1), tokens(), t0);
+        let used = t0 + IDLE_TIMEOUT - Duration::from_secs(60);
+        let kept = store.create_at(person(1), tokens(), used);
+        let later = t0 + IDLE_TIMEOUT + Duration::from_secs(1);
+        let newer: Vec<String> = (0..MAX_SESSIONS_PER_USER)
+            .map(|_| store.create_at(person(1), tokens(), later))
+            .collect();
+        assert_eq!(store.len(), MAX_SESSIONS_PER_USER);
+        assert!(store.get_at(&old, later).is_none(), "ran out");
+        assert!(store.get_at(&kept, later).is_none(), "made room");
+        assert!(newer.iter().all(|id| store.get_at(id, later).is_some()));
+    }
+
     /// With room for no more, a sign-in ends whichever session was idle the
     /// longest, whoever has it, and only that one.
     #[test]

@@ -2676,9 +2676,26 @@ impl World {
                 "content-type",
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(axum::body::Body::from(body))
+            .body(axum::body::Body::new(Pieces(body.into())))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
+    }
+}
+
+/// A body that arrives a piece at a time, as an upload does over a network.
+struct Pieces(axum::body::Bytes);
+
+impl axum::body::HttpBody for Pieces {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let n = self.0.len().min(1_000);
+        let piece = self.0.split_to(n);
+        std::task::Poll::Ready((n > 0).then(|| Ok(hyper::body::Frame::data(piece))))
     }
 }
 

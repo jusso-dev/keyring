@@ -456,3 +456,21 @@ async fn a_row_with_no_name_is_told_apart_from_one_with_a_bad_name() {
     let (_, html) = preview(&w, b"name,value\n***,x\n", "a.csv").await;
     assert!(!html.contains("It has no name."), "{html}");
 }
+
+/// A file is read whole, however many pieces it arrives in.
+#[tokio::test]
+async fn a_file_that_comes_in_pieces_is_read_whole() {
+    let w = support::world().await;
+    let file: String = (0..400)
+        .map(|n| format!("NAME_{n}=value-{n}-{}\n", "x".repeat(40)))
+        .collect();
+    assert!(file.len() > 20_000);
+    let (status, html) = preview(&w, file.as_bytes(), ".env").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Import 400 secrets"), "{html}");
+    confirm(&w, &html).await;
+    for n in [0, 199, 399] {
+        let now = w.kv.state.current(&format!("NAME-{n}")).unwrap();
+        assert_eq!(now.value, format!("value-{n}-{}", "x".repeat(40)));
+    }
+}

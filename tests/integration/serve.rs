@@ -288,3 +288,37 @@ async fn broken_requests_cost_nothing_and_break_nothing() {
         );
     }
 }
+
+/// With no proxy in front, an event has the address that the connection came
+/// from.
+#[tokio::test]
+async fn an_event_has_the_address_of_the_connection() {
+    use crate::audit_sink::sink_settings;
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = support::world_configured(sink_settings(&ingest, &identity), |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(keyring::serve::serve(
+        listener,
+        w.app.clone(),
+        std::future::pending(),
+    ));
+    let form = format!("csrf={}", w.csrf);
+    let request = format!(
+        "POST /v/kv-test/secrets/gone/reveal HTTP/1.1\r\nHost: x\r\nOrigin: http://localhost:3000\r\n\
+         Cookie: {}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        w.cookie,
+        form.len()
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let rows = crate::audit_truth::events(&w, &ingest, 0, 1).await;
+    assert_eq!(rows[0]["Action"], "secret.reveal", "{rows:#?}");
+    assert_eq!(rows[0]["ClientIp"], "127.0.0.1", "{rows:#?}");
+}

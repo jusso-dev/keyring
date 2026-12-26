@@ -17,7 +17,11 @@ const REVEAL: &str = "/v/kv-test/secrets/db-password/reveal";
 const FORM: &str = "/v/kv-test/my-access/activate";
 
 async fn world() -> support::World {
-    let w = support::world().await;
+    ready(support::world().await)
+}
+
+/// `w` with a vault Azure lists and a secret in it.
+fn ready(w: support::World) -> support::World {
     *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
     w.kv.state.put("db-password", "VALUE-1");
     w
@@ -1608,4 +1612,83 @@ async fn my_access_says_only_what_is_so() {
     let waiting = html.split("Waiting for approval</h2>").nth(1).unwrap();
     let rows = waiting.split("</table>").next().unwrap();
     assert_eq!(rows.matches("<tr").count(), 1 + 2, "a head and two: {rows}");
+}
+
+/// Turning a role on or off is in the audit log as what PIM did about it,
+/// with the role, where it is, for how long, and why.
+#[tokio::test]
+async fn the_event_for_a_role_says_what_pim_did() {
+    use crate::audit_sink::sink_settings;
+    use crate::audit_truth::events;
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = support::world_configured(sink_settings(&ingest, &identity), |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    let w = ready(w);
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.eligible = vec![(RG.into(), SECRETS_USER.into(), SCHEDULE.into())];
+        let rules = pim_rules("PT8H", true, true, false);
+        m.pim.policies.insert(SECRETS_USER.into(), rules);
+        let end = support::rfc3339_utc(support::now_unix() + 3600);
+        let on = (VAULT.into(), SECRETS_USER.into(), "Activated".into());
+        m.pim.active = vec![(on.0, on.1, on.2, Some(end))];
+    }
+    let is = |status: &str| serde_json::json!({"properties": {"status": status}});
+    let error = |code: &str| serde_json::json!({"error": {"code": code, "message": "x"}});
+    let on = form_fields(&[("ticket_system", "Jira"), ("ticket_number", "INC-42")]);
+    let off = vec![("role", SECRETS_USER), ("scope", VAULT)];
+    let unknown = keyring::audit::OUTCOME_UNKNOWN;
+    for (status, body, outcome, code) in [
+        (201, is("Provisioned"), "success", ""),
+        (201, is("PendingApproval"), "success", "PendingApproval"),
+        (201, is("Denied"), "denied", "Denied"),
+        (201, is("SomethingNew"), "failed", unknown),
+        (
+            403,
+            error("AuthorizationFailed"),
+            "denied",
+            "AuthorizationFailed",
+        ),
+        (500, error("InternalServerError"), "failed", unknown),
+    ] {
+        for (path, form, action) in [
+            (FORM, &on, "role.activate"),
+            ("/v/kv-test/my-access/deactivate", &off, "role.deactivate"),
+        ] {
+            let skip = ingest.state.rows().len();
+            reply(&w, status, body.clone());
+            w.post(path, form).await;
+            let rows = events(&w, &ingest, skip, 1).await;
+            let row = &rows[0];
+            let what = format!("{action} {status} {body}: {rows:#?}");
+            assert_eq!(rows.len(), 1, "{what}");
+            let text = |column: &str| row[column].as_str().unwrap_or_default();
+            assert_eq!(text("Action"), action, "{what}");
+            let ended = (text("Outcome"), text("ReasonCode"));
+            assert_eq!(ended, (outcome, code), "{what}");
+            assert_eq!(text("Role"), SECRETS_USER, "{what}");
+            assert_eq!(text("Vault"), "kv-test", "{what}");
+            assert_eq!(text("ActorObjectId"), support::USER_OID, "{what}");
+            if action == "role.activate" {
+                assert_eq!(text("RoleScope"), RG, "{what}");
+                assert_eq!(text("RoleDuration"), "PT1H", "{what}");
+                assert_eq!(text("Reason"), "Fixing INC-42 in production", "{what}");
+                assert_eq!(text("Ticket"), "Jira INC-42", "{what}");
+            } else {
+                assert_eq!(text("RoleScope"), VAULT, "{what}");
+            }
+        }
+    }
+    // A form about an eligibility that has changed asks PIM for nothing.
+    let skip = ingest.state.rows().len();
+    let sent = puts(&w).len();
+    let old = form_fields(&[("schedule", "/subscriptions/sub-a/gone")]);
+    w.post(FORM, &old).await;
+    let rows = events(&w, &ingest, skip, 1).await;
+    assert_eq!(rows[0]["Outcome"], "refused", "{rows:#?}");
+    assert_eq!(rows[0]["ReasonCode"], "eligibility_changed", "{rows:#?}");
+    assert_eq!(puts(&w).len(), sent);
 }
