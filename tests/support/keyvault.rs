@@ -41,8 +41,13 @@ pub(crate) struct Deleted {
     pub purge: i64,
 }
 
+/// Something that happens in the vault right after a request is answered.
+pub(crate) type Then = Box<dyn FnOnce(&KvState) + Send>;
+
 #[derive(Default)]
 pub(crate) struct KvState {
+    /// Once, after the first request whose path ends so has its answer.
+    pub then: Mutex<Option<(&'static str, Then)>>,
     pub secrets: Mutex<BTreeMap<String, StoredSecret>>,
     pub deleted: Mutex<BTreeMap<String, Deleted>>,
     /// Every request as "METHOD /path".
@@ -648,7 +653,17 @@ async fn record(
             return res;
         }
     }
-    next.run(req).await
+    let path = req.uri().path().to_owned();
+    let res = next.run(req).await;
+    let then = s
+        .then
+        .lock()
+        .unwrap()
+        .take_if(|(end, _)| path.ends_with(*end));
+    if let Some((_, then)) = then {
+        then(&s);
+    }
+    res
 }
 
 fn err(status: u16, code: &str) -> Response {

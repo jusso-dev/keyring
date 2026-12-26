@@ -261,6 +261,9 @@ pub(crate) struct IdpState {
     pub behaviour: Mutex<TokenBehaviour>,
     /// Nonce the next ID token should carry (taken from the authorise URL by the test).
     pub nonce: Mutex<Option<String>>,
+    /// `code_challenge` from the authorise URL, for the code's verifier to
+    /// match. A test that doesn't set it has only the verifier's form checked.
+    pub challenge: Mutex<Option<String>>,
     /// Form fields of the last token request.
     pub last_token_form: Mutex<Option<Vec<(String, String)>>>,
     /// Every token request's form, in order.
@@ -404,6 +407,7 @@ pub(crate) async fn start_idp() -> MockIdp {
         other_key,
         behaviour: Mutex::new(TokenBehaviour::Ok),
         nonce: Mutex::new(None),
+        challenge: Mutex::new(None),
         last_token_form: Mutex::new(None),
         token_requests: Mutex::new(Vec::new()),
         grant_error: Mutex::new(None),
@@ -524,6 +528,21 @@ async fn token(
     }
     if grant == OBO_GRANT || grant == "refresh_token" {
         return other_grant(&s, &form, &grant);
+    }
+    // RFC 7636: 43 to 128 unreserved characters, whose SHA-256 is the challenge.
+    let verifier = field(&form, "code_verifier").unwrap_or_default();
+    let unreserved = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+    let well_formed = (43..=128).contains(&verifier.len()) && verifier.bytes().all(unreserved);
+    let meets = |challenge: &String| {
+        use base64::Engine;
+        let hash = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+        *challenge == base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash)
+    };
+    if !well_formed || !s.challenge.lock().unwrap().as_ref().is_none_or(meets) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant", "error_codes": [501481], "error_description": "test" }),
+        );
     }
     let behaviour = s.behaviour.lock().unwrap().clone();
     if let TokenBehaviour::Error(code) = behaviour {
@@ -1616,6 +1635,17 @@ async fn arm_fallback(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    // Two services share this address. Each takes only a token of its own.
+    let own = match path.starts_with("/v1/") {
+        true => "Bearer obo:https://api.loganalytics.io/.default",
+        false => "Bearer obo:https://management.azure.com/.default",
+    };
+    if !bearer.starts_with(own) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"code": "InvalidAuthenticationTokenAudience", "message": "x"}}),
+        );
+    }
     // Percent-decoded, as ARM reads it, for the share mock's filters.
     let decoded: String = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
         .map(|(k, v)| format!("{k}={v}"))

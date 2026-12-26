@@ -56,6 +56,7 @@ impl Harness {
             .into_iter()
             .find(|c| c.starts_with("keyring_login="))
             .expect("login cookie");
+        *self.idp.state.challenge.lock().unwrap() = query(&location, "code_challenge");
         (location, cookie_pair(&cookie))
     }
 
@@ -66,9 +67,20 @@ impl Harness {
         *self.idp.state.nonce.lock().unwrap() = Some(nonce);
         let state = query(&url, "state").unwrap();
         let res = self
-            .get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+            .get(
+                &format!("/auth/callback?code=abc&state={state}"),
+                std::slice::from_ref(&login),
+            )
             .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{}", body(res).await);
+        // What proves the sign-in is Keyring's wasn't sent with the browser.
+        let form = self.idp.state.last_token_form.lock().unwrap().clone();
+        let verifier = form
+            .unwrap()
+            .into_iter()
+            .find(|(k, _)| k == "code_verifier");
+        let verifier = verifier.expect("a verifier").1;
+        assert!(!url.as_str().contains(&verifier) && !login.contains(&verifier));
         let session = set_cookies(&res)
             .into_iter()
             .find(|c| c.starts_with("keyring_session="))
@@ -946,6 +958,7 @@ impl Harness {
     /// Finish a sign-in started at `url`, returning the new session cookie.
     async fn finish(&self, url: &url::Url, login: String) -> String {
         *self.idp.state.nonce.lock().unwrap() = query(url, "nonce");
+        *self.idp.state.challenge.lock().unwrap() = query(url, "code_challenge");
         let state = query(url, "state").unwrap();
         let res = self
             .get(&format!("/auth/callback?code=abc&state={state}"), &[login])

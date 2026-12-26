@@ -1966,7 +1966,8 @@ async fn values_never_reach_the_logs() {
         "{logs}"
     );
     // Headers are never logged: no cookies, no session ID.
-    assert!(!logs.contains(&w.cookie), "session cookie leaked");
+    let id = w.cookie.split_once('=').unwrap().1;
+    assert!(!logs.contains(id), "session ID leaked");
     assert!(!logs.contains(&w.csrf), "form token leaked");
     assert!(!logs.contains("user-api-token"), "token leaked into logs");
     assert!(!logs.contains("obo:"), "token leaked into logs");
@@ -2215,7 +2216,7 @@ async fn values_never_reach_the_logs() {
         support::MI_ACS_TOKEN,
         "mailone@",
         "mailthree@",
-        w.cookie.as_str(),
+        w.cookie.split_once('=').unwrap().1,
         w.csrf.as_str(),
     ] {
         assert!(!json.contains(leak), "{leak} leaked into JSON logs");
@@ -2359,15 +2360,40 @@ fn no_handler_writes_its_own_action_line() {
     );
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
-        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // The one place that does, and what is after `mod tests` never runs.
+        if f.ends_with("src/audit/mod.rs") {
+            continue;
+        }
+        let text = text.split("#[cfg(test)]").next().unwrap();
         for level in ["info", "warn", "error", "debug", "trace"] {
-            let bad = format!("tracing::{level}!( subject =");
-            let bad2 = format!("tracing::{level}!(subject =");
-            assert!(
-                !flat.contains(&bad) && !flat.contains(&bad2),
-                "{} writes an action line itself. Use crate::audit instead",
-                f.display()
-            );
+            for call in text.split(&format!("tracing::{level}!(")).skip(1) {
+                let mut depth = 1;
+                let end = call.find(|c| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    depth == 0
+                });
+                let call = &call[..end.unwrap()];
+                // The text of a message may use any word. What it takes in
+                // braces is a value.
+                let mut code = String::new();
+                for (i, part) in call.split('"').enumerate() {
+                    if i % 2 == 0 {
+                        code += part;
+                    }
+                    for value in part.split('{').skip(1).filter(|_| i % 2 == 1) {
+                        code += value.split(['}', ':']).next().unwrap();
+                        code.push(' ');
+                    }
+                }
+                for word in code.split(|c: char| !c.is_alphanumeric()) {
+                    let names = ["actor", "subject", "upn", "username", "who", "oid", "email"];
+                    assert!(
+                        !names.contains(&word),
+                        "{} logs {word} itself. Use crate::audit instead: {call}",
+                        f.display()
+                    );
+                }
+            }
         }
     }
 }

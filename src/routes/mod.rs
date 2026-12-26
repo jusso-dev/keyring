@@ -475,9 +475,13 @@ pub fn router(state: AppState) -> Router<AppState> {
             )),
         );
 
-    protected
-        .merge(public)
-        .fallback(not_found)
+    layers(protected.merge(public).fallback(not_found), state)
+}
+
+/// What every request goes through, whichever route it is for. Apart from
+/// [`router`] so a test can put a handler that panics inside.
+pub fn layers(routes: Router<AppState>, state: AppState) -> Router<AppState> {
+    routes
         .layer(middleware::from_fn_with_state(state.clone(), flash::layer))
         .layer(middleware::from_fn_with_state(state.clone(), origin::layer))
         // Small forms only by default. The certificate upload and secrets
@@ -547,30 +551,5 @@ mod tests {
             "\"{}\",\n            any(hooks::eventgrid)",
             crate::notify::expiry::HOOK_PATH
         )));
-    }
-
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn a_panicking_handler_gets_a_500_page() {
-        let app: Router = Router::new()
-            .route(
-                "/boom",
-                get(|| async {
-                    panic!("test panic");
-                    #[allow(unreachable_code)]
-                    ""
-                }),
-            )
-            .layer(tower_http::catch_panic::CatchPanicLayer::custom(panicked));
-        let res = app
-            .oneshot(Request::get("/boom").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

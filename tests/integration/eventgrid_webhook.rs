@@ -620,16 +620,12 @@ async fn limits_on_size_count_type_and_method() {
     let fifty = Value::Array((0..50).map(|_| ev.clone()).collect());
     let (s, _) = send(&r, Some(&token), &fifty, &[]).await;
     assert_eq!(s, StatusCode::OK, "50 events");
-    // Over 1 MB, refused by Content-Length before it is read.
-    let big = format!("[{}]", " ".repeat(1024 * 1024 + 1));
-    let (s, _) = send_raw(
-        &r,
-        "POST",
-        Some(&token),
-        big.clone(),
-        &[("content-length", &big.len().to_string())],
-    )
-    .await;
+    // Over 1 MB by its Content-Length, refused before it is read: what comes
+    // is short, and would have been taken for what it is.
+    let said = (1024 * 1024 + 1).to_string();
+    let one = json!([ev]).to_string();
+    let long = [("content-length", said.as_str())];
+    let (s, _) = send_raw(&r, "POST", Some(&token), one, &long).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     // JSON only.
     let mut req = Request::post(HOOK)
@@ -652,9 +648,29 @@ async fn limits_on_size_count_type_and_method() {
         .unwrap();
     let res = r.w.app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    // A big body without a token is refused 401 before it is read.
-    let (s, _) = send_raw(&r, "POST", None, big.clone(), &[]).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Without a token it is refused before any of the body is read.
+    use http_body_util::BodyExt;
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for (auth, status) in [
+        ("Bearer x".to_owned(), StatusCode::UNAUTHORIZED),
+        (format!("Bearer {token}"), StatusCode::OK),
+    ] {
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst));
+        let seen = read.clone();
+        let body = Body::from(json!([ev]).to_string()).map_frame(move |f| {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            f
+        });
+        let req = Request::post(HOOK)
+            .header("authorization", auth)
+            .header("content-type", "application/json")
+            .header("aeg-event-type", "Notification")
+            .body(Body::new(body))
+            .unwrap();
+        let res = r.w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), status);
+    }
+    assert!(read.load(std::sync::atomic::Ordering::SeqCst), "with one");
 }
 
 #[tokio::test]

@@ -649,6 +649,89 @@ async fn a_limit_on_the_backing_secret_also_refuses_the_download() {
     assert!(!html.contains("UEZY"));
 }
 
+/// Set on the certificate while its key was being read: what was read is
+/// dropped.
+#[tokio::test]
+async fn a_limit_set_on_the_certificate_during_the_download_counts() {
+    for (then, status) in [
+        (None, StatusCode::OK),
+        (Some("none"), StatusCode::FORBIDDEN),
+    ] {
+        let w = support::world().await;
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        if let Some(limit_to) = then {
+            let set: support::keyvault::Then = Box::new(move |s| {
+                let mut all = s.certs.lock().unwrap();
+                all.get_mut("web-tls").unwrap().versions[0].tags = limit(limit_to);
+            });
+            let version = w.kv.state.current("web-tls").unwrap().version;
+            let read: &'static str =
+                Box::leak(format!("/secrets/web-tls/{version}").into_boxed_str());
+            *w.kv.state.then.lock().unwrap() = Some((read, set));
+        }
+        let to = "/v/kv-test/certificates/web-tls/download-key";
+        let (s, html) = post(&w, to, &[("confirm_name", "web-tls")]).await;
+        assert!(
+            w.kv.state.then.lock().unwrap().is_none(),
+            "the key was read"
+        );
+        assert_eq!(s, status, "{html}");
+    }
+}
+
+/// Each form that can loosen a limit asks for the fresh sign-in, and the
+/// reason, that seeing the value would.
+#[tokio::test]
+async fn no_form_loosens_a_limit_without_step_up_and_a_reason() {
+    for setting in [
+        ("KEYRING_STEP_UP_AUTH_CONTEXT", "c1"),
+        ("KEYRING_REQUIRE_REASON", "reveal"),
+    ] {
+        let w = support::world_with(&[setting]).await;
+        w.kv.state
+            .put_with("db-password", VALUE, |v| v.tags = limit("none"));
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        let cert_tags = |set: bool| {
+            let mut all = w.kv.state.certs.lock().unwrap();
+            let v = &mut all.get_mut("web-tls").unwrap().versions[0];
+            if set {
+                v.tags = limit("none");
+            }
+            v.tags.clone()
+        };
+        cert_tags(true);
+        for (path, more) in [
+            ("/v/kv-test/secrets/db-password/edit", None),
+            (
+                "/v/kv-test/secrets/db-password/value",
+                Some(("value", "N3w-Value-For-It")),
+            ),
+            ("/v/kv-test/certificates/web-tls/details", None),
+        ] {
+            let (_, html) = w.page(path).await;
+            let mut f = support::browser::untouched_form(&html, path);
+            f.retain(|(k, _)| k != "csrf");
+            let reveal = f
+                .iter_mut()
+                .find(|(k, _)| k == "reveal")
+                .expect("the control");
+            assert_eq!(reveal.1, "none", "{path}");
+            reveal.1 = String::new();
+            f.retain(|(k, _)| more.is_none_or(|(m, _)| k != m));
+            f.extend(more.map(|(k, v)| (k.to_owned(), v.to_owned())));
+            let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+            let (s, html) = post(&w, path, &f).await;
+            assert!(s.is_client_error(), "{path} {s}: {html}");
+            let asks = ["Confirm it&#39;s you", "needs a reason of"]
+                .iter()
+                .any(|a| html.contains(a));
+            assert!(asks, "{path} {setting:?}: {html}");
+            assert_eq!(current_tags(&w)["keyring-reveal"], "none", "{path}");
+            assert_eq!(cert_tags(false)["keyring-reveal"], "none", "{path}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn certificate_edit_details_has_the_control_and_keys_dont() {
     let w = support::world().await;

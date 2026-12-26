@@ -342,6 +342,27 @@ async fn confirm_preserves_creations_and_replacements_since_preview() {
     assert_eq!(w.kv.state.current("existing").unwrap().value, "replacement");
 }
 
+/// A preview is of one vault. Confirmed at another's address, with that
+/// vault's own form token, nothing is written.
+#[tokio::test]
+async fn a_preview_is_confirmed_only_at_its_own_vault() {
+    let mut w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = ["kv-test", "kv-other"]
+        .iter()
+        .map(|n| support::vault_row(n, "sub-a", true))
+        .collect();
+    let (_, html) = preview(&w, b"new=fromfile\n", "values.env").await;
+    let id = hidden_value(&html, "import_id").unwrap();
+    // Not the import page: opening that drops the file.
+    let (_, other) = w.page("/v/kv-other/secrets/-/new").await;
+    w.csrf = hidden_value(&other, "csrf").unwrap();
+    assert!(w.csrf.starts_with("kv-other."));
+    let to = "/v/kv-other/secrets/-/import/confirm";
+    let res = w.post(to, &[("import_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::GONE);
+    assert!(w.kv.state.current("new").is_none(), "written");
+}
+
 #[tokio::test]
 async fn confirm_refuses_same_version_policy_and_managed_state_changes() {
     let w = support::world().await;
