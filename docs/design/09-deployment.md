@@ -55,7 +55,7 @@ Two Sentinel rules compare Keyring's table with Key Vault's log and need Keyring
 :::
 
 - Private vaults need Keyring inside a network that reaches their private endpoints, with `privatelink.vaultcore.azure.net` resolving for each vault. Keyring still calls each vault as the person; the network only decides whether the call can arrive.
-- Outbound on port 443 to `login.microsoftonline.com`, `management.azure.com`, `api.loganalytics.io`, public `<vault>.vault.azure.net`, the ingestion endpoint (with the audit sink), the ACS endpoint (with email) and the container registry.
+- Outbound on port 443 to `login.microsoftonline.com`, `management.azure.com`, `api.loganalytics.io`, public `<vault>.vault.azure.net`, the ingestion endpoint (with the audit sink), the ACS endpoint (with email), `graph.microsoft.com` (with sharing), `<account>.blob.core.windows.net` (with `writeLockAccount`: every change stops if it can't be reached) and the container registry.
 - Outbound proxies are honoured through `HTTPS_PROXY` and `NO_PROXY`; a private CA through `SSL_CERT_FILE`.
 - The webhook needs Keyring reachable from Event Grid at its public address. A Keyring that only takes private traffic can't receive expiry events.
 - On a network with no route to public Azure Monitor endpoints, an Azure Monitor Private Link Scope with a data collection endpoint is Microsoft's guidance for the Logs Ingestion API. The templates don't do this, and it hasn't been tried against a real tenant.

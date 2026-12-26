@@ -3,7 +3,7 @@
 Two kinds of identity make Keyring's calls, and they never mix. The signed-in person's tokens are used for every read or change of their data. Keyring's one managed identity is used for four things only: the federated credential, audit rows, email and, with more than one copy, write claims. Figure 3, on the next page, shows both, colour coded as in every diagram: teal for the person, amber for Keyring's identity.
 
 ::: wide
-![Identity and token flows. Left, in teal: the person's sign-in and on-behalf-of tokens, used for every read or change of their data. Right, in amber: Keyring's one managed identity and its three uses, and what it doesn't have.](../diagrams/drawio/export/02-identity-token-flows.png)
+![Identity and token flows. Left, in teal: the person's sign-in and on-behalf-of tokens, used for every read or change of their data. Right, in amber: Keyring's one managed identity and its uses, and what it doesn't have. Holding write claims in a storage container, with several copies of Keyring, isn't drawn.](../diagrams/drawio/export/02-identity-token-flows.png)
 :::
 
 ## People
@@ -68,7 +68,7 @@ Keyring has no access of its own. Each person needs Azure roles, the same as in 
 | Read Key Vault's audit events, reports, Used by | Log Analytics Reader | The workspace the vault logs to |
 | Read Keyring activity | Log Analytics Reader | The workspace holding `KeyringAudit_CL` |
 | Turn on an eligible Key Vault role, My access, turn it off | An eligible PIM assignment (Entra ID P2 or Governance), Reader to see role names | Vault, or above it |
-| Request access | Reader to see the vault (Resource Graph). Keyring grants nothing: the vault's owners decide in Azure | Vault |
+| Request access | Reader to see the vault (Resource Graph). Without it the request goes to Keyring's admins, not to the vault's owners. Keyring grants nothing: the vault's owners decide in Azure | Vault |
 | Access review | As the Access page (Reader on the vault), Key Vault Reader for the lists, Log Analytics Reader for "used by". What can't be read is marked "Not known" | Vault and its workspace |
 | Share a secret, revoke a share (`KEYRING_SHARING=true`) | A role that can create role assignments on the secret: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to Key Vault Secrets User). Graph consent for I-28. PIM (Entra ID P2) gives the share an end date | The secret, or above it |
 :::
@@ -105,7 +105,7 @@ Sharing is built and tested against mock ARM and Graph servers only: PIM `AdminA
 
 ## Step-up and reasons
 
-- **Step-up** (`KEYRING_STEP_UP_AUTH_CONTEXT`, `KEYRING_STEP_UP_MAX_AGE`). One guard runs before a reveal, a private key download, a rollback, a copy to another vault, a purge, a PIM activation, loosening a reveal limit, and (with sharing on) a share or a revoke. If the session's `acrs` lacks the configured Conditional Access authentication context (`c1` to `c99`), or `auth_time` is older than the maximum age, the action stops before any Azure call and the page links to sign-in with the claims or `prompt=login` and `max_age` added. What is asked for comes from settings, never the request, and a step-up that comes back without it is refused rather than looped.
+- **Step-up** (`KEYRING_STEP_UP_AUTH_CONTEXT`, `KEYRING_STEP_UP_MAX_AGE`). One guard runs before a reveal, a private key download, a rollback, a copy to another vault, a purge, a PIM activation, loosening a reveal limit, and (with sharing on) a share or a revoke. If the session's `acrs` lacks the configured Conditional Access authentication context (`c1` to `c99`), or `auth_time` is older than the maximum age, the action stops before any value is read or anything is changed, and the page links to sign-in with the claims or `prompt=login` and `max_age` added. What is asked for comes from settings, never the request, and a step-up that comes back without it is refused rather than looped.
 - **Reasons** (`KEYRING_REQUIRE_REASON` = `off`, `reveal` or `all`; `KEYRING_REASON_TICKET_PATTERN`). One gate before every audited handler. A reason of 5 to 200 characters, cleaned of control and invisible characters, and a ticket matching the anchored pattern go on the audit event. Key Vault doesn't know about it: it is for audit, not a hard control.
 
 Both are Keyring controls. A Conditional Access policy on Key Vault itself is what applies everywhere, including the CLI and portal.

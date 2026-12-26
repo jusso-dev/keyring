@@ -14,7 +14,7 @@ Every environment variable Keyring reads, from `src/config.rs`. A test in `tests
 | `APP_BASE_URL` | Required | Public origin, `https://` except `http://localhost`. Scheme, host and port only. The only source of Keyring's own origin |
 | `SESSION_SECRET` | Required | At least 32 random characters. Key for sealed cookies and `session_ref` |
 | `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Set by the platform | The managed identity's local token service. Must be on `localhost`, `127.0.0.1` or `169.254.0.0/16` |
-| `KEYRING_MANAGED_IDENTITY_CLIENT_ID` | None | Keyring's one user-assigned managed identity, for the federated credential (without `ENTRA_CLIENT_SECRET`), the audit sink and email |
+| `KEYRING_MANAGED_IDENTITY_CLIENT_ID` | None | Keyring's one user-assigned managed identity, for the federated credential (without `ENTRA_CLIENT_SECRET`), the audit sink, email and shared write claims |
 | `KEYRING_WRITE_LOCK_ACCOUNT` | None | Azure Storage account for shared write claims. Required across overlapping Keyring writers. Grant the managed identity Storage Blob Data Contributor on the private `keyring-write-locks` container. |
 | `KEYRING_MANAGED_IDENTITY_MODE` | `platform` | `platform` (App Service and Container Apps using `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`) or `imds` (Azure VMs and VMSS using Azure IMDS at `169.254.169.254` with `Metadata: true`). Needs `KEYRING_MANAGED_IDENTITY_CLIENT_ID` |
 | `KEYRING_FEDERATED_IDENTITY_CLIENT_ID` | None | Deprecated alias for the above, read for one release with a warning |
@@ -100,7 +100,7 @@ Outcomes: `success`, `denied` (Azure said 401 or 403), `refused` (Keyring's own 
 | `password_policy` | A typed or imported password missed the policy |
 | `owner_required` | An item would be saved without an owner |
 | `reveal_limited` | The item's `keyring-reveal` tag refused a reveal, copy, copy to another vault or private key download, or a bulk change named the tag |
-| `rate_limited` | On `access.request`: the same person asked for the same role on the same vault within the hour, or has 10 live requests; nothing sent |
+| `rate_limited` | On `access.request`: the same person asked for the same role on the same vault within the hour, or has 10 live requests; nothing sent. On a change: ten tries at the same item in 30 seconds came to nothing, so Key Vault isn't asked again until they are over |
 | `share_to_self` | On `share.grant`: the recipient is the sharer |
 | `share_date` | On `share.grant`: the end date is in the past or beyond `KEYRING_SHARE_MAX_DAYS` |
 | `share_principal` | On `share.grant`: Graph didn't return the recipient as a user or security group in the tenant |
@@ -206,6 +206,8 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Audit across vaults | `/audit` | Five fixed reports |
 | Expiry, age | `/expiry`, `/expiry/age` | With CSV |
 | Vault health | `/vault-health` | With CSV |
+| Defender alerts | `/defender` | With CSV |
+| Executive report | `/reports/executive` | A page to print, with CSV, JSON and HTML exports |
 | Search | `/search` | Across vaults |
 | Generator | `/generator` | Values shown once |
 | Error pages | Any | Plain English, the role to ask for, PIM offer where eligible |

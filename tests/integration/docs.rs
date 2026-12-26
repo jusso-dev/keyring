@@ -53,11 +53,14 @@ fn body_limits_match_the_architecture_doc() {
         "architecture.md",
         &format!("{} KB body limit on forms", MAX_FORM_BYTES / 1024),
     );
+    let routes = include_str!("../../src/routes/mod.rs");
+    let bigger = routes.matches("DefaultBodyLimit::max(MAX_VALUE_FORM_BYTES)");
+    let how_many = ["no", "one", "two", "three", "four"][bigger.count()];
     has(
         ARCHITECTURE,
         "architecture.md",
         &format!(
-            "{} KB on the two forms that carry a secret value",
+            "{} KB on the {how_many} forms that carry a secret value",
             MAX_VALUE_FORM_BYTES / 1024
         ),
     );
