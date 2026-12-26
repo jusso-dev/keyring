@@ -12,15 +12,14 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Vault health") }}</ol></nav>
 <div class="title-row"><h1>Vault health</h1></div>
-<p class="page-desc">How each vault you can see is set up. Only settings, names and dates are read, never values.</p>
+<p class="page-desc">How each vault you can see is set up.</p>
 {% call ui::about() %}
-<p>The checks cover whether each vault keeps audit logs, who can reach it, whether deletes can be undone, and how well its contents are looked after.</p>
+<p>The checks cover whether each vault keeps audit logs, who can reach it, whether deletes can be undone, and how well its contents are looked after. One that Keyring couldn't read is Unknown, and never counts as a pass.</p>
 <p>Pick one vault to also check certificate renewal and key rotation, which need a call per item.</p>
 <p><strong>Expiring soon</strong> warns about enabled secrets, certificates and keys that have expired or expire within {{ crate::text::days(expiry_warn_days) }}. <strong>Not cycled</strong> warns about those without a new value in over {{ crate::text::days(stale_after_days) }}. Whoever runs Keyring sets both, with <span class="mono">KEYRING_EXPIRY_WARN_DAYS</span> and <span class="mono">KEYRING_STALE_AFTER_DAYS</span>.</p>
 <p><strong>Defender for Key Vault</strong> comes from Microsoft Defender for Cloud: whether its Key Vault plan is on for the vault's subscription, and its open alerts on the vault. Reading it needs Security Reader or Reader on the subscription. See <a href="/defender">Defender alerts</a>.</p>
 {% endcall %}
 </div>
-<p class="notice">Each check is Pass, Warn, or Unknown when Keyring couldn't read it. Unknown is never counted as a pass.</p>
 
 <form class="filters" method="get" action="/vault-health" role="search" aria-label="Filters">
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault" aria-describedby="vault-help">
@@ -43,7 +42,7 @@
   <p>Keyring checks the vaults your account can see in Azure. You'll need at least the Reader role on a vault, its resource group or its subscription.</p>
 </div>
 {% else %}
-<p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.{% if !per_item_checks %} Certificate renewal and key rotation are checked when you pick one vault.{% endif %}</p>
+<p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.</p>
 
 {% call ui::table_wrap("health-caption") %}
 <table class="ledger one-line check-grid">
@@ -83,7 +82,6 @@
   {% endif %}{% endfor %}
 </section>
 {% endif %}
-<p class="muted">Owners come from each vault's <span class="mono">keyring-owners</span> tag: addresses separated by commas. Keyring doesn't change vault tags. Set it in the vault's Tags blade in the Azure portal, or with <span class="mono">az tag update --resource-id &lt;vault ID&gt; --operation merge --tags keyring-owners=alex@example.com,ops@example.com</span>.</p>
 {% if per_item_checks %}<p class="muted">Certificate renewal and key rotation check up to {{ max_item_checks }} of each in the vault.</p>{% endif %}
 {% endif %}
 {% endblock %}

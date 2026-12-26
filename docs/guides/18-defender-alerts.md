@@ -43,9 +43,9 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 ## Where else Defender shows
 
-- **Home**: a **Defender alerts** tile with the open alerts and how many vaults are unprotected, and a table of the most urgent open alerts.
+- **Home**: how many alerts are open and a table of the most urgent, under **Defender alerts**, and how many vaults Defender covers, under **Security posture**.
 - **Vault health**: the **Defender for Key Vault** check warns when the plan is off or the vault has open alerts. See [09 Vault health](09-vault-health.md).
-- **Executive reports**: a "Defender for Key Vault on" control, open alerts in each vault's risk, remediation actions, and a Defender row in the CSV.
+- **Executive reports**: a "Defender for Key Vault" control, open alerts in each vault's risk, remediation actions, and a Defender row in the CSV.
 
 ## What Keyring checks
 

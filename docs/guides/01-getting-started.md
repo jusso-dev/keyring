@@ -33,9 +33,11 @@ Everyone who uses Keyring.
 
 ### Find your way around
 
-3. Look at the home page, headed **Keyring**.
+3. Look at **Home**.
 
-   It says "Everything you do here happens as you.": if you can't do something in the Azure portal, you can't do it here. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that are a summary of every vault you can see (its score, what is expired or expiring, and the vaults most at risk) and **Everything in Keyring**, with a card for each main page.
+   It sums up every vault you can see: when things expire, open Defender alerts, how the vaults are set up, and **Vaults to check first**. Each part links to the page with the rest. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring."
+
+   Everything you do in Keyring happens as you: if you can't do something in the Azure portal, you can't do it here.
 
    ![The home page.](../images/screenshots/home.png)
 
@@ -63,7 +65,7 @@ Everyone who uses Keyring.
 
 8. Type part of a name in the search box at the top of every page and select **Search**.
 
-   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. "Only names and properties are read, never values." Narrow it with **Vault**, **Type** and **Status**. Results are grouped by vault, and each name opens the item.
+   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. Only names and properties are read, never values. Narrow it with **Vault**, **Type** and **Status**. Results are grouped by vault, and each name opens the item.
 
    ![Search results across vaults.](../images/guides/01-search.png)
 

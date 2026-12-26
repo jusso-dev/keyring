@@ -330,7 +330,8 @@ async fn all_vaults_leave_per_item_checks_for_the_one_vault_view() {
         assert_eq!(got[9], "Pass", "owners come from Resource Graph");
     }
     assert!(
-        html.contains("Certificate renewal and key rotation are checked when you pick one vault")
+        html.contains("one vault adds renewal and rotation"),
+        "{html}"
     );
     // What both have the same of is said once, under a heading of its own.
     let list = html.split("What to look at</h2>").nth(1).unwrap();

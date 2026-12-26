@@ -4,186 +4,160 @@
 {% block content %}
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Executive reports") }}</ol></nav>
-<div class="title-row"><h1>Executive reports</h1><span class="badge">White-label &amp; continuous</span></div>
-<p class="page-desc">Generate repeatable, white-labelled client security reports from live Azure Key Vault metadata. Only settings, counts and dates are read, never secret values.</p>
+<h1>Executive reports</h1>
+<p class="page-desc">A report on your vaults to hand to a client or an executive. Only settings, counts and dates are read, never values.</p>
 {% call ui::about() %}
-<p>Every report option lives in the page URL, so you can bookmark or script the exact same client report every month or quarter with zero stored state. Tick <strong>White-label report (hide Keyring branding)</strong> to produce a client-branded pack ready to hand directly to executives or print to PDF.</p>
+<p>Every setting is in the page's address, so a bookmark makes the same report again from what is in Azure that day. Nothing is stored. The HTML report prints to PDF. To put a client's or your own firm's name on it instead of Keyring's, tick <strong>Leave Keyring's name off</strong>.</p>
 {% endcall %}
 </div>
 
+{#- They send the form below, so what is typed there is what is downloaded. -#}
 <div class="commandbar">
-  <a class="button" href="{{ html_export_url }}">Download HTML report</a>
-  <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_export_url }}">Download CSV</a></span>
-  <span class="cmd-item">{{ ui::icon("download") }}<a class="button cmd" href="{{ json_export_url }}">Download JSON snapshot</a></span>
+  <button type="submit" form="report-form" formaction="/reports/executive/export">Download HTML report</button>
+  <span class="cmd-item">{{ ui::icon("csv") }}<button type="submit" form="report-form" formaction="/reports/executive/export" name="format" value="csv" class="cmd">Download CSV</button></span>
+  <span class="cmd-item">{{ ui::icon("download") }}<button type="submit" form="report-form" formaction="/reports/executive/export" name="format" value="json" class="cmd">Download JSON</button></span>
 </div>
 
 <div class="report-layout">
-  <section aria-labelledby="builder-heading" class="card">
-    <h2 id="builder-heading">White-label report settings</h2>
-    <form method="get" action="/reports/executive" class="stacked">
+  <section aria-labelledby="builder-heading">
+    <h2 id="builder-heading">Settings</h2>
+    <form id="report-form" method="get" action="/reports/executive" class="stacked">
       <input type="hidden" name="submitted" value="1">
 
-      <label for="client">Client or organisation name <span class="muted">(optional)</span></label>
-      <p class="field-help" id="client-help">Shown on the report cover and used for the downloaded filename, such as Contoso Financial Services.</p>
-      <input id="client" name="client" type="text" maxlength="100" value="{{ opts.client_name }}" aria-describedby="client-help"{% call ui::ident() %}{% endcall %}>
+      <label for="title">Title</label>
+      <input id="title" name="title" type="text" maxlength="120" value="{{ opts.report_title }}"{% call ui::ident() %}{% endcall %}>
 
-      <label for="title">Report title</label>
-      <p class="field-help" id="title-help">Cover heading for the executive summary pack.</p>
-      <input id="title" name="title" type="text" maxlength="120" value="{{ opts.report_title }}" aria-describedby="title-help"{% call ui::ident() %}{% endcall %}>
+      <label for="client">Client or organisation <span class="muted">(optional)</span></label>
+      <input id="client" name="client" type="text" maxlength="100" value="{{ opts.client_name }}"{% call ui::ident() %}{% endcall %}>
 
-      <label for="prepared_by">Prepared by / white-label brand <span class="muted">(optional)</span></label>
-      <p class="field-help" id="prepared_by-help">Your consultancy, MSP or internal security team name shown in the cover header and footer.</p>
-      <input id="prepared_by" name="prepared_by" type="text" maxlength="100" value="{{ opts.prepared_by }}" aria-describedby="prepared_by-help"{% call ui::ident() %}{% endcall %}>
+      <label for="prepared_by">Prepared by <span class="muted">(optional)</span></label>
+      <input id="prepared_by" name="prepared_by" type="text" maxlength="100" value="{{ opts.prepared_by }}"{% call ui::ident() %}{% endcall %}>
 
-      <label for="period">Reporting period</label>
-      <p class="field-help" id="period-help">Month, quarter or cadence label, such as Nov 2026 or Q4 2026.</p>
-      <input id="period" name="period" type="text" maxlength="60" value="{{ opts.period }}" aria-describedby="period-help"{% call ui::ident() %}{% endcall %}>
+      <label for="period">Period</label>
+      <input id="period" name="period" type="text" maxlength="60" value="{{ opts.period }}"{% call ui::ident() %}{% endcall %}>
 
-      <label for="theme">Brand colour theme</label>
-      <p class="field-help" id="theme-help">Accent palette used for the report cover and charts.</p>
-      <select id="theme" name="theme" aria-describedby="theme-help">
-        {% for t in themes %}
-        <option value="{{ t.slug() }}"{% if self.is_theme(t) %} selected{% endif %}>{{ t.label() }}</option>
-        {% endfor %}
-      </select>
-
-      <label for="scope">Vault scope</label>
-      <p class="field-help" id="scope-help">Filter the report to all visible vaults, production vaults only or non-production vaults only.</p>
-      <select id="scope" name="scope" aria-describedby="scope-help">
+      <label for="scope">Vaults</label>
+      <select id="scope" name="scope">
         {% for sc in scopes %}
         <option value="{{ sc.slug() }}"{% if self.is_scope(sc) %} selected{% endif %}>{{ sc.label() }}</option>
         {% endfor %}
       </select>
 
+      <label for="theme">Colour</label>
+      <select id="theme" name="theme">
+        {% for t in themes %}
+        <option value="{{ t.slug() }}"{% if self.is_theme(t) %} selected{% endif %}>{{ t.label() }}</option>
+        {% endfor %}
+      </select>
+
       <fieldset>
-        <legend>Branding &amp; included sections</legend>
-        <div class="checkbox">
-          <input id="white_label" name="white_label" type="checkbox" value="1"{% if opts.white_label %} checked{% endif %}>
-          <label for="white_label">White-label report (hide Keyring branding)</label>
-        </div>
+        <legend class="field-label">Include</legend>
         <div class="checkbox">
           <input id="charts" name="charts" type="checkbox" value="1"{% if opts.include_charts %} checked{% endif %}>
-          <label for="charts">Include security posture, lifecycle and expiry horizon charts</label>
+          <label for="charts">Charts</label>
         </div>
         <div class="checkbox">
           <input id="actions" name="actions" type="checkbox" value="1"{% if opts.include_actions %} checked{% endif %}>
-          <label for="actions">Include prioritised executive remediation actions</label>
+          <label for="actions">What to do first</label>
         </div>
         <div class="checkbox">
           <input id="vaults" name="vaults" type="checkbox" value="1"{% if opts.include_vaults %} checked{% endif %}>
-          <label for="vaults">Include per-vault compliance and risk register</label>
+          <label for="vaults">Each vault and its gaps</label>
         </div>
         <div class="checkbox">
           <input id="envs" name="envs" type="checkbox" value="1"{% if opts.include_environments %} checked{% endif %}>
-          <label for="envs">Include multi-environment workload breakdown</label>
+          <label for="envs">Environments</label>
         </div>
       </fieldset>
+      <div class="checkbox">
+        <input id="white_label" name="white_label" type="checkbox" value="1"{% if opts.white_label %} checked{% endif %}>
+        <label for="white_label">Leave Keyring's name off</label>
+      </div>
 
       <div class="actions">
-        <button type="submit">Update preview</button>
-        <button type="submit" formaction="/reports/executive/export" class="button-secondary">Download HTML report</button>
+        <button type="submit" class="button-secondary">Update preview</button>
       </div>
     </form>
 
-    <div class="continuous-box">
-      <h3>Continuous reporting URL</h3>
-      <p class="field-help" id="continuous-help">Bookmark this link to regenerate the exact same branded report each month or quarter against live Azure data.</p>
-      <label for="continuous-url" class="visually-hidden">Continuous reporting URL</label>
-      <input id="continuous-url" class="mono" type="text" readonly value="{{ continuous_url }}" aria-describedby="continuous-help"{% call ui::ident() %}{% endcall %}>
+    <div class="stacked">
+      <label for="continuous-url">Address of this report</label>
+      <input id="continuous-url" class="mono" type="text" readonly value="{{ continuous_url }}"{% call ui::ident() %}{% endcall %}>
     </div>
   </section>
 
-  <section aria-labelledby="preview-heading" class="card report-preview-card">
-    <h2 id="preview-heading">Live executive preview</h2>
+  <section aria-labelledby="preview-heading" class="report-preview">
+    <h2 id="preview-heading">Preview</h2>
     <div class="report-cover report-theme-{{ opts.theme.slug() }}">
-      <div class="report-cover-kicker">{{ opts.display_issuer() }} · {{ opts.period }}</div>
-      <div class="report-cover-title">{{ opts.report_title }}</div>
-      <div class="report-cover-client">{{ opts.display_client() }}</div>
-      <div class="report-cover-meta">Scope: {{ opts.scope.label() }} · Generated {{ generated_utc }} · Metadata only (zero secret values)</div>
+      <p>{{ opts.display_issuer() }}, {{ opts.period }}</p>
+      <p class="report-cover-title">{{ opts.report_title }}</p>
+      {% if !opts.display_client().is_empty() %}<p>{{ opts.display_client() }}</p>{% endif %}
     </div>
 
     {% if snap.capped %}<p class="notice notice-warn">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>{% endif %}
     {% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>{% endif %}
     {% if let Some(note) = snap.label_note() %}<p class="notice">{{ note }}</p>{% endif %}
-    <div class="kpi-grid kpi-grid-compact">
-      <div class="kpi-card kpi-accent">
-        <span class="kpi-label">Posture score</span>
-        <div class="kpi-value-row">
-          <span class="kpi-value">{{ snap.posture_score }}%</span>
-          <span class="badge {{ snap.posture_badge }}">{{ snap.posture_label }}</span>
-        </div>
-        <div class="kpi-sub">{{ snap.score_basis() }}</div>
+    <dl class="report-figures">
+      <div>
+        <dt>Security posture</dt>
+        <dd><strong>{{ snap.posture_score }}%</strong> <span class="badge {{ snap.posture_badge }}">{{ snap.posture_label }}</span></dd>
+        <dd class="muted">{{ snap.score_basis() }}</dd>
       </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Vaults monitored</span>
-        <div class="kpi-value">{{ snap.total_vaults }}</div>
-        <div class="kpi-sub">{{ snap.vault_mix() }} · {{ crate::text::count(snap.subscriptions, "subscription") }}</div>
+      <div>
+        <dt>{{ opts.scope.label() }}</dt>
+        <dd><strong>{{ snap.total_vaults }}</strong></dd>
+        <dd class="muted">{{ snap.vault_mix() }}, in {{ crate::text::count(snap.subscriptions, "subscription") }}</dd>
       </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Managed credentials</span>
-        <div class="kpi-value">{{ snap.tally(snap.total_items) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }} · {{ snap.least() }}{{ crate::text::count(snap.certs_count, "cert") }} · {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</div>
+      <div>
+        <dt>Credentials</dt>
+        <dd><strong>{{ snap.tally(snap.total_items) }}</strong></dd>
+        <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }}, {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</dd>
       </div>
-      <div class="kpi-card{% if snap.expired + snap.expiring_warn > 0 %} kpi-danger{% elif snap.skipped_vaults == 0 %} kpi-ok{% endif %}">
-        <span class="kpi-label">Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</span>
-        <div class="kpi-value">{{ snap.tally(snap.expired + snap.expiring_warn) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired · {{ snap.least() }}{{ snap.expiring_warn }} within {{ crate::text::days(snap.expiry_warn_days) }}{% endif %}</div>
+      <div>
+        <dt>Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</dt>
+        <dd><strong>{{ snap.tally(snap.expired + snap.expiring_warn) }}</strong></dd>
+        <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired{% endif %}</dd>
       </div>
-    </div>
+    </dl>
 
     {% if opts.include_charts %}
-    <h3>Control compliance snapshot</h3>
-    <ul class="hbar-list">
-      {% for c in snap.controls %}
-      <li>
-        <div class="hbar-meta">
-          <span>{{ c.label }}</span>
-          <span class="mono">{{ c.shown() }}</span>
-        </div>
-        <svg class="hbar-svg" viewBox="0 0 220 8" width="220" height="8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-          <rect class="bar-track" x="0" y="0" width="220" height="8" rx="4"/>
-          <rect class="{{ c.css_class }}" x="0" y="0" width="{{ c.bar_width }}" height="8" rx="4"/>
-        </svg>
-      </li>
-      {% endfor %}
-    </ul>
+    <h3>Security controls</h3>
+    {{ ui::control_bars(snap.controls) }}
     {% endif %}
 
     {% if opts.include_actions && !snap.actions.is_empty() %}
-    <h3>Prioritised remediation actions</h3>
+    <h3>What to do first</h3>
     <ul class="action-list">
       {% for act in snap.actions %}
-      <li>
-        <span class="badge {{ act.badge_class }}">{{ act.priority }}</span>
-        <strong>{{ act.title }}</strong>
-        <p class="small muted">{{ act.detail }}</p>
-      </li>
+      <li><span class="badge {{ act.badge_class }}">{{ act.priority }}</span> <strong>{{ act.title }}</strong>
+        <p class="muted">{{ act.detail }}</p></li>
       {% endfor %}
     </ul>
     {% endif %}
 
     {% if opts.include_vaults && !snap.vault_rows.is_empty() %}
-    <h3>Vault compliance register</h3>
+    {%- let shared = crate::executive::shared_gaps(snap.vault_rows) %}
+    <h3>Each vault and its gaps</h3>
+    {% if !shared.is_empty() %}<p>In every vault here: {{ shared.join(", ") }}.</p>{% endif %}
     {% call ui::table_wrap("preview-vaults-caption") %}
     <table class="one-line">
-      <caption class="visually-hidden" id="preview-vaults-caption">Vault compliance register preview</caption>
+      <caption class="visually-hidden" id="preview-vaults-caption">Each vault and its gaps</caption>
       <thead>
         <tr>
           <th scope="col">Vault</th>
-          <th scope="col">Env</th>
+          <th scope="col">Environment</th>
           <th scope="col">Risk</th>
-          <th scope="col">Items</th>
-          <th scope="col">Gaps</th>
+          <th scope="col">Credentials</th>
+          <th scope="col">{% if shared.is_empty() %}Gaps{% else %}Other gaps{% endif %}</th>
         </tr>
       </thead>
       <tbody>
         {% for v in snap.vault_rows %}
         <tr>
           <th scope="row" class="item-name">{{ v.name }}</th>
-          <td><span class="badge {% if v.is_prod %}badge-warn{% else %}badge-muted{% endif %}">{{ v.env_label }}</span></td>
+          <td>{{ ui::env(v.env_label, v.is_prod) }}</td>
           <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
           <td>{{ v.items() }}</td>
-          <td class="cell-wrap">{{ v.issues_summary }}</td>
+          <td class="cell-wrap">{{ v.gaps_beyond(shared) }}</td>
         </tr>
         {% endfor %}
       </tbody>

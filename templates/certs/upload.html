@@ -18,7 +18,6 @@
   <p>{{ m }}</p>
 </div>
 {% endif %}
-{% call ui::optional_note() %}{% endcall %}
 
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/-/upload" enctype="multipart/form-data" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
@@ -41,7 +40,7 @@
 
   {% call ui::owner_fields(form.owners, form.tags.suggest.owners) %}{% endcall %}
 
-  {% call ui::tag_field(form.tags, "A name and a value for each tag. Up to 15 with the description, owner and notify, each name used once.") %}{% endcall %}
+  {% call ui::tag_field(form.tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
 
   <div class="checkbox">
     <input id="enabled" name="enabled" type="checkbox"{% if form.enabled %} checked{% endif %}>

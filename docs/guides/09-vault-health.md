@@ -18,7 +18,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 1. Select **Vault health**.
 
-   Each vault you can see has one row, with **Named owners** and a column for each check. "Each check is Pass, Warn, or Unknown when Keyring couldn't read it. Unknown is never counted as a pass."
+   Each vault you can see has one row, with **Named owners** and a column for each check. Each is Pass, Warn, or Unknown when Keyring couldn't read it, and Unknown never counts as a pass.
 
    ![Vault health.](../images/screenshots/vault-health.png)
 

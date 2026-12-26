@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumbs_vault(vault, "My access", "/my-access") }}{{ ui::crumb_here("My shares") }}</ol></nav>
 <div class="title-row"><h1>My shares <span class="muted">in {{ vault }}</span></h1></div>
-<p class="page-desc">Secrets in this vault shared with you, and the ones you shared, from the role assignments in Azure. Keyring keeps no list of its own.</p>
+<p class="page-desc">Secrets in this vault shared with you, and the ones you shared.</p>
 </div>
 {% for n in notes %}<div class="notice notice-warn"><p>{{ n }}</p></div>{% endfor %}
 <h2>Shared with me</h2>

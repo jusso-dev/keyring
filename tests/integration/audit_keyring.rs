@@ -45,10 +45,7 @@ fn rows_of(html: &str) -> &str {
 fn assert_row_and_option(html: &str, a: keyring::audit::Action) {
     let rows = rows_of(html);
     assert!(
-        rows.contains(&format!(
-            "<th scope=\"row\" class=\"cell-text\">{}<data",
-            a.label()
-        )),
+        rows.contains(&format!("<th scope=\"row\">{}<data", a.label())),
         "no {a} row"
     );
     let select = &html[html.find("<select id=\"action\"").unwrap()..];
@@ -213,11 +210,7 @@ async fn caps_at_500_rows() {
         .collect();
     let (_, html) = w.page("/v/kv-test/audit/keyring").await;
     assert!(html.contains("Showing the 500 most recent events"));
-    assert_eq!(
-        html.matches("<th scope=\"row\" class=\"cell-text\">")
-            .count(),
-        500
-    );
+    assert_eq!(html.matches("<th scope=\"row\">").count(), 500);
 }
 
 #[tokio::test]

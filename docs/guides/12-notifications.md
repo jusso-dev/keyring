@@ -26,7 +26,7 @@ An email never holds a secret value, a token, a private key, Azure's error messa
 
 Subject: `[Keyring] Expiry:`, the kind, the name and the vault.
 
-Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, its version, and has **Open it in Keyring** and **Expiry dashboard** links.
+Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, its version, and has links to open it in Keyring and to the Expiry page.
 
 Who gets it: the addresses whoever runs Keyring set for that vault's event subscription (only when Keyring limits email to allowed domains), otherwise the Keyring admins. Not the item's **Owner** or **Notify** tags: reading them needs vault access, which Keyring's own identity doesn't have.
 

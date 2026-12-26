@@ -25,11 +25,6 @@
 </div>
 {#- Pinned and recently opened, filled in by static/pins.js. -#}
 <div class="pins-box" data-pins hidden></div>
-<div class="commandbar">
-  <span class="cmd-item">{{ ui::icon("environments") }}<a class="button cmd" href="/environments">Compare environments</a></span>
-  <span class="cmd-item">{{ ui::icon("health") }}<a class="button cmd" href="/vault-health">Vault health</a></span>
-  <span class="cmd-item">{{ ui::icon("expiry") }}<a class="button cmd" href="/expiry">Expiry</a></span>
-</div>
 {% if total == 0 %}
 <div class="empty-state">
   <p><strong>You can't see any vaults yet.</strong></p>
@@ -41,7 +36,7 @@
   {% call open_vault(bad_name) %}{% endcall %}
 </section>
 {% else %}
-{% if self.any_audit_off() %}<p class="notice">With audit logs off, nothing records who read or changed what, and Keyring's audit view has nothing to show. <a href="/vault-health">Vault health</a> checks this and more for every vault.</p>{% endif %}
+{% if self.any_audit_off() %}<p class="notice">With audit logs off, nothing records who read or changed what.</p>{% endif %}
 <form class="filters" method="get" action="/vaults" role="search" aria-label="Filters" data-live-filter="vault-table">
   <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ filter.q }}"{% call ui::ident() %}{% endcall %}></div>
   <div class="fpill"><label for="subscription">Subscription</label><select id="subscription" name="subscription">
@@ -69,8 +64,8 @@
       <th scope="col">Name</th>
       <th scope="col">Environment</th>
       <th scope="col">Subscription</th>
-      <th scope="col" class="col-p3">Resource group</th>
-      <th scope="col" class="col-p3">Location</th>
+      <th scope="col" class="col-p4">Resource group</th>
+      <th scope="col" class="col-p4">Location</th>
       <th scope="col">Owners</th>
       <th scope="col" class="col-p3">Access model</th>
       <th scope="col">Soft delete</th>
@@ -84,10 +79,10 @@
     <tr data-filter-text="{{ v.name|lower }} {{ v.resource_group|lower }}">
       <th scope="row" class="item-name nowrap"><a href="/v/{{ v.name }}/secrets">{{ v.name }}</a>{% if selected.as_deref() == Some(v.name.as_str()) %} <span class="badge">Current</span>{% endif %}</th>
       {% let env_label = crate::environments::EnvLabel::of(v) %}
-      <td class="nowrap">{% if env_label.is_empty() %}<span class="muted">None</span>{% else %}<span class="badge {% if env_label.is_production() %}badge-warn{% else %}badge-muted{% endif %}">{{ env_label.name }}</span>{% endif %}</td>
+      <td class="nowrap">{% if env_label.is_empty() %}<span class="muted">None</span>{% else %}{{ ui::env(env_label.name, env_label.is_production()) }}{% endif %}</td>
       <td class="cell-fluid"><span class="clip clip-md">{{ ui::or_none(v.subscription_name) }}</span></td>
-      <td class="cell-fluid col-p3">{% if v.resource_group.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(v.resource_group, "md", 22, "resource group") %}{% endcall %}{% endif %}</td>
-      <td class="nowrap col-p3">{{ ui::or_none(v.location) }}</td>
+      <td class="cell-fluid col-p4">{% if v.resource_group.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(v.resource_group, "md", 22, "resource group") %}{% endcall %}{% endif %}</td>
+      <td class="nowrap col-p4">{{ ui::or_none(v.location) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(crate::owner::vault_display(v.tags)) }}</td>
       <td class="nowrap col-p3">{% if v.rbac %}Azure RBAC{% else %}Access policies{% endif %}</td>
       <td>{% match v.health.soft_delete %}{% when Some(true) %}On{% when Some(false) %}<span class="badge badge-warn">Off</span>{% when None %}<span class="muted">Unknown</span>{% endmatch %}</td>

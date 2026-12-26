@@ -19,7 +19,7 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 
 1. Open the secret, then **More**, and select **Copy to another vault**.
 
-   "Keyring reads the value from" this vault "and writes it to the vault you pick, as you. The value is never shown."
+   "Keyring reads the value from" this vault "and writes it to the vault you pick. The value is never shown." It does both as you.
 
 2. Pick the vault in **Copy to vault**.
 

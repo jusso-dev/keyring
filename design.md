@@ -22,10 +22,14 @@ on the Home overview (`/`) and in Executive reports (`/reports/executive`).
   section nav with icons on the left, and one work area up to 80rem wide.
   Every page uses the same shell.
 - Every page opens with the same **page header**: a breadcrumb, a title row
-  (h1 and status badges), one short description line, then a command bar.
-  Longer explanations sit in a closed "About this page" `<details>` under
-  the description, or in field help. Safety and consequence messages stay
-  visible where they are.
+  (h1 and status badges), one short description line, then a command bar
+  when the page has an action of its own. Longer explanations sit in a
+  closed "About this page" `<details>` under the description, or in field
+  help. Safety and consequence messages stay visible where they are.
+- **Each fact is said once on a page**, where it is needed. A page doesn't
+  explain what its controls already say, repeat a link the rail has, or
+  say in every row what is true of all of them: that goes over the table
+  once, as in "Vaults to check first" on Home.
 - Page types:
   - **List pages** (vaults, secrets, certificates, keys, deleted): page
     header with the create action in the command bar, then a compact
@@ -41,7 +45,10 @@ on the Home overview (`/`) and in Executive reports (`/reports/executive`).
     Value, Expiry, Ownership and notes, Tags, Advanced), 40rem wide at
     most. One rhythm: `--space-sm` (16px) above each field's label,
     `--space-lg` (32px) above each section heading. A field label that
-    isn't a `<label>` (such as "Type of secret") is `p.field-label`.
+    isn't a `<label>` (such as "Type of secret") is `p.field-label`, and a
+    note on a whole group, tied to no one field, is `p.form-note`. A field
+    has one label, "(optional)" when it can be left blank, and help only
+    for what the label can't say.
   - **Decision pages** (confirm, disable, rotate, rollback, upload preview,
     sign-in, signed out, errors): one narrow panel that ends in its action.
   - **Ledger pages** (audit, expiry, vault health, access): the table is the page.
@@ -92,8 +99,9 @@ uses. Hex is what they render as.
 | `--color-rail-accent` | `oklch(68% 0.165 252)` | `#3e9bfa` | The bar beside the current rail item |
 | `--color-rail-rule` | `oklch(27% 0.038 258)` | `#1b2739` | Hairlines in the rail (decorative) |
 
-Shadows are `--shadow-sm`, `--shadow-md` and `--shadow-lg`, in the chrome's
-hue at 4 to 13% opacity.
+One shadow, `--shadow-md`, in the chrome's hue, and only on what floats over
+the page: an open More menu and the idle sign-out notice. Panels, tables and
+cards are flat, with a hairline.
 
 Accent footprint: the primary button, links, the current nav item, the open
 tab's underline, toolbar icons and the focus ring. Nothing is flooded with it.
@@ -246,15 +254,16 @@ heights and three weights.
   description (`.item-note`) takes its place on detail pages.
 - **About this page**: `details.about`, closed, a summary with an info
   glyph, holding the rest of the page's explanation.
-- **Command bar** (`div.commandbar`): the primary action as a filled
-  button, other common actions as subtle toolbar buttons (`a.cmd`,
-  `button.cmd`: no border, a 16px icon and a label, paper-2 on hover), and
-  the rarely used or destructive ones (Delete, Disable, Copy to another
-  vault, deleted items and similar) in a **More** menu: `details.menu` with
-  a `summary` button and a list under it, aligned to the summary's right
+- **Command bar** (`div.commandbar`): what can be done here, never a link
+  the rail already has. No box round it. The primary action is a filled
+  button, and other common actions are subtle toolbar buttons (`a.cmd`,
+  `button.cmd`: no border, a 16px icon and a label, paper-2 on hover). The
+  rarely used or destructive ones (Delete, Disable, Copy to another vault,
+  deleted items and similar) sit in a **More** menu: `details.menu` with a
+  `summary` button and a list under it, aligned to the summary's right
   edge so it opens towards the page. It sits under the idle sign-out
-  notice. No script: Enter or Space opens
-  it, Tab moves through it. Destructive items are danger-coloured text.
+  notice. No script: Enter or Space opens it, Tab moves through it.
+  Destructive items are danger-coloured text.
 - **Tabs** (`nav.tabs`, `aria-label` names the item): links in a row on a
   hairline, the open one ink, weight 600, with a 2px accent underline and
   `aria-current="page"`. Tabs that point at a section on the same page
@@ -282,9 +291,11 @@ One size, one shape, one vocabulary.
 | No expiry | `badge badge-none` | neutral | dash |
 | Health check: Pass / Warn / Unknown | `badge-ok` / `badge-warn` / `badge-muted` | ok / warn / neutral | circle / triangle / ring |
 | Rotation: OK / Failed / Unknown | `badge-ok` / `badge-error` / `badge-muted` | ok / danger / neutral | circle / diamond / ring |
+| A production vault's environment label | `badge badge-warn` | warn | triangle |
 
 "None" in an empty cell stays plain muted text, so an empty cell doesn't look
-like a status.
+like a status. Every other environment label is plain text too, so production
+is the one that stands out (`ui::env`).
 
 ## Tables
 
@@ -301,7 +312,7 @@ they are names to open.
   A 2px ink rule above the header, a 1px ink rule under it, hairline rules
   between rows and hairline column rules. Times and dates don't wrap.
 - **Every data table is one line per row**, about 40px, whatever the data.
-  Real tenants have long sign-in names (`kr-e2e-colleague-1118@yumait.au`),
+  Real tenants have long sign-in names (`kr-e2e-colleague-1118@contoso.example`),
   long item names and long descriptions, so the rule is enforced by
   classes, not by short demo data:
   - Dates and times: `nowrap`. Log times are compact in the cell ("18 Nov
@@ -339,9 +350,10 @@ they are names to open.
   The stale badge sits in the Status cell. As the table narrows the
   lower-priority columns hide with CSS: below 1100px (`68.75rem`) content
   type and the "(12 days ago)" beside a date (`col-p3`), below 66rem
-  description (`col-p2`), below 50rem Value changed (`col-p1`). Search,
-  which also has Type, hides its Tags column (`col-p4`) below 76rem of table
-  width. No column picker and no script.
+  description (`col-p2`), below 50rem Value changed (`col-p1`). Below 76rem
+  (`col-p4`) Search, which also has Type, hides Tags, the vault list hides
+  Resource group and Location, and the access review hides Description. No
+  column picker and no script.
 - **A name keeps at least 10rem**, so it can be told from its neighbours, and
   is the link to its item, so a list needs no Open button. Vaults keeps
   one as well, for a page whose one job is to open something.
@@ -407,7 +419,8 @@ padding above and below each row. It stacks below 30rem.
   16px glyph in the left padding (info: ring, ok: circle, warn: triangle,
   error: diamond), body text, 8px by 12px padding. One line where the
   words allow. Never a thick side stripe.
-- Hint ("What to ask for"): paper-2 inset block with a 4px radius.
+- Hint ("What to ask for"): paper-2 inset block with a 4px radius. Inside a
+  notice it is a plain line: no box in a box.
 - Empty state: white panel, hairline border, ink text.
 
 ## Patterns
@@ -466,7 +479,9 @@ padding above and below each row. It stacks below 30rem.
   badge, Vault, Rotated by, Last attempt, Open), only when a secret's
   `rotation-status` tag is `failed`, with a muted line saying it is what the
   tags say. On a secret's page the same tags show as one "Rotation" row in
-  the fact list, after Tags, with the status badge and a muted note.
+  the fact list, after Tags, with the status badge and a muted note, when
+  they say when it was rotated or how that went. A `rotation` tag alone is
+  one tag among the others.
 - Two views share the Expiry section: "By expiry date" (`/expiry`) and "By
   time since the value changed" (`/expiry/age`). A `p.view-switch` under the
   heading links the two, inside a `nav` labelled "Expiry views". The open
@@ -609,8 +624,9 @@ padding above and below each row. It stacks below 30rem.
   notices, with a "What to ask for" hint, then the muted coverage and
   limits line), Who has access to the whole vault (the Access page's own
   tables, once), then Items: one ledger table. Name (row header, linked to
-  the item), Type, Expires, Owner, Description, Value changed, Used by (90
-  days), Access on this item, Rotation.
+  the item), Type, Expires (the date, with an Expired badge when it has
+  passed), Owner, Description, Value changed, Used by (90 days), Access on
+  this item, Rotation.
 - A cell Keyring couldn't fill says muted "Not known", never blank and
   never "None". "None found" is muted, and only when the whole log was
   read. Item access is muted "As the vault", or "As the vault, and:" with
@@ -717,8 +733,8 @@ Read as "make a new version". The primary button is the accent, never danger.
   is in their CSVs only: the pages have no room for up to five addresses.
 - **Owned by me** is a plain checkbox in the filter row, its help line
   under it, between the last filter and the Filter button.
-- The vault list has an Owners column after Location, and a muted line
-  above the table saying where the tag is set. Vault health has a "Named
+- The vault list has an Owners column after Location, and its About says
+  where the tag is set. Vault health has a "Named
   owners" column after the vault name, and an **Owners** check like the
   others.
 
@@ -797,22 +813,33 @@ Read as "make a new version". The primary button is the accent, never danger.
 
 ### Home overview and Executive reports
 
-- **Home (`/`)** presents an organisation-wide operational snapshot over
-  metadata already read from Resource Graph and Key Vault list calls: a six-card
-  KPI grid (including an aggregate security posture ring and percentage, vaults,
-  managed credentials, expiring items, stale/no-expiry items, and open Defender
-  alerts) followed by four inline server-rendered SVG charts (credential health
-  donut, security posture control bars, expiry/renewal horizon bars, and estate
-  by environment bars). Every SVG is `aria-hidden="true" focusable="false"` and
-  paired with plain text legends, counts, percentages, and drill-down links so
-  neither colour nor geometry carries information alone, with zero JavaScript.
-- **Executive reports (`/reports/executive`)** is a stateless, URL-driven report
-  builder with live preview and HTML/PDF, CSV, and JSON exports. It supports
-  white-labelling (hiding Keyring branding) and six fixed `ReportTheme` accent
-  palettes (`cobalt`, `navy`, `emerald`, `slate`, `burgundy`, `teal`) selected
-  from a fixed enum (`src/executive.rs`) and styled via static `.report-theme-*`
-  classes in `static/style.css` (and fixed hex constants in the standalone HTML
-  export) so no untrusted colour or inline style can reach a page or export.
+- **Home (`/`)** answers "what needs me today?" from metadata already read:
+  Resource Graph and Key Vault's lists, never values. One line under the
+  heading counts the secrets, certificates, keys and vaults. Then:
+  - **Expiry**: six upright bars, each a link to the group it counts, with
+    the figure and the label as text.
+  - **Defender alerts**: how many are open in one sentence, and the most
+    urgent in a table when there are any.
+  - **Security posture**: the score, its badge, what it was worked out from,
+    and a bar per control with "4 of 5" in words.
+  - **Vaults to check first**: the riskiest vaults, with a link to each. What
+    is wrong with all of them is one line over the table, and a row says
+    only what is its own.
+  Cards sit side by side from 48rem, each heading with one link to the page
+  that has the rest. Colour marks what is wrong; what is fine is quiet.
+- **Executive reports (`/reports/executive`)**: the settings on the left, a
+  live preview beside them, and the downloads (HTML, which prints to PDF,
+  CSV and JSON) in the command bar. Nothing is stored: every setting is in
+  the address. "Leave Keyring's name off" removes the mark and the name.
+- Report colours are a fixed enum (`ReportTheme` in `src/executive.rs`):
+  `cobalt`, `navy`, `emerald`, `slate`, `burgundy` and `teal` in the address,
+  Blue, Navy, Green, Grey, Burgundy and Teal on the page. They are static
+  `.report-theme-*` classes here and fixed hex constants in the downloaded
+  report, so no colour from the address reaches either. A cover is one flat
+  colour.
+- Charts are inline SVG, drawn on the server, `aria-hidden="true"
+  focusable="false"`, and every number in one is in text beside it, so
+  neither colour nor shape carries anything alone.
 
 ### Share picker
 
@@ -887,33 +914,94 @@ they are.
 
 ### tokens.css
 
+The `:root` block of `static/style.css`, copied. A test compares the two.
+
 ```css
 :root {
-  --color-paper: oklch(97.6% 0.004 250);
-  --color-paper-2: oklch(95% 0.006 250);
+  /* Surfaces */
+  --color-paper: oklch(95.6% 0.009 255);
+  --color-paper-2: oklch(92.6% 0.013 255);
   --color-surface: oklch(100% 0 0);
-  --color-rule: oklch(90% 0.008 250);
-  --color-rule-strong: oklch(58% 0.016 250);
-  --color-ink: oklch(25% 0.018 255);
-  --color-ink-2: oklch(46% 0.02 255);
-  --color-accent: oklch(47% 0.075 215);
-  --color-accent-strong: oklch(40% 0.07 215);
-  --color-accent-tint: oklch(95.5% 0.018 215);
-  --color-accent-rule: oklch(80% 0.05 215);
+  --color-rule: oklch(88.5% 0.013 255);
+  --color-rule-strong: oklch(58% 0.019 255);
+  /* Text */
+  --color-ink: oklch(21% 0.024 258);
+  --color-ink-2: oklch(44% 0.025 256);
+  /* The one accent: cobalt blue */
+  --color-accent: oklch(48% 0.19 258);
+  --color-accent-strong: oklch(41% 0.18 258);
+  --color-accent-tint: oklch(95.5% 0.026 256);
+  --color-accent-rule: oklch(78% 0.09 256);
   --color-accent-ink: oklch(100% 0 0);
-  --color-focus: oklch(40% 0.07 215);
-  --color-chrome-2: oklch(32% 0.02 250);
+  /* Focus: >= 3:1 against paper, paper-2 and white with a 2px offset. */
+  --color-focus: oklch(48% 0.19 258);
+
+  /* The top bar and the navigation rail */
+  --color-chrome: oklch(16.5% 0.036 258);
+  --color-chrome-2: oklch(23% 0.04 258);
+  --color-chrome-border: oklch(31% 0.042 258);
+  --color-chrome-ink: oklch(97% 0.006 255);
+  --color-chrome-muted: oklch(74% 0.022 255);
+  --color-chrome-link: oklch(81% 0.11 250);
+  --color-chrome-focus: oklch(82% 0.14 250);
+
+  --color-rail: oklch(20% 0.038 258);
+  --color-rail-hover: oklch(26% 0.044 258);
+  --color-rail-active: oklch(29% 0.078 258);
+  --color-rail-ink: oklch(92% 0.012 255);
+  --color-rail-muted: oklch(67% 0.026 255);
+  --color-rail-accent: oklch(68% 0.165 252);
+  --color-rail-rule: oklch(27% 0.038 258);
+
+  /* Status tones: text, tint and rule */
+  --color-ok: oklch(43% 0.13 156);
+  --color-ok-tint: oklch(96% 0.03 156);
+  --color-ok-rule: oklch(80% 0.08 156);
+  --color-warn: oklch(47% 0.13 62);
+  --color-warn-tint: oklch(96.5% 0.036 82);
+  --color-warn-rule: oklch(81% 0.095 75);
+  --color-danger: oklch(50% 0.19 24);
+  --color-danger-strong: oklch(42% 0.17 24);
+  --color-danger-tint: oklch(96.5% 0.02 22);
+  --color-danger-rule: oklch(81% 0.09 24);
+
+  /* Only for what floats over the page: a menu, the idle notice. */
+  --shadow-md: 0 4px 12px oklch(17% 0.036 258 / 0.09), 0 1px 3px oklch(17% 0.036 258 / 0.05);
+
+  /* System fonts only. Mono is for technical values and identifiers. */
   --font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, monospace;
-  --text-caption: 0.75rem; --lh-caption: 1rem;
-  --text-body: 0.875rem; --lh-body: 1.25rem;
-  --text-mono: 0.8125rem; --lh-mono: 1.25rem;
-  --text-subtitle: 1rem; --lh-subtitle: 1.375rem;
-  --text-title: 1.25rem; --lh-title: 1.75rem;
-  --text-large: 1.5rem; --lh-large: 2rem;
-  --space-3xs: 0.25rem; --space-2xs: 0.5rem; --space-xs: 0.75rem;
-  --space-sm: 1rem; --space-md: 1.5rem; --space-lg: 2rem; --space-xl: 3rem;
-  --control-h: 2rem; --control-h-sm: 1.5rem;
-  --radius: 4px; --radius-sm: 2px;
+
+  /* One type ramp, two weights: 400 and 600. */
+  --text-caption: 0.75rem;   --lh-caption: 1rem;       /* 12 / 16 */
+  --text-body: 0.875rem;     --lh-body: 1.25rem;       /* 14 / 20 */
+  --text-mono: 0.8125rem;    --lh-mono: 1.25rem;       /* 13 / 20 */
+  --text-subtitle: 1rem;     --lh-subtitle: 1.375rem;  /* 16 / 22 */
+  --text-title: 1.25rem;     --lh-title: 1.75rem;      /* 20 / 28 */
+  --text-large: 1.5rem;      --lh-large: 2rem;         /* 24 / 32 */
+
+  /* 4px spacing grid */
+  --space-3xs: 0.25rem;
+  --space-2xs: 0.5rem;
+  --space-xs: 0.75rem;
+  --space-sm: 1rem;
+  --space-md: 1.5rem;
+  --space-lg: 2rem;
+  --space-xl: 3rem;
+
+  --radius: 4px;
+  --radius-sm: 2px;
+  --control-h: 2rem;
+  --control-h-sm: 1.5rem;
+  --bar-height: 3rem;
+  --nav-width: 12rem;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 120ms;
+
+  font-family: var(--font-body);
+  font-size: 100%;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  -webkit-font-smoothing: antialiased;
 }
 ```

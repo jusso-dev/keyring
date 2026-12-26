@@ -108,14 +108,15 @@ async fn hostile_tag_values_render_safely() {
 }
 
 /// `rotation=quarterly` is a plan someone wrote down, not a rotator's name:
-/// with nothing said about when or how it went, the tag is shown as it is.
+/// with nothing said about when or how it went, it is one tag among others.
 #[tokio::test]
 async fn a_rotation_tag_alone_isnt_read_as_a_rotators_name() {
     let w = support::world().await;
     tag(&w, "planned", &[("rotation", "quarterly")]);
     let (_, html) = w.page("/v/kv-test/secrets/planned").await;
     assert!(!html.contains("Rotated by"), "{html}");
-    assert!(html.contains(r#"<dt>Rotation</dt><dd><span class="item-name">quarterly</span>"#));
+    assert!(!html.contains("<dt>Rotation</dt>"), "{html}");
+    assert!(html.contains("rotation=quarterly"), "{html}");
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumbs_vault(vault, "Keys", "/keys") }}{{ ui::crumb_here("Create a key") }}</ol></nav>
 <div class="title-row"><h1>Create a key <span class="muted">in {{ vault }}</span></h1></div>
-<p class="page-desc">Key Vault makes the key and keeps the private part. The defaults suit most uses: an RSA 3072 key that can encrypt, sign and wrap other keys.</p>
+<p class="page-desc">Key Vault makes the key and keeps the private part.</p>
 </div>
 {% call ui::error_summary(errors) %}{% endcall %}
 {% if let Some(m) = azure_message %}
@@ -15,7 +15,6 @@
   <p>{{ m }}</p>
 </div>
 {% endif %}
-{% call ui::optional_note() %}{% endcall %}
 <form method="post" action="{{ shell.vault_prefix() }}/keys/-/new" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   {% call ui::name_field(form.name, "key") %}{% endcall %}
@@ -51,7 +50,7 @@
     <p class="field-help" id="expires-help">A date in UTC. After the end of that day the key no longer signs, encrypts or wraps, but still verifies, decrypts and unwraps: disable it to stop those too. Leave blank for no expiry.</p>
     <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
     {% include "_field_error.html" %}
-    {% call ui::tag_field(tags, "A name and a value for each tag. Up to 15 with the description, owner and notify, each name used once.") %}{% endcall %}
+    {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.") %}{% endcall %}
   </details>
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty() || azure_message.is_some()) %}{% endcall %}{% endif %}
   <div class="actions"><button type="submit">Create key</button><a href="{{ shell.vault_prefix() }}/keys">Cancel</a></div>

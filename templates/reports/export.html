@@ -3,12 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ opts.report_title }} - {{ opts.display_client() }}</title>
+<title>{{ opts.report_title }}{% if !opts.display_client().is_empty() %} - {{ opts.display_client() }}{% endif %}</title>
 <style>
   :root {
     --brand: {{ opts.theme.primary_hex() }};
-    --brand-dark: {{ opts.theme.dark_hex() }};
-    --brand-tint: {{ opts.theme.tint_hex() }};
     --ink: #162133;
     --ink-2: #4b5a72;
     --bg: #f4f6fa;
@@ -25,117 +23,52 @@
   body {
     margin: 0;
     padding: 28px;
-    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-    font-size: 13.5px;
-    line-height: 1.5;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 20px;
     color: var(--ink);
     background: var(--bg);
-    -webkit-font-smoothing: antialiased;
   }
-  .page {
-    max-width: 1040px;
-    margin: 0 auto;
-    background: var(--surface);
-    border: 1px solid var(--rule);
-    border-radius: 12px;
-    overflow: hidden;
-    box-shadow: 0 8px 28px rgba(13, 26, 46, 0.08);
-  }
-  .cover {
-    background: linear-gradient(135deg, var(--brand-dark), var(--brand));
-    color: #ffffff;
-    padding: 36px 40px 32px;
-  }
-  .kicker {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    opacity: 0.92;
-    margin-bottom: 12px;
-  }
-  .cover h1 {
-    margin: 0 0 8px;
-    font-size: 28px;
-    line-height: 1.2;
-    letter-spacing: -0.02em;
-  }
-  .cover .client {
-    font-size: 17px;
-    font-weight: 500;
-    opacity: 0.95;
-    margin-bottom: 18px;
-  }
-  .cover-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px 24px;
-    padding-top: 14px;
-    border-top: 1px solid rgba(255, 255, 255, 0.22);
-    font-size: 12px;
-    opacity: 0.9;
-  }
+  strong, th, h1, h2, h3 { font-weight: 600; }
+  p { margin: 0 0 12px; }
+  .page { max-width: 1040px; margin: 0 auto; background: var(--surface); }
+  .cover { background: var(--brand); color: #ffffff; padding: 32px 40px; }
+  .cover p { margin: 0; }
+  .issuer { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+  .cover h1 { margin: 0 0 4px; font-size: 28px; line-height: 36px; }
+  .client { font-size: 16px; line-height: 22px; }
+  .cover-meta { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 16px; font-size: 12px; line-height: 16px; }
   .body { padding: 32px 40px 40px; }
-  h2 {
-    margin: 28px 0 12px;
-    padding-bottom: 8px;
-    border-bottom: 2px solid var(--brand-tint);
-    font-size: 16px;
-    color: var(--brand-dark);
-    letter-spacing: -0.01em;
-  }
+  h2 { margin: 32px 0 8px; font-size: 16px; line-height: 22px; }
   h2:first-child { margin-top: 0; }
-  .kpis {
+  .figures {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin: 16px 0 24px;
+    gap: 20px 24px;
+    margin: 24px 0;
   }
-  .kpi {
-    padding: 14px 16px;
-    border: 1px solid var(--rule);
-    border-top: 3.5px solid var(--brand);
-    border-radius: 8px;
-    background: var(--surface);
-  }
-  .kpi.danger { border-top-color: var(--danger); }
-  .kpi.warn { border-top-color: var(--warn); }
-  .kpi.ok { border-top-color: var(--ok); }
-  .kpi-lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); }
-  .kpi-num { font-size: 26px; font-weight: 700; line-height: 1.2; margin: 4px 0; font-variant-numeric: tabular-nums; }
-  .kpi-sub { font-size: 11.5px; color: var(--ink-2); }
-  .charts {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px;
-    margin: 16px 0 24px;
-  }
-  .chart-box {
-    border: 1px solid var(--rule);
-    border-radius: 10px;
-    padding: 18px 20px;
-    background: #fcfdff;
-    break-inside: avoid;
-  }
-  .chart-box h3 { margin: 0 0 12px; font-size: 14px; color: var(--ink); }
+  .figures > div { display: flex; flex-direction: column; }
+  .figures dt { color: var(--ink-2); }
+  .figures dd { margin: 0; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .figures dd:first-of-type { font-size: 24px; line-height: 32px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin: 16px 0 24px; }
+  .charts > div { break-inside: avoid; }
+  .charts h3 { margin: 0 0 12px; font-size: 14px; line-height: 20px; }
   .donut-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-  .legend { list-style: none; margin: 0; padding: 0; flex: 1 1 200px; font-size: 12px; }
-  .legend li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid #edf1f7; }
-  .legend li:last-child { border-bottom: 0; }
-  .bar-list { list-style: none; margin: 0; padding: 0; }
-  .bar-list li { margin-bottom: 9px; }
-  .bar-meta { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .legend { list-style: none; margin: 0; padding: 0; flex: 1 1 200px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+  .legend li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
+  .bar-list { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+  .bar-list li { margin-bottom: 8px; }
+  .bar-list svg { display: block; }
+  .bar-meta { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 2px; font-size: 12px; line-height: 16px; }
   .badge {
     display: inline-block;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 2px;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
     border: 1px solid var(--rule);
     background: #f1f5f9;
     color: var(--ink-2);
@@ -146,53 +79,23 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    margin: 12px 0 20px;
+    margin: 8px 0 20px;
     font-size: 12px;
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
   }
-  th, td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
-  thead th {
-    background: #f4f7fb;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.045em;
-    color: var(--ink-2);
-    border-bottom: 1.5px solid var(--rule);
-  }
+  th, td { padding: 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+  thead th { color: var(--ink-2); }
   /* On a narrow screen a table scrolls by itself, not off the page. */
   .scroll { overflow-x: auto; }
   .register th:last-child, .register td:last-child { width: 36%; min-width: 180px; }
   .actions-list { list-style: none; margin: 0; padding: 0; }
-  .actions-list li {
-    padding: 10px 14px;
-    margin-bottom: 8px;
-    border: 1px solid var(--rule);
-    border-left: 3.5px solid var(--brand);
-    border-radius: 6px;
-    break-inside: avoid;
-  }
-  .actions-list p { margin: 4px 0 0; color: var(--ink-2); font-size: 12px; }
-  .notice {
-    padding: 10px 14px;
-    border-radius: 6px;
-    background: var(--warn-tint);
-    border: 1px solid #f3b36d;
-    font-size: 12px;
-    margin-bottom: 16px;
-  }
-  .footer {
-    padding: 16px 40px;
-    background: #f6f8fc;
-    border-top: 1px solid var(--rule);
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: 11.5px;
-    color: var(--ink-2);
-  }
+  .actions-list li { margin-bottom: 12px; break-inside: avoid; }
+  .actions-list p { margin: 0; color: var(--ink-2); }
+  .notice { padding: 8px 12px; border-radius: 4px; background: var(--warn-tint); margin-bottom: 16px; }
+  .footer { padding: 16px 40px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 24px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
   @media (max-width: 780px) {
-    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .charts { grid-template-columns: 1fr; }
     body { padding: 10px; }
     .cover, .body, .footer { padding-left: 20px; padding-right: 20px; }
@@ -200,23 +103,23 @@
   @media print {
     @page { size: A4; margin: 12mm; }
     body { background: #ffffff; padding: 0; }
-    .page { border: 0; border-radius: 0; box-shadow: none; max-width: none; overflow: visible; }
+    .page { max-width: none; }
     /* The paper has margins of its own. */
     .cover { padding: 28px 28px 24px; }
     .body { padding: 24px 0 0; }
-    .footer { padding: 12px 0 0; margin-top: 16px; background: none; break-inside: avoid; break-before: avoid; }
+    .footer { padding: 12px 0 0; break-inside: avoid; break-before: avoid; }
     .scroll { overflow: visible; }
     h2 { break-after: avoid; }
     tr, .notice { break-inside: avoid; }
     .cover { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .kpi, .badge, rect, circle { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .badge, rect, circle { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
 </style>
 </head>
 <body>
 <div class="page">
   <header class="cover">
-    <div class="kicker">
+    <p class="issuer">
       {% if !opts.white_label %}
       <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
         <rect x="2" y="2" width="60" height="60" rx="15" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/>
@@ -226,79 +129,74 @@
         <circle cx="29" cy="29" r="2.1" fill="#bae6fd"/>
       </svg>
       {% endif %}
-      <span>{{ opts.display_issuer() }} · {{ opts.period }}</span>
-    </div>
+      <span>{{ opts.display_issuer() }}, {{ opts.period }}</span>
+    </p>
     <h1>{{ opts.report_title }}</h1>
-    <div class="client">{{ opts.display_client() }}</div>
-    <div class="cover-meta">
-      <span><strong>Scope:</strong> {{ opts.scope.label() }}</span>
-      <span><strong>Generated:</strong> {{ generated_utc }}</span>
-      <span><strong>Vaults assessed:</strong> {{ snap.total_vaults }} ({{ snap.read_vaults }} read in full)</span>
-      <span><strong>Data classification:</strong> Metadata only (zero secret values)</span>
-    </div>
+    {% if !opts.display_client().is_empty() %}<p class="client">{{ opts.display_client() }}</p>{% endif %}
+    <p class="cover-meta">
+      <span>{{ opts.scope.label() }}: {{ snap.total_vaults }} ({{ snap.read_vaults }} read in full)</span>
+      <span>Made {{ generated_utc }}</span>
+    </p>
   </header>
 
   <main class="body">
     {% if snap.capped %}
-    <div class="notice"><strong>Not the whole estate:</strong> Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
+    <div class="notice">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
     {% endif %}
     {% if snap.skipped_vaults > 0 %}
-    <div class="notice"><strong>Partial read disclosure:</strong> {{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full during report generation due to Azure RBAC permissions, firewall restrictions or timeout, so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the register below.{% endif %}</div>
+    <div class="notice">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the list below.{% endif %}</div>
     {% endif %}
 
     {% if let Some(note) = snap.label_note() %}
-    <div class="notice"><strong>Environment labels:</strong> {{ note }}</div>
+    <div class="notice">{{ note }}</div>
     {% endif %}
 
     <h2>Executive summary</h2>
-    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, {% if snap.items_unread() %}what this estate holds could not be read in full for this report.{% else %}this estate holds {% if snap.skipped_vaults > 0 %}at least {% endif %}<strong>{{ snap.total_items }}</strong> managed credential{{ crate::text::s(snap.total_items) }} ({{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ crate::text::count(snap.certs_count, "certificate") }} and {{ crate::text::count(snap.keys_count, "cryptographic key") }}).{% endif %} Overall security posture is rated <strong>{{ snap.posture_label }} ({{ snap.posture_score }}%)</strong>, worked out {{ snap.score_basis()|lower }}.{% if !snap.defender.nothing_read() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
+    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, {% if snap.items_unread() %}what they hold could not be read in full for this report.{% else %}there {% if snap.total_items == 1 %}is{% else %}are{% endif %} {% if snap.skipped_vaults > 0 %}at least {% endif %}<strong>{{ snap.total_items }}</strong> credential{{ crate::text::s(snap.total_items) }} ({{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }} and {{ snap.least() }}{{ crate::text::count(snap.keys_count, "cryptographic key") }}).{% endif %} Security posture is <strong>{{ snap.posture_label|lower }}, at {{ snap.posture_score }}%</strong>, {{ snap.score_basis()|lower }}.{% if !snap.defender.nothing_read() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
 
-    <div class="kpis">
-      <div class="kpi {{ snap.posture_tone() }}">
-        <div class="kpi-lbl">Posture Score</div>
-        <div class="kpi-num">{{ snap.posture_score }}%</div>
-        <div class="kpi-sub">{{ snap.posture_label }}. {{ snap.score_basis() }}</div>
+    <dl class="figures">
+      <div>
+        <dt>Security posture</dt>
+        <dd>{{ snap.posture_score }}%</dd>
+        <dd>{{ snap.posture_label }}. {{ snap.score_basis() }}</dd>
       </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Vaults</div>
-        <div class="kpi-num">{{ snap.total_vaults }}</div>
-        <div class="kpi-sub">{{ snap.vault_mix() }}</div>
+      <div>
+        <dt>Vaults</dt>
+        <dd>{{ snap.total_vaults }}</dd>
+        <dd>{{ snap.vault_mix() }}</dd>
       </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Credentials</div>
-        <div class="kpi-num">{{ snap.tally(snap.total_items) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }} · {{ snap.least() }}{{ crate::text::count(snap.certs_count, "cert") }} · {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</div>
+      <div>
+        <dt>Credentials</dt>
+        <dd>{{ snap.tally(snap.total_items) }}</dd>
+        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }}, {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</dd>
       </div>
-      <div class="kpi {% if snap.expired + snap.expiring_warn > 0 %}danger{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
-        <div class="kpi-lbl">Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</div>
-        <div class="kpi-num">{{ snap.tally(snap.expired + snap.expiring_warn) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired · {{ snap.least() }}{{ snap.expiring_warn }} soon{% endif %}</div>
+      <div>
+        <dt>Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</dt>
+        <dd>{{ snap.tally(snap.expired + snap.expiring_warn) }}</dd>
+        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired{% endif %}</dd>
       </div>
-      {% if snap.defender.nothing_read() %}
-      <div class="kpi warn">
-        <div class="kpi-lbl">Defender Alerts</div>
-        <div class="kpi-num">n/a</div>
-        <div class="kpi-sub">Not read · {{ snap.defender.vaults_off }} unprotected{% if snap.defender.vaults_unknown > 0 %} · {{ snap.defender.vaults_unknown }} unknown plan{% endif %}</div>
+      <div>
+        <dt>Open Defender alerts</dt>
+        {% if snap.defender.nothing_read() %}
+        <dd>Not read</dd>
+        <dd>{% if snap.defender.vaults_off > 0 %}Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}</dd>
+        {% else %}
+        <dd>{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</dd>
+        <dd>{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}</dd>
+        {% endif %}
       </div>
-      {% else %}
-      <div class="kpi {% if snap.defender.open.high > 0 %}danger{% elif snap.defender.open.total() > 0 || snap.defender.vaults_off > 0 || snap.defender.vaults_unknown > 0 %}warn{% else %}ok{% endif %}">
-        <div class="kpi-lbl">Defender Alerts</div>
-        <div class="kpi-num">{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</div>
-        <div class="kpi-sub">{{ snap.defender.open.high }} high · {{ snap.defender.vaults_off }} unprotected{% if snap.defender.vaults_unknown > 0 %} · {{ snap.defender.vaults_unknown }} unknown plan{% endif %}</div>
+      <div>
+        <dt>Old, or with no expiry date</dt>
+        <dd>{{ snap.tally(snap.neglected) }}</dd>
+        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} not changed in over {{ crate::text::days(snap.stale_after_days) }}, {{ snap.least() }}{{ snap.no_expiry }} with no expiry date{% endif %}</dd>
       </div>
-      {% endif %}
-      <div class="kpi {% if snap.neglected > 0 %}warn{% elif snap.skipped_vaults == 0 %}ok{% endif %}">
-        <div class="kpi-lbl">Stale or no expiry</div>
-        <div class="kpi-num">{{ snap.tally(snap.neglected) }}</div>
-        <div class="kpi-sub">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} over {{ crate::text::days(snap.stale_after_days) }} old · {{ snap.least() }}{{ snap.no_expiry }} no expiry{% endif %}</div>
-      </div>
-    </div>
+    </dl>
 
     {% if opts.include_charts %}
-    <h2>Posture &amp; lifecycle analytics</h2>
+    <h2>Charts</h2>
     <div class="charts">
-      <div class="chart-box">
-        <h3>Credential health &amp; lifecycle</h3>
+      <div>
+        <h3>Credentials by time left</h3>
         <div class="donut-row">
           <svg width="144" height="144" viewBox="0 0 120 120" aria-hidden="true">
             <circle cx="60" cy="60" r="48" fill="none" stroke="#e4eaf3" stroke-width="14"/>
@@ -307,42 +205,42 @@
             <circle cx="60" cy="60" r="48" fill="none" stroke="{{ sl.hex }}" stroke-width="14" stroke-dasharray="{{ sl.dash_array }}" stroke-dashoffset="{{ sl.dash_offset }}" transform="rotate(-90 60 60)"/>
             {% endif %}
             {% endfor %}
-            <text x="60" y="57" text-anchor="middle" font-size="18" font-weight="700" fill="#162133">{{ snap.least() }}{{ snap.total_items }}</text>
+            <text x="60" y="57" text-anchor="middle" font-size="18" font-weight="600" fill="#162133">{{ snap.least() }}{{ snap.total_items }}</text>
             <text x="60" y="71" text-anchor="middle" font-size="9.5" fill="#4b5a72">credentials</text>
           </svg>
           <ul class="legend">
             {% for sl in snap.health_donut %}
             <li>
               <span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="{{ sl.hex }}"/></svg> {{ sl.label }}</span>
-              <span class="mono"><strong>{{ snap.least() }}{{ sl.count }}</strong> ({{ sl.pct }}%)</span>
+              <span><strong>{{ snap.least() }}{{ sl.count }}</strong> ({{ sl.pct }}%)</span>
             </li>
             {% endfor %}
           </ul>
         </div>
       </div>
 
-      <div class="chart-box">
-        <h3>Security control compliance</h3>
+      <div>
+        <h3>Security controls</h3>
         <ul class="bar-list">
           {% for c in snap.controls %}
           <li>
-            <div class="bar-meta"><span>{{ c.label }}</span><span class="mono">{{ c.shown() }}</span></div>
+            <div class="bar-meta"><span>{{ c.shown_as }}</span><span>{{ c.of() }}</span></div>
             <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
-              <rect x="0" y="0" width="220" height="8" rx="4" fill="#e4eaf3"/>
-              <rect x="0" y="0" width="{{ c.bar_width }}" height="8" rx="4" fill="{{ c.hex }}"/>
+              <rect x="0" y="0" width="220" height="8" fill="#e4eaf3"/>
+              <rect x="0" y="0" width="{{ c.bar_width }}" height="8" fill="{{ c.hex }}"/>
             </svg>
           </li>
           {% endfor %}
         </ul>
       </div>
 
-      <div class="chart-box">
-        <h3>Expiry &amp; renewal horizon</h3>
+      <div>
+        <h3>When they expire</h3>
         <svg viewBox="0 0 420 172" width="100%" height="172" aria-hidden="true">
           <line x1="12" y1="144" x2="408" y2="144" stroke="#cbd5e1" stroke-width="1"/>
           {% for b in snap.horizon %}
-          <text x="{{ b.label_x }}" y="{{ b.count_y }}" text-anchor="middle" font-size="11" font-weight="700" fill="#162133">{{ snap.least() }}{{ b.count }}</text>
-          <rect x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}" rx="4" fill="{{ b.hex }}"/>
+          <text x="{{ b.label_x }}" y="{{ b.count_y }}" text-anchor="middle" font-size="11" font-weight="600" fill="#162133">{{ snap.least() }}{{ b.count }}</text>
+          <rect x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}" fill="{{ b.hex }}"/>
           <text x="{{ b.label_x }}" y="162" text-anchor="middle" font-size="10.5" fill="#4b5a72">{{ b.short_label }}</text>
           {% endfor %}
         </svg>
@@ -353,18 +251,18 @@
         </ul>
       </div>
 
-      <div class="chart-box">
-        <h3>Credential estate by environment</h3>
+      <div>
+        <h3>Credentials by environment</h3>
         <ul class="bar-list">
           {% for e in snap.env_distribution %}
           <li>
             <div class="bar-meta">
               <span><strong>{{ e.label }}</strong> ({{ crate::text::count(e.vaults, "vault") }})</span>
-              <span class="mono">{{ e.shown() }}</span>
+              <span>{{ e.shown() }}</span>
             </div>
             <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
-              <rect x="0" y="0" width="220" height="8" rx="4" fill="#e4eaf3"/>
-              <rect x="0" y="0" width="{{ e.bar_width }}" height="8" rx="4" fill="{% if e.is_prod %}#b45309{% else %}{{ opts.theme.primary_hex() }}{% endif %}"/>
+              <rect x="0" y="0" width="220" height="8" fill="#e4eaf3"/>
+              <rect x="0" y="0" width="{{ e.bar_width }}" height="8" fill="{% if e.is_prod %}#b45309{% else %}{{ opts.theme.primary_hex() }}{% endif %}"/>
             </svg>
           </li>
           {% endfor %}
@@ -374,7 +272,7 @@
     {% endif %}
 
     {% if opts.include_actions && !snap.actions.is_empty() %}
-    <h2>Prioritised executive remediation plan</h2>
+    <h2>What to do first</h2>
     <ul class="actions-list">
       {% for act in snap.actions %}
       <li>
@@ -387,15 +285,15 @@
     {% endif %}
 
     {% if opts.include_environments && !snap.env_groups.is_empty() %}
-    <h2>Multi-environment workload groups</h2>
+    <h2>Environments</h2>
     <div class="scroll" role="region" aria-labelledby="groups-caption" tabindex="0">
     <table>
-      <caption class="visually-hidden" id="groups-caption">Multi-environment workload groups</caption>
+      <caption class="visually-hidden" id="groups-caption">Environments</caption>
       <thead>
         <tr>
-          <th scope="col">Workload group</th>
-          <th scope="col">Vaults (promotion order)</th>
-          <th scope="col">Total credentials</th>
+          <th scope="col">Application</th>
+          <th scope="col">Vaults, in the order things are promoted</th>
+          <th scope="col">Credentials</th>
           <th scope="col">Expired or within 30 days</th>
         </tr>
       </thead>
@@ -403,7 +301,7 @@
         {% for g in snap.env_groups %}
         <tr>
           <th scope="row">{{ g.name }}</th>
-          <td class="mono">{% for vn in g.vaults %}{% if !loop.first %} &rarr; {% endif %}{{ vn }}{% endfor %}</td>
+          <td>{% for vn in g.vaults %}{% if !loop.first %}, {% endif %}{{ vn }}{% endfor %}</td>
           <td>{{ g.items() }}</td>
           <td>{{ g.expiring() }}</td>
         </tr>
@@ -414,35 +312,37 @@
     {% endif %}
 
     {% if opts.include_vaults && !snap.vault_rows.is_empty() %}
-    <h2>Vault security posture &amp; risk register</h2>
+    {%- let shared = crate::executive::shared_gaps(snap.vault_rows) %}
+    <h2>Each vault and its gaps</h2>
+    {% if !shared.is_empty() %}<p>In every vault here: {{ shared.join(", ") }}.</p>{% endif %}
     <div class="scroll" role="region" aria-labelledby="register-caption" tabindex="0">
     <table class="register">
-      <caption class="visually-hidden" id="register-caption">Vault security posture and risk register</caption>
+      <caption class="visually-hidden" id="register-caption">Each vault and its gaps</caption>
       <thead>
         <tr>
           <th scope="col">Vault</th>
-          <th scope="col">Env</th>
+          <th scope="col">Environment</th>
           <th scope="col">Risk</th>
-          <th scope="col">Items</th>
-          <th scope="col">RBAC</th>
-          <th scope="col">Purge</th>
-          <th scope="col">Net Lock</th>
+          <th scope="col">Credentials</th>
+          <th scope="col">Azure RBAC</th>
+          <th scope="col">Purge protection</th>
+          <th scope="col">Network</th>
           <th scope="col">Owners</th>
-          <th scope="col">Findings</th>
+          <th scope="col">{% if shared.is_empty() %}Gaps{% else %}Other gaps{% endif %}</th>
         </tr>
       </thead>
       <tbody>
         {% for v in snap.vault_rows %}
         <tr>
           <th scope="row">{{ v.name }}</th>
-          <td><span class="badge {% if v.is_prod %}badge-warn{% else %}{% endif %}">{{ v.env_label }}</span></td>
+          <td>{% if v.is_prod %}<span class="badge badge-warn">{{ v.env_label }}</span>{% else %}{{ v.env_label }}{% endif %}</td>
           <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
           <td>{{ v.items() }}</td>
           <td>{% if v.rbac %}Pass{% else %}Warn{% endif %}</td>
           <td>{% if v.purge_protection %}Pass{% else %}Warn{% endif %}</td>
           <td>{% match v.network_restricted %}{% when Some(true) %}Pass{% when Some(false) %}Warn{% when None %}Unknown{% endmatch %}</td>
           <td>{% if v.has_owners %}Pass{% else %}Warn{% endif %}</td>
-          <td>{{ v.issues_summary }}</td>
+          <td>{{ v.gaps_beyond(shared) }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -452,8 +352,8 @@
   </main>
 
   <footer class="footer">
-    <span>Prepared by {{ opts.display_issuer() }} for {{ opts.display_client() }}</span>
-    <span>{{ opts.period }} · Generated {{ generated_utc }} · Metadata-only report (no secret values)</span>
+    <span>Prepared by {{ opts.display_issuer() }}{% if !opts.display_client().is_empty() %} for {{ opts.display_client() }}{% endif %}</span>
+    <span>Made from settings, counts and dates. No secret value was read.</span>
   </footer>
 </div>
 </body>

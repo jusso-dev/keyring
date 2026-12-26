@@ -289,7 +289,10 @@ async fn unreadable_vault_shows_not_read_instead_of_missing() {
     *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
     let (_, html) = w.get("/environments").await;
     assert!(
-        html.contains("badge-muted\">In sync where read</span>"),
+        html.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("env-parity\"> In sync where read"),
         "{html}"
     );
     assert!(
@@ -1120,7 +1123,10 @@ async fn the_set_form_says_what_blank_keeps_even_after_an_error() {
     let (_, html) = w
         .get("/environments/set?vaults=kv-payments-dev,kv-payments-prod&name=db-pass")
         .await;
-    assert!(html.contains("keeps what each vault has now"), "{html}");
+    assert!(
+        html.contains("what you leave blank here stays as it is"),
+        "{html}"
+    );
     assert!(html.contains("will add a new version"));
     let (status, html) = w
         .post(

@@ -94,8 +94,6 @@ struct Palette {
     slug: &'static str,
     label: &'static str,
     primary: &'static str,
-    dark: &'static str,
-    tint: &'static str,
 }
 
 impl ReportTheme {
@@ -112,45 +110,33 @@ impl ReportTheme {
         match self {
             Self::Cobalt => Palette {
                 slug: "cobalt",
-                label: "Enterprise Cobalt",
+                label: "Blue",
                 primary: "#0e5ae5",
-                dark: "#0b1a36",
-                tint: "#eef4ff",
             },
             Self::Navy => Palette {
                 slug: "navy",
-                label: "Midnight Navy",
+                label: "Navy",
                 primary: "#162d59",
-                dark: "#0a1529",
-                tint: "#eef2fa",
             },
             Self::Emerald => Palette {
                 slug: "emerald",
-                label: "Security Emerald",
+                label: "Green",
                 primary: "#0f764a",
-                dark: "#09261b",
-                tint: "#ecfdf3",
             },
             Self::Slate => Palette {
                 slug: "slate",
-                label: "Executive Slate",
+                label: "Grey",
                 primary: "#334155",
-                dark: "#141c29",
-                tint: "#f1f5f9",
             },
             Self::Burgundy => Palette {
                 slug: "burgundy",
-                label: "Advisory Burgundy",
+                label: "Burgundy",
                 primary: "#881337",
-                dark: "#2c0a16",
-                tint: "#fdf2f4",
             },
             Self::Teal => Palette {
                 slug: "teal",
-                label: "Platform Teal",
+                label: "Teal",
                 primary: "#0f6e7d",
-                dark: "#0a242c",
-                tint: "#ecfeff",
             },
         }
     }
@@ -171,12 +157,6 @@ impl ReportTheme {
     }
     pub fn primary_hex(self) -> &'static str {
         self.palette().primary
-    }
-    pub fn dark_hex(self) -> &'static str {
-        self.palette().dark
-    }
-    pub fn tint_hex(self) -> &'static str {
-        self.palette().tint
     }
 }
 
@@ -209,9 +189,9 @@ impl ReportScope {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All visible vaults",
-            Self::Production => "Production vaults only",
-            Self::NonProduction => "Non-production vaults only",
+            Self::All => "All vaults you can see",
+            Self::Production => "Production vaults",
+            Self::NonProduction => "Non-production vaults",
         }
     }
 
@@ -262,7 +242,7 @@ impl ReportOptions {
         Self {
             client_name: clean_brand_text(client_name, MAX_BRAND_TEXT),
             report_title: if title.is_empty() {
-                "Privileged Secrets & Key Vault Executive Report".to_owned()
+                "Key Vault security report".to_owned()
             } else {
                 title
             },
@@ -308,7 +288,7 @@ impl ReportOptions {
 
     pub fn display_client(&self) -> &str {
         if self.client_name.is_empty() {
-            "Organisation-Wide Key Vault Estate"
+            ""
         } else {
             &self.client_name
         }
@@ -318,9 +298,9 @@ impl ReportOptions {
         if !self.prepared_by.is_empty() {
             &self.prepared_by
         } else if self.white_label {
-            "Privileged Access Governance"
+            "Security report"
         } else {
-            "Keyring Privileged Access Management"
+            "Keyring"
         }
     }
 }
@@ -340,7 +320,12 @@ pub struct DonutSlice {
 /// One bar in the security posture horizontal bar chart.
 #[derive(Debug, Clone, Serialize)]
 pub struct ControlBar {
+    /// Its name in the CSV and JSON files, as 1.0.0 had it: people look rows
+    /// up by it.
     pub label: String,
+    /// Its name on a page.
+    #[serde(skip)]
+    pub shown_as: String,
     pub passed: usize,
     pub total: usize,
     pub pct: u32,
@@ -374,6 +359,14 @@ impl ControlBar {
         }
     }
 
+    /// As [`Self::shown`], for a line that has a bar as well.
+    pub(crate) fn of(&self) -> String {
+        match self.total {
+            0 => self.shown(),
+            _ => format!("{} of {}", self.passed, self.total),
+        }
+    }
+
     /// Of secrets, certificates and keys: with every vault read, none to
     /// check is an answer.
     fn of_items(mut self, skipped_vaults: usize) -> Self {
@@ -390,6 +383,27 @@ fn at_least(shown: String, none: bool, unread: usize) -> String {
         (0, _) => shown,
         (_, true) => "None read".to_owned(),
         _ => format!("\u{2265}{shown}"),
+    }
+}
+
+/// A vault's gaps on one line, with a capital to start it.
+fn sentence(gaps: &[&str]) -> String {
+    let all = gaps.join(", ");
+    let mut chars = all.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// The gaps that every one of `rows` has, for a page to say once. None for
+/// one vault.
+pub(crate) fn shared_gaps(rows: &[VaultRiskRow]) -> Vec<String> {
+    match rows {
+        [first, rest @ ..] if !rest.is_empty() => (first.issues.iter())
+            .filter(|i| rest.iter().all(|r| r.issues.contains(i)))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -478,9 +492,24 @@ pub struct VaultRiskRow {
     pub risk_label: &'static str,
     pub risk_badge: &'static str,
     pub issues_summary: String,
+    /// What `issues_summary` joins.
+    #[serde(skip)]
+    issues: Vec<String>,
 }
 
 impl VaultRiskRow {
+    /// Its gaps but for `shared`, which the page says once for every row.
+    pub(crate) fn gaps_beyond(&self, shared: &[String]) -> String {
+        let own: Vec<&str> = (self.issues.iter().map(String::as_str))
+            .filter(|i| !shared.iter().any(|s| s == i))
+            .collect();
+        match (own.is_empty(), self.issues.is_empty()) {
+            (false, _) => sentence(&own),
+            (true, true) => "No gaps found".to_owned(),
+            (true, false) => "Nothing else".to_owned(),
+        }
+    }
+
     fn counted(&self, shown: String) -> String {
         let unread = usize::from(self.read_error.is_some());
         at_least(shown, self.total_items == 0, unread)
@@ -529,6 +558,20 @@ impl DefenderSummary {
         let vaults = self.vaults_on + self.vaults_off + self.vaults_unknown;
         self.alerts_error.is_some()
             || (vaults > 0 && self.vaults_alerts_unread == vaults && self.open.total() == 0)
+    }
+
+    /// How many alerts are open, for Home, and never more than was read.
+    pub(crate) fn headline(&self) -> String {
+        let partly = self.vaults_alerts_unread > 0;
+        match self.open.total() {
+            _ if self.nothing_read() => "Keyring couldn't read Defender's alerts.".to_owned(),
+            0 if partly => "No open alerts, where Keyring could read them.".to_owned(),
+            0 => "No open alerts.".to_owned(),
+            n => {
+                let least = if partly { "At least " } else { "" };
+                format!("{least}{n} open: {}.", self.open.breakdown())
+            }
+        }
     }
 }
 
@@ -757,7 +800,7 @@ fn pct(part: usize, total: usize) -> u32 {
     rounded.clamp(1, 99) as u32
 }
 
-fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
+fn control_bar(label: &str, shown_as: &str, passed: usize, total: usize) -> ControlBar {
     let p = pct(passed, total);
     // Nothing passing still shows: an empty bar would look the calmest.
     let least = if total == 0 { 0 } else { 6 };
@@ -773,6 +816,7 @@ fn control_bar(label: &str, passed: usize, total: usize) -> ControlBar {
     };
     ControlBar {
         label: label.to_owned(),
+        shown_as: shown_as.to_owned(),
         passed,
         total,
         pct: p,
@@ -811,35 +855,35 @@ fn vault_row(
     }
     if !v.purge_protection {
         risk = risk.saturating_add(if is_prod { 6 } else { 3 });
-        issues.push("No purge protection".into());
+        issues.push("no purge protection".into());
     }
     match network {
         Some(true) => {}
         Some(false) => {
             risk = risk.saturating_add(if is_prod { 5 } else { 2 });
-            issues.push("Public network open".into());
+            issues.push("public network open".into());
         }
-        None => issues.push("Network setting unknown".into()),
+        None => issues.push("network setting unknown".into()),
     }
     match soft_del {
         Some(true) => {}
         Some(false) => {
             risk = risk.saturating_add(if is_prod { 6 } else { 3 });
-            issues.push("Soft delete off".into());
+            issues.push("soft delete off".into());
         }
-        None => issues.push("Soft delete unknown".into()),
+        None => issues.push("soft delete unknown".into()),
     }
     if !v.rbac {
         risk = risk.saturating_add(3);
-        issues.push("Legacy access policy".into());
+        issues.push("access policies instead of Azure RBAC".into());
     }
     if !owners_ok {
         risk = risk.saturating_add(2);
-        issues.push("No vault owner".into());
+        issues.push("no named owner".into());
     }
     if n.stale > 0 {
         risk = risk.saturating_add(n.stale as u32);
-        issues.push(format!("{} stale", n.stale));
+        issues.push(count(n.stale, "old value"));
     }
     if v_alerts.total() > 0 {
         let alert_risk = (v_alerts.high as u32)
@@ -858,9 +902,9 @@ fn vault_row(
     }
     if read_error.is_some() {
         let how = if n.total() == 0 {
-            "Vault not read"
+            "vault not read"
         } else {
-            "Vault read in part"
+            "vault read in part"
         };
         issues.push(how.into());
     }
@@ -916,8 +960,9 @@ fn vault_row(
         issues_summary: if issues.is_empty() {
             "No gaps found".to_owned()
         } else {
-            issues.join(", ")
+            sentence(&issues.iter().map(String::as_str).collect::<Vec<_>>())
         },
+        issues,
     }
 }
 
@@ -929,33 +974,53 @@ fn controls(
     stale_after_days: u32,
 ) -> Vec<ControlBar> {
     vec![
-        control_bar("Azure RBAC enabled", s.rbac, s.vaults),
+        control_bar("Azure RBAC enabled", "Azure RBAC", s.rbac, s.vaults),
         // Vaults Azure didn't give a known setting for aren't counted
         // either way, here and for the network and Defender.
-        control_bar("Soft delete enabled", s.soft_delete, s.soft_delete_known).of_vaults(s.vaults),
-        control_bar("Purge protection enabled", s.purge_protection, s.vaults),
+        control_bar(
+            "Soft delete enabled",
+            "Soft delete",
+            s.soft_delete,
+            s.soft_delete_known,
+        )
+        .of_vaults(s.vaults),
+        control_bar(
+            "Purge protection enabled",
+            "Purge protection",
+            s.purge_protection,
+            s.vaults,
+        ),
         control_bar(
             "Network lockdown (deny / private)",
+            "Closed to the public internet",
             s.network,
             s.network_known,
         )
         .of_vaults(s.vaults),
-        control_bar("Approved private endpoint", s.private_endpoint, s.vaults),
-        control_bar("Named vault owners", s.owners, s.vaults),
+        control_bar(
+            "Approved private endpoint",
+            "Private endpoint",
+            s.private_endpoint,
+            s.vaults,
+        ),
+        control_bar("Named vault owners", "Named owners", s.owners, s.vaults),
         control_bar(
             "Defender for Key Vault on",
+            "Defender for Key Vault",
             s.defender_on,
             s.defender_on + s.defender_off,
         )
         .of_vaults(s.vaults),
         control_bar(
             "Credentials with valid expiry",
+            "Expiry date set, and not passed",
             n.enabled() - n.no_expiry - n.expired,
             n.enabled(),
         )
         .of_items(skipped_vaults),
         control_bar(
             &format!("Rotated within {}", days(stale_after_days)),
+            &format!("Changed in the last {}", days(stale_after_days)),
             n.enabled() - n.stale,
             n.enabled(),
         )
@@ -1098,8 +1163,8 @@ fn horizon(n: &ItemCounts) -> Vec<HorizonBar> {
             "No expiry",
             "None",
             n.no_expiry,
-            "bar-accent",
-            "#0e5ae5",
+            "bar-muted",
+            "#64748b",
             "/expiry?group=none",
         ),
     ];
@@ -1248,7 +1313,7 @@ fn actions(
                     "open high or medium Defender for Key Vault alert"
                 )
             ),
-            detail: "Defender saw unusual use of these vaults, such as secrets listed and read in bulk or access from a suspicious address. Confirm who it was and rotate anything exposed.".to_owned(),
+            detail: "Defender saw unusual use, such as secrets read in bulk or from a suspicious address. Find out who it was, and replace what they read.".to_owned(),
             href: "/defender",
         });
     }
@@ -1256,8 +1321,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "Critical",
             badge_class: "badge-error",
-            title: format!("Rotate or disable {}", count(n.expired, "expired credential")),
-            detail: "Expired secrets, certificates or keys indicate either active outage risk or orphaned credentials that should be cleaned up.".to_owned(),
+            title: format!("Replace or disable {}", count(n.expired, "expired credential")),
+            detail: "An app that still uses one has stopped working, or will. One that nothing uses can go.".to_owned(),
             href: "/expiry?group=expired",
         });
     }
@@ -1265,8 +1330,11 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Schedule renewal for {} expiring within {warn}", count(n.expiring_warn, "credential")),
-            detail: "Confirm owners and notify lists on each expiring item and rotate before expiry to prevent service disruption.".to_owned(),
+            title: format!(
+                "Renew {} expiring within {warn}",
+                count(n.expiring_warn, "credential")
+            ),
+            detail: "Tell each one's owner, and replace the value before its date.".to_owned(),
             // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
             // group holds "within N days": link to all of it, soonest first.
             href: "/expiry",
@@ -1277,8 +1345,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Turn on soft delete for {}", count(no_soft_delete, "Key Vault")),
-            detail: "Without soft delete, a deleted secret, certificate or key is gone at once and can't be recovered. Purge protection needs it too.".to_owned(),
+            title: format!("Turn on soft delete for {}", count(no_soft_delete, "vault")),
+            detail: "Without it, a deleted secret, certificate or key is gone at once. Purge protection needs it too.".to_owned(),
             href: "/vault-health",
         });
     }
@@ -1287,8 +1355,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Enable Purge Protection on {}", count(no_purge, "Key Vault")),
-            detail: "Without purge protection, any privileged account or compromised principal can permanently destroy soft-deleted credentials before retention expires.".to_owned(),
+            title: format!("Turn on purge protection for {}", count(no_purge, "vault")),
+            detail: "Without it, anyone allowed to purge can destroy a deleted secret for good before its retention period ends.".to_owned(),
             href: "/vault-health",
         });
     }
@@ -1296,8 +1364,12 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Turn on Defender for Key Vault for {}", count(s.defender_off, "vault")),
-            detail: "Without the Key Vault plan in Defender for Cloud, nothing raises an alert when a vault is used in an unusual way.".to_owned(),
+            title: format!(
+                "Turn on Defender for Key Vault for {}",
+                count(s.defender_off, "vault")
+            ),
+            detail: "Without it, nothing raises an alert when a vault is used in an unusual way."
+                .to_owned(),
             href: "/defender",
         });
     }
@@ -1306,8 +1378,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Restrict public network access on {}", count(open_net, "Key Vault")),
-            detail: "Set default firewall action to Deny or disable public access and route workloads and Keyring over Azure Private Endpoints.".to_owned(),
+            title: format!("Close {} to the public internet", count(open_net, "vault")),
+            detail: "Turn public access off, or set the firewall to deny by default, and reach the vault by a private endpoint.".to_owned(),
             href: "/vault-health",
         });
     }
@@ -1316,8 +1388,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Assign keyring-owners ARM tag to {}", count(unowned_vaults, "vault")),
-            detail: "Named vault owners receive access requests, destructive-change alerts and access review accountability.".to_owned(),
+            title: format!("Name an owner for {}", count(unowned_vaults, "vault")),
+            detail: "Set the vault's keyring-owners tag to their addresses. They are who gets asked for access, and told of deletes.".to_owned(),
             href: "/vault-health",
         });
     }
@@ -1325,8 +1397,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Review {} unchanged for over {stale}", count(n.stale, "stale credential")),
-            detail: "Long-lived static credentials widen blast radius; rotate or migrate workloads to Managed Identities where possible.".to_owned(),
+            title: format!("Replace {} not changed in over {stale}", count(n.stale, "credential")),
+            detail: "The longer a value lives, the more places hold a copy. Move apps to managed identities where you can.".to_owned(),
             href: "/expiry/age",
         });
     }
@@ -1334,8 +1406,8 @@ fn actions(
         actions.push(ActionItem {
             priority: "Standard",
             badge_class: "badge-muted",
-            title: format!("Set expiry dates on {} without an expiry", count(n.no_expiry, "enabled credential")),
-            detail: "Credentials with no expiry date never appear in Event Grid expiry alerts or renewal queues.".to_owned(),
+            title: format!("Set an expiry date on {}", count(n.no_expiry, "credential")),
+            detail: "Without one, nothing reminds anybody to replace it.".to_owned(),
             href: "/expiry?group=none",
         });
     }
@@ -1481,12 +1553,12 @@ impl OrgSnapshot {
         }
     }
 
-    /// "2 prod · 3 non-prod · 1 not labelled".
+    /// "2 prod, 3 non-prod, 1 not labelled".
     pub(crate) fn vault_mix(&self) -> String {
         let labelled = self.non_prod_vaults - self.unlabelled_vaults;
-        let mut s = format!("{} prod \u{b7} {labelled} non-prod", self.prod_vaults);
+        let mut s = format!("{} prod, {labelled} non-prod", self.prod_vaults);
         if self.unlabelled_vaults > 0 {
-            s.push_str(&format!(" \u{b7} {} not labelled", self.unlabelled_vaults));
+            s.push_str(&format!(", {} not labelled", self.unlabelled_vaults));
         }
         s
     }
@@ -1541,16 +1613,6 @@ impl OrgSnapshot {
             s.push_str(&format!(", {partly} read for some vaults only"));
         }
         s
-    }
-
-    /// The class for the score's ring and tile.
-    pub(crate) fn posture_tone(&self) -> &'static str {
-        match self.posture_badge {
-            "badge-ok" => "ok",
-            "badge-warn" => "warn",
-            "badge-error" => "danger",
-            _ => "muted",
-        }
     }
 
     pub fn has_vaults(&self) -> bool {
@@ -1866,8 +1928,8 @@ mod tests {
             &Defender::not_read("Not read"),
             1_760_000_000,
         );
-        for label in ["Soft delete enabled", "Network lockdown (deny / private)"] {
-            let c = snap.controls.iter().find(|c| c.label == label).unwrap();
+        for label in ["Soft delete", "Closed to the public internet"] {
+            let c = snap.controls.iter().find(|c| c.shown_as == label).unwrap();
             assert_eq!((c.passed, c.total), (1, 1), "{label}");
         }
         let row = snap.vault_rows.iter().find(|r| r.name == "kv-odd").unwrap();
@@ -1981,12 +2043,12 @@ mod tests {
                 [
                     "1 expired",
                     "1 within 30 days",
-                    "No purge protection",
-                    "Public network open",
-                    "Soft delete off",
-                    "Legacy access policy",
-                    "No vault owner",
-                    "1 stale",
+                    "no purge protection",
+                    "public network open",
+                    "soft delete off",
+                    "access policies instead of Azure RBAC",
+                    "no named owner",
+                    "1 old value",
                     "Defender for Key Vault off",
                 ]
             );
@@ -2032,6 +2094,7 @@ mod tests {
         let of = |pct, vaults| {
             let bar = ControlBar {
                 label: String::new(),
+                shown_as: String::new(),
                 passed: 0,
                 total: 1,
                 pct,
@@ -2221,10 +2284,10 @@ mod tests {
             Some(1_760_000_000 + 200 * DAY),
             1_760_000_000,
         )];
-        let of = |s: &OrgSnapshot| (s.posture_score, s.posture_label, s.posture_tone());
+        let of = |s: &OrgSnapshot| (s.posture_score, s.posture_label);
 
         let whole = snapshot(&[good("kv-a"), good("kv-b")], &items, &[], &all_read());
-        assert_eq!(of(&whole), (100, "Strong", "ok"));
+        assert_eq!(of(&whole), (100, "Strong"));
         assert_eq!(whole.score_basis(), "Across 9 security controls");
 
         // None to check isn't the same as not read.
@@ -2233,7 +2296,7 @@ mod tests {
 
         let no_plan = Defender::not_read("No role");
         let blind = snapshot(&[good("kv-a")], &[], &["kv-a"], &no_plan);
-        assert_eq!(of(&blind), (100, "Strong where read", "muted"));
+        assert_eq!(of(&blind), (100, "Strong where read"));
         // Nothing passing still shows as a sliver, and nothing read as none.
         let bar = |s: &OrgSnapshot, l: &str| {
             let c = s.controls.iter().find(|c| c.label.starts_with(l)).unwrap();
@@ -2261,7 +2324,7 @@ mod tests {
         let mut odd = good("kv-b");
         odd.health.soft_delete = None;
         let some = snapshot(&[good("kv-a"), odd], &items, &[], &all_read());
-        assert_eq!(of(&some), (100, "Strong where read", "muted"));
+        assert_eq!(of(&some), (100, "Strong where read"));
         assert_eq!(
             some.score_basis(),
             "From 9 of 9 security controls, 1 read for some vaults only"
@@ -2270,7 +2333,11 @@ mod tests {
         // A poor score stays one, however much was read.
         let bad = make_vault("kv-a", "prod", false, false, false);
         let poor = snapshot(&[bad], &[], &["kv-a"], &no_plan);
-        assert_eq!(poor.posture_tone(), "danger", "{}", poor.posture_score);
+        assert_eq!(
+            poor.posture_label, "Needs attention",
+            "{}",
+            poor.posture_score
+        );
     }
 
     /// Every vault counts, whatever its plan, before nothing was read.
@@ -2298,7 +2365,33 @@ mod tests {
         assert_eq!((row.risk_score, row.risk_label), (6, "Medium"));
         assert_eq!(row.issues_summary, "Soft delete off");
         assert_eq!(snap.actions.len(), 1);
-        assert_eq!(snap.actions[0].title, "Turn on soft delete for 1 Key Vault");
+        assert_eq!(snap.actions[0].title, "Turn on soft delete for 1 vault");
+    }
+
+    /// People look the files' rows up by name, so those stay as 1.0.0 had
+    /// them whatever a page calls them.
+    #[test]
+    fn the_files_name_the_controls_as_they_did() {
+        let v = make_vault("kv-a", "prod", true, true, true);
+        let snap = snapshot(&[v], &[], &[], &all_read());
+        let names: Vec<&str> = snap.controls.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Azure RBAC enabled",
+                "Soft delete enabled",
+                "Purge protection enabled",
+                "Network lockdown (deny / private)",
+                "Approved private endpoint",
+                "Named vault owners",
+                "Defender for Key Vault on",
+                "Credentials with valid expiry",
+                "Rotated within 365 days",
+            ]
+        );
+        let json = serde_json::to_value(&snap.controls[0]).unwrap();
+        assert_eq!(json["label"], "Azure RBAC enabled");
+        assert!(json.get("shown_as").is_none(), "{json}");
     }
 
     /// A vault nobody labelled isn't quietly taken for a test one.
@@ -2310,10 +2403,7 @@ mod tests {
             make_vault("kv-shared", "", true, true, true),
         ];
         let mut snap = snapshot(&vaults, &[], &[], &all_read());
-        assert_eq!(
-            snap.vault_mix(),
-            "1 prod \u{b7} 1 non-prod \u{b7} 1 not labelled"
-        );
+        assert_eq!(snap.vault_mix(), "1 prod, 1 non-prod, 1 not labelled");
         assert!(
             snap.label_note().unwrap().starts_with(
                 "1 vault has no environment label, so it is weighed as non-production"
@@ -2325,7 +2415,7 @@ mod tests {
         ));
         let none = snapshot(&vaults[..2], &[], &[], &all_read());
         assert_eq!(none.label_note(), None);
-        assert_eq!(none.vault_mix(), "1 prod \u{b7} 1 non-prod");
+        assert_eq!(none.vault_mix(), "1 prod, 1 non-prod");
     }
 
     #[test]

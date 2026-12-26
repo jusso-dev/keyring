@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use keyring::audit::Action;
 use serde_json::{Value, json};
 
-const UPN: &str = "kr-e2e-colleague-1118@yumait.au";
+const UPN: &str = "kr-e2e-colleague-1118@contoso.example";
 const LONG_NAME: &str = "payments-gateway-settlement-db-password";
 const LONG_NOTE: &str = "Connection string for the nightly settlement job that reconciles card payments with the bank file";
 

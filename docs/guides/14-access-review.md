@@ -21,7 +21,7 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 1. Open the first vault and select **Access**, then **Access review**. Its address is `/v/<vault>/access/review`.
 
-   The page lists every secret, certificate and key in the vault. Secrets and keys that belong to a certificate are listed as the certificate. "Only names, properties, role assignments and the audit log are read, never values."
+   The page lists every secret, certificate and key in the vault. Secrets and keys that belong to a certificate are listed as the certificate. Only names, properties, role assignments and the audit log are read, never values.
 
 2. Read the notices at the top first. Anything Keyring couldn't read (no diagnostic setting on the vault, a workspace you can't read, role assignments you can't read, no events yet, a partial or slow answer) is said once there, and every cell it affects says "Not known". "Not known" isn't the same as none.
 

@@ -4,7 +4,7 @@
     closed "How this is worked out" in every state; the advice and the
     consequence stay visible, and an empty list never reads as safe. -#}
 {%- import "_ui.html" as ui -%}
-<section aria-labelledby="used-by-heading" class="used-by">
+<section aria-labelledby="used-by-heading">
   <h2 id="used-by-heading">Used by in the last 30 days</h2>
   <p class="muted">Who used this {{ used_by.noun }}, from Key Vault's audit log. <a href="{{ used_by.audit_url }}">See every event</a></p>
   {% if let Some(why) = used_by.unavailable %}

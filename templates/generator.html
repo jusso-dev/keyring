@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Generator") }}</ol></nav>
 <div class="title-row"><h1>Generator</h1></div>
-<p class="page-desc">Make a strong password, a GUID or an API key. Values come from your server's secure random source, aren't stored or logged, and only appear on this page.</p>
+<p class="page-desc">Make a strong password, a GUID or an API key. It isn't stored or logged.</p>
 </div>
 
 {% call ui::error_summary(errors) %}{% endcall %}
@@ -42,7 +42,7 @@
     <legend>Password options</legend>
     {% let field_name = "length" %}
     <label for="length">Length</label>
-    <p class="field-help" id="length-help">Characters, from 8 to 256. Longer is stronger. 24 characters is plenty for most uses; some old systems cap passwords at 16 or 32.</p>
+    <p class="field-help" id="length-help">From 8 to 256 characters. 24 is plenty for most uses. Some old systems stop at 16 or 32.</p>
     <input id="length" name="length" type="number" min="8" max="256" value="{{ form.length }}"{% call ui::aria("length", "length-help") %}{% endcall %}>
     {% include "_field_error.html" %}
     {% let field_name = "charsets" %}

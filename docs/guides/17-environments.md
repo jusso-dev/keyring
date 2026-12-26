@@ -21,9 +21,9 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 ### Compare secrets across environments
 
-1. Select **Environments** in the left menu (or **Compare environments** on the **Vaults** page).
+1. Select **Environments** in the left menu.
 
-   Keyring opens the first environment group it found, or with none, the vaults you can see, ordered left to right from lower environments (`dev`, `test`) to higher environments (`prod`), and lists every non-certificate secret across those vaults. Only the first 8 are compared, and the page names any it left out. "Only names and properties are read, never values."
+   Keyring opens the first environment group it found, or with none, the vaults you can see, ordered left to right from lower environments (`dev`, `test`) to higher environments (`prod`), and lists every non-certificate secret across those vaults. Only the first 8 are compared, and the page names any it left out. Only names and properties are read, never values.
 
    ![Secrets compared across dev, test and prod environments.](../images/guides/17-environments.png)
 

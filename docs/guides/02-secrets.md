@@ -42,7 +42,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 6. Under **Type of secret**, keep **Password** for one value, or pick **Login**, **Database**, **API key** or **SSH private key** to keep several fields together in one secret.
 
-   "Changing the type starts the form again." A typed secret is stored as JSON in the one secret, with a Keyring content type, so Key Vault only hands any of its fields out on a reveal.
+   "Choosing another starts the form again." A typed secret is stored as JSON in the one secret, with a Keyring content type, so Key Vault only hands any of its fields out on a reveal.
 
    ![Creating a Login secret.](../images/guides/02-create-login.png)
 
@@ -92,7 +92,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 16. On the secret's page, select **Edit details**.
 
-    "Changes apply to the current version. The value doesn't change and no new version is made."
+    "The value doesn't change, and no new version is made."
 
 17. Change the dates, content type, description, owner, notify, tags or **Enabled**, and select **Save changes**.
 

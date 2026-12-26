@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb_here("Access") }}</ol></nav>
 <div class="title-row"><h1>Access <span class="muted">to {{ vault }}</span></h1></div>
-<p class="page-desc">Who can reach this vault's secrets, certificates and keys, as Azure has it set up. Only settings are read, never values.</p>
+<p class="page-desc">Who can reach this vault's secrets, certificates and keys.</p>
 {% call ui::about() %}
 <p>Assignments made on the subscription or resource group are included.</p>
 {% endcall %}

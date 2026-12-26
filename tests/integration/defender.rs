@@ -125,10 +125,12 @@ async fn home_shows_defender_alerts_and_unprotected_vaults() {
     seed(&w);
     let (status, html) = w.page("/").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("<span class=\"kpi-label\">Defender alerts</span>"));
-    assert!(html.contains("1 high · 1 vault unprotected"));
-    assert!(html.contains("Open Defender for Key Vault alerts"));
-    assert!(html.contains("Expired or within 30 days"));
+    assert!(html.contains("<h2 id=\"defender-heading\">Defender alerts</h2>"));
+    assert!(html.contains("<p>1 open: 1 high.</p>"), "{html}");
+    assert!(
+        html.contains("<span>Defender for Key Vault</span> <span>2 of 3</span>"),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -141,7 +143,7 @@ async fn an_empty_alert_list_without_a_plan_row_is_unknown_not_zero() {
         support::defender_plan("sub-c", "Standard"),
     ];
     let (_, html) = w.page("/").await;
-    assert!(html.contains("1 unknown"), "Home says coverage is unknown");
+    assert!(html.contains("read for some vaults only"), "{html}");
     let (_, html) = w.page("/defender").await;
     let html = html.replace("&#39;", "'");
     assert!(html.contains("Keyring couldn't read Defender's plan for 1 subscription"));
@@ -182,13 +184,17 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     let (_, home) = w.page("/").await;
     assert!(!home.contains("0 high"), "{home}");
     assert!(
-        home.contains("<div class=\"kpi-value\">Not read</div>"),
-        "Home's tile says so"
+        home.replace("&#39;", "'")
+            .contains("<p>Keyring couldn't read Defender's alerts.</p>"),
+        "{home}"
     );
     // One vault read, and none open there: at least that.
     *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
     let (_, home) = w.page("/").await;
-    assert!(home.contains("&ge;0") && home.contains("0 high"), "{home}");
+    assert!(
+        home.contains("<p>No open alerts, where Keyring could read them.</p>"),
+        "{home}"
+    );
     let (_, html) = w.page("/defender").await;
     assert!(
         html.contains("No open alerts, on the subscriptions Keyring could read."),

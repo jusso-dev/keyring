@@ -10,7 +10,6 @@
 <p class="page-desc">Changes the description, owner, notify list and tags of the current version. Nothing else about the {{ kind.noun() }} changes, and no new version is made.</p>
 </div>
 {% call ui::error_summary(errors) %}{% endcall %}
-{% call ui::optional_note() %}{% endcall %}
 <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/{{ name }}/details" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="version" value="{{ version }}">
@@ -22,7 +21,7 @@
 
   {% if let Some(r) = reveal %}{% call ui::reveal_field(r, "certificate") %}{% endcall %}{% endif %}
 
-  {% call ui::tag_field(tags, "A name and a value for each tag. Up to 15 with the description, owner and notify, each name used once.", true) %}{% endcall %}
+  {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.", true) %}{% endcall %}
 
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty()) %}{% endcall %}{% endif %}
   <div class="actions">

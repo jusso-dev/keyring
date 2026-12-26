@@ -5,9 +5,9 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb(access_url, "Access") }}{{ ui::crumb_here("Access review") }}</ol></nav>
 <div class="title-row"><h1>Access review <span class="muted">of {{ vault }}</span></h1></div>
-<p class="page-desc">Every secret, certificate and key in this vault, with its owner, its usage and who has access. Download the CSV to keep a copy.</p>
+<p class="page-desc">Every secret, certificate and key in this vault, with its owner, who uses it and who has access.</p>
 {% call ui::about() %}
-<p>Each item shows when its value last changed, who used it in the last 90 days, who has access to it and what its rotation tags say. Only names, properties, role assignments and the audit log are read, never values.</p>
+<p>Each item shows when its value last changed, who used it in the last 90 days, who has access to it and what its rotation tags say.</p>
 <p>Secrets and keys that belong to a certificate are listed as the certificate. Cells Keyring couldn't fill say "Not known", which isn't the same as none.</p>
 {% endcall %}
 </div>
@@ -49,16 +49,16 @@
 {% call ui::table_wrap("review-caption") %}
 <table class="ledger review-items">
   <caption class="visually-hidden" id="review-caption">Access review of the secrets, certificates and keys in {{ vault }}</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Expires</th><th scope="col">Owner</th><th scope="col" class="col-p3">Description</th><th scope="col">Value changed</th><th scope="col">Used by (90 days)</th><th scope="col">Access on this item</th><th scope="col">Rotation</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Expires</th><th scope="col">Owner</th><th scope="col" class="col-p4">Description</th><th scope="col">Value changed</th><th scope="col">Used by (90 days)</th><th scope="col">Access on this item</th><th scope="col">Rotation</th></tr></thead>
   <tbody>
     {% for r in report.rows %}
     <tr{% if !r.enabled %} class="row-muted"{% endif %}>
       <th scope="row" class="item-name"><a href="{{ r.open_url }}">{{ r.name }}</a>{% if !r.enabled %} <span class="badge badge-muted">Disabled</span>{% endif %}</th>
       <td>{{ r.kind.label() }}</td>
-      <td>{% call ui::expires(r.expires, r.expires_note) %}{% endcall %}</td>
+      <td class="nowrap">{% call ui::expires(r.expires) %}{% endcall %}{% if r.expired %} <span class="badge badge-error">Expired</span>{% endif %}</td>
       <td class="owner-cell">{% call ui::owner_cell(r.owner) %}{% endcall %}</td>
-      <td class="col-p3">{% call ui::note_cell(r.description) %}{% endcall %}</td>
-      <td>{% call ui::changed(r.changed, r.changed_note, r.stale) %}{% endcall %}</td>
+      <td class="col-p4">{% call ui::note_cell(r.description) %}{% endcall %}</td>
+      <td class="nowrap">{% call ui::changed(r.changed, "", r.stale) %}{% endcall %}</td>
       <td class="small">{% match r.used %}
         {% when crate::routes::access_review::UseCell::NotKnown %}<span class="muted">Not known</span>
         {% when crate::routes::access_review::UseCell::NoneFound with { .. } %}<span class="muted">{{ r.used.none_found() }}</span>

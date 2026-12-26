@@ -163,10 +163,6 @@ struct ExecutiveBuilderPage {
     shell: Shell,
     opts: ReportOptions,
     snap: OrgSnapshot,
-    generated_utc: String,
-    html_export_url: String,
-    csv_export_url: String,
-    json_export_url: String,
     continuous_url: String,
     themes: [ReportTheme; 6],
     scopes: [ReportScope; 3],
@@ -211,20 +207,6 @@ pub(super) async fn page(
         }
     };
     let snap = load_org_snapshot(&state, &session, opts.scope, &vaults).await;
-    let generated_utc = format_generated_utc(now);
-
-    let html_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("html"))
-    );
-    let csv_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("csv"))
-    );
-    let json_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("json"))
-    );
     let continuous_url = format!(
         "{}/reports/executive?{}",
         state.config.base_url.trim_end_matches('/'),
@@ -236,10 +218,6 @@ pub(super) async fn page(
             shell,
             opts,
             snap,
-            generated_utc,
-            html_export_url,
-            csv_export_url,
-            json_export_url,
             continuous_url,
             themes: ReportTheme::ALL,
             scopes: [

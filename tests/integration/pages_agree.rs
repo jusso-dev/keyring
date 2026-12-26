@@ -264,10 +264,10 @@ async fn every_count_is_what_its_link_shows() {
         let of = |slugs: &[&str]| slugs.iter().filter_map(|s| groups.get(*s)).sum::<usize>();
         let (_, home) = w.page("/").await;
         let bars: BTreeMap<String, usize> =
-            links(between(&home, "<div class=\"horizon-links\">", "</div>"))
+            links(between(&home, "<ul class=\"horizon\">", "</ul>"))
                 .into_iter()
                 .map(|(_, t)| {
-                    let (label, n) = t.split_once(": ").unwrap();
+                    let (n, label) = t.split_once(' ').unwrap();
                     (label.to_owned(), number(n))
                 })
                 .collect();
@@ -281,16 +281,17 @@ async fn every_count_is_what_its_link_shows() {
         }
         let later = bars["91 to 180 days"] + bars["Over 180 days"];
         assert_eq!(later, of(&["later"]), "seed {seed} Home");
-        let home = words(&home);
-        for says in [
-            format!(
-                "{} expired \u{b7} {} within 30 days",
-                bars["Expired"], bars["Next 30 days"]
-            ),
-            format!("{} no expiry", bars["No expiry"]),
-        ] {
-            assert!(home.contains(&says), "seed {seed} Home: {says}: {home}");
-        }
+        // The report's headline figure is the first two of them.
+        let report = words(&w.page("/reports/executive").await.1);
+        let says = format!(
+            "Expired or within 30 days {} {} expired",
+            bars["Expired"] + bars["Next 30 days"],
+            bars["Expired"]
+        );
+        assert!(
+            report.contains(&says),
+            "seed {seed} report: {says}: {report}"
+        );
 
         // Vault health warns about as many as Expiry has for the vault.
         for v in VAULTS {

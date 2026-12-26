@@ -48,7 +48,7 @@ Nothing. Both pages read names and dates only, never values.
 Keyring's expiry dashboard is something you look at. To be told without looking, whoever runs Keyring can set up email:
 
 - Azure Monitor alerts (an action group) email the addresses they choose when Key Vault raises a near-expiry or expired event. Keyring isn't involved.
-- Expiry emails from Keyring, where Key Vault's events go to Keyring and Keyring sends the email itself. The subject is like `[Keyring] Expiry: secret db-password in kv-prod`, with a line saying when it expires, the version, the expiry time, **Open it in Keyring** and **Expiry dashboard** links, and "Keyring never puts a secret value in an email."
+- Expiry emails from Keyring, where Key Vault's events go to Keyring and Keyring sends the email itself. The subject is like `[Keyring] Expiry: secret db-password in kv-prod`, with a line saying when it expires, the version, the expiry time, links to open it in Keyring and to the Expiry page, and "Keyring never puts a secret value in an email."
 
 Who gets Keyring's expiry email is set by whoever runs Keyring, for each vault's event subscription, or the Keyring admins. The item's own **Owner** and **Notify** tags aren't used for it: reading them needs vault access, which Keyring's own identity doesn't have. See [12 Notifications people receive](12-notifications.md).
 

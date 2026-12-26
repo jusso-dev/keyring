@@ -5,7 +5,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Audit across vaults") }}</ol></nav>
 <div class="title-row"><h1>Audit <span class="muted">across vaults</span></h1></div>
-<p class="page-desc">Fixed reports over every vault you can see, from their diagnostic logs. Up to 500 rows. Times are in UTC.</p>
+<p class="page-desc">Reports over every vault you can see, from their diagnostic logs. Times are in UTC.</p>
 {% call ui::about() %}
 <p>Logs are read from Log Analytics, as you. To see one vault's events with your own filters, open its audit page from a row or <a href="/vaults">from your vaults</a>. That is also where events are from before a vault's diagnostic setting last changed tables: these reports read the table it names now.</p>
 {% endcall %}
@@ -80,7 +80,7 @@
   <tbody>
     {% for x in refusals %}
     <tr>
-      <th scope="row" class="cell-text"><span class="clip clip-lg">{{ x.who }}</span></th>
+      <th scope="row"><span class="clip clip-lg">{{ x.who }}</span></th>
       <td class="item-name nowrap">{{ ui::or_none(x.vault) }}</td>
       <td><span class="badge badge-error">{{ x.count }}</span></td>
       <td class="cell-time">{{ ui::when(x.last_when) }}</td>
@@ -106,9 +106,9 @@
     <tr>
       <td class="cell-time">{{ ui::when(x.event.when) }}</td>
       <td class="item-name nowrap">{{ ui::or_none(x.vault) }}</td>
-      <td class="cell-text cell-fluid">{% call ui::clip_more(x.event.who, "lg", 14, "name") %}{% endcall %}</td>
-      <th scope="row" class="cell-text cell-fluid"><span class="clip clip-md">{{ x.event.what }}</span>{% if x.event.operation != x.event.what %}<span class="visually-hidden"> ({{ x.event.operation }})</span>{% endif %}</th>
-      <td class="cell-text item-name cell-fluid">{% if x.event.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(x.event.item, "lg", 14, "name") %}{% endcall %}{% endif %}</td>
+      <td class="cell-fluid">{% call ui::clip_more(x.event.who, "lg", 14, "name") %}{% endcall %}</td>
+      <th scope="row"><span class="clip clip-lg">{{ x.event.what }}</span>{% if x.event.operation != x.event.what %}<span class="visually-hidden"> ({{ x.event.operation }})</span>{% endif %}</th>
+      <td class="item-name cell-fluid">{% if x.event.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(x.event.item, "lg", 14, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(x.event) %}{% endcall %}</td>
       <td class="mono small nowrap">{{ ui::or_none(x.event.client_ip) }}</td>
       <td class="nowrap">{% if !x.detail_url.is_empty() %}<a href="{{ x.detail_url }}">Vault audit<span class="visually-hidden"> for {{ x.event.item }} in {{ x.vault }}</span></a>{% endif %}</td>

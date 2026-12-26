@@ -22,7 +22,6 @@ const HOME_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(12);
 struct HomePage {
     shell: Shell,
     allow_purge: bool,
-    sections: [Section; 13],
     snapshot: Option<OrgSnapshot>,
     /// Why there is no summary, when that's because it couldn't be read. A
     /// person who can see no vaults gets none and no reason.
@@ -61,7 +60,6 @@ pub(super) async fn index(
     render(&HomePage {
         shell: shell.at(Section::Home),
         allow_purge: state.config.allow_purge,
-        sections: Section::NAV,
         snapshot,
         no_summary,
     })

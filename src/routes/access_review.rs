@@ -34,7 +34,7 @@ use crate::azure::secrets::now_ts;
 use crate::azure::used_by::{self, Caller};
 use crate::csv::CsvWriter;
 use crate::dates;
-use crate::expiry::{Item, ItemType};
+use crate::expiry::{Group, Item, ItemType};
 use crate::owner;
 use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
@@ -230,14 +230,13 @@ pub(crate) struct Row {
     pub name: String,
     pub enabled: bool,
     pub expires: String,
-    pub expires_note: String,
+    pub expired: bool,
     pub expires_iso: String,
     pub owner: owner::Display,
     pub owner_raw: String,
     pub notify: String,
     pub description: String,
     pub changed: String,
-    pub changed_note: String,
     pub changed_iso: String,
     pub days: String,
     pub band: Band,
@@ -758,17 +757,13 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
             name: i.name.clone(),
             enabled: i.enabled,
             expires: i.expires_text(),
-            expires_note: i.expires_note(now),
+            expired: Group::of(i.expires, now) == Group::Expired,
             expires_iso: i.expires.map(dates::iso_date).unwrap_or_default(),
             owner: owner::Display::of_owner(i.owner()),
             owner_raw: i.owner().to_owned(),
             notify: i.notify().to_owned(),
             description: i.description().to_owned(),
             changed: i.created.map(dates::format_date).unwrap_or_default(),
-            changed_note: i
-                .created
-                .map(|c| dates::relative_days(c, now))
-                .unwrap_or_default(),
             changed_iso: i.created.map(dates::iso_date).unwrap_or_default(),
             days: i
                 .created

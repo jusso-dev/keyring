@@ -64,7 +64,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 
 10. Select **My access**.
 
-    It lists your own Key Vault roles that reach this vault: **On now** with **Time left**, **Starting later**, **Eligible** with **Activate**, and **Waiting for approval**. "Read from Azure each time; Keyring keeps nothing."
+    It lists your own Key Vault roles that reach this vault: **On now** with **Time left**, **Starting later**, **Eligible** with **Activate**, and **Waiting for approval**. It is read from Azure each time, and Keyring keeps nothing.
 
     ![My access.](../images/guides/10-my-access.png)
 

@@ -1,7 +1,8 @@
-//! The colour tables in design.md against static/style.css: the same
-//! tokens, and every contrast ratio worked out again and high enough.
+//! design.md against static/style.css: the same tokens, every contrast ratio
+//! worked out again and high enough, and the rules on type, shape and
+//! decoration kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const CSS: &str = include_str!("../../static/style.css");
 const DESIGN: &str = include_str!("../../design.md");
@@ -157,4 +158,140 @@ fn every_contrast_ratio_is_as_stated_and_enough() {
         }
     }
     assert!(checked > 50, "only {checked} pairs read");
+}
+
+/// The stylesheet without its comments.
+fn css() -> String {
+    let mut out = String::new();
+    let mut rest = CSS;
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        rest = after.split_once("*/").unwrap().1;
+    }
+    out + rest
+}
+
+/// Each declaration outside `:root`: its selector, property and value.
+fn declarations(css: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for block in css.split('}') {
+        // The innermost: what an @media holds comes after its own brace.
+        let Some((selector, body)) = block.rsplit_once('{') else {
+            continue;
+        };
+        let selector = selector.rsplit('{').next().unwrap().trim();
+        for d in body.split(';').filter(|_| selector != ":root") {
+            if let Some((property, value)) = d.split_once(':') {
+                let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push((words(selector), words(property), words(value)));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_exported_tokens_are_the_stylesheets() {
+    let start = CSS.find(":root {").unwrap();
+    let root = &CSS[start..start + CSS[start..].find("\n}\n").unwrap() + 2];
+    assert!(
+        DESIGN.contains(&format!("```css\n{root}\n```")),
+        "copy the :root block of static/style.css into design.md's tokens.css"
+    );
+}
+
+/// What design.md says no page does.
+#[test]
+fn the_stylesheet_keeps_to_the_type_shape_and_decoration_rules() {
+    let css = css();
+    let all = declarations(&css);
+    assert!(all.len() > 800, "only {} declarations read", all.len());
+    for (selector, property, value) in &all {
+        let at = format!("{selector} {{ {property}: {value} }}");
+        let ok = match property.as_str() {
+            "font-size" => value.starts_with("var(--text-"),
+            "line-height" => value.starts_with("var(--lh-") || value == "1",
+            "font-weight" => ["400", "600"].contains(&value.as_str()),
+            "font-style" => value == "normal",
+            // No capitals, and no spaced-out letters.
+            "text-transform" | "letter-spacing" | "text-shadow" | "filter" | "backdrop-filter" => {
+                false
+            }
+            // What floats over the page, and the ring of a field in error.
+            "box-shadow" => {
+                value == "var(--shadow-md)" || value == "inset 0 0 0 1px var(--color-danger)"
+            }
+            // Drawn arrows: a drop-down's, where Safari has none of ours.
+            "background" | "background-image" => {
+                !value.contains("gradient(") || selector.contains("select")
+            }
+            // Only the rail's current item has a bar down its side.
+            "border-left" | "border-right" | "border-left-width" => {
+                ["0", "none"].contains(&value.as_str())
+                    || value.starts_with("1px ")
+                    || value.starts_with("1.5px ") && selector.contains("::")
+                    || value.starts_with("3px ") && selector == ".side-nav a"
+            }
+            // Nothing moves under the pointer.
+            "transform" | "translate" | "scale" => !selector.contains(":hover"),
+            _ => true,
+        };
+        assert!(ok, "design.md doesn't allow {at}");
+        let colour = ["#", "rgb(", "rgba(", "hsl("];
+        assert!(
+            !colour.iter().any(|c| value.contains(c)),
+            "not a token: {at}"
+        );
+    }
+}
+
+/// Every file under `dir` with one of these extensions, as one string.
+fn sources(dir: &str, extensions: &[&str]) -> String {
+    let mut out = String::new();
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if extensions
+                .iter()
+                .any(|e| path.extension().is_some_and(|x| x == *e))
+            {
+                out.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A class nobody uses is a rule nobody sees break.
+#[test]
+fn every_class_in_the_stylesheet_is_on_a_page() {
+    let pages =
+        sources("templates", &["html"]) + &sources("static", &["js"]) + &sources("src", &["rs"]);
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let used: BTreeSet<&str> = pages.split(|c| !name(c)).collect();
+    let css = css();
+    let mut classes = 0;
+    for block in css.split('}') {
+        let Some((selectors, _)) = block.rsplit_once('{') else {
+            continue;
+        };
+        for class in selectors.split('.').skip(1) {
+            let class = &class[..class.find(|c| !name(c)).unwrap_or(class.len())];
+            // Not `0.5rem` in a media query.
+            if !class.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            classes += 1;
+            // Made from a report's colour.
+            let theme = class.strip_prefix("report-theme-");
+            assert!(
+                used.contains(class) || theme.is_some_and(|t| used.contains(t)),
+                ".{class} is in static/style.css and on no page"
+            );
+        }
+    }
+    assert!(classes > 300, "only {classes} classes read");
 }

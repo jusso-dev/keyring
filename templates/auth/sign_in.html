@@ -4,10 +4,6 @@
 {% block content %}
 <div class="auth-stage">
   <div class="panel narrow auth-card">
-    <div class="auth-brand" aria-hidden="true">
-      {{ ui::brand_logo(44, "auth") }}
-      <span class="auth-kicker">Privileged Secret Access</span>
-    </div>
     <h1>Sign in to Keyring</h1>
     {% if expired %}
     {#- Signed out by time, not by the button: static/pins.js clears the
@@ -22,11 +18,6 @@
     <p>Use your work account. Keyring acts as you, so you'll see the vaults and secrets you already have access to.</p>
     <p>Keyring signs you out after {{ idle_minutes }} minutes without activity, and after {{ absolute_hours }} hours in any case.</p>
     <p class="auth-cta"><a class="button auth-submit" href="{{ start_url }}">Sign in with Microsoft</a></p>
-    <ul class="auth-pillars" aria-label="Security model">
-      <li>Entra ID OIDC</li>
-      <li>On-Behalf-Of RBAC</li>
-      <li>No stored credentials</li>
-    </ul>
   </div>
 </div>
 {% endblock %}

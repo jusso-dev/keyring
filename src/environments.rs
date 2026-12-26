@@ -438,14 +438,6 @@ impl MatrixRow {
         }
     }
 
-    pub fn parity_badge(&self) -> &'static str {
-        if self.in_sync_so_far() {
-            "badge-muted"
-        } else {
-            self.parity.badge_class()
-        }
-    }
-
     pub fn drift_summary(&self) -> String {
         self.drift_notes.join("; ")
     }

@@ -16,7 +16,7 @@ async fn page_explains_options() {
     let w = support::world().await;
     let (status, html) = w.page("/generator").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("24 characters is plenty"));
+    assert!(html.contains("24 is plenty for most uses"));
     assert!(html.contains("Leave out characters that look alike"));
     assert!(html.contains("32 bytes (256 bits)"));
     assert!(

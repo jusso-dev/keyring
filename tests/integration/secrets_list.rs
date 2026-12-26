@@ -160,7 +160,7 @@ async fn detail_shows_current_version_without_value() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains(&v2), "shows the newest version");
     assert!(html.contains("text/plain") && html.contains("env=prod"));
-    assert!(html.contains("The value is hidden"));
+    assert!(html.contains("only when you ask"));
     assert!(!html.contains("first-value") && !html.contains("second-value"));
     assert!(w.kv.state.value_reads().is_empty());
 }

@@ -35,6 +35,23 @@
 </div>
 {%- endmacro -%}
 
+{#- A vault's environment. Production is the one to notice. -#}
+{%- macro env(name, production) -%}
+{% if production %}<span class="badge badge-warn">{{ name }}</span>{% else %}{{ name }}{% endif %}
+{%- endmacro -%}
+
+{#- How many pass each security control, as Home and the report show it. -#}
+{%- macro control_bars(controls) -%}
+<ul class="hbar-list">
+  {% for c in controls.iter() %}
+  <li>
+    <div class="hbar-meta"><span>{{ c.shown_as }}</span> <span>{{ c.of() }}</span></div>
+    <svg class="hbar-svg" viewBox="0 0 220 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-track" x="0" y="0" width="220" height="8"/><rect class="{{ c.css_class }}" x="0" y="0" width="{{ c.bar_width }}" height="8"/></svg>
+  </li>
+  {% endfor %}
+</ul>
+{%- endmacro -%}
+
 {#- Status badges for a secret, certificate or key. "Active" when nothing
     else applies. Each badge has a CSS glyph and a label, so colour is never
     the only signal. -#}
@@ -167,7 +184,7 @@
 {%- macro description_field(value, noun, editing = false) -%}
 {%- let field_name = "description" %}
   <label for="description">Description <span class="muted">(optional)</span></label>
-  <p class="field-help" id="description-help">What this {{ noun }} is for. It's saved as the {{ noun }}'s <span class="mono">description</span> tag, so anyone who can see its tags can read it. Don't put secrets, passwords or personal details here.{% if editing %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="description-help">What this {{ noun }} is for. Anyone who can see its tags can read this, so don't put secrets, passwords or personal details here.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   <textarea id="description" name="description" rows="3" maxlength="256"{% call ident() %}{% endcall %}{% call aria("description", "description-help description-count") %}{% endcall %}>{{ value }}</textarea>
   <p class="field-help" id="description-count" data-count-for="description">Up to 256 characters.</p>
   {% include "_field_error.html" %}
@@ -181,7 +198,7 @@
 {%- macro owner_fields(v, owners, editing = false) -%}
 {%- let field_name = "owner" %}
   <label for="owner">Owner{% if !shell.require_owner %} <span class="muted">(optional)</span>{% endif %}</label>
-  <p class="field-help" id="owner-help">The email address of the person or team who looks after this, such as alex@example.com. One address, saved as the <span class="mono">owner</span> tag, so anyone who can see the tags can read it.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="owner-help">One email address: the person or team who looks after this. Saved as the <span class="mono">owner</span> tag.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.owner_odd %}
   <p class="field-help" id="owner-note">This owner was set outside Keyring and isn't one plain address. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -190,7 +207,7 @@
   {% include "_field_error.html" %}
 {%- let field_name = "notify" %}
   <label for="notify">Notify <span class="muted">(optional)</span></label>
-  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses to tell about this, separated by commas. Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses, separated by commas. Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.notify_odd %}
   <p class="field-help" id="notify-note">This list was set outside Keyring and isn't plain addresses separated by commas. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -206,7 +223,7 @@
 {%- macro reveal_field(r, noun) -%}
 {%- let field_name = "reveal" %}
   <label for="reveal">Reveal limit</label>
-  <p class="field-help" id="reveal-help">How far Keyring will go with this {{ noun }}'s {% if noun == "certificate" %}private key{% else %}value{% endif %}. Copy only hides the value on screen but still sends it to the browser for Copy. No reveal refuses showing, copying and downloading it in Keyring. Saved as the <span class="mono">keyring-reveal</span> tag. It is a Keyring control: the Azure CLI and portal aren't limited by it. {% if r.limited %} Loosening it is recorded{% if shell.step_up %}, and asks you to confirm it's you first: then you come back to this form and fill it in again{% endif %}.{% endif %}</p>
+  <p class="field-help" id="reveal-help">{% if noun == "certificate" %}For its private key, which either limit stops being downloaded in Keyring.{% else %}Copy only keeps the value off the screen, though Copy still sends it to the browser. No reveal refuses to show or copy it.{% endif %} The Azure CLI and portal aren't limited. Saved as the <span class="mono">keyring-reveal</span> tag.{% if r.limited %} Loosening it is recorded{% if shell.step_up %}, and asks you to confirm it's you first: then you come back to this form and fill it in again{% endif %}.{% endif %}</p>
   {%- if let Some(odd) = r.odd %}
   <p class="field-help" id="reveal-note">This limit was set outside Keyring as <span class="mono">{{ odd }}</span>, which Keyring doesn't know, so it treats it as No reveal. It's kept as it is unless you choose another.</p>
   {%- endif %}
@@ -295,11 +312,6 @@
     tag. A tag the filter couldn't find again is shown without a link. -#}
 {%- macro tag_links(list, base) -%}
 {%- if list.is_empty() %}<span class="muted">None</span>{% else %}<ul class="tag-list">{% for (k, v) in list.iter() %}<li>{% if let Some(href) = crate::routes::tag_rows::filter_href(base, k, v) %}<a class="tag" href="{{ href }}">{{ k }}{% if !v.is_empty() %}={{ v }}{% endif %}</a>{% else %}<span class="tag">{{ k }}{% if !v.is_empty() %}={{ v }}{% endif %}</span>{% endif %}</li>{% endfor %}</ul>{% endif -%}
-{%- endmacro -%}
-
-{#- Said once at the top of each form, so "(optional)" is the only marker. -#}
-{%- macro optional_note() -%}
-<p class="muted">Every field is needed unless it says optional.</p>
 {%- endmacro -%}
 
 {#- Permission hints (src/routes/hints.rs). `needs` is the role to name, or

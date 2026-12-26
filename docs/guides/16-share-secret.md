@@ -39,7 +39,7 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
    If your Keyring asks you to confirm it's you, you see **Confirm it's you**, sign in again, and come back to the form.
 
-   The page says Keyring gives the person or group "the Key Vault Secrets User role on this one secret, as you, until the date you pick".
+   The page says Keyring gives the person or group "the Key Vault Secrets User role on this one secret until the date you pick". It does that as you.
 
 2. In **Share with**, type part of a name and pick the person or security group from the list. Or type their exact email address or object ID.
 
