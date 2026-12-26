@@ -46,7 +46,7 @@
     </fieldset>
     {% include "_field_error.html" %}
     {% let field_name = "expires" %}
-    <label for="expires">Expires <span class="muted">(optional, UTC)</span></label>
+    <label for="expires">Expires <span class="muted">(optional)</span></label>
     <p class="field-help" id="expires-help">A date in UTC. After the end of that day the key no longer signs, encrypts or wraps, but still verifies, decrypts and unwraps: disable it to stop those too. Leave blank for no expiry.</p>
     <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
     {% include "_field_error.html" %}

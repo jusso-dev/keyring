@@ -80,7 +80,7 @@
       <th scope="row" class="item-name nowrap"><a href="/v/{{ v.name }}/secrets">{{ v.name }}</a>{% if selected.as_deref() == Some(v.name.as_str()) %} <span class="badge">Current</span>{% endif %}</th>
       {% let env_label = crate::environments::EnvLabel::of(v) %}
       <td class="nowrap">{% if env_label.is_empty() %}<span class="muted">None</span>{% else %}{{ ui::env(env_label.name, env_label.is_production()) }}{% endif %}</td>
-      <td class="cell-fluid"><span class="clip clip-md">{{ ui::or_none(v.subscription_name) }}</span></td>
+      <td class="cell-fluid cell-wide"><span class="clip clip-md">{{ ui::or_none(v.subscription_name) }}</span></td>
       <td class="cell-fluid col-p4">{% if v.resource_group.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(v.resource_group, "md", 22, "resource group") %}{% endcall %}{% endif %}</td>
       <td class="nowrap col-p4">{{ ui::or_none(v.location) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(crate::owner::vault_display(v.tags)) }}</td>
@@ -92,7 +92,7 @@
         <form method="post" action="/vaults/select">
           <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
           <input type="hidden" name="name" value="{{ v.name }}">
-          <button type="submit" class="button-small">Open<span class="visually-hidden"> {{ v.name }}</span></button>
+          <button type="submit" class="button-secondary button-small">Open<span class="visually-hidden"> {{ v.name }}</span></button>
         </form>
       </td>
     </tr>

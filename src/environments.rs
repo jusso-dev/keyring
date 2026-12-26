@@ -361,10 +361,8 @@ pub struct PresentCell {
     pub expiry: ExpiryState,
     pub not_yet_valid: bool,
     pub changed: String,
-    pub changed_note: String,
     pub stale: String,
     pub expires: String,
-    pub expires_note: String,
     pub content_type: String,
     pub type_shown: String,
     pub owners: OfItem,
@@ -600,16 +598,8 @@ impl Matrix {
                             expiry: exp,
                             not_yet_valid: item.not_before.is_some_and(|n| n > now),
                             changed: item.created.map(dates::format_date).unwrap_or_default(),
-                            changed_note: item
-                                .created
-                                .map(|c| dates::relative_days(c, now))
-                                .unwrap_or_default(),
                             stale,
                             expires: item.expires.map(dates::format_date).unwrap_or_default(),
-                            expires_note: item
-                                .expires
-                                .map(|e| dates::relative_days(e, now))
-                                .unwrap_or_default(),
                             content_type: item.content_type.clone(),
                             type_shown: crate::secret_types::shown(&item.content_type).to_owned(),
                             owners: owners.clone(),

@@ -139,7 +139,7 @@
           <div><span class="badge badge-error">Missing</span></div>
           <div class="small env-cell-actions">
             <a href="{{ self.create_href(col.vault, row.name, row.type_slug) }}">Create<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>
-            {% if let Some(src) = row.copy_source %}<a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ src }}</a>{% endif %}
+            {% if let Some(src) = row.copy_source %}<a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ self.short_name(src) }}</a>{% endif %}
           </div>
         {% when crate::environments::CellState::Managed %}
           <a href="/v/{{ col.vault }}/certificates/{{ row.name }}">Certificate<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>

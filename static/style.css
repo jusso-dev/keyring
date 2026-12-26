@@ -1130,6 +1130,8 @@ table.ledger th.mono,
 td.note-cell, td.owner-cell, td.owner-cell .mono, td.tech, td.tag-cell { white-space: nowrap; overflow-wrap: normal; }
 td.note-cell .clip { font-size: var(--text-caption); line-height: var(--lh-caption); }
 td .badge + .mono.small { font-size: var(--text-caption); }
+/* "None" is ours, not a technical value. */
+td.mono > .muted { font-family: var(--font-body); font-size: var(--text-body); }
 table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 @media (min-width: 48rem) {
   .cell-fluid { max-width: 0; }
@@ -1284,7 +1286,7 @@ section.panel h2 { margin-top: 0; }
 
 /* Forms: one column */
 .stacked { max-width: 40rem; }
-.stacked > .form-heading:first-of-type { margin-top: var(--space-xs); }
+.stacked > input[type="hidden"] + .form-heading { margin-top: var(--space-xs); }
 .stacked .tag-rows { margin-top: var(--space-lg); }
 .stacked .tag-rows > legend { margin-top: 0; }
 .stacked .tag-rows > legend .muted { font-weight: 400; }
@@ -1292,7 +1294,7 @@ section.panel h2 { margin-top: 0; }
 .stacked .tag-rows > legend {
   display: block;
   width: 100%;
-  margin: var(--space-lg) 0 0;
+  margin: var(--space-lg) 0 var(--space-3xs);
   padding: 0;
   font-size: var(--text-subtitle);
   line-height: var(--lh-subtitle);
@@ -1302,7 +1304,6 @@ section.panel h2 { margin-top: 0; }
 .stacked .field-label { margin: var(--space-sm) 0 var(--space-3xs); }
 .field-label { font-weight: 600; }
 .stacked .field-label + .form-note { margin-bottom: var(--space-2xs); }
-.stacked .form-heading + :is(.field-help, .form-note) { margin-top: var(--space-3xs); margin-bottom: 0; }
 .stacked > fieldset:has(> .form-heading) { margin-top: var(--space-lg); }
 .stacked fieldset > .form-heading { margin-top: 0; }
 .stacked .field-row > div > label { margin-top: var(--space-sm); }
@@ -1328,6 +1329,9 @@ textarea[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: i
 .field-row { display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); }
 .field-row input { width: 12rem; max-width: 100%; }
 .field-row + .field-help { margin-top: var(--space-3xs); }
+/* Help for a tick box or a set of them lines up with their labels. */
+.checkbox + .field-help { margin-top: var(--space-3xs); padding-left: 1.5rem; }
+.field-help .mono, .form-note .mono { white-space: nowrap; line-height: 1; }
 .checkbox { display: flex; align-items: center; gap: var(--space-2xs); margin-top: var(--space-xs); }
 fieldset .checkbox { margin-top: var(--space-2xs); }
 .checkbox label { margin: 0; font-weight: 400; }

@@ -354,6 +354,21 @@ impl MatrixPage {
         }
     }
 
+    /// `vault` by its environment, when no other column has the same one.
+    fn short_name<'a>(&'a self, vault: &'a str) -> &'a str {
+        let env = |v: &str| {
+            let of = self.columns.iter().find(|c| c.vault == v);
+            of.map_or("", |c| c.env.name.as_str())
+        };
+        let name = env(vault);
+        let same = self.columns.iter().filter(|c| c.env.name == name).count();
+        if name.is_empty() || same > 1 {
+            vault
+        } else {
+            name
+        }
+    }
+
     fn copy_href(&self, src_vault: &str, name: &str, to_vault: &str) -> String {
         let enc = crate::auth::return_to::encode;
         format!(
