@@ -13,6 +13,7 @@
 
 <form method="post" action="/environments/set" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="vaults" value="{{ vaults_csv }}">
 
   {% call ui::name_field(form.name, "secret") %}{% endcall %}

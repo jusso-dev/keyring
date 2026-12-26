@@ -3,7 +3,7 @@
 //! Nothing here is written to disk. Restarting Keyring signs everyone out.
 //! Running more than one copy needs sticky sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,6 +28,9 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// How long a vault's list of names and properties is reused by search and
 /// the expiry dashboard before Key Vault is asked again.
 pub const LIST_TTL: Duration = Duration::from_secs(60);
+
+/// Most one-use forms a session remembers having acted on.
+const MAX_SPENT_FORMS: usize = 100;
 
 /// Most sessions one person (by object ID, else `sub`) has at once. A new
 /// sign-in past this ends their session idle the longest, so a script that
@@ -287,6 +290,9 @@ pub struct Session {
     pending_upload: Mutex<Option<PendingUpload>>,
     /// A secrets import between "preview" and "import". Memory only.
     pending_import: Mutex<ImportSlot>,
+    /// One-use forms acted on already, the latest last.
+    /// See [`Self::take_form`].
+    spent_forms: Mutex<VecDeque<String>>,
     /// Each vault's list, read in full, for [`LIST_TTL`], with a generation
     /// counter so a read started before a change can't put its stale answer
     /// back. See [`CachedList`].
@@ -499,6 +505,21 @@ impl Session {
         {
             v.id = Some(id);
         }
+    }
+
+    /// Take the one-use `id` of a form, just before doing what it asks.
+    /// False when it was taken before: a browser sends a form again when
+    /// somebody reloads the page that answered it, or goes back to it.
+    pub(crate) fn take_form(&self, id: &str) -> bool {
+        let mut spent = lock(&self.spent_forms);
+        if spent.iter().any(|s| s == id) {
+            return false;
+        }
+        if spent.len() >= MAX_SPENT_FORMS {
+            spent.pop_front();
+        }
+        spent.push_back(id.to_owned());
+        true
     }
 
     /// The list read from `vault` within the last [`LIST_TTL`], if any.
@@ -1009,6 +1030,7 @@ impl SessionStore {
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),
+            spent_forms: Mutex::new(VecDeque::new()),
             lists: Mutex::new(ListCache::default()),
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
@@ -1366,6 +1388,21 @@ pub(crate) mod tests {
         assert!(s.cached_list_at("kv-a", t0).is_none(), "stale list kept");
         s.keep_list_at("kv-a", Vec::new(), t0);
         assert!(s.cached_list_at("kv-a", t0).is_some());
+    }
+
+    #[test]
+    fn a_form_is_taken_once_and_the_oldest_are_forgotten() {
+        let store = SessionStore::default();
+        let id = store.create(user(), tokens());
+        let s = store.get(&id).unwrap();
+        let form = |n: usize| format!("form-{n}");
+        for n in 0..MAX_SPENT_FORMS {
+            assert!(s.take_form(&form(n)));
+        }
+        assert!((0..MAX_SPENT_FORMS).all(|n| !s.take_form(&form(n))));
+        assert!(s.take_form(&form(MAX_SPENT_FORMS)), "there is always room");
+        assert_eq!(lock(&s.spent_forms).len(), MAX_SPENT_FORMS);
+        assert!(!s.take_form(&form(1)));
     }
 
     #[test]

@@ -370,6 +370,58 @@ async fn other_environments_are_asked_for_the_one_name() {
     assert!(html.contains("Disabled"), "the others still show");
 }
 
+/// The page of results came from the form, so to reload it, or go Back to it,
+/// is to send the form again. What somebody has set since stays.
+#[tokio::test]
+async fn the_set_form_sent_again_writes_nothing() {
+    use support::browser::untouched_form;
+    let w = multi_world(&[]).await;
+    let set = "/environments/set";
+    let page = format!("{set}?vaults=kv-payments-dev,kv-payments-prod&name=api-key");
+    let filled = |html: &str| {
+        let mut form = untouched_form(html, set);
+        form.retain(|(k, _)| k != "csrf");
+        for (id, v) in [("env-val-1", "for-dev"), ("env-val-2", "for-prod")] {
+            form.iter_mut().find(|(k, _)| k == id).unwrap().1 = v.into();
+        }
+        form
+    };
+    let form = filled(&w.get(&page).await.1);
+    let send = async |form: &[(String, String)]| {
+        let fields: Vec<_> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        w.post(set, &fields).await
+    };
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    w.prod.put("api-key", "set by a colleague");
+
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains("This form was sent already"), "{html}");
+    assert!(html.contains("/environments?vaults="), "{html}");
+    assert_eq!(
+        w.prod.current("api-key").unwrap().value,
+        "set by a colleague"
+    );
+    assert_eq!(
+        (
+            w.dev.version_count("api-key"),
+            w.prod.version_count("api-key")
+        ),
+        (1, 2)
+    );
+
+    // One that was refused wrote nothing, so it can be put right and sent.
+    let mut wrong = filled(&w.get(&page).await.1);
+    wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "not a name".into();
+    let (status, _) = send(&wrong).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "api-key".into();
+    let (status, html) = send(&wrong).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(w.prod.version_count("api-key"), 3);
+}
+
 #[tokio::test]
 async fn set_across_environments_writes_distinct_values_and_guards_duplicates() {
     let w = multi_world(&[]).await;
