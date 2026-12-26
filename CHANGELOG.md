@@ -252,6 +252,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - Tag names on a key can be 256 characters, not 512. A vault closed by a network security perimeter passes the network check. The note on a key's expiry date says what still works after it, and the role named for seeing a rotation policy is the least that will do.
 
 ### Added
+- `scripts/browsers.sh` tries what the page scripts do in Chromium, WebKit (Safari's engine) and Firefox, on the demo.
 - **Keys**: the list has the **Status** filter and the links to the expired, expiring and disabled ones that **Secrets** has. **Certificates** has a link to the disabled ones.
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.
 - The documentation was checked claim by claim against the code, and about 40 statements corrected: what step-up, reasons and required audit cover, the managed identity's storage role, parameters said not to exist, refusal codes, and what has been confirmed on a real tenant. A test now fails when a document names a source, test or template file that isn't there.

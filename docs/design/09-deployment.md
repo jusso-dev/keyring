@@ -8,7 +8,7 @@ Keyring runs as one container on Azure App Service or Azure Container Apps, depl
 
 ## Hosting paths
 
-Nothing in the repository deploys anything by itself. A deployer runs each step (`docs/deploy.md`), and CI only runs `az bicep build` on every template and example parameter file.
+Nothing in the repository deploys anything by itself. A deployer runs each step (`docs/deploy.md`), and CI only builds every template and example parameter file, and works the deployment templates out on the runner (`tools/bicep/check.py`), with no sign-in.
 
 | | App Service | Container Apps |
 |---|---|---|

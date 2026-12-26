@@ -1,0 +1,194 @@
+// Tries what the page scripts do in real browser engines, on the demo in
+// tests/screenshots.rs. scripts/browsers.sh runs it and says how. The tests in
+// tests/js use stand-ins for the browser, and engines differ in ways those
+// can't show: Safari sends a form again on Back, and doesn't focus a button
+// that is clicked. Nothing is saved, though values of the demo are shown.
+
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+// As in scripts/screenshots.mjs.
+function loadPlaywright() {
+  for (const dir of (process.env.PATH || "").split(":")) {
+    if (dir.endsWith(join("node_modules", ".bin")) && existsSync(join(dir, "..", "playwright", "package.json"))) {
+      return createRequire(join(dir, "..", "noop.js"))("playwright");
+    }
+  }
+  throw new Error("Playwright not found. Run this through scripts/browsers.sh.");
+}
+
+const playwright = loadPlaywright();
+const base = `http://127.0.0.1:${process.env.KEYRING_DEMO_PORT || "3999"}`;
+const [cookieName, cookieValue] = (process.env.KEYRING_DEMO_COOKIE || "").split("=");
+if (!cookieName || !cookieValue) {
+  throw new Error("Set KEYRING_DEMO_COOKIE to the line the demo prints, such as keyring_session=abc.");
+}
+const vault = "/v/kv-payments-prod";
+const secret = `${vault}/secrets/stripe-webhook-secret`;
+
+const show = async (page) => {
+  await page.goto(base + secret);
+  await page.locator('form[action$="/reveal"] button[type=submit]').click();
+  await page.waitForSelector("[data-reveal]");
+  const value = await page.locator("[data-secret-value]").first().inputValue();
+  assert.ok(value.length > 5, "the value is shown");
+  return value;
+};
+// What a person could read on the page, a value in a field included.
+const readable = (page) =>
+  page.evaluate(() => document.body.innerText + [...document.querySelectorAll("input, textarea")].map((e) => e.value).join(" "));
+const focused = (page) => page.evaluate(() => document.activeElement.textContent.trim() || document.activeElement.id);
+
+const checks = {
+  async "a list is filtered as you type"(page) {
+    await page.goto(`${base}${vault}/secrets`);
+    const rows = page.locator("tbody tr:visible");
+    const all = await rows.count();
+    await page.locator("form[data-live-filter] input[type=search]").pressSequentially("stripe");
+    assert.ok((await rows.count()) > 0 && (await rows.count()) < all);
+  },
+
+  async "a value is shown, copied, and gone with Hide"(page) {
+    const value = await show(page);
+    await page.locator("[data-copy]").first().click();
+    await page.waitForFunction(() => /^Copied/.test(document.querySelector("[data-copy-status]").textContent));
+    await page.locator("[data-hide-link]").click();
+    await page.waitForSelector("[data-reveal]", { state: "detached" });
+    assert.ok(!(await readable(page)).includes(value));
+  },
+
+  async "Back never shows a value again"(page) {
+    const posts = [];
+    page.on("request", (r) => r.method() === "POST" && posts.push(r.url()));
+    const ways = {
+      Hide: () => page.locator("[data-hide-link]").click(),
+      "a link": () => page.locator(`nav a[href="${vault}/keys"]`).first().click(),
+      "an address": () => page.goto(`${base}/vaults`),
+    };
+    for (const [way, leave] of Object.entries(ways)) {
+      const value = await show(page);
+      posts.length = 0;
+      await leave();
+      await page.waitForSelector("[data-reveal]", { state: "detached" });
+      await page.waitForLoadState();
+      await page.goBack();
+      assert.equal(new URL(page.url()).pathname, secret, `left by ${way}`);
+      assert.ok(!(await readable(page)).includes(value), `left by ${way}`);
+      assert.deepEqual(posts, [], `left by ${way}: no form is sent again`);
+    }
+  },
+
+  async "the keyboard pins a secret, and Home has it"(page) {
+    await page.goto(base + secret);
+    const pin = page.locator("button[aria-pressed]");
+    await pin.focus();
+    await page.keyboard.press("Space");
+    assert.equal(await pin.getAttribute("aria-pressed"), "true");
+    await page.goto(`${base}/`);
+    assert.ok((await page.locator("main").innerText()).includes("stripe-webhook-secret"));
+  },
+
+  async "focus follows the tag rows"(page) {
+    await page.goto(`${base}${vault}/secrets/-/new`);
+    const names = page.locator("input[data-tag-name]");
+    const before = await names.count();
+    await page.getByRole("button", { name: "Add a tag" }).click();
+    assert.equal(await names.count(), before + 1);
+    assert.equal(await focused(page), await names.last().getAttribute("id"));
+    await page.getByRole("button", { name: /^Remove tag/ }).last().click();
+    assert.match(await focused(page), /^(Remove|Add a tag)/);
+  },
+
+  async "the generator fills the form it came from"(page) {
+    await page.goto(`${base}${vault}/secrets/-/new`);
+    const [generator] = await Promise.all([
+      page.context().waitForEvent("page"),
+      page.locator('a[href*="/generator"][target]').first().click(),
+    ]);
+    await generator.locator('main form button[type="submit"]').first().click();
+    await generator.locator("[data-use-value]").click();
+    await page.waitForFunction(() => document.getElementById("value").value.length > 8);
+  },
+
+  async "Escape closes a menu and goes back to its button"(page) {
+    await page.goto(base + secret);
+    const more = page.locator('details[data-behavior="menu"] > summary').first();
+    await more.click();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await more.evaluate((e) => [e.parentElement.open, document.activeElement === e]), [false, true]);
+  },
+
+  // Each kind of page once, at a phone's width and a desktop's.
+  async "no page has script errors, blocked files or sideways scrolling"(page) {
+    const wrong = [];
+    // Chrome's advice on a header that Keyring has no use for.
+    const advice = /cross-origin isolated/;
+    page.on("console", (m) => /error|warning/.test(m.type()) && !advice.test(m.text()) && wrong.push(`${page.url()}: ${m.text()}`));
+    page.on("pageerror", (e) => wrong.push(`${page.url()}: ${e.message}`));
+    page.on("response", (r) => r.url().includes("/static/") && r.status() >= 400 && wrong.push(`${r.url()}: ${r.status()}`));
+    const kind = (path) => path.replace(/=[^&]*/g, "").replace(/^\/v\/[^/?]+/, "/v").replace(/\/(secrets|certificates|keys)\/(?!-)[^/?]+/, "/$1/:name");
+    const seen = new Set();
+    const next = ["/", `${vault}/secrets`, `${vault}/certificates`, `${vault}/keys`];
+    while (next.length && seen.size < 120) {
+      const path = next.shift();
+      if (seen.has(kind(path))) continue;
+      seen.add(kind(path));
+      // A certificate's public part, or a CSV file, isn't a page.
+      const answer = await page.goto(base + path).catch((e) => {
+        if (!/Download is starting|ERR_ABORTED/.test(e.message)) throw e;
+      });
+      if (!answer) continue;
+      if (answer.status() >= 500) wrong.push(`${path}: ${answer.status()}`);
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        const [over, short] = await page.evaluate(() => [
+          document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          [...document.querySelectorAll("main :is(select, button, input:not([type=checkbox], [type=radio], [type=hidden]))")]
+            .filter((e) => e.offsetParent && e.offsetHeight < 24)
+            .map((e) => e.id || e.textContent.trim()),
+        ]);
+        if (over > 0) wrong.push(`${path}: ${over}px too wide at ${width}`);
+        if (short.length) wrong.push(`${path}: under 24px tall at ${width}: ${short}`);
+      }
+      const links = await page.$$eval("a[href]", (all) => all.map((a) => a.getAttribute("href")));
+      next.push(...links.filter((l) => l.startsWith("/") && !l.startsWith("/auth/")));
+    }
+    assert.ok(seen.size > 50, `${seen.size} kinds of page`);
+    assert.deepEqual([...new Set(wrong)], []);
+  },
+};
+
+async function tryAll(engine) {
+  const browser = await playwright[engine].launch();
+  let failed = 0;
+  for (const [name, check] of Object.entries(checks)) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 850 } });
+    await context.addCookies([{ name: cookieName, value: cookieValue, url: base }]);
+    if (engine === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    try {
+      await check(page);
+      console.log(`ok      ${engine}: ${name}`);
+    } catch (e) {
+      failed += 1;
+      console.log(`FAILED  ${engine}: ${name}\n${e.message.split("\n").slice(0, 12).join("\n")}`);
+    }
+    await context.close();
+  }
+  await browser.close();
+  return failed;
+}
+
+const engines = (process.env.KEYRING_BROWSERS || "chromium webkit firefox").split(/[\s,]+/).filter(Boolean);
+const failed = await Promise.all(
+  engines.map((engine) =>
+    tryAll(engine).catch((e) => {
+      console.log(`FAILED  ${engine}: it didn't start\n${e.message.split("\n")[0]}`);
+      return 1;
+    }),
+  ),
+);
+process.exit(failed.some((n) => n > 0) ? 1 : 0);

@@ -21,7 +21,7 @@ Architecture and threat details are in [docs/architecture.md](../architecture.md
 3. [Architecture and invariants](#3-architecture-and-invariants)
 4. [Adding a route, audit action or setting](#4-adding-a-route-audit-action-or-setting)
 5. [Running the local end-to-end demo and Playwright screenshots](#5-running-the-local-end-to-end-demo-and-playwright-screenshots)
-6. [Bicep templates and container build](#6-bicep-templates-and-container-build)
+6. [Bicep and Terraform templates, and container build](#6-bicep-and-terraform-templates-and-container-build)
 7. [Continuous integration and release provenance](#7-continuous-integration-and-release-provenance)
 8. [Building the PDF and Word documentation suite](#8-building-the-pdf-and-word-documentation-suite)
 
@@ -144,9 +144,17 @@ KEYRING_SHOTS=guides KEYRING_DEMO_COOKIE=keyring_session=<id> scripts/screenshot
 
 The Playwright script writes desktop and mobile screenshots into `docs/images/screenshots/` and walkthrough screenshots into `docs/images/guides/`.
 
+After a change to a page script or the stylesheet, try the demo in the browser engines too. It takes a few seconds, and Safari differs from the others in ways that `tests/js` can't show:
+
+```sh
+KEYRING_DEMO_COOKIE=keyring_session=<id> scripts/browsers.sh
+```
+
+It filters a list, shows, copies and hides a value, goes Back by every way, pins, adds and removes tags, uses the generator and the menus, and then opens every kind of page at a phone's width and a desktop's, looking for script errors, blocked files, sideways scrolling and controls too small to touch. CI doesn't run it.
+
 ---
 
-## 6. Bicep templates and container build
+## 6. Bicep and Terraform templates, and container build
 
 Validate every Bicep template and parameter file locally with the Azure CLI:
 
@@ -164,6 +172,19 @@ for f in */*.example.bicepparam; do
 done
 ```
 
+A build says only that a template is well formed. Check what the deployment templates refuse, such as an address range that is too wide, and what their safe setups come out as. Bicep works them out on your machine: there is no sign-in and nothing is deployed.
+
+```sh
+python3 tools/bicep/check.py
+```
+
+The Terraform modules and stacks have the same kind of tests, as plans against mocked providers:
+
+```sh
+cd infra/terraform/stacks/app-service   # or any other module or stack
+terraform init -backend=false && terraform test
+```
+
 Build and run the hardened distroless container locally:
 
 ```sh
@@ -178,7 +199,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 ## 7. Continuous integration and release provenance
 
-- `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
+- `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations, and `tools/bicep/check.py`), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
 - `.github/workflows/release.yml` builds signed `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 
