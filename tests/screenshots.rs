@@ -653,8 +653,8 @@ async fn serve_demo_for_screenshots() {
             "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
         ),
     ]);
-    let config =
-        keyring::config::Config::from_lookup(|k| env.get(k).cloned()).expect("demo config");
+    let lookup = |k: &str| env.get(k).cloned().or_else(|| support::nowhere(k));
+    let config = keyring::config::Config::from_lookup(lookup).expect("demo config");
 
     use keyring::auth::session::{User, UserId, UserTokens};
     let state = keyring::AppState::new(config);

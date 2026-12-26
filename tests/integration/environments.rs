@@ -72,7 +72,10 @@ async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
     for (k, v) in extra {
         env.insert(k, (*v).to_owned());
     }
-    let config = keyring::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    let config = keyring::config::Config::from_lookup(|k| {
+        env.get(k).cloned().or_else(|| support::nowhere(k))
+    })
+    .unwrap();
     let state = keyring::AppState::new(config);
     let session_id = state.sessions.create(
         keyring::auth::session::User {

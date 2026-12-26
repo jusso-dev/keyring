@@ -52,6 +52,37 @@ pub(crate) const MI_ACS_TOKEN: &str = "mi-acs-token";
 pub(crate) const ACS_RESOURCE: &str = "https://communication.azure.com";
 pub(crate) const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/// Where a service is that a test has no mock for: nothing listens there, so
+/// it can't be reached. Without it Keyring's own defaults are Microsoft's
+/// addresses, and a test would call them.
+pub(crate) const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// The settings that keep a test on this machine, for a lookup to end with.
+pub(crate) fn nowhere(name: &str) -> Option<String> {
+    [
+        "KEYRING_TEST_MANAGEMENT_URL",
+        "KEYRING_TEST_LOGANALYTICS_URL",
+        "KEYRING_TEST_GRAPH_URL",
+    ]
+    .contains(&name)
+    .then(|| NOWHERE.to_owned())
+}
+
+/// No test may call a service that isn't on this machine.
+pub(crate) fn assert_local(config: &Config) {
+    for url in [
+        &config.authority_host,
+        &config.management_url,
+        &config.loganalytics_url,
+        &config.graph_url,
+    ] {
+        assert!(
+            url.starts_with("http://127.0.0.1:"),
+            "this test would call {url}: end its settings with support::nowhere"
+        );
+    }
+}
+
 pub(crate) fn config_with(authority: &str, base_url: &str) -> Config {
     let authority = authority.to_owned();
     let base_url = base_url.to_owned();
@@ -63,7 +94,7 @@ pub(crate) fn config_with(authority: &str, base_url: &str) -> Config {
             "ENTRA_AUTHORITY_HOST" => authority.clone(),
             "APP_BASE_URL" => base_url.clone(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -93,7 +124,7 @@ pub(crate) fn config_with_identity(
             "ENTRA_AUTHORITY_HOST" => authority.clone(),
             "APP_BASE_URL" => base_url.clone(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -621,6 +652,7 @@ fn signed_in_app_with(
 ) -> (keyring::AppState, axum::Router, String) {
     use keyring::auth::session::{User, UserTokens};
     use keyring::secret::Secret;
+    assert_local(&config);
     let mut state = keyring::AppState::new(config);
     if let Some(limits) = limits {
         state.fanout = limits;
@@ -2355,7 +2387,7 @@ pub(crate) fn config_with_arm(idp: &MockIdp, arm: &MockArm) -> Config {
             "KEYRING_TEST_MANAGEMENT_URL" => arm_url.clone(),
             "APP_BASE_URL" => "http://localhost:3000".to_owned(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -2458,7 +2490,8 @@ async fn world_over_with(
     for (k, v) in extra {
         env.insert(k, (*v).to_owned());
     }
-    let mut config = Config::from_lookup(|k| env.get(k).cloned()).expect("test config");
+    let mut config =
+        Config::from_lookup(|k| env.get(k).cloned().or_else(|| nowhere(k))).expect("test config");
     tweak(&mut config);
     let (state, app, cookie) = signed_in_app_with(config, limits);
     let id = cookie.split('=').nth(1).unwrap().to_owned();

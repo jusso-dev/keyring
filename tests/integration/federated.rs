@@ -393,7 +393,7 @@ async fn a_wrong_identity_header_is_a_failure_not_a_token() {
                 "ENTRA_AUTHORITY_HOST" => authority.clone(),
                 "APP_BASE_URL" => "http://localhost:3000".to_owned(),
                 "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-                _ => return None,
+                _ => return support::nowhere(k),
             })
         })
         .unwrap()
@@ -529,7 +529,7 @@ async fn imds_mode_sends_metadata_header_and_2018_api_version() {
             "ENTRA_AUTHORITY_HOST" => authority.clone(),
             "APP_BASE_URL" => "http://localhost:3000".to_owned(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return support::nowhere(k),
         })
     })
     .unwrap();
