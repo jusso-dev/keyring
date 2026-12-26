@@ -216,11 +216,7 @@ impl ReviewPage {
 
     /// The copy's `keyring-reveal`, said on the review.
     fn limit_word(&self) -> &'static str {
-        match self.carried {
-            crate::reveal_limit::Limit::Open => "",
-            crate::reveal_limit::Limit::CopyOnly => "copy only",
-            crate::reveal_limit::Limit::NoReveal => "no reveal",
-        }
+        self.carried.in_words()
     }
 }
 

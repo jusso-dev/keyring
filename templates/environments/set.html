@@ -62,7 +62,7 @@
 
   {% let field_name = "expires" %}
   <label for="expires">Expires <span class="muted">(optional)</span></label>
-  <p class="field-help" id="expires-help">A date in UTC. The secret works until the end of that day.</p>
+  <p class="field-help" id="expires-help">A date in UTC. The secret expires at the end of that day, which is only a record: Key Vault still gives it to apps until it's disabled.</p>
   <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 

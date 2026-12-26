@@ -154,9 +154,11 @@ fn parse_log_time(raw: &str) -> Option<LogTime> {
     })
 }
 
-/// Whole days from `now` to `ts`, rounded towards now.
-fn whole_days(ts: i64, now: i64) -> i64 {
-    ts.saturating_sub(now) / 86_400
+/// Days on the calendar, in UTC, from `now` to `ts`: 0 on the same date,
+/// whatever the hours. Everything here shows dates in UTC, so what is called
+/// "today" has today's date beside it.
+pub fn whole_days(ts: i64, now: i64) -> i64 {
+    ts.div_euclid(86_400) - now.div_euclid(86_400)
 }
 
 /// Is `ts` no more than `days` days off? Counted as [`relative_days`] says
@@ -165,7 +167,7 @@ pub fn within_days(ts: i64, now: i64, days: i64) -> bool {
     whole_days(ts, now) <= days
 }
 
-/// "in 3 days", "today", "5 days ago". Whole days, rounded towards now.
+/// "in 3 days", "today", "5 days ago", by the calendar ([`whole_days`]).
 pub fn relative_days(ts: i64, now: i64) -> String {
     let days = whole_days(ts, now);
     match days {
@@ -319,6 +321,17 @@ mod tests {
         let now = 1_000_000;
         assert_eq!(relative_days(now + 3 * 86_400, now), "in 3 days");
         assert_eq!(relative_days(now + 3600, now), "today");
+        // 1970-01-12, at 13:46. An expiry is the last second of its day.
+        let midnight = 11 * 86_400;
+        for (ts, now, says) in [
+            (midnight - 1, midnight, "1 day ago"),
+            (midnight - 1, midnight + 86_399, "1 day ago"),
+            (midnight + 86_399, midnight, "today"),
+            (midnight + 86_400, midnight + 86_399, "in 1 day"),
+            (midnight - 1, midnight - 86_400, "today"),
+        ] {
+            assert_eq!(relative_days(ts, now), says, "{ts} at {now}");
+        }
         assert_eq!(relative_days(now - 86_400, now), "1 day ago");
         assert_eq!(relative_days(now - 5 * 86_400, now), "5 days ago");
     }

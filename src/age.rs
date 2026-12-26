@@ -115,9 +115,10 @@ pub(crate) fn stale_badge(
     }
 }
 
-/// Whole days since `created`, never below zero.
+/// Days on the calendar since `created`, as the pages say them, never below
+/// zero.
 pub(crate) fn days_since(created: i64, now: i64) -> i64 {
-    ((now - created) / DAY).max(0)
+    dates::whole_days(now, created).max(0)
 }
 
 /// Sort for display: oldest value first, then by vault, type and name.

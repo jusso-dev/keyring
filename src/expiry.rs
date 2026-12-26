@@ -267,10 +267,11 @@ mod tests {
             (30, Group::Within30, Group::Within90),
             (90, Group::Within90, Group::Later),
         ] {
+            let that_day = (NOW / DAY + days) * DAY;
             for (exp, want) in [
-                (NOW + days * DAY, group),
-                (NOW + (days + 1) * DAY - 1, group),
-                (NOW + (days + 1) * DAY, next),
+                (that_day, group),
+                (that_day + DAY - 1, group),
+                (that_day + DAY, next),
             ] {
                 let says = dates::relative_days(exp, NOW);
                 assert_eq!(Group::of(Some(exp), NOW), want, "{says}");

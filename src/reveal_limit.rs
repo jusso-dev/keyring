@@ -62,6 +62,15 @@ impl Limit {
         }
     }
 
+    /// As a page says it in a sentence, and nothing for no limit.
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Self::Open => "",
+            Self::CopyOnly => "copy only",
+            Self::NoReveal => "no reveal",
+        }
+    }
+
     /// Any limit at all: Keyring gives nobody else access to the value.
     pub fn is_on(self) -> bool {
         self != Self::Open

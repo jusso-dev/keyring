@@ -119,7 +119,7 @@
       var clip = navigator.clipboard;
       var ours = clip.readText
         ? clip.readText().then(function (now) {
-            return now === value;
+            return now.replace(/\r\n/g, "\n") === value; // Windows keeps LF as CRLF.
           }, function () {
             return true;
           })
@@ -208,7 +208,7 @@
           say(status, "Copied. Keyring will try to clear the clipboard in " + delay + " seconds.");
         }, function () {
           pending--;
-          if (!gone) say(status, "Couldn't copy. Select the value and copy it yourself.");
+          if (!gone) say(status, "Couldn't copy. Let this page use the clipboard and try again, or select the value if it's shown.");
         });
         copyWait = copyWait.then(function () { return done; });
       });

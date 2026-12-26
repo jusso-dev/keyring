@@ -892,14 +892,6 @@ async fn without_owner(
         .collect()
 }
 
-/// A PEM key or certificate on one line: the form's masked box is a single
-/// line, and the browser takes line breaks out of what is pasted into it.
-/// One whose breaks are written as `\n`, as in a service account's JSON or an
-/// environment variable, is on one line on purpose.
-fn lost_line_breaks(value: &str) -> bool {
-    value.contains("-----BEGIN ") && !value.trim_end().contains('\n') && !value.contains("\\n")
-}
-
 /// What each vault has under `name` now, for the note above its value, and
 /// tag suggestions from those secrets. Names and properties only, from the
 /// cached lists where they are fresh. Nothing when `name` is empty.
@@ -1538,7 +1530,7 @@ async fn check_and_write(
             refusal_code.get_or_insert(Refusal::PasswordPolicy);
             errors.push(err_field, problem);
         }
-        if lost_line_breaks(sec.expose()) {
+        if crate::secret_types::lost_line_breaks(sec.expose()) {
             refusal_code.get_or_insert(Refusal::InvalidRequest);
             errors.push(
                 err_field,

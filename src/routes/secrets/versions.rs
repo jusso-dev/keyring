@@ -133,6 +133,9 @@ struct RollbackPage {
     current: VersionRow,
     /// The current expiry has passed, so the new version won't have one.
     expiry_dropped: bool,
+    /// The older version's reveal limit, when it is the stricter: it comes with
+    /// the value.
+    limit_added: &'static str,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -220,6 +223,14 @@ pub(crate) async fn confirm(
         used_by,
         target: VersionRow::from_item(target, Limit::Open, false),
         current: VersionRow::from_item(&items[0], Limit::Open, true),
+        limit_added: {
+            let old = crate::reveal_limit::of(target.tags());
+            if old > crate::reveal_limit::of(items[0].tags()) {
+                old.in_words()
+            } else {
+                ""
+            }
+        },
         expiry_dropped: items[0].attributes.expires.is_some()
             && carried_expiry(&items[0], now_ts()).is_none(),
         shell,

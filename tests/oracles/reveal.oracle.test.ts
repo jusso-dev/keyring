@@ -72,7 +72,8 @@
  * synchronously nor produces unhandled promise rejections (docs/architecture.md:30).
  *
  * The oracle drives real `static/app.js` through Vite against a virtual DOM,
- * virtual clock, and deferred clipboard (with W3C snapshot-on-read semantics),
+ * virtual clock, and deferred clipboard (with W3C snapshot-on-read semantics,
+ * and line breaks kept as LF or, as Windows does, as CR LF),
  * recording plain-data snapshots at `init`, each step, `final`, and `errors`,
  * and compares them against the pure reference model in `reveal-harness.ts`.
  * Limits: runs on Node stubs rather than a live browser engine, and covers
@@ -115,6 +116,7 @@ const ALL_STATES = [
   'failed-pending-clears-earlier',
   'dedup-concurrent-clear',
   'external-overwrite',
+  'windows-line-breaks',
   'refused-clear',
   'retry-cleared',
   'clipboard-cleared',
@@ -486,6 +488,7 @@ const L2_STATES = [
   'failed-pending-clears-earlier',
   'dedup-concurrent-clear',
   'external-overwrite',
+  'windows-line-breaks',
   'refused-clear',
   'retry-cleared',
   'typed-panel',
@@ -653,6 +656,22 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           actions: [
             { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
             { kind: 'pagehide' },
+          ],
+        }),
+      },
+      {
+        name: 'a value of several lines is cleared from a Windows clipboard',
+        enters: ['windows-line-breaks'],
+        build: (g): RevealHistory => ({
+          ...g,
+          mode: 'plain',
+          clearAfterAttr: '30',
+          clipboardMode: 'full',
+          lineBreaks: 'crlf',
+          secretA: 'pem-line-one\npem-line-two\n',
+          actions: [
+            { kind: 'copy', fieldIndex: 0, outcome: 'ok_sync', postWaitMs: 150 },
+            { kind: 'tick', seconds: 40 },
           ],
         }),
       },
@@ -1110,6 +1129,22 @@ oracleProperty<RevealHistory, RevealModelOutput>({
           useTarget: 'passphrase',
           hasStatusRegion: true,
           actions: [{ kind: 'use_value', postWaitMs: 150 }],
+        }),
+      },
+      {
+        name: 'what use this value explains is heard after the click',
+        enters: ['use-value-opener-gone'],
+        build: (g): RevealHistory => ({
+          ...g,
+          mode: 'generator',
+          clearAfterAttr: '30',
+          clipboardMode: 'full',
+          openerMode: 'same_origin_missing',
+          hasStatusRegion: true,
+          actions: [
+            { kind: 'use_value', postWaitMs: 0 },
+            { kind: 'tick', seconds: 1 },
+          ],
         }),
       },
       {

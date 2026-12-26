@@ -56,7 +56,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 7. Type the value, or select **Generate a value** (or the generate link beside a typed field) to open the generator in a new tab (see the next section).
 
-8. Fill in the optional fields: **Content type** (plain secrets only), **Active from** and **Expires** (dates in UTC; "A secret works until the end of its expiry day."), **Description**, **Owner**, **Notify** and the **Tags** rows. [03 Tags, notes and owners](03-tags-notes-owners.md) explains the last four.
+8. Fill in the optional fields: **Content type** (plain secrets only), **Active from** and **Expires** (dates in UTC; "A secret expires at the end of its day." Apps can still read an expired secret, or one that isn't active yet: disable it to stop that), **Description**, **Owner**, **Notify** and the **Tags** rows. [03 Tags, notes and owners](03-tags-notes-owners.md) explains the last four.
 
 9. Leave **Enabled** ticked unless apps shouldn't read it yet.
 

@@ -240,6 +240,14 @@ pub(crate) fn in_list(content_type: &str) -> &str {
     all.strip_prefix("application/").unwrap_or(all)
 }
 
+/// A PEM key or certificate on one line: a masked box is a single line, and
+/// the browser takes line breaks out of what is pasted into it. One whose
+/// breaks are written as `\n`, as in a service account's JSON or an environment
+/// variable, is on one line on purpose.
+pub(crate) fn lost_line_breaks(value: &str) -> bool {
+    value.contains("-----BEGIN ") && !value.trim_end().contains('\n') && !value.contains("\\n")
+}
+
 /// A stored value that isn't in its type's shape. Says nothing about the
 /// value, so it can't leak any of it.
 #[derive(Debug, PartialEq, Eq)]
@@ -320,6 +328,11 @@ impl TypedValue {
                 problems.push((f.name, format!("Enter the {}.", f.label.to_lowercase())));
             } else if !f.multiline && text.contains(['\n', '\r']) {
                 problems.push((f.name, format!("{} can't have a line break.", f.label)));
+            } else if !f.multiline && lost_line_breaks(text) {
+                problems.push((
+                    f.name,
+                    format!("{} looks like a PEM key or certificate that lost its line breaks: this box holds one line. A secret of the type Password keeps them.", f.label),
+                ));
             } else if text.chars().count() > f.max_chars {
                 problems.push((
                     f.name,

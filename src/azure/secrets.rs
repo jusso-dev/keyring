@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(a(Some(now + 1)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(now + 86_400)).expiry_state(now), ExpiryState::Soon);
         // Any time of the day that a page says is "in 30 days".
-        let soon = now + EXPIRING_SOON_DAYS * 86_400;
+        let soon = (now / 86_400 + EXPIRING_SOON_DAYS) * 86_400;
         assert_eq!(a(Some(soon)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(soon + 86_399)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(soon + 86_400)).expiry_state(now), ExpiryState::Ok);

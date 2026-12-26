@@ -29,7 +29,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    | **Set the description**, **Remove the description** | **Description** (only for setting it) |
    | **Set the owner**, **Remove the owner** | **Owner** (only for setting it) |
    | **Set the notify list**, **Remove the notify list** | **Notify** (only for setting it) |
-   | **Set expiry date** (secrets and keys) | **Expiry date**. "A date in UTC: each one works until the end of that day. Key Vault can't remove an expiry date." |
+   | **Set expiry date** (secrets and keys) | **Expiry date**. "A date in UTC: each one expires at the end of that day. Key Vault can't remove an expiry date." |
    | **Enable**, **Disable** | Nothing |
 
 3. Select **Review changes**.

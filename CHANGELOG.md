@@ -75,6 +75,13 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, with where to look if their diagnostic setting changed lately, and a report where every log is silent says that it can't tell what happened.
 - "Copy to this vault" on a secret's page could be the row's vault or the page's. It says which, as "Copy to dev".
 - The pages that ask before a delete or disable give the item's description and owner, so "ask us first" is read in time, and both name the vault.
+- **Set a new value** on a Login, Database, API key or SSH key saved every field left blank as blank, so changing only the password lost the URL, the user name and the notes. The form says to type every field again, since Keyring doesn't read the current value to fill it in.
+- The forms said that a secret works until the end of its expiry day. [Key Vault gives out expired secrets](https://learn.microsoft.com/azure/key-vault/secrets/about-secrets#date-time-controlled-operations), and ones that aren't active yet. They say so, and to disable a secret to stop it being read.
+- On Windows, a copied value of several lines, such as a private key, stayed on the clipboard: Windows keeps its line breaks another way, so Keyring took it for somebody else's text.
+- A key pasted into a one-line field of an API key or a Login was saved without its line breaks, and a long one cut short by the browser, without a word. Both are refused, with the reason.
+- An expiry late yesterday, or early tomorrow, was called "today". Days are counted by the calendar, in UTC like the dates beside them, on every page and in the emails.
+- The rollback page didn't say that the older version's reveal limit comes with its value, and said that you can roll forward again to a version that is disabled, which Key Vault won't read.
+- A value with Windows line breaks is changed by the browser when it's shown or copied. The page says so.
 - After a mistyped name, the page that asks before a share is revoked said "They will lose" the role, not who. It names them again, and the delete page still has the vault's retention period.
 - A share that PIM refused for want of a role was logged as failed, not denied, and the page showed only Azure's code. PIM says it with another status than the rest of Azure. The page names the roles that can share.
 - **Set across environments** can be sent only once, so when some vaults failed, going back to set those again was refused. The results have a link to a new form for just the vaults that failed.

@@ -90,6 +90,37 @@ async fn reveal_errors_are_explained() {
     assert!(html.contains("Key Vault Secrets User"));
 }
 
+/// HTML turns a Windows line break into LF, and a box of one line leaves a
+/// break out, so the page says that it doesn't show, or copy, quite what is
+/// stored.
+#[tokio::test]
+async fn a_value_a_browser_would_change_says_so() {
+    let login = "application/vnd.keyring.login+json;v=1";
+    let of = |password: &str| {
+        serde_json::json!({"url": "", "username": "sam", "password": password, "notes": "a\nb"})
+            .to_string()
+    };
+    for (content_type, value, said) in [
+        ("text/plain", "one\ntwo\n".to_owned(), false),
+        ("text/plain", "one\r\ntwo".to_owned(), true),
+        (login, of("hunter2"), false),
+        (login, of("hunter2\n"), true),
+    ] {
+        for limit in [None, Some("copy-only")] {
+            let w = support::world().await;
+            w.kv.state.put_with("db", &value, |v| {
+                v.content_type = Some(content_type.into());
+                v.tags
+                    .extend(limit.map(|l| ("keyring-reveal".into(), l.into())));
+            });
+            let html = support::body_text(w.post("/v/kv-test/secrets/db/reveal", &[]).await).await;
+            assert!(html.contains("data-secret-value"), "{html}");
+            let says = html.contains("A browser changes some line breaks in this value");
+            assert_eq!(says, said, "{content_type}, {limit:?}: {value:?}");
+        }
+    }
+}
+
 #[test]
 fn script_is_small_dependency_free_and_same_origin() {
     let js = include_str!("../../static/app.js");

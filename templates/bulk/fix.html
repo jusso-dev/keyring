@@ -49,7 +49,7 @@
   {% include "_field_error.html" %}
   {% else %}
   <label for="expires">Expiry date</label>
-  <p class="field-help" id="expires-help">In UTC: each one works until the end of that day.</p>
+  <p class="field-help" id="expires-help">In UTC: each one expires at the end of that day.</p>
   <input id="expires" name="expires" type="date" value="{{ p.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
   {% include "_field_error.html" %}
   {% endif %}

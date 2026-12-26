@@ -300,6 +300,52 @@ async fn validation_errors_name_the_field_and_echo_no_secret_material() {
     assert!(w.kv.state.current("big-key").is_none());
 }
 
+/// The form for a new value has every field empty, and what is left so is saved
+/// so. It says that before anybody loses a URL by changing a password.
+#[tokio::test]
+async fn a_new_value_warns_that_blank_fields_are_saved_blank() {
+    let w = support::world().await;
+    let login = r#"{"url":"https://a.example","username":"sam","password":"p","notes":"n"}"#;
+    w.kv.state.put_with("shop", login, |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+    });
+    let warns = "a field left blank is saved blank";
+    let (_, html) = w.page("/v/kv-test/secrets/shop/value").await;
+    assert!(html.contains(warns), "{html}");
+    assert!(!html.contains("a.example"), "the old value isn't read");
+    let (_, html) = w.page("/v/kv-test/secrets/-/new?type=login").await;
+    assert!(!html.contains(warns), "there is nothing to lose yet");
+    // Nothing cuts what is pasted to fit without a word.
+    let fields = html.split("name=\"secret_type\"").nth(1).unwrap();
+    let fields = fields.split("Expiry</h2>").next().unwrap();
+    assert!(!fields.contains("maxlength"), "{fields}");
+}
+
+/// A masked box holds one line, and the browser takes the line breaks out of
+/// what is pasted there, so a key would be saved broken.
+#[tokio::test]
+async fn a_pem_key_in_a_one_line_field_is_refused() {
+    let w = support::world().await;
+    let pem = "-----BEGIN PRIVATE KEY-----MIIabc-----END PRIVATE KEY-----";
+    let form = |key| {
+        [
+            ("name", "api"),
+            ("secret_type", "api-key"),
+            ("key", key),
+            ("enabled", "on"),
+        ]
+    };
+    let res = w.post("/v/kv-test/secrets/-/new", &form(pem)).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = support::body_text(res).await;
+    assert!(html.contains("lost its line breaks"), "{html}");
+    assert!(html.contains("id=\"key-error\"") && !html.contains("MIIabc"));
+    // One with its breaks written out is on one line on purpose.
+    let written = "-----BEGIN PRIVATE KEY-----\\nMIIabc\\n-----END PRIVATE KEY-----";
+    let res = w.post("/v/kv-test/secrets/-/new", &form(written)).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
 #[tokio::test]
 async fn malformed_typed_values_show_as_plain_with_a_warning() {
     let w = support::world().await;

@@ -216,6 +216,9 @@ async fn rollback_keeps_a_disabled_secret_disabled_and_says_so() {
         ))
         .await;
     assert!(html.contains("<strong>The new version is disabled</strong>"));
+    // Nor could the disabled one be rolled forward to.
+    assert!(!html.contains("roll forward again the same way"), "{html}");
+    assert!(html.contains("to roll forward to it later, enable it first"));
     let res = w
         .post(
             "/v/kv-test/secrets/db-password/rollback",
@@ -226,6 +229,41 @@ async fn rollback_keeps_a_disabled_secret_disabled_and_says_so() {
     let current = w.kv.state.current("db-password").unwrap();
     assert_eq!(current.value, "good");
     assert!(!current.enabled, "stays disabled, as the page said");
+}
+
+/// A reveal limit on the older version comes back with its value, even when the
+/// current one has none, and the page says so before it is done.
+#[tokio::test]
+async fn the_rollback_page_names_a_limit_that_comes_with_the_value() {
+    for (old, new, says) in [
+        (Some("none"), None, Some("no reveal")),
+        (Some("copy-only"), None, Some("copy only")),
+        (Some("copy-only"), Some("none"), None),
+        (None, Some("none"), None),
+        (None, None, None),
+    ] {
+        let w = support::world().await;
+        let put = |value: &str, limit: Option<&str>| {
+            w.kv.state.put_with("db", value, |v| {
+                v.tags
+                    .extend(limit.map(|l| ("keyring-reveal".into(), l.into())));
+            })
+        };
+        let v1 = put("one", old);
+        put("two", new);
+        let page = format!("/v/kv-test/secrets/db/rollback?version={v1}");
+        let (_, html) = w.page(&page).await;
+        let said = html
+            .split("that version&#39;s reveal limit, <strong>")
+            .nth(1);
+        let said = said.or_else(|| html.split("that version's reveal limit, <strong>").nth(1));
+        assert_eq!(
+            said.map(|s| s.split('<').next().unwrap()),
+            says,
+            "{old:?} {new:?}"
+        );
+        assert!(html.contains("roll forward again the same way"));
+    }
 }
 
 #[tokio::test]

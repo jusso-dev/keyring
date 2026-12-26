@@ -140,6 +140,18 @@ impl RevealedPage {
         format!("\n{}", self.value.expose())
     }
 
+    /// HTML has no CR LF, and a one-line box no line breaks at all, so what is
+    /// on the page isn't quite what is stored.
+    fn changed_by_a_browser(&self) -> bool {
+        match &self.shown {
+            Shown::Typed { fields, .. } => fields.iter().any(|f| {
+                let v = f.value.expose();
+                v.contains('\r') || (!f.multiline && v.contains('\n'))
+            }),
+            _ => self.value.expose().contains('\r'),
+        }
+    }
+
     fn type_label(&self) -> &'static str {
         match &self.shown {
             Shown::Typed { kind, .. } => kind.label(),
