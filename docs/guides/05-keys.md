@@ -57,7 +57,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 8. Under **Rotate**, pick **A number of days after each version is made** or **A number of days before each version expires**, and fill in **Number of days** (at least 7).
 
-9. Fill in **Each version expires after** (days, at least 28, longer than the rotation period) and **Send a near-expiry event** (days before expiry, at least 7). "Every field is optional: leave one blank to turn that part off."
+9. Fill in **Each version expires after** (days, at least 28, longer than the rotation period) and **Send a near-expiry event** (days before expiry, at least 7). "Leave a field blank to turn that part off."
 
 10. Select **Save policy**.
 

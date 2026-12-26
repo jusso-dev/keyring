@@ -462,6 +462,103 @@ fn bold_names_in_the_walkthroughs_are_on_a_page() {
     }
 }
 
+/// Quotes in the walkthroughs that no page has word for word, as Keyring puts
+/// them together: how each begins, and the words of it in the file it names.
+const QUOTES_MADE_UP: &[(&str, &str, &str)] = &[
+    ("Now working in", "src/routes/vaults.rs", "Now working in"),
+    (
+        "Copied. Keyring",
+        "static/app.js",
+        "try to clear the clipboard in",
+    ),
+    (
+        "The second address in Notify",
+        "src/owner.rs",
+        "address in Notify isn't a plain email address",
+    ),
+    (
+        "Set the tag env=prod on",
+        "src/routes/bulk.rs",
+        "Set the tag",
+    ),
+    (
+        "Keyring's password policy: at least",
+        "src/routes/secrets/edit.rs",
+        "Keyring's password policy: ",
+    ),
+    (
+        "Copy only (no private key",
+        "templates/_ui.html",
+        "no private key download",
+    ),
+];
+
+/// A sentence the walkthroughs quote is one that a page has. A number, or
+/// which of a secret, a certificate and a key it is about, is the page's to
+/// fill in, so the words between those are what is looked for.
+#[test]
+fn sentences_quoted_in_the_walkthroughs_are_on_a_page() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &std::path::PathBuf| std::fs::read_to_string(p).unwrap();
+    let re = |p: &str| regex::Regex::new(p).unwrap();
+    let (filled_in, tag) = (re(r"(?s)\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\}"), re(r"<[^<>]+>"));
+    let (space, split_string) = (re(r"\s+"), re(r"\\\n\s*"));
+    let mut pages = String::new();
+    for path in files_under(&["templates", "src", "static", "docs"]) {
+        let text = match path.extension().and_then(|x| x.to_str()) {
+            Some("html") => {
+                let text = read(&path)
+                    .replace("&#39;", "'")
+                    .replace("&mdash;", "\u{2014}");
+                tag.replace_all(&filled_in.replace_all(&text, "\0"), "")
+                    .into_owned()
+            }
+            Some("rs") => split_string.replace_all(&read(&path), "").into_owned(),
+            Some("js") => read(&path),
+            // The checklists that a walkthrough names a row of.
+            Some("md") if path.parent() == Some(&root.join("docs")) => read(&path),
+            _ => continue,
+        };
+        pages.push_str(&space.replace_all(&text, " "));
+    }
+    let between = re(r"\d+|\b(?:secret|certificate|key)s?\b|\. ");
+    let quote = re(r#""([^"\n]+)""#);
+    let (mut checked, mut missing) = (0, Vec::new());
+    for path in files_under(&["docs/guides"]) {
+        for cap in quote.captures_iter(&read(&path)) {
+            let said = cap[1].replace(['`', '*'], "");
+            if said.split_whitespace().count() < 4 {
+                continue;
+            }
+            checked += 1;
+            let known = |part: &str| {
+                let part = part.trim_matches([' ', '.', ',', ':', '?']);
+                part.split_whitespace().count() < 2 || pages.contains(part)
+            };
+            if !between.split(&said).all(known)
+                && !QUOTES_MADE_UP
+                    .iter()
+                    .any(|(start, ..)| said.starts_with(start))
+            {
+                missing.push(format!("{}: {said}", path.display()));
+            }
+        }
+    }
+    assert!(checked > 200, "only {checked} quotes read");
+    assert!(
+        missing.is_empty(),
+        "quoted in a walkthrough and on no page (quote what the page says, or \
+         add it to QUOTES_MADE_UP with the file that makes it):\n{}",
+        missing.join("\n")
+    );
+    for (start, file, words) in QUOTES_MADE_UP {
+        assert!(
+            read(&root.join(file)).contains(words),
+            "{file} no longer says {words:?}: update the walkthroughs for {start:?}"
+        );
+    }
+}
+
 #[test]
 fn the_eventgrid_subscription_list_is_in_the_docs() {
     use keyring::notify::expiry::BadDelivery;
