@@ -245,6 +245,10 @@ pub(crate) struct IdpState {
     pub discovery_down: Mutex<bool>,
     /// Broken answers, by path.
     pub fault: Mutex<Option<fault::Fault>>,
+    /// One field of an otherwise good answer changed, or left out with
+    /// `null`: in `discovery`, the `token` response, or the ID token's
+    /// `claims`.
+    pub twist: Mutex<Option<(&'static str, &'static str, serde_json::Value)>>,
     /// Entra rolled its signing keys: publish and sign with the second key.
     pub rolled_over: Mutex<bool>,
     /// Delay before answering token requests, so tests can overlap them.
@@ -260,6 +264,20 @@ pub(crate) struct IdpState {
 }
 
 impl IdpState {
+    fn twisted(&self, part: &str, mut answer: serde_json::Value) -> serde_json::Value {
+        if let Some((at, field, value)) = self.twist.lock().unwrap().clone()
+            && at == part
+        {
+            let answer = answer.as_object_mut().unwrap();
+            if value.is_null() {
+                answer.remove(field);
+            } else {
+                answer.insert(field.to_owned(), value);
+            }
+        }
+        answer
+    }
+
     /// Token requests with this `grant_type`.
     pub(crate) fn requests_of(&self, grant_type: &str) -> Vec<Vec<(String, String)>> {
         self.token_requests
@@ -360,6 +378,7 @@ pub(crate) async fn start_idp() -> MockIdp {
         discovery_hits: Mutex::new(0),
         discovery_down: Mutex::new(false),
         fault: Mutex::new(None),
+        twist: Mutex::new(None),
         rolled_over: Mutex::new(false),
         token_delay: Mutex::new(Duration::ZERO),
         user: Mutex::new(None),
@@ -397,19 +416,17 @@ async fn discovery(State(s): State<Arc<IdpState>>) -> Response {
         .issuer
         .trim_end_matches(&format!("/{TENANT}/v2.0"))
         .to_owned();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "issuer": s.issuer,
-            "authorization_endpoint": format!("{base}/authorize"),
-            "token_endpoint": format!("{base}/token"),
-            "jwks_uri": format!("{base}/keys"),
-            "end_session_endpoint": format!("{base}/logout"),
-            "response_types_supported": ["code"],
-            "subject_types_supported": ["pairwise"],
-            "id_token_signing_alg_values_supported": ["RS256"],
-        }),
-    )
+    let document = json!({
+        "issuer": s.issuer,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "jwks_uri": format!("{base}/keys"),
+        "end_session_endpoint": format!("{base}/logout"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["pairwise"],
+        "id_token_signing_alg_values_supported": ["RS256"],
+    });
+    json_response(StatusCode::OK, s.twisted("discovery", document))
 }
 
 async fn jwks(State(s): State<Arc<IdpState>>) -> Response {
@@ -529,18 +546,16 @@ async fn token(
     };
     let id_token = key.jws(
         &json!({"alg": "RS256", "typ": "JWT", "kid": key.kid}),
-        &claims_json,
+        &s.twisted("claims", claims_json),
     );
-    json_response(
-        StatusCode::OK,
-        json!({
-            "access_token": "user-access-token-for-keyring-api",
-            "token_type": "Bearer",
-            "expires_in": 3600,
-            "refresh_token": "user-refresh-token",
-            "id_token": id_token,
-        }),
-    )
+    let tokens = json!({
+        "access_token": "user-access-token-for-keyring-api",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "refresh_token": "user-refresh-token",
+        "id_token": id_token,
+    });
+    json_response(StatusCode::OK, s.twisted("token", tokens))
 }
 
 /// How the app proves who it is: the client secret, or the managed

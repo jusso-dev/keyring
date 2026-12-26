@@ -55,6 +55,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- A certificate's **Other names** said "None" when it only had a user principal name, a directory name or a registered ID. They are listed now, and a name of a kind Keyring can't read is said to be there.
 - An email that Keyring was sending when it shut down was logged as `shutdown`, not sent, though Azure may have taken it. It is `gave_up_maybe_sent` now, unless no try can have reached Azure.
 - **Set across environments** called every conflict that Key Vault reported a deleted secret, said **Failed** with no link when the name really was held by one, and showed a bare code when a vault was too busy. Each has its own words now, and a deleted secret links to the vault's deleted secrets. **Copy to another vault** and **Import secrets** say which conflict they met too, and **New secret** keeps the form for one, where it showed an error page and lost what was typed.
 - In Safari, drop-downs were 22 pixels tall beside fields of 35, and long names on **Environments** pushed the last vault and **Set values** out of sight.

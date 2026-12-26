@@ -1084,3 +1084,146 @@ async fn a_broken_entra_never_signs_anyone_in() {
         h.sign_in("/vaults").await;
     }
 }
+
+/// One thing wrong in an answer from Entra that is otherwise good, signature
+/// and all. It signs nobody in, and says so in words of Keyring's own.
+#[tokio::test]
+async fn one_wrong_field_from_entra_signs_nobody_in() {
+    use serde_json::{Value, json};
+    let slow = "Entra ID didn&#39;t answer";
+    let rejected = "couldn&#39;t check";
+    for (part, field, value, says) in [
+        (
+            "discovery",
+            "issuer",
+            json!("https://login.example/v2.0"),
+            None,
+        ),
+        (
+            "discovery",
+            "authorization_endpoint",
+            json!("ftp://login.example/"),
+            None,
+        ),
+        (
+            "discovery",
+            "authorization_endpoint",
+            json!("javascript:alert(1)"),
+            None,
+        ),
+        (
+            "discovery",
+            "authorization_endpoint",
+            json!("/authorize"),
+            None,
+        ),
+        ("discovery", "token_endpoint", Value::Null, None),
+        ("discovery", "jwks_uri", json!("keys"), None),
+        ("token", "token_type", json!("mac"), Some(slow)),
+        ("token", "access_token", Value::Null, Some(slow)),
+        ("token", "id_token", Value::Null, Some(rejected)),
+        ("token", "id_token", json!("a.b.c"), Some(rejected)),
+        (
+            "claims",
+            "iss",
+            json!("https://login.example/v2.0"),
+            Some(rejected),
+        ),
+        (
+            "claims",
+            "aud",
+            json!([support::CLIENT_ID, "another-app"]),
+            Some(rejected),
+        ),
+        (
+            "claims",
+            "exp",
+            json!(support::now_unix() - 3_600),
+            Some(rejected),
+        ),
+        (
+            "claims",
+            "nbf",
+            json!(support::now_unix() + 3_600),
+            Some(rejected),
+        ),
+        ("claims", "sub", Value::Null, Some(rejected)),
+        ("claims", "nonce", Value::Null, Some(rejected)),
+        // Read by Keyring alone, so checked by it: of the wrong type.
+        ("claims", "oid", json!(7), Some(rejected)),
+        ("claims", "tid", json!(["x"]), Some(rejected)),
+        ("claims", "acrs", json!("c1"), Some(rejected)),
+        ("claims", "acrs", json!([1]), Some(rejected)),
+    ] {
+        let what = format!("{part} {field} {value}");
+        let h = Harness::new().await;
+        *h.idp.state.twist.lock().unwrap() = Some((part, field, value));
+        let res = if says.is_none() {
+            h.get("/auth/start?return_to=/vaults", &[]).await
+        } else {
+            let (url, login) = h.start("/vaults").await;
+            *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
+            let state = query(&url, "state").unwrap();
+            h.get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+                .await
+        };
+        assert!(
+            res.status().is_client_error() || res.status().is_server_error(),
+            "{what}"
+        );
+        let cookies = set_cookies(&res);
+        assert!(
+            !cookies.iter().any(|c| c.starts_with("keyring_session=")),
+            "{what}"
+        );
+        let html = body(res).await;
+        let says = says.unwrap_or("Can&#39;t reach Microsoft sign-in");
+        assert!(html.contains(says), "{what}: {html}");
+        assert!(!html.contains("login.example"), "{what}: {html}");
+    }
+}
+
+/// Nor does anything Entra may leave out, or send in another shape, get in
+/// the way.
+#[tokio::test]
+async fn what_entra_may_leave_out_doesnt_stop_a_sign_in() {
+    use serde_json::{Value, json};
+    for (part, field, value, name) in [
+        (
+            "discovery",
+            "end_session_endpoint",
+            Value::Null,
+            "Alex Example",
+        ),
+        (
+            "discovery",
+            "end_session_endpoint",
+            json!("https://elsewhere.example/out"),
+            "Alex Example",
+        ),
+        ("token", "token_type", json!("bearer"), "Alex Example"),
+        ("token", "expires_in", Value::Null, "Alex Example"),
+        ("token", "refresh_token", Value::Null, "Alex Example"),
+        ("claims", "aud", json!(support::CLIENT_ID), "Alex Example"),
+        ("claims", "name", Value::Null, "alex@example.com"),
+        ("claims", "acrs", json!(["c1", "<odd>"]), "Alex Example"),
+    ] {
+        let what = format!("{part} {field} {value}");
+        let h = Harness::new().await;
+        *h.idp.state.twist.lock().unwrap() = Some((part, field, value));
+        let (session, _) = h.sign_in("%2F").await;
+        let cookies = std::slice::from_ref(&session);
+        let html = body(h.get("/", cookies).await).await;
+        assert!(html.contains(name), "{what}: {html}");
+        // Signing out goes to Entra only where the page's own policy lets it.
+        let csrf = support::hidden_value(&html, "csrf").unwrap();
+        let res = h
+            .post("/auth/sign-out", cookies, &format!("csrf={csrf}"))
+            .await;
+        let to_entra = location(&res).starts_with(&h.idp.authority());
+        assert_eq!(to_entra, field != "end_session_endpoint", "{what}");
+        if !to_entra {
+            assert_eq!(location(&res), "/auth/signed-out", "{what}");
+        }
+    }
+}

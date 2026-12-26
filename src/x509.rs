@@ -33,13 +33,7 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
                 && let Ok(san) = SubjectAltName::from_der(ext.extn_value.as_bytes())
             {
                 for name in san.0 {
-                    match name {
-                        GeneralName::DnsName(n) => sans.push(n.to_string()),
-                        GeneralName::Rfc822Name(n) => sans.push(n.to_string()),
-                        GeneralName::UniformResourceIdentifier(n) => sans.push(n.to_string()),
-                        GeneralName::IpAddress(ip) => sans.push(format_ip(ip.as_bytes())),
-                        _ => {}
-                    }
+                    sans.push(shown_name(&name).unwrap_or_else(|| UNREADABLE_NAME.to_owned()));
                 }
             }
         }
@@ -62,12 +56,30 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
     })
 }
 
-fn format_ip(b: &[u8]) -> String {
-    match b.len() {
-        4 => format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]),
-        16 => std::net::Ipv6Addr::from(<[u8; 16]>::try_from(b).unwrap_or([0; 16])).to_string(),
-        _ => String::new(),
+/// Listed for a name of a kind Keyring can't read, so that a certificate
+/// never seems to have fewer names than it does.
+const UNREADABLE_NAME: &str = "a name of another kind";
+
+fn shown_name(name: &GeneralName) -> Option<String> {
+    Some(match name {
+        GeneralName::DnsName(n) => n.to_string(),
+        GeneralName::Rfc822Name(n) => n.to_string(),
+        GeneralName::UniformResourceIdentifier(n) => n.to_string(),
+        GeneralName::IpAddress(ip) => shown_ip(ip.as_bytes())?,
+        GeneralName::DirectoryName(n) => n.to_string(),
+        GeneralName::RegisteredId(id) => id.to_string(),
+        // A person's sign-in name, on a smart card's certificate.
+        GeneralName::OtherName(n) => n.value.decode_as::<String>().ok()?,
+        _ => return None,
+    })
+}
+
+fn shown_ip(b: &[u8]) -> Option<String> {
+    if let Ok(v4) = <[u8; 4]>::try_from(b) {
+        return Some(std::net::Ipv4Addr::from(v4).to_string());
     }
+    let v6 = <[u8; 16]>::try_from(b).ok()?;
+    Some(std::net::Ipv6Addr::from(v6).to_string())
 }
 
 /// DER to PEM with 64-character lines.
@@ -235,6 +247,8 @@ pub(crate) mod tests {
     /// DNS:keyring.test and DNS:www.keyring.test, valid 2026-01-01 to
     /// 2036-01-01. Made with openssl for these tests only; no key is kept.
     pub(crate) const TEST_CERT_PEM: &str = include_str!("../tests/fixtures/test-cert.pem");
+    /// A certificate with every kind of name, and its EC key.
+    const EC_BUNDLE_PEM: &str = include_str!("../tests/fixtures/test-ec-bundle.pem");
 
     #[test]
     fn summarises_a_certificate() {
@@ -247,6 +261,29 @@ pub(crate) mod tests {
         assert_eq!(crate::dates::iso_date(s.not_after), "2036-01-01");
         assert!(!s.serial.is_empty());
         assert!(is_certificate(der));
+    }
+
+    /// Every kind of name a certificate can have for itself is listed.
+    #[test]
+    fn every_kind_of_other_name_is_listed() {
+        let der = &pem_blocks(EC_BUNDLE_PEM, "CERTIFICATE")[0];
+        let s = summarise(der).unwrap();
+        assert_eq!(s.subject, "CN=names.keyring.test,O=Example\\, Pty Ltd,C=AU");
+        assert_eq!(
+            s.sans,
+            [
+                "names.keyring.test",
+                "*.keyring.test",
+                "192.0.2.7",
+                "2001:db8::1:0:7",
+                "ops@keyring.test",
+                "https://keyring.test/x?a=1",
+                "1.2.3.4",
+                "upn@keyring.test",
+            ]
+        );
+        // An address of a length that no address has.
+        assert_eq!(shown_ip(&[192, 0, 2]), None);
     }
 
     /// Read once for each of a hundred thousand headers, this would take hours.
@@ -318,6 +355,31 @@ pub(crate) mod tests {
         ]
         .concat();
         assert_eq!(key_matches(cert, &ec), Some(false));
+    }
+
+    #[test]
+    fn ec_key_matching() {
+        let cert = &pem_blocks(EC_BUNDLE_PEM, "CERTIFICATE")[0];
+        let key = &pem_blocks(EC_BUNDLE_PEM, "PRIVATE KEY")[0];
+        assert_eq!(key_matches(cert, key), Some(true));
+        // The last byte is the end of the public point.
+        let mut other = key.to_vec();
+        *other.last_mut().unwrap() ^= 0x01;
+        assert_eq!(key_matches(cert, &other), Some(false));
+        let rsa = include_str!("../tests/fixtures/test-bundle.pem");
+        let rsa = &pem_blocks(rsa, "PRIVATE KEY")[0];
+        assert_eq!(key_matches(cert, rsa), Some(false));
+        // The same key without its public point, which some tools leave out:
+        // Keyring can't tell then.
+        let (kind, private) = (&key[6..27], &key[31..68]);
+        let bare = [
+            &[0x30, 0x41, 0x02, 0x01, 0x00][..],
+            kind,
+            &[0x04, 0x27, 0x30, 0x25],
+            private,
+        ]
+        .concat();
+        assert_eq!(key_matches(cert, &bare), None);
     }
 
     #[test]

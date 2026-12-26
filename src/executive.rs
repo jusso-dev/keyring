@@ -2421,6 +2421,33 @@ mod tests {
         );
     }
 
+    /// With nothing wrong there is nothing to do, not "0 Key Vaults" to fix.
+    /// And one alert is found on its vault however Azure writes the name.
+    #[test]
+    fn a_sound_estate_has_no_actions() {
+        let now = 1_760_000_000;
+        let vaults = [make_vault("KV-Sound", "prod", true, true, true)];
+        let later = Some(now + 200 * DAY);
+        let items = [make_item("KV-Sound", "ok", ItemType::Secret, later, now)];
+        let titles = |d: &Defender| -> Vec<String> {
+            let snap = snapshot(&vaults, &items, &[], d);
+            snap.actions.into_iter().map(|a| a.title).collect()
+        };
+        assert_eq!(titles(&all_read()), [""; 0]);
+        let alert = crate::defender::RawAlert {
+            subscription_id: "sub-1".into(),
+            severity: "Medium".into(),
+            status: "Active".into(),
+            compromised_entity: "kv-sound".into(),
+            ..Default::default()
+        };
+        let plans = Ok(vec![("sub-1".into(), "Standard".into())]);
+        assert_eq!(
+            titles(&Defender::from_rows(plans, Ok(vec![alert]))),
+            ["Investigate 1 open high or medium Defender for Key Vault alert"]
+        );
+    }
+
     #[test]
     fn defender_alerts_and_plans_raise_risk_and_actions() {
         use crate::defender::RawAlert;
