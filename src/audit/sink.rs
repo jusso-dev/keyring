@@ -429,6 +429,8 @@ impl AuditSink {
             .is_err()
         {
             task.abort();
+            // Wait until it has stopped, so nothing is counted twice.
+            let _ = task.await;
             // The batch being sent when the task was stopped is lost too.
             let left = std::mem::take(&mut lock(&self.queue).rows).len()
                 + self.in_flight.swap(0, Ordering::Relaxed) as usize;

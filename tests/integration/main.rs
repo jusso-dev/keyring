@@ -52,6 +52,7 @@ mod password_policy;
 mod pim;
 mod pins;
 mod pressed_twice;
+mod program;
 mod proxy;
 mod reason;
 mod reveal_limits;

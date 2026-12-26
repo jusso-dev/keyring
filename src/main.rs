@@ -118,7 +118,8 @@ async fn main() -> ExitCode {
     let image = keyring::telemetry::build_label(std::env::var("KEYRING_VERSION").ok().as_deref());
     let commit = keyring::telemetry::build_label(std::env::var("KEYRING_VCS_REF").ok().as_deref());
     tracing::info!(
-        addr = %listen,
+        // The real port, when it was left to the system with port 0.
+        addr = %listener.local_addr().unwrap_or(listen),
         version = env!("CARGO_PKG_VERSION"),
         image = image.as_deref().unwrap_or("-"),
         commit = commit.as_deref().unwrap_or("-"),
