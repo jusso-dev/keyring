@@ -70,6 +70,30 @@ mod tests {
     use super::*;
     use crate::notify::{EmailBody, EmailContext, ItemKind, NotifyType};
 
+    /// Whether the access ends by itself is what somebody plans around, so
+    /// each email says which it is.
+    #[test]
+    fn each_email_says_who_ends_the_access() {
+        let item = ItemRef::new("kv-test", ItemKind::Secret, "db-password").unwrap();
+        let until = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        for side in [Side::Recipient, Side::Sharer] {
+            for by_azure in [true, false] {
+                let text = notice(side, &item, "Ann", until, by_azure)
+                    .render(&EmailContext {
+                        kind: NotifyType::Shares,
+                        item: Some(&item),
+                        link: None,
+                        last_of: None,
+                    })
+                    .unwrap()
+                    .text;
+                let ends = text.contains("Azure removes this access at the end of 25-11-2026.");
+                let stays = text.contains("Azure won't remove this access on the end date.");
+                assert_eq!((ends, stays), (by_azure, !by_azure), "{side:?}: {text}");
+            }
+        }
+    }
+
     #[test]
     fn a_hostile_name_stays_in_its_field() {
         let item = ItemRef::new("kv-test", ItemKind::Secret, "db-password").unwrap();

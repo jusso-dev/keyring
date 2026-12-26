@@ -2475,6 +2475,131 @@ mod tests {
 
     /// With nothing wrong there is nothing to do, not "0 Key Vaults" to fix.
     /// And one alert is found on its vault however Azure writes the name.
+    /// Each thing that can be wrong asks for one thing to be done, and all of
+    /// them together ask in order of how pressing they are.
+    #[test]
+    fn each_gap_asks_for_its_own_action() {
+        type Gap = fn(&mut ItemCounts, &mut SettingCounts, &mut SeverityCounts);
+        let gaps: [(Gap, &str, &str, &str); 11] = [
+            (
+                |_, _, a| a.high = 1,
+                "Critical",
+                "Investigate 1 open",
+                "/defender",
+            ),
+            (
+                |n, _, _| n.expired = 2,
+                "Critical",
+                "Replace or disable 2 expired credentials",
+                "/expiry?group=expired",
+            ),
+            (
+                |n, _, _| n.expiring_warn = 1,
+                "High",
+                "Renew 1 credential expiring within 30 days",
+                "/expiry",
+            ),
+            (
+                |_, s, _| s.soft_delete = 2,
+                "High",
+                "Turn on soft delete for 1 vault",
+                "/vault-health",
+            ),
+            (
+                |_, s, _| s.purge_protection = 0,
+                "High",
+                "Turn on purge protection for 3 vaults",
+                "/vault-health",
+            ),
+            (
+                |_, s, _| s.defender_off = 1,
+                "High",
+                "Turn on Defender for Key Vault for 1 vault",
+                "/defender",
+            ),
+            (
+                |_, s, _| s.network = 1,
+                "Medium",
+                "Close 2 vaults to the public internet",
+                "/vault-health",
+            ),
+            (
+                |_, s, _| s.owners = 2,
+                "Medium",
+                "Name an owner for 1 vault",
+                "/vault-health",
+            ),
+            (
+                |n, _, _| n.stale = 3,
+                "Medium",
+                "Replace 3 credentials not changed in over 365 days",
+                "/expiry/age",
+            ),
+            (
+                |n, _, _| n.no_expiry = 1,
+                "Standard",
+                "Set an expiry date on 1 credential",
+                "/expiry?group=none",
+            ),
+            (|_, _, a| (a.low, a.informational) = (4, 4), "", "", ""),
+        ];
+        let asked = |some: &[Gap]| -> Vec<(String, String, String)> {
+            let mut n = ItemCounts::default();
+            let mut s = SettingCounts {
+                vaults: 3,
+                soft_delete: 3,
+                soft_delete_known: 3,
+                purge_protection: 3,
+                network: 3,
+                network_known: 3,
+                owners: 3,
+                defender_on: 3,
+                ..Default::default()
+            };
+            let mut open = SeverityCounts::default();
+            for gap in some {
+                gap(&mut n, &mut s, &mut open);
+            }
+            let t = Thresholds {
+                stale_after_days: 365,
+                expiry_warn_days: 30,
+            };
+            let all = actions(&n, &s, open, t).into_iter();
+            all.map(|a| (a.priority.into(), a.title, a.href.into()))
+                .collect()
+        };
+        assert_eq!(asked(&[]), []);
+        for (gap, priority, title, href) in gaps {
+            let one = asked(&[gap]);
+            let Some((p, t, h)) = one.first() else {
+                assert_eq!(title, "", "nothing to do about low alerts alone");
+                continue;
+            };
+            assert_eq!(
+                (one.len(), p.as_str(), h.as_str()),
+                (1, priority, href),
+                "{one:?}"
+            );
+            assert!(t.starts_with(title), "{t}");
+        }
+        let all = asked(&gaps.map(|g| g.0));
+        let order: Vec<&str> = all.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(all.len(), 10);
+        let rank = |p: &&str| {
+            ["Critical", "High", "Medium", "Standard"]
+                .iter()
+                .position(|x| x == p)
+        };
+        assert!(order.is_sorted_by_key(|p| rank(p).unwrap()), "{order:?}");
+        // What Azure didn't say of a vault isn't asked for.
+        let unknown: Gap = |_, s, _| {
+            (s.soft_delete, s.soft_delete_known) = (0, 0);
+            (s.network, s.network_known) = (0, 0);
+            s.defender_unknown = 3;
+        };
+        assert_eq!(asked(&[unknown]), []);
+    }
+
     #[test]
     fn a_sound_estate_has_no_actions() {
         let now = 1_760_000_000;

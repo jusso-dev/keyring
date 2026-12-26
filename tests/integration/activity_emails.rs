@@ -176,6 +176,7 @@ async fn a_plain_ticket_is_in_the_email_and_a_linkable_one_is_not() {
         assert_eq!(t.contains(&format!("Ticket: {ticket}")), quoted, "{t}");
         assert_eq!(t.contains(ticket), quoted, "{t}");
         assert!(!t.contains("outage"), "the reason stays in the log");
+        assert!(t.contains("Reason: Given. It is on the event"), "{t}");
     }
 }
 
@@ -187,6 +188,7 @@ async fn the_owner_gets_it_with_the_setting_and_the_actor_when_alone() {
     assert_eq!(reveal(&w).await, StatusCode::OK);
     let m = mails(&acs, 1).await;
     assert_eq!(to(&m[0]), ["own@example.com"]);
+    assert!(!text(&m[0]).contains("Reason:"), "none was asked for");
 
     // The actor is the only address left: they get it.
     let (w, acs) = world_with("watched-reads", &[]).await;
@@ -235,6 +237,11 @@ async fn one_item_read_in_a_loop_sends_a_few_an_hour() {
     }
     let m = mails(&acs, READS_PER_ITEM_PER_HOUR).await;
     assert_eq!(m.len(), READS_PER_ITEM_PER_HOUR, "the per-item limit");
+    // Quiet after this one isn't nobody reading it, and only this one says so.
+    let last = |m: &Value| text(m).contains("This is the last email about reads of this item");
+    let said: Vec<bool> = m.iter().map(last).collect();
+    let (end, before) = said.split_last().unwrap();
+    assert!(*end && before.iter().all(|x| !x), "{said:?}");
 }
 
 #[tokio::test]
