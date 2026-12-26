@@ -3,6 +3,7 @@
 //!
 //! The audit events and log escaping are in `tests/reason_log.rs`.
 
+use crate::bug_history_props::Rng;
 use crate::support;
 
 use axum::http::StatusCode;
@@ -767,4 +768,130 @@ async fn only_a_page_that_reveals_asks_when_reveals_need_a_reason() {
             && !html.contains("Only if you loosen the reveal limit");
         assert_eq!(general, asks, "{path}");
     }
+}
+
+/// With a reason needed for everything, no way of sending a form gets a
+/// change made without one: on every route that changes an item, and on
+/// Environments. The gate and the handler must read the same form, so one
+/// with a field twice, which no browser sends, is refused by the gate.
+#[tokio::test]
+async fn no_way_of_sending_a_form_gets_past_the_reason() {
+    use crate::hardening;
+    let mut changed = Vec::new();
+    let other = |k: &str| !matches!(k, "csrf" | "reason" | "ticket");
+    for (pattern, _, post) in crate::route_sweep::routes() {
+        if !post || !pattern.starts_with("/v/") {
+            continue;
+        }
+        let path = crate::route_sweep::fill(&mut Rng::from_env(1), &pattern, true);
+        let w = hardening::seeded_strict().await;
+        let mut form = hardening::form_that_works(&w, &path, true).await;
+        if path.ends_with("/-/bulk/apply") {
+            // Only the item of this kind, as its own page lists it.
+            let own = match path.split('/').nth(3) {
+                Some("secrets") => "db-password",
+                Some("keys") => "app-key",
+                _ => "web-tls",
+            };
+            form.retain(|(k, v)| *k != "item" || v == own);
+        }
+        let given = |k: &str| -> Vec<(&str, &str)> {
+            let one = form.iter().filter(|(n, _)| *n == k);
+            one.map(|(k, v)| (*k, v.as_str())).collect()
+        };
+        let rest: Vec<(&str, &str)> = form
+            .iter()
+            .filter(|(k, _)| other(k))
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        let good = [("csrf", w.csrf.as_str())];
+        let bad = [("csrf", "x")];
+        let (reason, ticket) = (given("reason"), given("ticket"));
+        let empty = [("reason", ""), ("ticket", "")];
+        let in_address = format!("{path}?reason=Checking&ticket=INC0012345");
+        for (how, to, body) in [
+            ("no reason", &path, [&good[..], &rest].concat()),
+            (
+                "a reason in the address",
+                &in_address,
+                [&good[..], &rest].concat(),
+            ),
+            (
+                "a bad token first",
+                &path,
+                [&bad[..], &good, &rest].concat(),
+            ),
+            ("a bad token last", &path, [&good[..], &rest, &bad].concat()),
+            (
+                "a good token twice",
+                &path,
+                [&good[..], &rest, &good].concat(),
+            ),
+            (
+                "an empty reason first",
+                &path,
+                [&good[..], &empty, &reason, &ticket, &rest].concat(),
+            ),
+            (
+                "an empty reason last",
+                &path,
+                [&good[..], &reason, &ticket, &rest, &empty].concat(),
+            ),
+            (
+                "a reason and no ticket",
+                &path,
+                [&good[..], &reason, &rest].concat(),
+            ),
+        ] {
+            let before = hardening::kv_snapshot(&w);
+            let body: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(&body)
+                .finish();
+            let status = support_post_raw(&w, to, &body).await;
+            let what = format!("{pattern} with {how}: {status}");
+            assert_eq!(hardening::kv_snapshot(&w), before, "{what}");
+        }
+        // The same form with a reason does change something, on the routes
+        // where one post is enough.
+        let before = hardening::kv_snapshot(&w);
+        let fields: Vec<_> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        w.post(&path, &fields).await;
+        if hardening::kv_snapshot(&w) != before {
+            changed.push(pattern);
+        }
+    }
+    // Those that read their form by hand among them.
+    for by_hand in [
+        "/secrets/-/bulk/apply",
+        "/certificates/-/bulk/apply",
+        "/keys/-/bulk/apply",
+        "/keys/-/new",
+    ] {
+        assert!(changed.iter().any(|p| p.ends_with(by_hand)), "{changed:#?}");
+    }
+    assert!(changed.len() >= 26, "{changed:#?}");
+}
+
+#[tokio::test]
+async fn setting_across_environments_cant_skip_the_reason() {
+    let kv = || std::sync::Arc::new(support::keyvault::KvState::default());
+    let (one, two) = (kv(), kv());
+    let vaults = vec![("kv-one", one.clone()), ("kv-two", two.clone())];
+    let w = support::world_of_vaults_with(vaults, &[ALL]).await;
+    let rest = "vaults=kv-one,kv-two&name=db&env-vault-1=kv-one&env-val-1=a&env-vault-2=kv-two&env-val-2=b&enabled=1";
+    let good = format!("csrf={}", w.csrf);
+    let written = || (one.version_count("db"), two.version_count("db"));
+    for body in [
+        format!("{good}&{rest}"),
+        format!("csrf=x&{good}&{rest}"),
+        format!("{good}&{rest}&csrf=x"),
+        format!("{good}&reason=&{rest}&reason=Checking"),
+    ] {
+        let status = support_post_raw(&w, "/environments/set", &body).await;
+        assert!(status.is_client_error(), "{status}: {body}");
+        assert_eq!(written(), (0, 0), "{body}");
+    }
+    let body = format!("{good}&{rest}&reason=Checking+it");
+    support_post_raw(&w, "/environments/set", &body).await;
+    assert_eq!(written(), (1, 1));
 }

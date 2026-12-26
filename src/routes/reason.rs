@@ -15,7 +15,8 @@
 //! The gate fails closed. Once a reason is needed, the only requests it
 //! hands on unchecked are ones the handler is about to refuse anyway for a
 //! bad form token, unmet step-up or purge being off. Anything it can't
-//! place is refused here.
+//! place is refused here, and so is a form that gives a field the gate
+//! decides by more than once, which the handler might read differently.
 
 use std::time::SystemTime;
 
@@ -43,6 +44,10 @@ use crate::routes::vault_ctx::is_valid_object_name;
 /// Most fields carried over to the reason page. More than any of
 /// Keyring's own forms post: a bulk change's items and its other fields.
 const MAX_CARRIED_FIELDS: usize = super::bulk::MAX_ITEMS + 64;
+
+/// Fields the gate decides by. It must read what the handler does, so a form
+/// has each of them once at most.
+const READ_HERE: [&str; 4] = ["csrf", "reason", "ticket", "version"];
 
 /// Fields the reason page never carries: its own.
 const NOT_CARRIED: [&str; 3] = ["csrf", "reason", "ticket"];
@@ -143,7 +148,7 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
         .ok();
     let target = params.as_ref().and_then(|p| Target::from_route(action, p));
     let (Some(session), Some(target)) = (session, target) else {
-        return refuse_unplaced(parts).await;
+        return refuse(parts, Problem::not_found()).await;
     };
     let path = parts
         .extensions
@@ -174,6 +179,14 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
     };
     let fields: Vec<(String, String)> = url::form_urlencoded::parse(&bytes).into_owned().collect();
     let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+
+    // A browser never sends one of these twice. The gate would read the first
+    // and a handler may read the last: a bad token and then a good one would
+    // have the gate step aside for a refusal that never comes.
+    let twice = |k: &&str| fields.iter().filter(|(n, _)| n == k).count() > 1;
+    if READ_HERE.iter().any(twice) {
+        return refuse(parts, Problem::stale_form()).await;
+    }
 
     // The checks that come first. If any would refuse, let the handler
     // do it, with its own page and reason code.
@@ -276,14 +289,14 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
         .await
 }
 
-/// The answer for a request the gate can't place: the plain "not found"
-/// page, a `refused` audit event, and nothing passed on.
-async fn refuse_unplaced(mut parts: axum::http::request::Parts) -> Response {
+/// The answer for a request the gate can't place or read one way only: a
+/// plain page, a `refused` audit event, and nothing passed on.
+async fn refuse(mut parts: axum::http::request::Parts, problem: Problem) -> Response {
     crate::audit::refuse(Refusal::InvalidRequest);
     let shell = Shell::from_request_parts(&mut parts, &())
         .await
         .unwrap_or_default();
-    no_store(PageError::new(shell, Problem::not_found()).into_response())
+    no_store(PageError::new(shell, problem).into_response())
 }
 
 fn is_purge(action: Action) -> bool {
