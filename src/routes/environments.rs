@@ -303,7 +303,8 @@ struct MatrixPage {
     query: EnvQuery,
     vaults_csv: String,
     asked: Asked,
-    /// Vaults past `MAX_COMPARE_VAULTS`, which are those nearest production.
+    /// Vaults past `MAX_COMPARE_VAULTS`: the last in environment order, so
+    /// production can be among them.
     past_the_cap: Vec<String>,
     /// Vaults asked for that the person can't see.
     not_visible: Vec<String>,

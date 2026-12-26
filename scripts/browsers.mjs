@@ -59,6 +59,29 @@ const checks = {
     assert.ok(!(await readable(page)).includes(value));
   },
 
+  // Chromium clears it by itself, and the others once the page is clicked.
+  async "a copied value is off the clipboard when its time is up"(page) {
+    await page.clock.install();
+    const value = await show(page);
+    await page.locator("[data-copy]").first().click();
+    const status = () => page.locator("[data-copy-status]").textContent();
+    const says = (words) => page.waitForFunction((w) => document.querySelector("[data-copy-status]").textContent.includes(w), words);
+    await says("Copied");
+    await new Promise((done) => setTimeout(done, 6000)); // A click counts for some seconds.
+    await page.clock.fastForward(31_000);
+    await says("Value hidden.");
+    if (!(await status()).includes("Clipboard cleared")) {
+      assert.match(await status(), /click on it, or clear it yourself/);
+      await page.locator("h1").click();
+    }
+    await says("Clipboard cleared");
+    await page.goto(`${base}/search`);
+    const box = page.locator("main input[name=q]");
+    await box.click();
+    await page.keyboard.press("ControlOrMeta+V");
+    assert.ok(!(await box.inputValue()).includes(value), "still on the clipboard");
+  },
+
   async "Back never shows a value again"(page) {
     const posts = [];
     page.on("request", (r) => r.method() === "POST" && posts.push(r.url()));
@@ -73,8 +96,10 @@ const checks = {
       await leave();
       await page.waitForSelector("[data-reveal]", { state: "detached" });
       await page.waitForLoadState();
-      await page.goBack();
-      assert.equal(new URL(page.url()).pathname, secret, `left by ${way}`);
+      // Firefox can lose the change to its history that a page makes as it is
+      // left, and then says that the document has expired.
+      const expired = await page.goBack().then(() => false, (e) => /NOT_CACHED/.test(e.message) || Promise.reject(e));
+      if (!expired) assert.equal(new URL(page.url()).pathname, secret, `left by ${way}`);
       assert.ok(!(await readable(page)).includes(value), `left by ${way}`);
       assert.deepEqual(posts, [], `left by ${way}: no form is sent again`);
     }
@@ -108,7 +133,8 @@ const checks = {
       page.locator('a[href*="/generator"][target]').first().click(),
     ]);
     await generator.locator('main form button[type="submit"]').first().click();
-    await generator.locator("[data-use-value]").click();
+    // It closes its own tab, which can be before the click is done.
+    await generator.locator("[data-use-value]").click().catch((e) => /closed/.test(e.message) || Promise.reject(e));
     await page.waitForFunction(() => document.getElementById("value").value.length > 8);
   },
 

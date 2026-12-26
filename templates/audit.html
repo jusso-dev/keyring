@@ -78,7 +78,7 @@
   <p class="hint"><strong>What to ask for:</strong> the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.</p>
 </div>
 {% elif rows.is_empty() && errors.is_empty() %}
-<div class="empty-state"><p>{% if let Some(s) = silent %}{{ s }}. Try another time. {% else %}{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. {% endif %}New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if let Some(s) = silent %}{{ s }}. Try another time. {% else %}{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. {% endif %}{% if filter.until.is_empty() %}New events can take a few minutes to arrive.{% endif %}</p></div>
 {% elif !rows.is_empty() %}
 {% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} <a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
 <p class="toolbar-meta"><strong>{{ rows.len() }} event{% if rows.len() != 1 %}s{% endif %}</strong></p>

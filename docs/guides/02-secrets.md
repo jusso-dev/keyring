@@ -86,7 +86,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 15. Select **Copy**.
 
-    Keyring says "Copied. Keyring will try to clear the clipboard in 30 seconds." The value hides itself after 30 seconds; **Show for longer** restarts the count. Select **Hide** when you're done. Reloading the page asks Key Vault for the value again.
+    Keyring says "Copied. Keyring will try to clear the clipboard in 30 seconds." The value hides itself after 30 seconds; **Show for longer** restarts the count. Firefox and Safari don't let a page clear the clipboard by itself: when the time is up, Keyring asks you to click on the page, which clears it. Select **Hide** when you're done. Reloading the page asks Key Vault for the value again.
 
 ### Change the details
 
@@ -197,7 +197,7 @@ Each event names you, the vault, the secret and, for a reveal or rollback, the v
 | --- | --- |
 | A button is disabled with "Needs Key Vault Secrets Officer" | Your role doesn't allow it. Ask for the role, or use My access if you're eligible for it (see [10 Access](10-access.md)) |
 | **Copy** isn't shown | Your browser blocks the clipboard or JavaScript is off. Select the value and copy it yourself |
-| The clipboard wasn't cleared | Browsers only let a page clear the clipboard while its tab is in front. Clear it yourself |
+| The clipboard wasn't cleared | Chrome and Edge let a page clear it only while its tab is in front, and Firefox and Safari only just after you click or press a key on the page. Go back to the page and click on it, or clear the clipboard yourself |
 | A recovered secret isn't in the list yet | Wait a few seconds and refresh. Key Vault takes a moment |
 | **Key Vault couldn't do that right now** straight after a recover | The secret is still being recovered. Wait a few seconds and try again |
 

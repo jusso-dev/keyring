@@ -658,13 +658,19 @@ where
     let first = ask(resource_specific, None).await;
     let before = match &first {
         // A quiet day is common, and a change of table within it isn't. One
-        // that has gone by may be from before the change.
-        Ok(a) if a.oldest().is_empty() && days <= 1 && up_to_now => return first,
+        // that has gone by may be from before the change, or the day of it.
+        Ok(_) if days <= 1 && up_to_now => return first,
         Ok(a) if a.oldest().is_empty() => end,
-        Ok(a) => match starts_late(a.oldest(), days, end) {
-            Some(t) => t,
-            None => return first,
-        },
+        Ok(a) => {
+            let late = match days {
+                0 | 1 => starts_after(a.oldest(), end - DAY + DAY / 24),
+                _ => starts_late(a.oldest(), days, end),
+            };
+            match late {
+                Some(t) => t,
+                None => return first,
+            }
+        }
         Err(e) if super::used_by::is_missing_table(e) || super::used_by::is_other_plan(e) => end,
         Err(_) => return first,
     };
@@ -1030,9 +1036,13 @@ pub(crate) struct VaultSummary {
 /// out: the day it starts. `None` when it covers them, near enough, or when
 /// there is nothing to go by.
 pub(crate) fn starts_late(oldest: &str, days: u32, end: i64) -> Option<i64> {
-    const DAY: i64 = 86_400;
-    let first = crate::dates::parse_rfc3339(oldest, true)?;
-    (first > end - i64::from(days) * DAY + DAY).then_some(first)
+    starts_after(oldest, end - i64::from(days) * DAY + DAY)
+}
+
+const DAY: i64 = 86_400;
+
+fn starts_after(oldest: &str, t: i64) -> Option<i64> {
+    crate::dates::parse_rfc3339(oldest, true).filter(|first| *first > t)
 }
 
 pub(crate) struct EventCols {
@@ -1362,11 +1372,19 @@ mod tests {
         now: Result<&'static str, AzureError>,
         other: Option<Result<&'static str, AzureError>>,
     ) -> (Result<String, AzureError>, Vec<(bool, Option<i64>)>) {
+        asked_of((30, crate::azure::secrets::now_ts()), now, other).await
+    }
+
+    async fn asked_of(
+        time: (u32, i64),
+        now: Result<&'static str, AzureError>,
+        other: Option<Result<&'static str, AzureError>>,
+    ) -> (Result<String, AzureError>, Vec<(bool, Option<i64>)>) {
         let asked = std::sync::Mutex::new(Vec::new());
         let answers = std::sync::Mutex::new((Some(now), other));
         let got = both_tables(
             true,
-            (30, crate::azure::secrets::now_ts()),
+            time,
             tokio::time::Instant::now() + std::time::Duration::from_millis(40),
             |resource_specific, before| {
                 asked.lock().unwrap().push((resource_specific, before));
@@ -1456,6 +1474,25 @@ mod tests {
         let (got, asked_for) = asked(Err(refused()), None).await;
         assert!(got.is_err());
         assert_eq!(asked_for.len(), 1);
+    }
+
+    /// The day that the setting changed has its morning in one table and its
+    /// afternoon in the other.
+    #[tokio::test]
+    async fn the_other_table_has_the_start_of_a_day_that_has_gone_by() {
+        let now = crate::azure::secrets::now_ts();
+        let at = |t: i64| -> &'static str { crate::dates::rfc3339(t).leak() };
+        let end = now - 10 * DAY;
+        let (noon, dawn) = (at(end - DAY / 2), at(end - DAY + 60));
+        let (got, asked_for) = asked_of((1, end), Ok(noon), Some(Ok(dawn))).await;
+        assert_eq!(got.unwrap(), format!("{dawn}+{noon}"));
+        assert_eq!(asked_for, [(true, None), (false, Some(end - DAY / 2))]);
+        // It starts with the day, or the day isn't over.
+        for (end, first) in [(end, dawn), (now, at(now - DAY / 2)), (now, "")] {
+            let (got, asked_for) = asked_of((1, end), Ok(first), None).await;
+            assert_eq!(got.unwrap(), first);
+            assert_eq!(asked_for.len(), 1, "{first}");
+        }
     }
 
     #[test]

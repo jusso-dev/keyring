@@ -130,8 +130,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The address of an executive report had the month in it that it was made in, so a bookmark opened in January made January's report with "Dec 2026" on its cover. The month is there only when somebody typed another.
 - A report with Keyring's name left off, and no other given, ended with "Prepared by Security report".
 - A vault with a name like `kv-pay-prod-dr` wasn't counted as production, and was in a group of its own on **Environments**.
-- With more than 8 vaults, **Environments** said that it showed the first 8 and not which it left out, which are those nearest production. It names them.
+- With more than 8 vaults, **Environments** said that it showed the first 8 and not which it left out, which can be production. It names them.
 - For somebody with a role on a secret, certificate or key and none on its vault, as a share gives, each item's page asked Azure for their list of vaults up to five times at once. That is most of what Azure answers one person in five seconds, so their next page waited. It asks once.
+- **Audit** for one day that has gone by, the day that the vault's diagnostic setting changed tables, had only the events from after the change and didn't say so. It reads the other table for the rest of the day.
+- An executive report's **What to do first** gave exact counts ("Replace or disable 3 expired credentials") when some vaults couldn't be read. It says "at least".
 - A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
 - With seven or more vaults that never answer, Home showed no summary at all, however often it was reloaded. It shows what it could read.
 - The vault list said that audit logs were off when they only go somewhere other than Log Analytics.
@@ -412,7 +414,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - Tag names on a key can be 256 characters, not 512. A vault closed by a network security perimeter passes the network check. The note on a key's expiry date says what still works after it, and the role named for seeing a rotation policy is the least that will do.
 
 ### Added
-- `scripts/browsers.sh` tries what the page scripts do in Chromium, WebKit (Safari's engine) and Firefox, on the demo.
+- `scripts/browsers.sh` tries what the page scripts do in Chromium, WebKit (Safari's engine) and Firefox, on the demo. The clearing of a copied value is among them: Chromium lets the page do it when the time is up, and WebKit and Firefox only once somebody clicks on the page. The README and the walkthrough said otherwise, or nothing.
 - **Keys**: the list has the **Status** filter and the links to the expired, expiring and disabled ones that **Secrets** has. **Certificates** has a link to the disabled ones.
 - A test that asks every route in the table with hostile addresses, queries and forms, and checks each answer: no server error, the security headers, nothing echoed as markup or into a link, and only plain names sent to Key Vault. Property tests for PFX, certificate, PEM, typed secret and connection string handling.
 - The documentation was checked claim by claim against the code, and about 40 statements corrected: what step-up, reasons and required audit cover, the managed identity's storage role, parameters said not to exist, refusal codes, and what has been confirmed on a real tenant. A test now fails when a document names a source, test or template file that isn't there.

@@ -14,7 +14,7 @@ The report reads as you. With fewer roles it is still made, and says what it cou
 
 ## Before you start
 
-- Give each vault an `env` tag, such as `env=prod`. A gap counts for more in a production vault, and a vault with no environment is weighed as non-production.
+- Give each vault an `env` tag, such as `env=prod`. A missing protection counts for more in a production vault, and a vault with no environment is weighed as non-production.
 - Give each vault a `keyring-owners` tag with its owners' addresses. "Named owners" is one of the things checked.
 
 ## Steps
@@ -31,28 +31,28 @@ The report reads as you. With fewer roles it is still made, and says what it cou
 
 4. Choose a **Colour**, and tick what to **Include**: **Charts**, **What to do first**, **Each vault and its gaps** and **Environments**. The figures at the top are always there. Tick **Leave Keyring's name off** to have only the names you gave.
 
-5. Select **Update preview** and read the report before you send it. Look first for a notice at the top, and for "Not read" or a number with "≥" in front: something couldn't be read, so the true number may be higher.
+5. Select **Update preview** and read the report before you send it. Look first for a notice at the top, and for "Not read", "at least" or a number with "≥" in front: something couldn't be read, so the true number may be higher.
 
 6. Select **Download HTML report**. It's one file that opens in any browser and needs no connection. Print it from there for paper or a PDF. The downloads use what is in the settings now, with or without **Update preview**.
 
 7. For figures to work with, select **Download CSV** (a summary, each control, and a row for each vault) or **Download JSON** (the same and more, for a dashboard).
 
-8. To make the same report next month, bookmark **Address of this report**. Every setting is in it, and nothing is kept in Keyring. A blank period becomes the month you open it in. Whoever opens the address gets the report from the vaults they can see, not yours.
+8. To make the same report next month, select **Update preview** and bookmark **Address of this report**. Every setting of the report shown is in it, and nothing is kept in Keyring. A blank period becomes the month you open it in. Whoever opens the address gets the report from the vaults they can see, not yours.
 
 ## Reading the report
 
 - **Security posture** is the average of nine controls: Azure RBAC, soft delete, purge protection, closed to the public internet, a private endpoint, named owners, Defender for Key Vault, items with an expiry date that hasn't passed, and items changed lately enough. 80% or more is "Strong", 55% or more "Moderate", and less "Needs attention". It is Keyring's own measure, to compare one month with the next. It isn't a score against a standard.
-- **Risk**, for each vault, adds up its gaps: more for an expired item, an alert or a missing protection than for an old value, and more in production. It is "Unknown" rather than "Low" when something about the vault couldn't be read.
-- **What to do first** has the most pressing first, starting with open alerts and expired items.
+- **Risk**, for each vault, adds up its gaps. An expired item and a high alert count for the most, and an old value for the least. No purge protection, no soft delete, an open network and Defender being off count for more on a production vault. It is "Unknown" rather than "Low" when something about the vault couldn't be read.
+- **What to do first** has the most pressing first, starting with open high and medium alerts, then expired items.
 
 ## What Keyring checks
 
 | Check | What you see |
 | --- | --- |
-| Some vaults couldn't be read in full | A notice with how many, "≥" before the counts that leave some out, and `NOT READ` with the reason in the CSV |
+| Some vaults couldn't be read in full | A notice with how many, "≥" or "at least" before the counts that leave some out, "vault read in part" among that vault's gaps, and `NOT READ` with the reason in the CSV |
 | Defender's alerts couldn't be read | "Not read", not 0 |
 | A control couldn't be read | It's left out of the score, which then says how many controls it is from. A high score is "Strong where read" |
-| You can see more than 100 vaults | The first 100 by name are in the report, with a notice, and a `NOT READ` row in the CSV |
+| More than 100 of your vaults match **Vaults** | The first 100 by name are in the report, with a notice, and a `NOT READ` row in the CSV |
 
 ## What is recorded
 

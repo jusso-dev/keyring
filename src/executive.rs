@@ -796,6 +796,8 @@ struct SettingCounts {
     defender_off: usize,
     defender_unknown: usize,
     alerts_unread: usize,
+    /// Vaults whose secrets, certificates and keys weren't read in full.
+    items_unread: usize,
 }
 
 impl SettingCounts {
@@ -815,6 +817,7 @@ impl SettingCounts {
             PlanState::Unknown(_) => &mut self.defender_unknown,
         } += 1;
         self.alerts_unread += usize::from(row.defender_unread.is_some());
+        self.items_unread += usize::from(row.read_error.is_some());
     }
 }
 
@@ -1302,6 +1305,12 @@ fn actions(
     t: Thresholds,
 ) -> Vec<ActionItem> {
     let (warn, stale) = (days(t.expiry_warn_days), days(t.stale_after_days));
+    // As the figures above them say.
+    let some = |partly: bool, n: usize, noun: &str| {
+        let least = if partly { "at least " } else { "" };
+        format!("{least}{}", count(n, noun))
+    };
+    let items = |n: usize, noun: &str| some(s.items_unread > 0, n, noun);
     let mut actions = Vec::new();
     if open.high + open.medium > 0 {
         actions.push(ActionItem {
@@ -1309,7 +1318,8 @@ fn actions(
             badge_class: "badge-error",
             title: format!(
                 "Investigate {}",
-                count(
+                some(
+                    s.alerts_unread > 0,
                     open.high + open.medium,
                     "open high or medium Defender for Key Vault alert"
                 )
@@ -1322,7 +1332,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "Critical",
             badge_class: "badge-error",
-            title: format!("Replace or disable {}", count(n.expired, "expired credential")),
+            title: format!("Replace or disable {}", items(n.expired, "expired credential")),
             detail: "An app that still uses one has stopped working, or will. One that nothing uses can go.".to_owned(),
             href: "/expiry?group=expired",
         });
@@ -1333,7 +1343,7 @@ fn actions(
             badge_class: "badge-error",
             title: format!(
                 "Renew {} expiring within {warn}",
-                count(n.expiring_warn, "credential")
+                items(n.expiring_warn, "credential")
             ),
             detail: "Tell each one's owner, and replace the value before its date.".to_owned(),
             // The dashboard's groups are fixed bands (7, 30, 90 days), so no one
@@ -1398,7 +1408,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Replace {} not changed in over {stale}", count(n.stale, "credential")),
+            title: format!("Replace {} not changed in over {stale}", items(n.stale, "credential")),
             detail: "The longer a value lives, the more places hold a copy. Move apps to managed identities where you can.".to_owned(),
             href: "/expiry/age",
         });
@@ -1407,7 +1417,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "Standard",
             badge_class: "badge-muted",
-            title: format!("Set an expiry date on {}", count(n.no_expiry, "credential")),
+            title: format!("Set an expiry date on {}", items(n.no_expiry, "credential")),
             detail: "Without one, nothing reminds anybody to replace it.".to_owned(),
             href: "/expiry?group=none",
         });
@@ -2629,8 +2639,6 @@ mod tests {
         );
     }
 
-    /// With nothing wrong there is nothing to do, not "0 Key Vaults" to fix.
-    /// And one alert is found on its vault however Azure writes the name.
     /// Each thing that can be wrong asks for one thing to be done, and all of
     /// them together ask in order of how pressing they are.
     #[test]
@@ -2747,6 +2755,14 @@ mod tests {
                 .position(|x| x == p)
         };
         assert!(order.is_sorted_by_key(|p| rank(p).unwrap()), "{order:?}");
+        // A vault that wasn't read may have more of what was counted, and none
+        // of what Azure lists for all of them.
+        let partly: Gap = |_, s, _| (s.items_unread, s.alerts_unread) = (1, 1);
+        for (gap, _, title, _) in gaps.into_iter().filter(|g| !g.2.is_empty()) {
+            let counted = ["credential", "open"].iter().any(|w| title.contains(w));
+            let asks = &asked(&[gap, partly])[0].1;
+            assert_eq!(asks.contains(" at least "), counted, "{asks}");
+        }
         // What Azure didn't say of a vault isn't asked for.
         let unknown: Gap = |_, s, _| {
             (s.soft_delete, s.soft_delete_known) = (0, 0);
@@ -2756,6 +2772,8 @@ mod tests {
         assert_eq!(asked(&[unknown]), []);
     }
 
+    /// With nothing wrong there is nothing to do, not "0 Key Vaults" to fix.
+    /// And one alert is found on its vault however Azure writes the name.
     #[test]
     fn a_sound_estate_has_no_actions() {
         let now = 1_760_000_000;

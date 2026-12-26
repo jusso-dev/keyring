@@ -257,9 +257,14 @@ impl Loaded {
     }
 
     /// An empty log isn't one that says that nothing was done.
-    fn silent_notice(&self) -> Option<String> {
+    fn silent_notice(&self, up_to_now: bool) -> Option<String> {
+        let why = if up_to_now {
+            "nothing used it, its log wasn't sent or kept then, or its newest events haven't arrived yet"
+        } else {
+            "nothing used it, or its log wasn't sent or kept then"
+        };
         self.silent.then(|| {
-            "The log has no event of any kind from this vault in this time: nothing used it, or its log wasn't sent or kept then".to_owned()
+            format!("The log has no event of any kind from this vault in this time: {why}")
         })
     }
 
@@ -617,7 +622,7 @@ pub(super) async fn page(
                 .flatten()
                 .collect::<Vec<_>>();
             page.since = loaded.since_notice();
-            page.silent = loaded.silent_notice();
+            page.silent = loaded.silent_notice(q.period.end.is_none());
             page.partial = (!notices.is_empty()).then(|| notices.join(" "));
         }
         Ok(Err(u)) => page.unavailable = Some(u),
@@ -726,7 +731,7 @@ pub(super) async fn csv(
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
         ("FIRST EVENT", loaded.since_notice()),
-        ("NO EVENTS", loaded.silent_notice()),
+        ("NO EVENTS", loaded.silent_notice(q.period.end.is_none())),
         (
             "PERIOD",
             Some(covers(

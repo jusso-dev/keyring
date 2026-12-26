@@ -90,7 +90,7 @@ Keyring is a console over Key Vault, not a second vault. This table says, for ea
 | Storing secrets, certificates and keys, with versions, soft delete and encryption | Key Vault | Keyring stores nothing. It reads and writes Key Vault as the signed-in person |
 | Who may read or change what | Key Vault | Entra RBAC or access policies on the vault. Keyring shows who has access and which role a button needs |
 | Approval before access | Azure (PIM) | PIM, with its own approvers. Keyring sends your activation request to PIM as you and shows the answer; it never grants a role. Without PIM, access requests by email, which Keyring sends but never grants |
-| Reveal controls | Keyring | Hidden until asked for, hidden again after 30 seconds, clipboard cleared, optional step-up and reasons, per-item reveal limits. Keyring controls only: the CLI and portal aren't limited |
+| Reveal controls | Keyring | Hidden until asked for, hidden again after 30 seconds, an attempt to clear the clipboard, optional step-up and reasons, per-item reveal limits. Keyring controls only: the CLI and portal aren't limited |
 | Password rules and an owner on every item | Keyring | `KEYRING_PASSWORD_POLICY` and `KEYRING_REQUIRE_OWNER`. Keyring rules only, as above |
 | Audit trail | Key Vault and Keyring | Key Vault's diagnostic logs record every call. Keyring adds its own event for each action, with the reason given |
 | SIEM | Keyring | Sentinel content for Keyring's audit table, run by Sentinel in your workspace |
@@ -275,7 +275,7 @@ A `keyring-reveal` tag on a sensitive secret or certificate limits what Keyring 
 
 | Value | Secret | Certificate |
 | --- | --- | --- |
-| `copy-only` | No Show value: **Copy value** puts it on your clipboard without showing it on screen, and Keyring tries to clear the clipboard after 30 seconds (a browser can refuse, for example in a background tab). It keeps the value off a screen someone else can see (over a shoulder, a shared or recorded screen); it doesn't stop the signed-in person, who can paste it. Copy to another vault still works, and the copy keeps the limit | The private key can't be downloaded (a file has no clipboard to clear), the same as `none` |
+| `copy-only` | No Show value: **Copy value** puts it on your clipboard without showing it on screen, and Keyring tries to clear the clipboard after 30 seconds (a browser can refuse: in a background tab, and in Firefox and Safari until you click on the page). It keeps the value off a screen someone else can see (over a shoulder, a shared or recorded screen); it doesn't stop the signed-in person, who can paste it. Copy to another vault still works, and the copy keeps the limit | The private key can't be downloaded (a file has no clipboard to clear), the same as `none` |
 | `none` | Keyring refuses to show it, copy it, or copy it to another vault, and says to use the app's own identity or the Azure CLI | The private key can't be downloaded. The public certificate can |
 | anything else, or the name in another case | Treated as `none`, shown as it is with a note, and kept until someone changes it. An unknown value never means "no limit" | Same |
 

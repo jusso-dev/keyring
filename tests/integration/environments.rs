@@ -2000,7 +2000,7 @@ fn without_tags(html: &str) -> String {
 }
 
 /// A group by name, in any case, and the cap: the vaults past it are named
-/// on the page and in the file, and they are the ones nearest production.
+/// on the page and in the file, and production can be among them.
 #[tokio::test]
 async fn a_group_can_be_picked_and_a_large_one_is_capped() {
     let w = multi_world(&[]).await;
