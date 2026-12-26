@@ -111,6 +111,33 @@ fn table_regions_are_named(html: &str, path: &str) {
     }
 }
 
+/// The text of the element with this id.
+fn text_by_id(html: &str, id: &str) -> Option<String> {
+    let at = html.find(&format!(" id=\"{id}\""))?;
+    let element = &html[html[..at].rfind('<')? + 1..];
+    let name = element.split([' ', '>']).next()?;
+    let inner = &element[element.find('>')? + 1..];
+    Some(text_of(&inner[..inner.find(&format!("</{name}>"))?]))
+}
+
+/// A screen reader lists the regions of a page by name, so two with the same
+/// one can't be told apart: a section and the table in it, say.
+fn regions_have_their_own_names(html: &str, path: &str) {
+    let mut seen = std::collections::BTreeMap::new();
+    let sections = tags(html, "<section ").into_iter();
+    for tag in sections.chain(tags(html, "<div class=\"table-wrap\"")) {
+        let Some(id) = attr(tag, "aria-labelledby") else {
+            continue;
+        };
+        let name = text_by_id(html, id)
+            .unwrap_or_else(|| panic!("{path}: nothing has the id {id}"))
+            .to_lowercase();
+        if let Some(other) = seen.insert(name.clone(), id) {
+            panic!("{path}: #{other} and #{id} are both named {name:?}");
+        }
+    }
+}
+
 /// Every `field-help` with an id is listed by some `aria-describedby`.
 fn help_text_is_linked(html: &str, path: &str) {
     for tag in tags(html, "<p class=\"field-help\"") {
@@ -224,6 +251,7 @@ pub(crate) fn page_basics(html: &str, path: &str) {
     labelledby_targets_exist(html, path);
     no_live_roles_on_load(html, path);
     table_regions_are_named(html, path);
+    regions_have_their_own_names(html, path);
     help_text_is_linked(html, path);
     identifier_fields_keep_case(html, path);
     assert!(
