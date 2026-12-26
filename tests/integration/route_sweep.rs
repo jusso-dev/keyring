@@ -458,3 +458,44 @@ async fn any_form_gets_an_answer() {
     }
     reached_the_handlers(&answers, 20);
 }
+
+/// A form that answers with a page leaves its own address in the address
+/// bar, as a reveal does, and sign-in returns to it. A visit there goes to
+/// the page the form is on, never to a blank one, and changes nothing.
+#[tokio::test]
+async fn a_visit_to_a_forms_address_goes_to_the_page_the_form_is_on() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.log.lock().unwrap().clear();
+    let r = &mut Rng::from_env(0x5eed_0003);
+    let mut seen = 0;
+    for (pattern, get, _) in routes() {
+        // Nobody is left at the sign-out form: it goes to a page.
+        if get || pattern == "/auth/sign-out" {
+            continue;
+        }
+        seen += 1;
+        let form = fill(r, &pattern, true);
+        let mut at = form.clone();
+        for hops in 0.. {
+            let res = w.get(&at).await;
+            if res.status() == StatusCode::OK {
+                assert!((1..=2).contains(&hops), "{form}: {hops} to {at}");
+                break;
+            }
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{form} went to {at}");
+            let to = support::location(&res);
+            assert!(at.starts_with(&to), "{at} went to {to}");
+            at = to;
+        }
+    }
+    assert!(seen > 15, "only {seen} addresses take a form alone");
+    for line in w.kv.state.log.lock().unwrap().iter() {
+        assert!(line.starts_with("GET "), "{line}");
+    }
+    let res = w
+        .get("/v/kv-test/certificates/web-tls/pending/cancel")
+        .await;
+    let page = "/v/kv-test/certificates/web-tls";
+    assert_eq!(support::location(&res), page);
+}

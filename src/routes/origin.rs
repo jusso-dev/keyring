@@ -109,6 +109,11 @@ mod tests {
             base
         ));
         assert!(!same_origin(&h(Some("https://evil.example"), None), base));
+        // The same length, and the same but for its last letters.
+        assert!(!same_origin(
+            &h(Some("https://keyring.example.net"), None),
+            base
+        ));
         assert!(!same_origin(
             &h(Some("https://keyring.example.com.evil.example"), None),
             base
