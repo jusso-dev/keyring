@@ -613,6 +613,41 @@ mod tests {
         assert!(role_definition_id(VAULT).starts_with("/subscriptions/sub-a/providers/"));
     }
 
+    /// Nothing goes to Azure for a share unless everything in it is what it
+    /// should be.
+    #[test]
+    fn a_share_is_checked_before_it_is_asked_for() {
+        let good = Grant {
+            vault_id: VAULT,
+            secret: "db",
+            principal_id: OTHER,
+            principal_type: "User",
+            sharer_oid: OID,
+            until: 0,
+        };
+        assert_eq!(good.checked().unwrap(), format!("{VAULT}/secrets/db"));
+        for bad in [
+            Grant {
+                secret: "../x",
+                ..good
+            },
+            Grant {
+                principal_id: "x",
+                ..good
+            },
+            Grant {
+                sharer_oid: "x",
+                ..good
+            },
+            Grant {
+                principal_type: "ServicePrincipal",
+                ..good
+            },
+        ] {
+            assert!(bad.checked().is_err());
+        }
+    }
+
     #[test]
     fn markers_are_fixed_form() {
         let day = crate::dates::parse_iso_date("2026-11-25").unwrap();

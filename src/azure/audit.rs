@@ -1233,6 +1233,26 @@ mod tests {
         assert_eq!(audit_sinks_from(none).any, 0);
     }
 
+    /// Each filter on the page narrows the query, for either kind of table. One
+    /// left blank narrows nothing.
+    #[test]
+    fn every_filter_is_in_the_query() {
+        let q = AuditQuery::new("kv-test", Range::Day, "db", "SecretGet", "alex").unwrap();
+        for resource_specific in [true, false] {
+            let kql = q.kql(resource_specific);
+            for part in [
+                "let itemName = \"db\";",
+                "let op = \"SecretGet\";",
+                "let who = \"alex\";",
+                "| where isempty(itemName) or Item =~ itemName\n",
+                "| where isempty(op) or OperationName == op\n",
+                &format!("| where isempty(who) or {WHO_MATCHES_KQL}\n"),
+            ] {
+                assert!(kql.contains(part), "{part}\n{kql}");
+            }
+        }
+    }
+
     #[test]
     fn filters_are_validated() {
         assert!(

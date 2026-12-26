@@ -435,6 +435,7 @@ mod tests {
             "Rotating after the incident. Then closing it",
             "日本語のテスト",
             "ticket #42 / step 3",
+            "everything under app/",
             "INC0012345 and CHG0031234, for 12 people",
             "From 2026-12-26 to 2027-01-02",
             "Port 8080 on 3 hosts, error 500100",

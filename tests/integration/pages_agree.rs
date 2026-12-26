@@ -772,3 +772,59 @@ async fn every_link_opens() {
     assert_eq!(after[before..].iter().find(wrote), None);
     assert!(routes.len() > 60, "{routes:?}");
 }
+
+/// Each list goes forward to its last page and back to its first, with the
+/// same rows on the way back as on the way there.
+#[tokio::test]
+async fn a_list_goes_back_the_way_it_came() {
+    let w = support::world().await;
+    let vault = |name: &str| support::vault_row(name, "sub-a", true);
+    let mut vaults = vec![vault("kv-test")];
+    vaults.extend((0..405).map(|i| vault(&format!("kv-{i:03}"))));
+    for i in 0..205 {
+        w.kv.state.put(&format!("secret-{i:03}"), "x");
+        w.kv.state.add_cert(&format!("cert-{i:03}"), false, "x");
+        w.kv.state
+            .add_key_with(&format!("key-{i:03}"), "RSA", |_| {});
+    }
+    *w.arm.state.vaults.lock().unwrap() = vaults;
+    let link = |html: &str, label: &str| {
+        let end = html.find(&format!("\">{label}</a>"))?;
+        let start = html[..end].rfind("href=\"")? + "href=\"".len();
+        Some(html[start..end].replace("&#38;", "&"))
+    };
+    let rows = |html: &str| {
+        let body = html.split("<tbody").nth(1).expect("a table");
+        words(&format!("<tbody{}", body.split("</tbody>").next().unwrap()))
+    };
+    for list in [
+        "/vaults",
+        "/v/kv-test/secrets",
+        "/v/kv-test/certificates",
+        "/v/kv-test/keys",
+        "/v/kv-test/access/review",
+    ] {
+        let mut seen = Vec::new();
+        let mut at = Some(list.to_owned());
+        let mut last = String::new();
+        while let Some(path) = at {
+            let (status, html) = w.page(&path).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(
+                link(&html, "Previous").is_some(),
+                !seen.is_empty(),
+                "{path}"
+            );
+            seen.push(rows(&html));
+            at = link(&html, "Next");
+            last = html;
+        }
+        assert!(seen.len() >= 3, "{list} has {} pages", seen.len());
+        while let Some(path) = link(&last, "Previous") {
+            seen.pop();
+            last = w.page(&path).await.1;
+            assert_eq!(Some(&rows(&last)), seen.last(), "back to {path}");
+        }
+        assert_eq!(seen.len(), 1, "{list} goes back to its start");
+    }
+}

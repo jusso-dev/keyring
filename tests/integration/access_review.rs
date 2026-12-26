@@ -751,6 +751,48 @@ async fn each_row_has_who_can_reach_that_item() {
     assert!(notes(&csv).iter().any(|n| n.contains(why)), "{csv}");
 }
 
+/// A secret, a certificate and a key can have one name. A role on one of them
+/// is on its row and no other's, but a certificate's secret and key are its
+/// own.
+#[tokio::test]
+async fn a_role_is_on_the_row_of_the_item_it_was_given_on() {
+    const DAVE: &str = "ffffffff-0000-0000-0000-000000000006";
+    let w = world(true).await;
+    w.kv.state.put("app-key", "x");
+    w.arm.state.authz.lock().unwrap().assignments = vec![
+        a(
+            &format!("{VAULT}/secrets/app-key"),
+            SECRETS_USER,
+            BOB,
+            "User",
+        ),
+        a(&format!("{VAULT}/keys/app-key"), CRYPTO_USER, CAROL, "User"),
+        a(
+            &format!("{VAULT}/secrets/web-tls"),
+            SECRETS_USER,
+            DAVE,
+            "User",
+        ),
+    ];
+    let (_, csv) = get_csv(&w).await;
+    let on = |kind: &str, name: &str| {
+        let start = format!("kv-test,{kind},{name},");
+        csv.lines()
+            .find(|l| l.starts_with(&start))
+            .unwrap_or_else(|| panic!("no {kind} {name}: {csv}"))
+    };
+    for (kind, name, who) in [
+        ("Secret", "app-key", BOB),
+        ("Key", "app-key", CAROL),
+        ("Certificate", "web-tls", DAVE),
+    ] {
+        let line = on(kind, name);
+        for person in [BOB, CAROL, DAVE] {
+            assert_eq!(line.contains(person), person == who, "{line}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_access_policy_vault() {
     let w = world(true).await;
