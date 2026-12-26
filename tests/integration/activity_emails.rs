@@ -578,6 +578,60 @@ async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     let _ = VAULT_ID;
 }
 
+/// Deleted, purged or changed in bulk, a secret, a certificate or a key: the
+/// email says which.
+#[tokio::test]
+async fn each_kind_of_item_is_told_as_what_it_is() {
+    let allow = [("KEYRING_ALLOW_PURGE", "true")];
+    let (w, acs) = world_with("destructive", &allow).await;
+    let s = &w.kv.state;
+    let mut sent = 0;
+    for (kind, plural) in [
+        ("secret", "secrets"),
+        ("certificate", "certificates"),
+        ("key", "keys"),
+    ] {
+        let name = format!("a-{kind}");
+        match kind {
+            "secret" => s.put(&name, "v"),
+            "certificate" => s.add_cert(&name, true, "UEZY"),
+            _ => s.add_key_with(&name, "RSA", |_| {}),
+        };
+        let typed = [("confirm_name", name.as_str())];
+        let bulk = [
+            ("item", name.as_str()),
+            ("op", "disable"),
+            ("confirm_count", "1"),
+        ];
+        let at = format!("/v/kv-test/{plural}");
+        let purged = format!("What: purged (permanently deleted) a {kind}");
+        for (path, form, what) in [
+            (
+                format!("{at}/-/bulk/apply"),
+                &bulk[..],
+                format!("What: changed several {plural} at once"),
+            ),
+            (
+                format!("{at}/{name}/delete"),
+                &typed[..],
+                format!("What: deleted a {kind}"),
+            ),
+            (format!("{at}/-/deleted/{name}/purge"), &typed[..], purged),
+        ] {
+            let res = w.post(&path, form).await;
+            assert!(!res.status().is_client_error(), "{path} {}", res.status());
+            sent += 1;
+            let m = mails(&acs, sent).await;
+            assert_eq!(m.len(), sent, "{path}");
+            let t = text(&m[sent - 1]);
+            assert!(t.contains(&what), "{path}: {t}");
+            let item = format!("Item: {kind} {name}");
+            let listed = format!("- {name}\n");
+            assert!(t.contains(&item) || t.contains(&listed), "{path}: {t}");
+        }
+    }
+}
+
 /// The owners are read after the response. Stopping waits for that read, so
 /// its email is queued before the sender stops.
 #[tokio::test]
