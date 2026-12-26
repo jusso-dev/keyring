@@ -219,8 +219,9 @@ impl UseCell {
 pub(crate) enum AccessCell {
     NotKnown,
     /// No assignment is made on the item itself: what reaches it is the
-    /// vault's.
-    AsVault,
+    /// vault's. False when only the active ones could be read, so somebody may
+    /// be eligible for a role on it.
+    AsVault(bool),
     Own(Vec<Entry>),
 }
 
@@ -280,6 +281,8 @@ pub(crate) struct Report {
 /// Pre-indexed view of a vault's access assignments and policies so per-item
 /// review rows are built in O(1) amortized instead of O(I * E).
 struct AccessIndex {
+    /// Eligible assignments on single items weren't read.
+    eligible_unread: bool,
     unavailable: bool,
     assignments_unavailable: bool,
     /// Pre-formatted vault-wide entries (excluding item-scoped entries) that
@@ -347,6 +350,7 @@ impl AccessIndex {
                 .collect()
         };
         Self {
+            eligible_unread: access.eligible_on_items_unread,
             unavailable: access.unavailable.is_some(),
             assignments_unavailable: access.assignments_unavailable.is_some(),
             vault_wide_secret: reaching(ItemType::Secret),
@@ -400,7 +404,7 @@ impl AccessIndex {
         }
         let own = self.own(kind, name);
         if own.is_empty() {
-            AccessCell::AsVault
+            AccessCell::AsVault(!self.eligible_unread)
         } else {
             AccessCell::Own(own)
         }
@@ -495,7 +499,8 @@ fn policy_kind(kind: ItemType) -> &'static str {
 fn entry_text(e: &Entry) -> String {
     let mut s = format!("{} ({}): {}", e.principal_id, e.principal_type, e.role);
     if e.eligible {
-        s.push_str(", eligible");
+        s.push_str(", ");
+        s.push_str(&e.assigned().to_lowercase());
     }
     if e.can_grant {
         s.push_str(", can grant itself access");
@@ -799,7 +804,11 @@ pub(crate) fn to_csv(r: &Report) -> String {
     for row in &r.rows {
         let (own, own_entries): (String, &[Entry]) = match &row.access {
             AccessCell::NotKnown => ("NOT KNOWN: see the notes at the end".to_owned(), &[]),
-            AccessCell::AsVault => ("As the vault".to_owned(), &[]),
+            AccessCell::AsVault(true) => ("As the vault".to_owned(), &[]),
+            AccessCell::AsVault(false) => (
+                "As the vault. NOT KNOWN: who is eligible for a role on it".to_owned(),
+                &[],
+            ),
             AccessCell::Own(list) => (
                 list.iter().map(entry_text).collect::<Vec<_>>().join("; "),
                 list.as_slice(),
@@ -960,7 +969,9 @@ mod tests {
             origin,
             scope: scope.into(),
             eligible: false,
+            eligible_from: None,
             can_grant: false,
+            role_unread: false,
             reach: access::Reach::ALL,
             has_condition: false,
             overdue_share: None,
@@ -994,7 +1005,7 @@ mod tests {
         }
         assert!(matches!(
             access_cell(&access, ItemType::Certificate, "other"),
-            AccessCell::AsVault
+            AccessCell::AsVault(true)
         ));
         let all = access_all(&access, ItemType::Secret, "db");
         assert!(all.starts_with("=a (User)") && all.contains("b (User)") && !all.contains("c ("));

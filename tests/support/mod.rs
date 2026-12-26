@@ -780,6 +780,8 @@ pub(crate) struct AuthzMock {
     pub conditional: Vec<String>,
     /// PIM eligible assignments, the same shape.
     pub eligible: Vec<(String, String, String, String)>,
+    /// When every one of those starts and ends, as ARM writes it.
+    pub eligible_times: (Option<String>, Option<String>),
     /// Role definitions by GUID: (role name, data actions).
     pub roles: std::collections::HashMap<String, (String, Vec<String>)>,
     /// Control-plane actions of a role in `roles`, by GUID. None if unset.
@@ -1397,7 +1399,17 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
             .eligible
             .iter()
             .filter(|a| !at_scope || !a.0.to_ascii_lowercase().starts_with(&below))
-            .map(|a| assignment_json("roleEligibilityScheduleInstances", a, &m.conditional))
+            .map(|a| {
+                let mut one =
+                    assignment_json("roleEligibilityScheduleInstances", a, &m.conditional);
+                if let Some(t) = &m.eligible_times.0 {
+                    one["properties"]["startDateTime"] = json!(t);
+                }
+                if let Some(t) = &m.eligible_times.1 {
+                    one["properties"]["endDateTime"] = json!(t);
+                }
+                one
+            })
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }

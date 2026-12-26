@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use support::acs::{self, MockAcs};
+use support::acs::{self, Answer, MockAcs};
 use support::eventgrid::{self as eg, SIX};
 use tower::ServiceExt;
 
@@ -463,6 +463,59 @@ async fn a_full_queue_is_503_and_the_retry_sends() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     settle().await;
     assert!(r.acs.state.attempts().is_empty());
+}
+
+/// Answered 200, Event Grid never sends an event again. So one whose email the
+/// email service refuses is answered 503, and goes out once it can.
+#[tokio::test]
+async fn an_event_is_taken_only_when_its_email_is() {
+    let r = rig().await;
+    let token = good_token(&r);
+    let hook = r.w.state.expiry_hook.clone().unwrap();
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    // More tries than one address may have emails in an hour.
+    for _ in 0..25 {
+        let refusals = [Answer::Status(403, None), Answer::Status(403, None)];
+        r.acs.state.script.lock().unwrap().extend(refusals);
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(hook.dedupe_len(), 0, "a retry isn't taken for a repeat");
+    }
+    let tried = r.acs.state.attempts().len();
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r.acs.state.attempts().len(), tried + 1);
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK, "a repeat now");
+    settle().await;
+    assert_eq!(r.acs.state.attempts().len(), tried + 1);
+}
+
+/// One whose email is still being tried isn't taken yet, nor sent twice.
+#[tokio::test]
+async fn an_event_whose_email_is_on_its_way_is_not_taken_yet() {
+    let r = rig_with(&[], |c| {
+        let n = c.notify.as_mut().unwrap();
+        n.hook_tuning.wait_for_email = Duration::from_millis(50);
+        n.tuning.backoff_first = Duration::from_millis(400);
+    })
+    .await;
+    let token = good_token(&r);
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    let slow = Answer::Status(500, None);
+    r.acs.state.script.lock().unwrap().push_back(slow);
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    until("the second try", || r.acs.state.attempts().len() == 2).await;
+    settle().await;
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    settle().await;
+    let a = r.acs.state.attempts();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].body, a[1].body, "one email, tried twice");
 }
 
 #[tokio::test]

@@ -50,8 +50,14 @@ pub const DEFAULT_BURST_THRESHOLD: u32 = 20;
 /// Largest `KEYRING_NOTIFY_BURST_THRESHOLD`.
 pub const MAX_BURST_THRESHOLD: u32 = 1000;
 
-/// Days before the client secret expires that an email is sent.
-pub const SECRET_STEPS: [i64; 4] = [30, 14, 7, 1];
+/// Days before the client secret expires that an email is sent. The setting
+/// has a date and no time, so on the day itself it hasn't expired yet for all
+/// Keyring knows.
+pub const SECRET_STEPS: [i64; 5] = [30, 14, 7, 1, 0];
+
+/// How many requests one person's or address's events are told apart for: more
+/// than anybody has under way at once.
+const MAX_REQUESTS: usize = 32;
 
 /// Most reason codes kept for one burst.
 const MAX_CODES: usize = 8;
@@ -152,6 +158,8 @@ enum Key {
 struct Burst {
     /// Times of the latest refusals, at most threshold + 1.
     times: VecDeque<SystemTime>,
+    /// The latest requests counted, so that none is counted twice.
+    requests: VecDeque<u64>,
     /// Refusals in this incident, for the email.
     count: u64,
     codes: BTreeSet<String>,
@@ -230,7 +238,7 @@ pub enum SecretStep {
 
 /// The step for `days_left` whole days before the expiry date, if any.
 pub fn secret_step(days_left: i64) -> Option<SecretStep> {
-    if days_left <= 0 {
+    if days_left < 0 {
         return Some(SecretStep::Expired);
     }
     SECRET_STEPS
@@ -245,7 +253,7 @@ impl SecretStep {
     fn urgency(self) -> i64 {
         match self {
             Self::Within(d) => -d,
-            Self::Expired => 0,
+            Self::Expired => 1,
         }
     }
 }
@@ -357,7 +365,7 @@ impl HealthWatch {
                 Notice::plain("Keyring's audit sink is failing")
                     .footer(HEALTH_FOOTER)
                     .line("Keyring hasn't been able to send its audit events to Log Analytics for over five minutes. They are still written to standard output, and are queued to be sent while there is room.")
-                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals and private key downloads are refused until it recovers.")
+                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals, private key downloads, copies to another vault, shares and revokes are refused until it recovers.")
                     .line("You will get one more email when it recovers.")
                     .fact("Dropped so far", dropped.to_string())
                     .fact("Waiting to be sent", h.queued.to_string())
@@ -422,11 +430,11 @@ impl HealthWatch {
                 tracing::warn!(days_left, date = %date, "health: Keyring's client secret expires soon");
                 Notice::plain("Keyring's client secret expires soon")
                     .line(&format!(
-                        "The client secret Keyring signs in to Entra with expires in {}.",
-                        if days_left == 1 {
-                            "1 day".to_owned()
+                        "The client secret Keyring signs in to Entra with expires {}.",
+                        if days_left == 0 {
+                            "today. Sign-in and every vault page will fail from the moment it does".to_owned()
                         } else {
-                            format!("{days_left} days")
+                            format!("in {}", crate::text::days(u32::try_from(days_left).unwrap_or(0)))
                         }
                     ))
             }
@@ -485,6 +493,7 @@ impl HealthWatch {
         }
         let e = b.map.entry(key.clone()).or_insert_with(|| Burst {
             times: VecDeque::new(),
+            requests: VecDeque::new(),
             count: 0,
             codes: BTreeSet::new(),
             upn: None,
@@ -496,6 +505,7 @@ impl HealthWatch {
             .is_some_and(|x| since(now, *x) >= t.burst_window)
         {
             e.times.clear();
+            e.requests.clear();
             e.count = 0;
             e.codes.clear();
             e.alerted = false;
@@ -507,11 +517,19 @@ impl HealthWatch {
         {
             e.times.pop_front();
         }
-        e.times.push_back(now);
-        while e.times.len() > threshold + 1 {
-            e.times.pop_front();
+        // One press of a button can be refused for each of a hundred items.
+        let again = ev.request.is_some_and(|r| e.requests.contains(&r));
+        if !again {
+            e.times.push_back(now);
+            while e.times.len() > threshold + 1 {
+                e.times.pop_front();
+            }
+            e.requests.extend(ev.request);
+            while e.requests.len() > MAX_REQUESTS {
+                e.requests.pop_front();
+            }
+            e.count += 1;
         }
-        e.count += 1;
         if let Some(code) = ev.reason_code.as_deref().filter(|c| is_code(c))
             && e.codes.len() < MAX_CODES
         {
@@ -559,6 +577,11 @@ impl HealthWatch {
     fn burst_notice(&self, key: &Key, upn: Option<&str>, count: u64, codes: &[String]) -> Notice {
         let minutes = self.settings.tuning.burst_window.as_secs() / 60;
         let enc = crate::auth::return_to::encode;
+        let own_log = if self.sink.is_some() {
+            "Keyring's own audit log, the KeyringAudit_CL table in Log Analytics"
+        } else {
+            "Keyring's own audit log, on its standard output"
+        };
         let mut n = Notice::plain("Many refused requests in a short time").footer(HEALTH_FOOTER);
         n = match key {
             Key::Person(_) => n
@@ -566,19 +589,26 @@ impl HealthWatch {
                     "One person had more than {} requests refused or denied within {minutes} minutes. It may be a script with the wrong access, someone looking for what they can reach, or a stolen session.",
                     self.settings.burst_threshold
                 ))
-                .line("Check what they were trying to do in the audit report, and whether it was them. You will get no more email about this person until they have had no refusal for 15 minutes.")
+                .line(&format!(
+                    "Check what they were trying to do, and whether it was them. The audit report has what Key Vault refused. What Keyring refused itself, before it asked Key Vault, is only in {own_log}. You will get no more email about this person until they have had no refusal for {minutes} minutes."
+                ))
                 .fact("Person", upn.unwrap_or("an unnamed caller")),
             Key::Ip(ip) => n
                 .line(&format!(
                     "One address had more than {} requests refused or denied within {minutes} minutes, with nobody signed in. It may be a scanner or a broken client.",
                     self.settings.burst_threshold
                 ))
-                .line("Check the refused requests report and your network logs for this address. You will get no more email about it until it has had no refusal for 15 minutes.")
+                .line(&format!(
+                    "These requests never reached Key Vault, so no report in Keyring has them. Look for this address in {own_log}, and in your network logs. You will get no more email about it until it has had no refusal for {minutes} minutes."
+                ))
                 .fact("Address", ip.to_string()),
         };
         n = n.fact("Refused or denied", count.to_string());
         if !codes.is_empty() {
             n = n.fact("Reason codes", codes.join(", "));
+        }
+        if matches!(key, Key::Ip(_)) {
+            return n;
         }
         let base = &self.settings.base_url;
         match upn.filter(|u| crate::azure::audit::is_person(u)) {
@@ -734,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_steps_are_30_14_7_1_and_expired() {
+    fn secret_steps_are_30_14_7_1_the_day_and_expired() {
         assert_eq!(secret_step(45), None);
         assert_eq!(secret_step(31), None);
         assert_eq!(secret_step(30), Some(SecretStep::Within(30)));
@@ -744,7 +774,8 @@ mod tests {
         assert_eq!(secret_step(7), Some(SecretStep::Within(7)));
         assert_eq!(secret_step(2), Some(SecretStep::Within(7)));
         assert_eq!(secret_step(1), Some(SecretStep::Within(1)));
-        assert_eq!(secret_step(0), Some(SecretStep::Expired));
+        assert_eq!(secret_step(0), Some(SecretStep::Within(0)));
+        assert_eq!(secret_step(-1), Some(SecretStep::Expired));
         assert_eq!(secret_step(-40), Some(SecretStep::Expired));
         assert!(SecretStep::Expired.urgency() > SecretStep::Within(1).urgency());
         assert!(SecretStep::Within(7).urgency() > SecretStep::Within(14).urgency());

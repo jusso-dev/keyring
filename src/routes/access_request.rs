@@ -62,12 +62,14 @@ fn kind_of(raw: &str) -> Option<ItemKind> {
     }
 }
 
-/// The item a local path under the vault is about, such as
-/// `/v/kv/secrets/db` for the secret `db`. `None` for anything else.
+/// The item a local path under the vault is about: the secret `db` for
+/// `/v/kv/secrets/db`, or for a page of its own such as
+/// `/v/kv/secrets/db/value`. `None` for anything else.
 pub(crate) fn item_of(vault: &str, path: &str) -> Option<(ItemKind, String)> {
     let path = path.split(['?', '#']).next().unwrap_or_default();
     let rest = path.strip_prefix(&vault_path(vault, "/"))?;
     let (kind, name) = rest.split_once('/')?;
+    let name = name.split('/').next().unwrap_or_default();
     let kind = match kind {
         "secrets" => ItemKind::Secret,
         "certificates" => ItemKind::Certificate,
@@ -570,7 +572,29 @@ mod tests {
             Some((ItemKind::Secret, "db".into()))
         );
         assert!(item_of("kv", "/v/kv/secrets").is_none());
-        assert!(item_of("kv", "/v/kv/secrets/db/versions").is_none());
+        for page in [
+            "value",
+            "versions",
+            "details?x=/v/kv",
+            "versions/0123/reveal",
+        ] {
+            assert_eq!(
+                item_of("kv", &format!("/v/kv/secrets/db/{page}")),
+                Some((ItemKind::Secret, "db".into())),
+                "{page}"
+            );
+        }
+        assert_eq!(
+            item_of("kv", "/v/kv/keys/app-key/rotation"),
+            Some((ItemKind::Key, "app-key".into()))
+        );
+        for all in ["-/new", "-/deleted/db/purge", "", "/db", "bad_name/value"] {
+            assert_eq!(
+                item_of("kv", &format!("/v/kv/secrets/{all}")),
+                None,
+                "{all}"
+            );
+        }
         assert!(item_of("kv", "/v/other/secrets/db").is_none());
         assert!(item_of("kv", "/v/kv/audit/x").is_none());
         let u = request_url("kv", R, "/v/kv/keys/app-key");

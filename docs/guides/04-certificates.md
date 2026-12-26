@@ -48,7 +48,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 8. Select **Create certificate**.
 
-   A self-signed certificate is usually ready in a few seconds: Keyring says "Creating" and the name, "This usually takes a few seconds." One from an issuer says "It appears once the issuer signs it." Its page shows **Certificate request:** and the status, with **Check again** and **Cancel this request**.
+   A self-signed certificate is usually ready in a few seconds: Keyring says "Creating" and the name, "This usually takes a few seconds." One from an issuer says "It appears once the issuer signs it." Its page shows **Certificate request:** and the status, with **Check again** and **Cancel this request**. Until it is issued, the list shows it as **Not issued yet**.
 
 ### Upload a certificate
 

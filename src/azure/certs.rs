@@ -45,6 +45,13 @@ impl CertItem {
         self.tags.as_ref().unwrap_or(&EMPTY_TAGS)
     }
 
+    /// It has a request, and no certificate yet. Key Vault has one like that
+    /// disabled, with no thumbprint and no dates.
+    pub fn unissued(&self) -> bool {
+        let a = &self.attributes;
+        !a.is_enabled() && a.expires.is_none() && self.x5t.as_deref().unwrap_or_default().is_empty()
+    }
+
     /// Thumbprint as upper-case hex, the way Windows and the portal show it.
     pub fn thumbprint(&self) -> String {
         thumbprint_hex(self.x5t.as_deref())
@@ -377,6 +384,20 @@ impl CertsApi<'_> {
         self.client()
             .list_sorted("/certificates", CertItem::name)
             .await
+    }
+
+    /// The list with the certificates that have never been issued as well,
+    /// which Key Vault leaves out of it unless asked: "certificates which are
+    /// not completely provisioned".
+    /// <https://learn.microsoft.com/rest/api/keyvault/certificates/get-certificates/get-certificates>
+    pub async fn list_with_pending(&self) -> Result<Vec<CertItem>, AzureError> {
+        let first = format!(
+            "{}&includePending=true&maxresults={MAX_RESULTS}",
+            self.client().url("/certificates")
+        );
+        let mut items: Vec<CertItem> = self.client().collect(first).await?;
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
+        Ok(items)
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<CertItem>, AzureError> {

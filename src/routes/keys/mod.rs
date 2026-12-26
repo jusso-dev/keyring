@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::keys::{KeyBundle, KeyItem, KeysApi, RotationPolicy};
+use crate::azure::keys::{KeyBundle, KeyItem, KeysApi, RotateAt, RotationPolicy, iso_words};
 use crate::azure::secrets::{ExpiryState, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
@@ -313,17 +313,21 @@ pub(super) struct RotationView {
 
 impl RotationView {
     fn from_policy(p: &RotationPolicy, expires: bool) -> Self {
-        let days = |d: Option<u32>| d.map(|d| format!("{d} days")).unwrap_or_default();
-        let rotate_after = match (p.rotate_after_days(), p.rotate_before_expiry_days()) {
-            (Some(d), _) => format!("{d} days after each version is made"),
-            (_, Some(d)) => format!("{d} days before each version expires"),
-            _ => String::new(),
+        let words = |d: Option<&str>| d.map(iso_words).unwrap_or_default();
+        let rotate_after = match p.rotate_at() {
+            Some(RotateAt::AfterCreate(d)) => {
+                format!("{} after each version is made", iso_words(&d))
+            }
+            Some(RotateAt::BeforeExpiry(d)) => {
+                format!("{} before each version expires", iso_words(&d))
+            }
+            None => String::new(),
         };
         Self {
             any: !p.is_key_vault_default()
                 && (!p.lifetime_actions.is_empty() || p.expiry().is_some()),
-            notify_before: days(p.notify_before_days()),
-            expiry: days(p.expiry_days()),
+            notify_before: words(p.notify_before()),
+            expiry: words(p.expiry()),
             stuck: !rotate_after.is_empty() && !p.rotates(expires),
             rotate_after,
         }

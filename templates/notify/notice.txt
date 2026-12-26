@@ -4,7 +4,7 @@
 {%- endfor %}
 {%- if let Some(n_max) = last_of %}
 
-This may be the last of these emails you get for up to an hour: Keyring sends one address at most {{ n_max }} email{% if *n_max != 1 %}s{% endif %} of this kind in that time. If more happens, it is only in the audit log.
+This may be the last of these emails you get for up to an hour: Keyring sends one address at most {{ n_max }} email{% if *n_max != 1 %}s{% endif %} of this kind in that time. {% if kind == "expiry" %}Emails about other items come after that. The Expiry page in Keyring has them all now.{% else %}If more happens, it is only in the audit log.{% endif %}
 {%- endif %}
 {%- if n.show_ctx_item %}{% if let Some(i) = item %}
 Item: {{ i.kind().as_str() }} {{ i.name() }}

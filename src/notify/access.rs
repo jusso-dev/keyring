@@ -174,7 +174,7 @@ pub fn ticket_is_quotable(ticket: &str, pattern_set: bool) -> bool {
     shape && no_address(ticket)
 }
 
-const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The vault's owners are asked, and the person who asked gets their own copy. Keyring never puts a secret value in an email.";
+const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The person who asked gets their own copy. Keyring never puts a secret value in an email.";
 
 /// What an access request email is about. Every field must already be
 /// checked: see the module notes.
@@ -233,14 +233,21 @@ impl SentTo {
 pub const CERTIFICATE_USER: &str = "Key Vault Certificate User";
 
 /// Said in place of a reason or ticket that isn't quoted.
-const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person at the time above.";
+const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person, at the time shown under When.";
 
 /// Build the access request notice for the vault's owners (or admins).
 pub fn notice(r: &Request<'_>) -> super::Notice {
+    let grant = match r.item {
+        // The vault's own page can only give the role on everything in it.
+        Some((kind, _)) => format!(
+            "Keyring can't grant access itself and keeps no request. If the request is right, grant the role on this {kind} alone: in the Azure portal, open the {kind} from its vault, and add the role on the {kind}'s own Access control (IAM) page. The vault's Access control (IAM) page would give the role on everything in the vault. If the request isn't right, there is nothing to do."
+        ),
+        None => "Keyring can't grant access itself and keeps no request. If the request is right, grant the role on the vault's Access control (IAM) page in the Azure portal. That gives it on everything in the vault: if one item will do, give it on that item's own Access control (IAM) page. If the request isn't right, there is nothing to do.".to_owned(),
+    };
     let mut n = super::Notice::plain("Someone asked for access to a vault")
-        .line("A person was refused by Key Vault in Keyring and asked for the role below.")
+        .line("A person asked in Keyring for the role below.")
         .line(r.sent_to.why())
-        .line("Keyring can't grant access itself and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope below or the smallest scope that will do. If it isn't, there is nothing to do.")
+        .line(&grant)
         .fact("Asked by", clean_line(r.requester, 254))
         .fact("Role", r.role)
         .fact("Vault", r.vault)
@@ -276,15 +283,26 @@ pub fn notice(r: &Request<'_>) -> super::Notice {
             },
         );
     }
-    let portal = match r.vault_id {
-        Some(id) => format!("{PORTAL}/#resource{id}/users"),
-        None => PORTAL_VAULTS.to_owned(),
+    let (portal, open) = match (r.vault_id, r.item) {
+        (Some(id), Some((kind, _))) => (
+            format!("{PORTAL}/#resource{id}/{kind}s"),
+            match kind {
+                "secret" => "Open the vault's secrets in the Azure portal",
+                "certificate" => "Open the vault's certificates in the Azure portal",
+                _ => "Open the vault's keys in the Azure portal",
+            },
+        ),
+        (Some(id), None) => (
+            format!("{PORTAL}/#resource{id}/users"),
+            "Open the vault's Access control in the Azure portal",
+        ),
+        (None, _) => (
+            PORTAL_VAULTS.to_owned(),
+            "Open your vaults in the Azure portal",
+        ),
     };
     n.fact("When", clean_line(r.when, 64))
-        .link(
-            portal,
-            "Open the vault's Access control in the Azure portal",
-        )
+        .link(portal, open)
         .link(
             format!("{}/v/{}/access", r.base_url, r.vault),
             "See who has access in Keyring",
@@ -559,12 +577,44 @@ mod tests {
             assert!(part.contains("secret db-password"));
             assert!(part.contains("CHG-42"));
             assert!(part.contains("grant access itself"));
-            assert!(part.contains("https://portal.azure.com/#resource/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test/users"));
+            assert!(part.contains("https://portal.azure.com/#resource/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test/secrets"));
             assert!(part.contains("https://keyring.example.com/v/kv-test/access"));
         }
         assert!(b.text.contains("Fixing INC-42 <b>now</b>"));
         assert!(b.html.contains("Fixing INC-42 &#60;b&#62;now&#60;/b&#62;"));
         assert!(!b.html.contains("<b>now"));
+    }
+
+    /// A role given on the vault's own page reaches everything in it, so a
+    /// request for one item leads to that item.
+    #[test]
+    fn a_request_for_one_item_leads_to_that_item() {
+        for (kind, menu) in [
+            (Some("secret"), "/secrets"),
+            (Some("certificate"), "/certificates"),
+            (Some("key"), "/keys"),
+            (None, "/users"),
+        ] {
+            let mut r = request("Fixing it", None);
+            r.item = kind.map(|k| (k, "app"));
+            let text = body(&r).text;
+            let id = r.vault_id.unwrap();
+            assert!(
+                text.contains(&format!("{PORTAL}/#resource{id}{menu}\n")),
+                "{text}"
+            );
+            assert_eq!(
+                text.contains("grant the role on the vault's Access control"),
+                kind.is_none(),
+                "{text}"
+            );
+            if let Some(k) = kind {
+                let says = format!("grant the role on this {k} alone");
+                assert!(text.contains(&says), "{text}");
+            }
+            // Whoever asks from My access wasn't refused anything.
+            assert!(!text.contains("refused"), "{text}");
+        }
     }
 
     #[test]

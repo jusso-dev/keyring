@@ -24,10 +24,12 @@
 //! `KEYRING_EVENTGRID_SUBSCRIPTIONS` set, a vault in a subscription not in
 //! that list), before any dedupe or email work. Then the
 //! handshake is answered, or each event is deduplicated and queued. 200
-//! once every event is queued, a repeat, or has no allowed recipient. 503
-//! when the email queue or the dedupe map is full, or when every
-//! recipient is over the per-recipient rate limit, so Event Grid retries
-//! (its 24 hours of retries cover the one-hour rate window). Events
+//! once every event's email was taken for sending, or it is a repeat or has
+//! no allowed recipient. 503 when an email couldn't be sent, or isn't yet
+//! after [`HookTuning::wait_for_email`], when the email queue or the dedupe
+//! map is full, or when every recipient is over the per-recipient rate limit,
+//! so Event Grid retries (its 24 hours of retries cover the one-hour rate
+//! window, and an outage of the email service). Events
 //! already queued in that delivery stay remembered, so the retry skips
 //! them. An email that reached some recipients and left out others over
 //! their limit counts as sent and isn't retried, or the others would get
@@ -40,6 +42,7 @@
 //!
 //! [`HookTuning::unauth_per_minute`]: crate::notify::expiry::HookTuning::unauth_per_minute
 //! [`HookTuning::per_minute`]: crate::notify::expiry::HookTuning::per_minute
+//! [`HookTuning::wait_for_email`]: crate::notify::expiry::HookTuning::wait_for_email
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -97,7 +100,7 @@ fn recipients(
 }
 
 pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Response {
-    let (Some(hook), Some(notifier)) = (state.expiry_hook.as_deref(), state.notifier.as_deref())
+    let (Some(hook), Some(notifier)) = (state.expiry_hook.as_ref(), state.notifier.as_deref())
     else {
         return status(StatusCode::NOT_FOUND);
     };
@@ -209,7 +212,9 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
     let now = eventgrid::now_unix();
     let mut busy = false;
     let mut limited = false;
-    let mut queued = 0usize;
+    // Those another delivery, or an earlier copy in this one, is sending.
+    let mut elsewhere = Vec::new();
+    let mut queued = Vec::new();
     let mut no_recipients = 0usize;
     for e in &events {
         if busy || limited {
@@ -217,6 +222,10 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
         }
         match hook.reserve(e) {
             Seen::Repeat => continue,
+            Seen::Sending => {
+                elsewhere.push(e);
+                continue;
+            }
             Seen::Full => {
                 busy = true;
                 continue;
@@ -229,8 +238,21 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
             item: Some(e.item.clone()),
             data: expiry::notice(e, now, &hook.base_url),
         };
-        match notifier.enqueue(n) {
-            Enqueued::Queued { .. } => queued += 1,
+        let (put, taken) = notifier.enqueue_and_tell(n);
+        match put {
+            // On its own, as the email goes on when this request doesn't.
+            Enqueued::Queued { .. } => queued.push(tokio::spawn({
+                let (hook, e) = (hook.clone(), e.clone());
+                async move {
+                    let taken = taken.await.unwrap_or(false);
+                    if taken {
+                        hook.done(&e);
+                    } else {
+                        hook.release(&e);
+                    }
+                    taken
+                }
+            })),
             Enqueued::QueueFull => {
                 // Forget it, so Event Grid's retry sends it. Events
                 // already queued stay remembered, so the retry skips them.
@@ -245,7 +267,10 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
             }
             // Nobody allowed to send to, or a body that can't be sent:
             // nothing a retry would change, so it stays remembered.
-            Enqueued::NoRecipients | Enqueued::Invalid | Enqueued::Off => no_recipients += 1,
+            Enqueued::NoRecipients | Enqueued::Invalid | Enqueued::Off => {
+                hook.done(e);
+                no_recipients += 1;
+            }
         }
     }
     if busy {
@@ -260,9 +285,29 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
         );
         return status(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let sent = !queued.is_empty();
+    let (mut failed, mut sending) = (false, false);
+    let until = tokio::time::Instant::now() + hook.tuning.wait_for_email;
+    for email in queued {
+        match tokio::time::timeout_at(until, email).await {
+            Ok(taken) => failed |= !taken.unwrap_or(false),
+            Err(_) => sending = true,
+        }
+    }
+    sending |= elsewhere.iter().any(|e| !hook.is_done(e));
+    // Answered 200, Event Grid would never send them again.
+    if failed || sending {
+        let code = if failed {
+            "email_failed"
+        } else {
+            "email_pending"
+        };
+        finish(Outcome::Failed, code, Some(events.len()));
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let code = if no_recipients > 0 {
         "no_recipients"
-    } else if queued == 0 {
+    } else if !sent {
         "repeat"
     } else {
         "queued"

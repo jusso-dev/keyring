@@ -547,6 +547,39 @@ async fn a_request_made_since_the_page_was_read_is_left_alone() {
     assert_eq!(state.certs.lock().unwrap()["pub-tls"].pending, None);
 }
 
+/// Key Vault leaves a certificate that was never issued out of its list
+/// unless asked for it. Without it here, nobody could find the request to
+/// cancel, or see why the name is taken.
+#[tokio::test]
+async fn a_certificate_not_issued_yet_is_in_the_list() {
+    let w = requested().await;
+    w.kv.state.add_cert("off", true, "UEZY");
+    {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        let v = &mut certs.get_mut("off").unwrap().versions[0];
+        v.enabled = false;
+        assert!(v.der.is_some());
+    }
+    let (_, html) = w.page("/v/kv-test/certificates").await;
+    let row = |html: &str, name: &str| {
+        let at = html.find(&format!("/certificates/{name}\">")).expect(name);
+        html[at..].split("</tr>").next().unwrap().to_owned()
+    };
+    let pending = row(&html, "pub-tls");
+    assert!(pending.contains("Not issued yet"), "{pending}");
+    assert!(!pending.contains("Disabled"), "{pending}");
+    assert!(row(&html, "off").contains("Disabled"));
+    // Nobody disabled it.
+    let (_, html) = w.page("/v/kv-test/certificates?show=disabled").await;
+    assert!(!html.contains("/certificates/pub-tls\""), "{html}");
+    assert!(html.contains("/certificates/off\""), "{html}");
+    let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
+    assert!(html.contains("Not issued yet"), "{html}");
+    // It has no expiry to look after.
+    let (_, html) = w.page("/v/kv-test/expiry").await;
+    assert!(!html.contains("pub-tls"), "{html}");
+}
+
 /// While a request is under way, a change to the certificate is told so, and
 /// not that somebody else's change is going through.
 #[tokio::test]

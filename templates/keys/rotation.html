@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{% macro in_months(set) %}{% if let Some((words, days)) = set %} It's {{ words }} now, about {{ days }} days. Leave {{ days }} here to keep that.{% endif %}{% endmacro %}
 {% block title %}Rotation policy for key {{ name }} in {{ vault }} - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -32,18 +33,18 @@
     <p class="field-help" id="rotate_when-help">Counting back needs an expiry date on the key's current version. The policy sets one only on versions made after it, so rotate a key that has none once by hand.</p>
     {% let field_name = "rotate_days" %}
     <label for="rotate_days">Number of days <span class="muted">(optional)</span></label>
-    <p class="field-help" id="rotate_days-help">At least 7, and at least 7 fewer than the expiry below.</p>
+    <p class="field-help" id="rotate_days-help">At least 7, and at least 7 fewer than the expiry below.{% call in_months(now.rotate) %}{% endcall %}</p>
     <input id="rotate_days" name="rotate_days" type="number" min="7" max="36500" value="{{ form.rotate_days }}"{% call ui::aria("rotate_days", "rotate_days-help") %}{% endcall %}>
     {% include "_field_error.html" %}
   </fieldset>
   {% let field_name = "expiry" %}
   <label for="expiry">Each version expires after <span class="muted">(optional)</span></label>
-  <p class="field-help" id="expiry-help">Days. At least 28. Should be longer than the rotation period.</p>
+  <p class="field-help" id="expiry-help">Days. At least 28. Should be longer than the rotation period.{% call in_months(now.expiry) %}{% endcall %}</p>
   <input id="expiry" name="expiry" type="number" min="28" max="36500" value="{{ form.expiry }}"{% call ui::aria("expiry", "expiry-help") %}{% endcall %}>
   {% include "_field_error.html" %}
   {% let field_name = "notify_before" %}
   <label for="notify_before">Send a near-expiry event <span class="muted">(optional)</span></label>
-  <p class="field-help" id="notify_before-help">Days before expiry. At least 7, and fewer than the expiry. Raises an Event Grid event that can trigger an alert.</p>
+  <p class="field-help" id="notify_before-help">Days before expiry. At least 7, and fewer than the expiry. Raises an Event Grid event that can trigger an alert.{% call in_months(now.notify) %}{% endcall %}</p>
   <input id="notify_before" name="notify_before" type="number" min="7" max="36500" value="{{ form.notify_before }}"{% call ui::aria("notify_before", "notify_before-help") %}{% endcall %}>
   {% include "_field_error.html" %}
   {% if !unsupported.is_empty() %}

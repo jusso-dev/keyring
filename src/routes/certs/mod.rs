@@ -71,6 +71,8 @@ pub(super) struct CertRow {
     pub name: String,
     pub version: String,
     pub enabled: bool,
+    /// Its request hasn't come to a certificate yet.
+    pub unissued: bool,
     pub thumbprint: String,
     pub expires: String,
     pub expires_note: String,
@@ -110,6 +112,7 @@ impl CertRow {
             name: item.name().to_owned(),
             version: item.version().to_owned(),
             enabled: a.is_enabled(),
+            unissued: item.unissued(),
             thumbprint: item.thumbprint(),
             expires: a.expires.map(dates::format_date).unwrap_or_default(),
             expires_note: a
@@ -130,6 +133,10 @@ impl CertRow {
         }
     }
 
+    /// Turned off by somebody, and not only waiting to be issued.
+    pub(super) fn is_disabled(&self) -> bool {
+        !self.enabled && !self.unissued
+    }
     pub(super) fn is_expired(&self) -> bool {
         self.expiry == CertExpiry::Expired
     }
@@ -194,7 +201,7 @@ impl CertFilter {
             "expired" => r.is_expired(),
             "30" => r.is_expired() || r.within30(),
             "90" => r.is_expired() || r.within30() || r.within90(),
-            "disabled" => !r.enabled,
+            "disabled" => r.is_disabled(),
             _ => true,
         }
     }
@@ -239,7 +246,7 @@ pub(super) async fn list(
     }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
-        list_api.list(),
+        list_api.list_with_pending(),
         crate::routes::hints::for_vault(&state, &session, &vault),
     );
     let items = match items {
@@ -263,7 +270,7 @@ pub(super) async fn list(
         .collect();
     let total = all.len();
     let expired = all.iter().filter(|r| r.is_expired()).count();
-    let disabled = all.iter().filter(|r| !r.enabled).count();
+    let disabled = all.iter().filter(|r| r.is_disabled()).count();
     // As the filters they link to: each takes in the ones before it.
     let at_least = |own: usize, before: usize| if own > 0 { own + before } else { 0 };
     let only30 = all.iter().filter(|r| r.within30()).count();

@@ -264,6 +264,10 @@ fn bundle(b: &str, r: Retention, name: &str, c: &StoredCert, v: &CertVersion) ->
 struct PageQuery {
     #[serde(rename = "$skiptoken")]
     skip: Option<usize>,
+    /// "Specifies whether to include certificates which are not completely
+    /// provisioned."
+    #[serde(rename = "includePending", default)]
+    include_pending: bool,
 }
 
 fn page(items: Vec<Value>, q: &PageQuery, uri: &Uri, b: &str) -> Response {
@@ -272,7 +276,12 @@ fn page(items: Vec<Value>, q: &PageQuery, uri: &Uri, b: &str) -> Response {
     let mut out = json!({"value": items[start.min(end)..end].to_vec(), "nextLink": null});
     if end < items.len() {
         let path = uri.path().splitn(3, '/').nth(2).unwrap_or_default();
-        out["nextLink"] = json!(format!("{b}/{path}?api-version=7.5&$skiptoken={end}"));
+        let also = if q.include_pending {
+            "&includePending=true"
+        } else {
+            ""
+        };
+        out["nextLink"] = json!(format!("{b}/{path}?api-version=7.5&$skiptoken={end}{also}"));
     }
     json_response(StatusCode::OK, out)
 }
@@ -291,6 +300,10 @@ async fn list(
         .lock()
         .unwrap()
         .iter()
+        .filter(|(_, c)| {
+            let issued = c.versions.iter().any(|v| v.der.is_some());
+            q.include_pending || issued || c.pending.is_none()
+        })
         .filter_map(|(n, c)| {
             c.versions
                 .last()

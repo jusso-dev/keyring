@@ -495,14 +495,16 @@ async fn before_expiry_policy_survives_a_notify_change() {
     assert!(
         html.contains("name=\"rotate_days\" type=\"number\" min=\"7\" max=\"36500\" value=\"30\"")
     );
-    assert!(html.contains("value=\"540\""));
+    assert!(html.contains("value=\"548\""));
+    assert!(html.contains("It's 18 months now, about 548 days. Leave 548 here to keep that."));
+    assert_eq!(html.matches("here to keep that").count(), 1, "{html}");
     let res = w
         .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "expiry"),
                 ("rotate_days", "30"),
-                ("expiry", "540"),
+                ("expiry", "548"),
                 ("notify_before", "14"),
             ],
         )
@@ -522,6 +524,54 @@ async fn before_expiry_policy_survives_a_notify_change() {
         saved["lifetimeActions"][1]["trigger"]["timeBeforeExpiry"],
         "P14D"
     );
+}
+
+/// The key's page has each time in the policy's own words. One it can't put
+/// in words is still there, and not "Not automatically".
+#[tokio::test]
+async fn the_page_has_the_policy_in_its_own_words() {
+    let w = support::world().await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    for (after, before, expiry, says) in [
+        (
+            "P1Y",
+            "P1M",
+            "P18M",
+            [
+                "1 year after each version is made",
+                "18 months",
+                "1 month before expiry",
+            ],
+        ),
+        (
+            "PT240H",
+            "P10D",
+            "P1Y10D",
+            [
+                "PT240H after each version is made",
+                "1 year and 10 days",
+                "10 days before expiry",
+            ],
+        ),
+    ] {
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("app-key")
+            .unwrap()
+            .rotation = serde_json::json!({
+            "lifetimeActions": [
+                {"trigger": {"timeAfterCreate": after}, "action": {"type": "Rotate"}},
+                {"trigger": {"timeBeforeExpiry": before}, "action": {"type": "Notify"}}
+            ],
+            "attributes": {"expiryTime": expiry}
+        });
+        let (_, html) = w.page("/v/kv-test/keys/app-key").await;
+        for s in says {
+            assert!(html.contains(&format!("<dd>{s}</dd>")), "{s}: {html}");
+        }
+    }
 }
 
 #[tokio::test]

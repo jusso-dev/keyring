@@ -433,34 +433,69 @@ impl RotationPolicy {
     }
 }
 
-/// Parse simple ISO 8601 durations Key Vault uses: `P90D`, `P3M`, `P1Y`,
-/// `P1Y6M`. Months count as 30 days and years as 365, so the result is for
-/// showing a number in the form. Keyring keeps the original string when
-/// saving an unchanged field, so `P18M` stays `P18M`. `None` for a time
-/// part (`PT48H`).
+/// The counts and units of an ISO 8601 duration as Key Vault uses them:
+/// `P90D`, `P3M`, `P1Y6M`. `None` for one with a time part (`PT48H`).
+fn iso_parts(s: &str) -> Option<Vec<(u32, char)>> {
+    let mut rest = s.trim().strip_prefix('P').filter(|r| !r.is_empty())?;
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let at = rest.find(|c: char| !c.is_ascii_digit())?;
+        let unit = rest[at..].chars().next().filter(|c| "YMWD".contains(*c))?;
+        parts.push((rest[..at].parse().ok()?, unit));
+        rest = &rest[at + 1..];
+    }
+    Some(parts)
+}
+
+/// How many days a duration is, for the number in the form. A year has 365,
+/// and a month a twelfth of that, so 12 months are as long as a year.
+/// Keyring keeps the original string when saving an unchanged field, so
+/// `P18M` stays `P18M`.
 pub fn iso_days(s: &str) -> Option<u32> {
-    let rest = s.trim().strip_prefix('P')?;
-    if rest.is_empty() || rest.contains('T') {
-        return None;
-    }
-    let mut total: u32 = 0;
-    let mut num = String::new();
-    for c in rest.chars() {
-        if c.is_ascii_digit() {
-            num.push(c);
-            continue;
+    let (mut days, mut months) = (0_u64, 0_u64);
+    for (n, unit) in iso_parts(s)? {
+        let n = u64::from(n);
+        match unit {
+            'Y' => months += 12 * n,
+            'M' => months += n,
+            'W' => days += 7 * n,
+            _ => days += n,
         }
-        let n: u32 = num.parse().ok()?;
-        num.clear();
-        total = total.checked_add(match c {
-            'D' => n,
-            'W' => n.checked_mul(7)?,
-            'M' => n.checked_mul(30)?,
-            'Y' => n.checked_mul(365)?,
-            _ => return None,
-        })?;
     }
-    num.is_empty().then_some(total)
+    u32::try_from(days + (months * 365 + 6) / 12).ok()
+}
+
+/// A duration in its own units: "18 months", "1 year and 10 days". One that
+/// has a time part is given as it is.
+pub fn iso_words(s: &str) -> String {
+    let Some(parts) = iso_parts(s) else {
+        return s.to_owned();
+    };
+    let words: Vec<String> = parts
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| {
+            let unit = match unit {
+                'Y' => "year",
+                'M' => "month",
+                'W' => "week",
+                _ => "day",
+            };
+            crate::text::count(*n as usize, unit)
+        })
+        .collect();
+    if words.is_empty() {
+        crate::text::days(0)
+    } else {
+        crate::text::and(&words)
+    }
+}
+
+/// The words and the days for a duration in months or years, whose number of
+/// days is only about right.
+pub fn about_days(s: &str) -> Option<(String, u32)> {
+    let inexact = iso_parts(s)?.iter().any(|(_, unit)| "YM".contains(*unit));
+    inexact.then_some((iso_words(s), iso_days(s)?))
 }
 
 /// Body for creating a key.
@@ -682,12 +717,67 @@ pub(crate) mod tests {
     #[test]
     fn durations() {
         assert_eq!(iso_days("P90D"), Some(90));
-        assert_eq!(iso_days("P3M"), Some(90));
+        assert_eq!(iso_days("P3M"), Some(91));
         assert_eq!(iso_days("P1Y"), Some(365));
-        assert_eq!(iso_days("P1Y6M"), Some(545));
+        assert_eq!(iso_days("P1Y6M"), Some(548));
         assert_eq!(iso_days("P2W"), Some(14));
-        for bad in ["", "P", "90D", "PT1H", "P1X", "P99999999999D"] {
+        assert_eq!(iso_days("P1Y10D"), Some(375));
+        for bad in [
+            "",
+            "P",
+            "90D",
+            "PT1H",
+            "P1X",
+            "P99999999999D",
+            "P4294967295Y",
+            "P5",
+            "PD",
+            "P1DT1H",
+            "P1\u{e9}",
+        ] {
             assert_eq!(iso_days(bad), None, "{bad}");
+            assert_eq!(about_days(bad), None, "{bad}");
+        }
+    }
+
+    /// However it is written, a time is as long: Key Vault takes a policy in
+    /// one way as in another, so the form can't refuse one of them.
+    #[test]
+    fn the_same_time_written_two_ways_is_as_long() {
+        for years in 1..=100_u32 {
+            let days = iso_days(&format!("P{years}Y"));
+            assert_eq!(days, Some(365 * years));
+            assert_eq!(iso_days(&format!("P{}M", 12 * years)), days, "{years}");
+        }
+        // Each month is one of 28 to 31 days, and never fewer than the last.
+        let days: Vec<u32> = (0..=1200)
+            .map(|m| iso_days(&format!("P{m}M")).unwrap())
+            .collect();
+        for (m, two) in days.windows(2).enumerate() {
+            assert!((30..=31).contains(&(two[1] - two[0])), "{m}: {two:?}");
+        }
+    }
+
+    #[test]
+    fn durations_in_words() {
+        for (iso, words, about) in [
+            ("P90D", "90 days", None),
+            ("P1D", "1 day", None),
+            ("P2W", "2 weeks", None),
+            ("P18M", "18 months", Some(548)),
+            ("P1Y", "1 year", Some(365)),
+            ("P1Y6M", "1 year and 6 months", Some(548)),
+            ("P1Y0M10D", "1 year and 10 days", Some(375)),
+            ("P0D", "0 days", None),
+            ("PT48H", "PT48H", None),
+            ("P1DT12H", "P1DT12H", None),
+        ] {
+            assert_eq!(iso_words(iso), words);
+            assert_eq!(
+                about_days(iso),
+                about.map(|d| (words.to_owned(), d)),
+                "{iso}"
+            );
         }
     }
 

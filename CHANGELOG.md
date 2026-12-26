@@ -70,12 +70,26 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 
 ### Fixed
 - `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
+- The **Access** page and its CSV left out people with a role on a single secret, certificate or key, without a word, though the access review sends people to that CSV for the full list. The page says how many there are, and the CSV has them.
+- `access.csv` said **No** under "Can grant itself access" for a role that Keyring couldn't read. It says **Not known**.
+- Somebody whose PIM eligibility starts on a later day was shown as **Eligible** on the Access page, an item's page and the access review. They say from when, and leave out one that has ended.
+- The access review said "As the vault" for each item when the roles people are eligible for on single items couldn't be read. It says that they weren't.
+- An access request for one item told the owner to grant the role on the vault's **Access control** page, and led there: a role given there reaches everything in the vault. The email says to give it on that item, and leads to the vault's list of them.
+- A refusal on one of an item's own pages, such as **Set new value**, could only ask for the role on the whole vault. It can ask for the item alone.
+- An access request sent from **My access** was emailed as coming from somebody Key Vault had refused.
+- The health email about many refused requests counted each item of a bulk change or an import, so one press of a button could be reported as a possible stolen session. A request counts once. It also led to reports that don't have what Keyring refused itself: it says where that is.
+- The email that Keyring's client secret has expired went out as the day began, while the secret still worked. That day's email says that it expires today, and the next day's that it has.
+- An expiry event from Event Grid was acknowledged before its email was accepted, so when the email service was down or refused Keyring, that notice was lost for good. It is acknowledged once the email is accepted, and Event Grid tries again for a day until then.
+- The guides said that an email about a role or a share goes out once PIM approves it. None does, as the approval happens in Azure.
+- The last expiry email of an hour said that anything more would only be in the audit log. Those emails come later.
 - **Cancel this request**, on a certificate's page that had been open for a while, could cancel a newer request that somebody else had made. It cancels the request that the page shows, or nothing.
 - The page before a certificate upload didn't say what the upload takes from the certificate it follows: automatic renewal, which Key Vault can't do for one that came from a file, and whether its private key can be read.
 - **Start again**, on a check page left open after its upload or import, said that nothing was uploaded or imported.
 - A change to a certificate whose request hadn't finished was told that another change was going through, and to wait up to 5 minutes. It says that the request hasn't finished, and leads to it.
+- A certificate that was requested and never issued wasn't in the vault's list, as Key Vault leaves those out unless asked. It is there now, as **Not issued yet**, so its request can be found and cancelled.
 - A certificate request to be signed outside Key Vault was shown as waiting for an issuer. The page says what somebody has to do, as nobody was asked to sign it.
 - A certificate that Keyring can't read was said to be not issued yet, and a damaged one in a `.pem` file not to be there.
+- A key's rotation policy set in months was counted as 30 days for each, so 18 months was shown as 540 days, and a policy that Key Vault had taken could be refused when something else on the form was changed. The key's page has each time in its own words, and the form says what its number of days stands for.
 - A certificate's page waited for as long as the storage that holds write locks took to answer. It waits a second and a half at most.
 - A certificate set to renew by itself said so even when the day had gone by and it hadn't. Its page says which day that was, and to check the issuer.
 - When Azure had an error while Keyring read somebody's eligible roles, the page said that there was nothing to activate and to ask for an assignment. It says that the roles couldn't be read, and to try again.

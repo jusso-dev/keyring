@@ -80,6 +80,10 @@ pub struct HookTuning {
     pub dedupe_for: Duration,
     /// Fewest time between signing key refetches for an unknown `kid`.
     pub refetch_every: Duration,
+    /// How long a delivery waits to hear that its emails were taken. Event
+    /// Grid waits 30 seconds for an answer.
+    /// <https://learn.microsoft.com/azure/event-grid/delivery-and-retry>
+    pub wait_for_email: Duration,
 }
 
 impl Default for HookTuning {
@@ -91,6 +95,7 @@ impl Default for HookTuning {
             dedupe_capacity: 10_000,
             dedupe_for: Duration::from_secs(24 * 60 * 60),
             refetch_every: crate::auth::eventgrid::REFETCH_EVERY,
+            wait_for_email: Duration::from_secs(20),
         }
     }
 }
@@ -379,8 +384,10 @@ pub fn notice(e: &ExpiryEvent, now: i64, base_url: &str) -> super::Notice {
 pub enum Seen {
     /// Not seen in the last 24 hours: now reserved.
     New,
-    /// Already sent (or being sent).
+    /// Already sent.
     Repeat,
+    /// Its email is still on its way, and may yet fail.
+    Sending,
     /// The map is full of live entries: not reserved, don't send.
     Full,
 }
@@ -427,7 +434,9 @@ pub struct ExpiryHook {
     window: Mutex<(Instant, u32)>,
     unauth: Mutex<UnauthWindow>,
     last_refetch: Mutex<Option<Instant>>,
-    seen: Mutex<super::rate::BoundedWindowMap<DedupeKey, ()>>,
+    /// The events of the last day, and whether each one's email is still on
+    /// its way.
+    seen: Mutex<super::rate::BoundedWindowMap<DedupeKey, bool>>,
 }
 
 impl std::fmt::Debug for ExpiryHook {
@@ -531,24 +540,43 @@ impl ExpiryHook {
     fn reserve_at(&self, e: &ExpiryEvent, now: Instant) -> Seen {
         let ttl = self.tuning.dedupe_for;
         let mut seen = lock(&self.seen);
-        seen.expire(now, ttl, |_, ()| {});
+        seen.expire(now, ttl, |_, _| {});
         let k = key(e);
-        if let Some((t, ())) = seen.get(&k) {
+        if let Some((t, sending)) = seen.get(&k) {
             if now.saturating_duration_since(*t) < ttl {
-                return Seen::Repeat;
+                return if *sending {
+                    Seen::Sending
+                } else {
+                    Seen::Repeat
+                };
             }
-            seen.insert(k, now, ());
+            seen.insert(k, now, true);
             return Seen::New;
         }
         if seen.is_full() {
             return Seen::Full;
         }
-        seen.insert(k, now, ());
+        seen.insert(k, now, true);
         Seen::New
     }
 
-    /// Forget a reservation for an event that couldn't be queued, so Event
-    /// Grid's retry sends it.
+    /// Its email was taken, or there is nobody to send it to: another copy of
+    /// the event is a repeat from now on.
+    pub fn done(&self, e: &ExpiryEvent) {
+        if let Some((_, sending)) = lock(&self.seen).get_mut(&key(e)) {
+            *sending = false;
+        }
+    }
+
+    /// Its email was taken, in the last day.
+    pub fn is_done(&self, e: &ExpiryEvent) -> bool {
+        lock(&self.seen)
+            .get(&key(e))
+            .is_some_and(|(_, sending)| !*sending)
+    }
+
+    /// Forget a reservation for an event that couldn't be queued or sent, so
+    /// Event Grid's retry sends it.
     pub fn release(&self, e: &ExpiryEvent) {
         lock(&self.seen).remove(&key(e));
     }
@@ -774,7 +802,12 @@ mod tests {
     fn dedupe_is_bounded_and_refuses_when_full() {
         let h = hook(2);
         let t0 = Instant::now();
+        assert!(!h.is_done(&event("a")));
         assert_eq!(h.reserve_at(&event("a"), t0), Seen::New);
+        assert_eq!(h.reserve_at(&event("a"), t0), Seen::Sending);
+        assert!(!h.is_done(&event("a")), "its email may yet fail");
+        h.done(&event("a"));
+        assert!(h.is_done(&event("a")));
         assert_eq!(h.reserve_at(&event("a"), t0), Seen::Repeat);
         assert_eq!(
             h.reserve_at(&event("A"), t0),

@@ -80,7 +80,7 @@ pub enum When {
 }
 
 impl Span {
-    fn of(start: Option<&str>, end: Option<&str>) -> Self {
+    pub(super) fn of(start: Option<&str>, end: Option<&str>) -> Self {
         let read = |v: Option<&str>| match v {
             None => (None, false),
             Some(t) => parse_time(t).map_or((None, true), |t| (Some(t), false)),

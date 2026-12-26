@@ -1265,6 +1265,33 @@ mod health {
         assert!(health_mail(&r).is_empty());
     }
 
+    /// A bulk change or an import writes an event for each item. A hundred
+    /// that are refused at one press of a button are one request, and not a
+    /// stolen session.
+    #[tokio::test]
+    async fn one_request_is_counted_once_however_many_items_it_had() {
+        let r = rig().await;
+        let clock = Arc::new(ManualClock::new(t0()));
+        let w = watch(&r, &clock, None, |s| s.burst_threshold = 3);
+        let alex = Some("alex@example.com");
+        let of = |request: u64| {
+            let mut ev = refused(alex, "203.0.113.7", "ForbiddenByRbac");
+            ev.outcome = Outcome::Denied;
+            ev.request = Some(request);
+            ev
+        };
+        // Two at once, their events mixed, and one more.
+        for i in 0..100 {
+            w.observe(&of(1 + i % 2));
+        }
+        w.observe(&of(3));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(health_mail(&r).is_empty());
+        w.observe(&of(4));
+        let m = mails(&r, 1).await;
+        assert!(m[0].0.contains("Refused or denied: 4"), "{}", m[0].0);
+    }
+
     #[tokio::test]
     async fn with_nobody_signed_in_the_burst_is_by_address() {
         let r = rig().await;
@@ -1288,10 +1315,12 @@ mod health {
         assert!(m[0].0.contains("nobody signed in"), "{}", m[0].0);
         assert!(
             m[0].0
-                .contains("https://keyring.example.com/audit?report=refused&range=24h"),
+                .contains("Keyring's own audit log, on its standard output"),
             "{}",
             m[0].0
         );
+        // The reports read Key Vault's log, which has none of these.
+        assert!(!m[0].0.contains("/audit?report="), "{}", m[0].0);
         assert!(m[1].0.contains("Person: an unnamed caller"), "{}", m[1].0);
         for (text, html, _) in &m {
             assert!(!text.contains("evil.example") && !html.contains("evil.example"));
@@ -1369,7 +1398,8 @@ mod health {
             (2, false),
             (1, true),
             (0, true),
-            (-1, false),
+            (-1, true),
+            (-2, false),
             (-30, false),
         ] {
             clock.set(day(days_left));
@@ -1385,7 +1415,9 @@ mod health {
         assert!(m[0].0.contains("Expiry date: 31 Dec 2026"), "{}", m[0].0);
         assert!(m[2].0.contains("expires in 5 days"), "{}", m[2].0);
         assert!(m[3].0.contains("expires in 1 day."), "{}", m[3].0);
-        assert!(m[4].0.contains("has expired"), "{}", m[4].0);
+        assert!(m[4].0.contains("expires today."), "{}", m[4].0);
+        assert!(!m[4].0.contains("has expired"), "{}", m[4].0);
+        assert!(m[5].0.contains("has expired"), "{}", m[5].0);
 
         // After a restart nothing is remembered: the current step once more.
         let w = watch(&r, &clock, None, |s| s.secret_expires = Some(expires));

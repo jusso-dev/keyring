@@ -80,6 +80,9 @@ pub struct RoleAssignment {
     /// A share Keyring made (#286): the end date in its fixed description,
     /// Unix seconds at midnight UTC. `None` for every other assignment.
     pub shared_until: Option<i64>,
+    /// When it applies: ARM lists eligible ones before they start. An active
+    /// one has no times of its own here.
+    pub span: super::pim::Span,
 }
 
 /// What an assignment, active or eligible, is made of. Both lists share it.
@@ -102,6 +105,10 @@ struct AssignmentProps {
     created_by: Option<String>,
     #[serde(default)]
     updated_by: Option<String>,
+    #[serde(default)]
+    start_date_time: Option<String>,
+    #[serde(default)]
+    end_date_time: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +131,7 @@ impl From<AssignmentProps> for RoleAssignment {
                 &[&p.created_by, &p.updated_by],
             )
             .map(|(_, until)| until),
+            span: super::pim::Span::of(p.start_date_time.as_deref(), p.end_date_time.as_deref()),
         }
     }
 }

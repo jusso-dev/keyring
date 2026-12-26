@@ -165,6 +165,21 @@ async fn a_pim_offer_shows_instead() {
     assert!(!html.contains("Request access"));
 }
 
+/// Refused on a page of an item's own, such as saving its value, somebody can
+/// ask for the role on that item alone.
+#[tokio::test]
+async fn a_refusal_on_an_items_own_page_can_ask_for_that_item() {
+    let r = rig(Some("owner@example.com")).await;
+    *r.w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (status, html) = r.w.page("/v/kv-test/secrets/db-password/value").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(html.contains(">Request access</a>"), "{html}");
+    assert!(
+        html.contains("&#38;kind=secret&#38;name=db-password&#38;"),
+        "{html}"
+    );
+}
+
 #[tokio::test]
 async fn off_unless_access_requests_is_on() {
     let r = rig_with("expiry", Some("owner@example.com"), &[]).await;
@@ -217,7 +232,8 @@ async fn sent_to_the_owners_with_a_copy() {
         "Reason: Fixing INC-42 in production",
         "Ticket: CHG-42",
         "can't grant access itself",
-        &format!("https://portal.azure.com/#resource{VAULT_ID}/users"),
+        "grant the role on this secret alone",
+        &format!("https://portal.azure.com/#resource{VAULT_ID}/secrets\n"),
         "http://localhost:3000/v/kv-test/access",
     ] {
         assert!(text.contains(want), "{want}:\n{text}");
@@ -236,6 +252,8 @@ async fn admins_when_the_vault_names_nobody_or_cannot_be_read() {
     assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
     let text = mail[0]["content"]["plainText"].as_str().unwrap();
     assert!(text.contains("Scope: The whole vault"), "{text}");
+    let iam = format!("https://portal.azure.com/#resource{VAULT_ID}/users\n");
+    assert!(text.contains(&iam), "{text}");
 
     // Resource Graph fails: the admins, and nothing of Azure's error.
     *r.w.arm.state.fail.lock().unwrap() = Some((500, "InternalServerError"));

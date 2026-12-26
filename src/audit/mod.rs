@@ -27,6 +27,7 @@
 pub mod sink;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -339,6 +340,10 @@ pub struct AuditEvent {
     /// How the share was made: `pim` (Azure removes it at the end date) or
     /// `plain` (a role assignment that stays until removed).
     pub share_path: Option<&'static str>,
+    /// Which request this is an event of: one can have many, as a bulk change
+    /// or an import does. For the observers in this process only, and never
+    /// written.
+    pub request: Option<u64>,
 }
 
 impl AuditEvent {
@@ -376,6 +381,7 @@ impl AuditEvent {
             share_principal_type: None,
             share_until: None,
             share_path: None,
+            request: None,
         }
     }
 
@@ -563,6 +569,8 @@ struct DraftContext {
     vault: Option<String>,
     reason: Option<String>,
     ticket: Option<String>,
+    /// See [`AuditEvent::request`].
+    request: Option<u64>,
     /// Watches the request's events, when the health watcher is on.
     observer: Option<Arc<dyn Observe>>,
 }
@@ -1025,6 +1033,12 @@ impl ItemEvents {
     }
 }
 
+/// A number no other request in this process has.
+fn next_request() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Middleware, outside everything but the request log: hold a draft for
 /// the request and write its event when the request finishes, if the
 /// request was for an audited action.
@@ -1038,6 +1052,7 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
             client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
                 .map(|ip| ip.to_string()),
             user_agent: user_agent(req.headers()),
+            request: Some(next_request()),
             observer: state.audit_observer(),
             ..DraftContext::default()
         },
@@ -1165,6 +1180,7 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     ev.share_principal_type = d.share_principal_type;
     ev.share_until = d.share_until;
     ev.share_path = d.share_path;
+    ev.request = d.ctx.request;
     Some(ev)
 }
 

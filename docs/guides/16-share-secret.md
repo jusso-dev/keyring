@@ -57,7 +57,7 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
    - "Asked to share" the secret: "PIM needs someone to approve it first." Nobody has access until it is approved.
    - "Shared" with them, and "PIM isn't licensed in this tenant, so Keyring made a plain role assignment. Azure won't remove this access on the end date. Keyring will show it as overdue."
 
-   When your Keyring sends share emails, the person gets one naming the secret, the vault, the end date and you, with a link to the secret's page, and you get a receipt. A group gets none, and nobody is emailed while PIM waits for approval.
+   When your Keyring sends share emails, the person gets one naming the secret, the vault, the end date and you, with a link to the secret's page, and you get a receipt. A group gets none. Nor does a share that PIM has to approve, even once it is approved, as Keyring doesn't see that: tell the person yourself.
 
 Not yet confirmed on a real tenant: every sharing step but the recipient's email. See the "Sharing a secret" section of [real-vault-checklist.md](../real-vault-checklist.md).
 

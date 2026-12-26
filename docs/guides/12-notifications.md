@@ -54,11 +54,11 @@ Sent when someone selects **Send request** on the **Request access** page (walkt
 
 Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read as that person, the Keyring admins, and the email says which: a tag that couldn't be read may name an owner to ask first. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
 
-What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to open the vault's Access control in the Azure portal and one to see who has access in Keyring.
+What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to the Azure portal (the vault's secrets, certificates or keys for one item, or its Access control page for the whole vault) and one to see who has access in Keyring.
 
 The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, no two slashes in a row, and no seven digits together as in a phone number (a date is fine, and a ticket may be a long number). If your Keyring has no ticket pattern, a ticket is quoted only when it is up to 32 letters, digits, `-`, `_`, `#` or `/`. Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
 
-What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope asked for or the smallest scope that will do. If it isn't, there is nothing to do.
+What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the Azure portal. For one item, open that item and use its own Access control (IAM) page: a role given on the vault's page reaches everything in the vault. If the request isn't right, there is nothing to do.
 
 Repeats: one request per person, vault and role an hour, and at most 10 live requests for one person.
 
@@ -86,7 +86,7 @@ Who gets it: the vault's owners from its `keyring-owners` tag, or the Keyring ad
 
 Subject: `[Keyring] Role use`.
 
-Sent when someone turns a PIM role on (once it is on, not while it waits for approval) or off through Keyring. Heading: "A PIM role was turned on" or "A PIM role was turned off", with **Role**, **Scope** and, when turned on, **For** (how long). A justification is only said to have been given.
+Sent when someone turns a PIM role on or off through Keyring. A role that needs approval sends nothing, neither when it is asked for nor when it is approved: the approval happens in Azure, where Keyring doesn't see it. Set up PIM's own alerts for those roles. Heading: "A PIM role was turned on" or "A PIM role was turned off", with **Role**, **Scope** and, when turned on, **For** (how long). A justification is only said to have been given.
 
 Who gets it: the vault's owners, or the admins, as for deletes. A role turned on above the vault (on its resource group or subscription) reaches more than this vault, so it goes to the admins as well.
 
@@ -94,7 +94,7 @@ Who gets it: the vault's owners, or the admins, as for deletes. A role turned on
 
 Subject: `[Keyring] Secret shared: secret <name> in <vault>`.
 
-Sent when a secret is shared with a person through Keyring, with sharing and `shares` turned on. The person gets "A secret was shared with you", with who shared it, until when, and a link to the secret. Whoever shared it gets "You shared a secret". A group gets none, and nobody is emailed while PIM waits for approval.
+Sent when a secret is shared with a person through Keyring, with sharing and `shares` turned on. The person gets "A secret was shared with you", with who shared it, until when, and a link to the secret. Whoever shared it gets "You shared a secret". A group gets none. Nor does a share that PIM has to approve, even once it is approved, as Keyring doesn't see that: tell the person yourself.
 
 ### Who isn't told
 

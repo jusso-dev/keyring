@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use url::Url;
 
 use super::rate::{Allowed, RateLimit};
@@ -141,6 +141,9 @@ struct Job {
     item: Option<ItemRef>,
     to: Vec<Address>,
     body: Vec<u8>,
+    /// Told whether ACS took it, for whoever waits to know. Dropped unused
+    /// when Keyring shuts down first.
+    taken: Option<oneshot::Sender<bool>>,
 }
 
 /// Counts since start, for `/healthz/notify`.
@@ -354,6 +357,26 @@ impl Notifier {
     /// be sent to, otherwise [`Enqueued::NoRecipients`] (nobody given, or
     /// nobody allowed).
     pub fn enqueue<B: EmailBody>(&self, n: Notification<B>) -> Enqueued {
+        self.put(n, None)
+    }
+
+    /// The same, for a caller that has to know what became of the email. When
+    /// it is queued, the receiver gives `false` once it certainly wasn't sent,
+    /// and `true` once ACS took it or may have. An error is Keyring shutting
+    /// down before that.
+    pub fn enqueue_and_tell<B: EmailBody>(
+        &self,
+        n: Notification<B>,
+    ) -> (Enqueued, oneshot::Receiver<bool>) {
+        let (tell, taken) = oneshot::channel();
+        (self.put(n, Some(tell)), taken)
+    }
+
+    fn put<B: EmailBody>(
+        &self,
+        n: Notification<B>,
+        taken: Option<oneshot::Sender<bool>>,
+    ) -> Enqueued {
         if !self.is_on(n.kind) {
             return Enqueued::Off;
         }
@@ -491,6 +514,7 @@ impl Notifier {
                 item: n.item,
                 to,
                 body,
+                taken,
             });
         }
         self.wake.notify_one();
@@ -583,7 +607,7 @@ impl Notifier {
         loop {
             while checks.try_join_next().is_some() {}
             let job = lock(&self.queue).pop_front();
-            let Some(job) = job else {
+            let Some(mut job) = job else {
                 if *stop.borrow() {
                     while checks.join_next().await.is_some() {}
                     return;
@@ -597,6 +621,16 @@ impl Notifier {
             *lock(&self.in_flight) = Some((job.kind, job.item.clone(), job.to.clone()));
             let sent = self.submit(&job).await;
             lock(&self.in_flight).take();
+            let not_sent = matches!(sent, Err(Ending::Rejected | Ending::GaveUp));
+            if let Some(tell) = job.taken.take() {
+                if not_sent {
+                    // It is asked for again, and that try has its own count.
+                    for a in &job.to {
+                        self.rate.give_back(job.kind, a);
+                    }
+                }
+                let _ = tell.send(!not_sent);
+            }
             let (poll_url, wait) = match sent {
                 Err(ending) => {
                     self.finish(job.kind, job.item.as_ref(), &job.to, ending);

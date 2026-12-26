@@ -23,6 +23,7 @@ use crate::auth::session::Session;
 use crate::azure::authz::{
     self, AccessPolicy, RoleAssignment, RoleDefinition, applies_at, distinct_roles, is_guid,
 };
+use crate::azure::pim::When;
 use crate::azure::{AzureClient, AzureError};
 use crate::csv::CsvWriter;
 use crate::routes::assets::render;
@@ -103,8 +104,13 @@ pub(crate) struct Entry {
     pub scope: String,
     /// A PIM eligible assignment: they can turn it on, but it isn't on.
     pub eligible: bool,
-    /// See [`RoleDefinition::can_grant_itself_access`].
+    /// The day from which they can, when that is still to come.
+    pub eligible_from: Option<String>,
+    /// See [`RoleDefinition::can_grant_itself_access`]. False for a role that
+    /// wasn't read, of which nobody can tell.
     pub can_grant: bool,
+    /// Its role couldn't be looked up.
+    pub role_unread: bool,
     pub reach: Reach,
     pub has_condition: bool,
     /// A share Keyring made whose end date has passed, but which Azure
@@ -171,6 +177,15 @@ pub(crate) fn collections(kind: Kind) -> &'static [&'static str] {
 }
 
 impl Entry {
+    /// "Active", "Eligible", or from when it is eligible.
+    pub(crate) fn assigned(&self) -> String {
+        match &self.eligible_from {
+            _ if !self.eligible => "Active".into(),
+            Some(day) => format!("Eligible from {day}"),
+            None => "Eligible".into(),
+        }
+    }
+
     /// Whether it reaches an item kept in `collections`. One made on a single
     /// item reaches that and nothing beside it.
     pub(crate) fn reaches(&self, collections: &[&str]) -> bool {
@@ -222,6 +237,11 @@ pub(crate) struct Access {
     pub policies: Vec<PolicyRow>,
     /// Smaller things left out, such as eligible assignments.
     pub notes: Vec<String>,
+    /// Eligible assignments on single items weren't read.
+    pub eligible_on_items_unread: bool,
+    /// On the vault's page: how many active assignments made on a single item
+    /// were left out of the list.
+    pub on_items: usize,
 }
 
 impl Access {
@@ -480,6 +500,7 @@ async fn assignments(
             return;
         }
     };
+    access.eligible_on_items_unread = matches!(on_items, Some(Err(_)));
     let eligible = match eligible {
         Ok(e) => e,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -499,8 +520,15 @@ async fn assignments(
     // With `below`, assignments made on one item in the vault are kept
     // too, for the access review's per-item column.
     let keep = |a: &RoleAssignment| {
-        applies_at(&a.scope, scope) || (below && Origin::of(&a.scope, vault_id) == Origin::Item)
+        applies_at(&a.scope, scope)
+            || (below && !only_can_grant && Origin::of(&a.scope, vault_id) == Origin::Item)
     };
+    if access.item.is_none() && !below && !only_can_grant {
+        access.on_items = active
+            .iter()
+            .filter(|a| Origin::of(&a.scope, vault_id) == Origin::Item)
+            .count();
+    }
     let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
     let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
     match on_items {
@@ -537,6 +565,8 @@ async fn assignments(
     if behind_unread {
         access.notes.push("Some roles given on this certificate's secret or key couldn't be read, so people who can reach its private key that way may be missing.".into());
     }
+    let now = crate::azure::secrets::now_ts();
+    eligible.retain(|a| a.span.when(now) != When::Over);
     let mut guids = distinct_roles(active.iter().chain(eligible.iter()));
     if guids.len() > MAX_ROLES {
         access.notes.push(format!(
@@ -581,12 +611,17 @@ async fn assignments(
             origin: Origin::of(&a.scope, vault_id),
             scope: a.scope.clone(),
             eligible: is_eligible,
+            eligible_from: match a.span.when(now) {
+                When::Later(t) if is_eligible => Some(crate::dates::format_date(t)),
+                _ => None,
+            },
             can_grant,
+            role_unread: def.is_none(),
             reach,
             has_condition: a.has_condition,
             overdue_share: a
                 .shared_until
-                .filter(|u| *u < crate::azure::secrets::now_ts().div_euclid(86_400) * 86_400)
+                .filter(|u| *u < now.div_euclid(86_400) * 86_400)
                 .map(crate::routes::share::dmy),
         });
     }
@@ -795,10 +830,18 @@ pub(crate) fn to_csv(access: &Access) -> String {
         w.field(&e.principal_id);
         w.field(e.principal_type);
         w.field(&e.role);
-        w.raw(if e.eligible { "Eligible" } else { "Active" });
-        w.field(e.origin.label());
+        w.field(&e.assigned());
+        // The scope says which.
+        w.field(match e.origin {
+            Origin::Item => "One item",
+            other => other.label(),
+        });
         w.field(&e.scope);
-        w.raw(if e.can_grant { "Yes" } else { "No" });
+        w.raw(match (e.role_unread, e.can_grant) {
+            (true, _) => "Not known",
+            (false, true) => "Yes",
+            (false, false) => "No",
+        });
         w.raw(if e.has_condition { "Yes" } else { "No" });
         w.end_row();
     }
@@ -843,7 +886,8 @@ pub(super) async fn csv(
     Path(vault): Path<String>,
 ) -> crate::routes::error::PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
-    let access = read_within(&state, &session, &vault, None, PAGE_TIMEOUT).await;
+    // The whole list, as the access review says it is.
+    let access = with_items_within(&state, &session, &vault, PAGE_TIMEOUT).await;
     // Nothing read at all: the page's explanation, never an empty file
     // that reads as "nobody has access".
     if access.unavailable.is_some()
@@ -1008,7 +1052,9 @@ mod tests {
                 origin: Origin::Vault,
                 scope: VAULT.into(),
                 eligible: true,
+                eligible_from: None,
                 can_grant: false,
+                role_unread: false,
                 reach: Reach::ALL,
                 has_condition: false,
                 overdue_share: None,
@@ -1020,5 +1066,18 @@ mod tests {
         assert!(csv.contains("'=cmd()"));
         assert!(csv.contains(",Eligible,The vault,"));
         assert!(csv.contains("NOT READ"));
+        // Nobody can tell of a role that wasn't read, and a "No" there would
+        // clear somebody who may well be able to.
+        for (unread, can, says) in [
+            (true, false, "Not known"),
+            (false, true, "Yes"),
+            (false, false, "No"),
+        ] {
+            let mut a = access.clone();
+            a.entries[0].role_unread = unread;
+            a.entries[0].can_grant = can;
+            let row = to_csv(&a).lines().nth(1).unwrap().to_owned();
+            assert!(row.ends_with(&format!(",{says},No")), "{row}");
+        }
     }
 }

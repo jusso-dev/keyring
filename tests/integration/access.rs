@@ -100,6 +100,62 @@ async fn vault_page_lists_inherited_and_vault_assignments_and_drops_the_rest() {
     assert!(!html.contains(CAROL), "Reader and other vaults left out");
     assert!(html.contains("Keyring doesn't look up their names"));
     assert!(html.contains("4 assignments, 1 of them to groups"));
+    // Left out, and said to be.
+    assert!(
+        html.contains("1 more role assignment is on a single secret, certificate or key"),
+        "{html}"
+    );
+}
+
+/// ARM lists an eligible assignment before it starts. Nobody can turn it on
+/// until then.
+#[tokio::test]
+async fn an_eligible_role_says_when_it_starts() {
+    let now = support::now_unix();
+    let at = |t: i64| Some(support::rfc3339_utc(t));
+    let day = 86_400;
+    let later = format!(
+        "Eligible from {}",
+        keyring::dates::format_date(now + 9 * day)
+    );
+    for (times, says) in [
+        (
+            (at(now + 9 * day), at(now + 99 * day)),
+            Some(later.as_str()),
+        ),
+        ((at(now - 9 * day), at(now + 99 * day)), Some("Eligible")),
+        ((at(now - 9 * day), None), Some("Eligible")),
+        ((at(now - 9 * day), at(now - day)), None),
+    ] {
+        let w = world(true).await;
+        w.kv.state.put("db", "VALUE-1");
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            m.eligible = vec![a(&format!("{VAULT}/secrets/db"), SECRETS_USER, BOB, "User")];
+            m.eligible_times = times.clone();
+        }
+        let (_, html) = page(&w, "/v/kv-test/secrets/db").await;
+        assert_eq!(html.contains(BOB), says.is_some(), "{times:?}");
+        let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+        let review = support::body_text(w.get("/v/kv-test/access/review.csv").await).await;
+        if let Some(says) = says {
+            let badge = format!("badge-muted\">{says}</span>");
+            assert!(row(&html, BOB).contains(&badge), "{times:?}: {html}");
+            assert!(
+                csv.contains(&format!("Secrets User,{says},One item")),
+                "{csv}"
+            );
+            assert!(
+                review.contains(&format!(", {} at", says.to_lowercase())),
+                "{review}"
+            );
+        } else {
+            assert!(
+                !csv.contains(BOB) && !review.contains(BOB),
+                "{csv}\n{review}"
+            );
+        }
+    }
 }
 
 /// Somebody who can turn a role on for one item is on that item's page.
@@ -575,7 +631,8 @@ async fn the_csv_says_who_can_do_what_cell_by_cell() {
             a(RG, SECRETS_USER, OPS_GROUP, "Group"),
             a(VAULT, CERT_OFFICER, APP, "ServicePrincipal"),
         ];
-        // One on a single item isn't on the vault's list, on or eligible.
+        // The access review sends people here for "the full list", so one on
+        // a single item is here too, on or eligible.
         let item = format!("{VAULT}/secrets/db");
         m.assignments.push(a(&item, SECRETS_USER, CAROL, "User"));
         m.eligible = vec![
@@ -593,6 +650,10 @@ async fn the_csv_says_who_can_do_what_cell_by_cell() {
                 "{APP},App or managed identity,Key Vault Certificates Officer,Active,The vault,{VAULT},No,No"
             ),
             format!("{BOB},User,Key Vault Secrets User,Eligible,The vault,{VAULT},No,No"),
+            format!("{CAROL},User,Key Vault Secrets User,Active,One item,{VAULT}/secrets/db,No,No"),
+            format!(
+                "{CAROL},User,Key Vault Secrets User,Eligible,One item,{VAULT}/secrets/db,No,No"
+            ),
         ]
     );
     let w = world(false).await;

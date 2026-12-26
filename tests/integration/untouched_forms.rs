@@ -206,16 +206,17 @@ async fn saving_an_untouched_rotation_policy_changes_nothing() {
         let mut actions = Vec::new();
         if r.usize(4) > 0 {
             let from = *r.pick(&["timeAfterCreate", "timeBeforeExpiry"]);
-            let after = *r.pick(&["P28D", "P1M", "P30D", "P2M", "P7W"]);
+            // The longest is 10 days short of a year, or of 12 months.
+            let after = *r.pick(&["P28D", "P1M", "P30D", "P2M", "P7W", "P355D"]);
             actions.push(json!({"trigger": {from: after}, "action": {"type": "Rotate"}}));
         }
         if r.usize(4) > 0 {
-            let before = *r.pick(&["P7D", "P1W", "P2W", "P20D"]);
+            let before = *r.pick(&["P3D", "P7D", "P1W", "P2W", "P20D"]);
             actions.push(
                 json!({"trigger": {"timeBeforeExpiry": before}, "action": {"type": "Notify"}}),
             );
         }
-        let expiry = *r.pick(&["P90D", "P3M", "P1Y", "P18M", "P1Y6M", "P2Y"]);
+        let expiry = *r.pick(&["P90D", "P3M", "P1Y", "P12M", "P18M", "P1Y6M", "P2Y"]);
         let policy = json!({
             "lifetimeActions": actions,
             "attributes": {"expiryTime": expiry, "created": 1, "updated": 1},

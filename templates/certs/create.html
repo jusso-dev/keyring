@@ -80,7 +80,7 @@
       <legend>Near expiry</legend>
       <div class="checkbox"><input id="renew-auto" name="renewal" type="radio" value="auto"{% if form.renewal == "auto" || form.renewal.is_empty() %} checked{% endif %}><label for="renew-auto">Renew automatically</label></div>
       <div class="checkbox"><input id="renew-email" name="renewal" type="radio" value="email"{% if form.renewal == "email" %} checked{% endif %}><label for="renew-email">Email the vault's certificate contacts</label></div>
-      <div class="checkbox"><input id="renew-none" name="renewal" type="radio" value="none"{% if form.renewal == "none" %} checked{% endif %}><label for="renew-none">Do nothing</label></div>
+      <div class="checkbox"><input id="renew-none" name="renewal" type="radio" value="none"{% if form.renewal == "none" %} checked{% endif %}><label for="renew-none">Do nothing <span class="muted">(Key Vault may still email the vault's contacts)</span></label></div>
     </fieldset>
     <label for="renew_days">Days before expiry <span class="muted">(optional)</span></label>
     <p class="field-help" id="renew_days-help">From 1 up to 27 days for each month the certificate is valid. Left blank, Keyring uses 30, or 27 for a one-month certificate.</p>
