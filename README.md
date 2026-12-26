@@ -77,7 +77,7 @@ These are Keyring controls. Key Vault doesn't know about them, and the Azure CLI
 
 - **Health**: `/healthz`, `/healthz/audit` and `/healthz/notify` for probes, and **vault health** for each vault's audit logs, RBAC, soft delete, purge protection, network access, owners, items without expiry or rotation, items expiring soon, items not cycled in a while, and Defender for Key Vault ([Vault health](docs/architecture.md#vault-health)).
 - **Defender alerts**: Microsoft Defender for Key Vault's plan on each subscription and its alerts on your vaults, with a CSV, on Home, vault health and the executive report ([Defender for Key Vault](docs/architecture.md#defender-for-key-vault)).
-- **Deploy** to App Service, Container Apps or hardened Azure VMs (Trusted Launch or Confidential VM) with the Bicep templates in `infra/` (including the Key Vault Guardrails Azure Policy initiative in `infra/policy/`) or the modular Terraform stacks in `infra/terraform/`, as a managed identity with no role on any vault ([docs/deploy.md](docs/deploy.md), [infra/vm/README.md](infra/vm/README.md), [infra/terraform/README.md](infra/terraform/README.md)).
+- **Deploy** to App Service, Container Apps or hardened Azure VMs (Trusted Launch or Confidential VM) with the Bicep templates in `infra/` (including the Key Vault Guardrails Azure Policy initiative in `infra/policy/`) or the modular Terraform stacks in `infra/terraform/`, as a managed identity with no role on any vault but Keyring's own config vault ([docs/deploy.md](docs/deploy.md), [infra/vm/README.md](infra/vm/README.md), [infra/terraform/README.md](infra/terraform/README.md)).
 - **Private networks**: reach vaults that only accept private traffic ([docs/private-vaults.md](docs/private-vaults.md)).
 
 ## What covers what
@@ -334,7 +334,7 @@ Exactly who makes each call:
 
 - **As you (on-behalf-of):** everything that reads or changes Key Vault, Resource Graph, ARM or Log Analytics data on your behalf. With sharing on, also Microsoft Graph, to find people and groups by name, and the share's role assignment itself.
 - **As Keyring's managed identity:** proving to Entra that it is the Keyring app, in place of a client secret (the federated credential, [step 2](#2-choose-how-keyring-proves-it-is-this-app)), writing rows to the audit sink (Keyring's own audit events, sent to a Log Analytics table, [docs/deploy.md](docs/deploy.md#audit-sink)), sending email through Azure Communication Services ([Email](docs/deploy.md#email)), and, with more than one copy, holding write claims in one storage container ([Concurrent writes](docs/deploy.md#concurrent-writes)). Nothing else, and never a client secret or a second identity for these.
-- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. With `KEYRING_WRITE_LOCK_ACCOUNT` set, Storage Blob Data Contributor on the `keyring-write-locks` container. No role on any vault, and no read access to any workspace.
+- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. With `KEYRING_WRITE_LOCK_ACCOUNT` set, Storage Blob Data Contributor on the `keyring-write-locks` container. No role on any other vault, and no read access to any workspace.
 
 That's why Keyring uses OIDC and not SAML. A SAML assertion can't be exchanged for a downstream token.
 
@@ -350,7 +350,7 @@ The threats reviewers ask about first:
 
 | ID | Threat | What stops it | What is left |
 | --- | --- | --- | --- |
-| T1 | Keyring used to reach vaults a person can't | Every call that reads or changes a vault carries the person's own on-behalf-of token. Keyring has no identity with vault access | Nothing beyond the person's own Azure access |
+| T1 | Keyring used to reach vaults a person can't | Every call that reads or changes a vault carries the person's own on-behalf-of token. Keyring's own identity can read only Keyring's config vault | Nothing beyond the person's own Azure access |
 | T2 | Stolen session cookie | Random 256-bit ID in an http-only `__Host-` cookie, 1 hour idle and 12 hours absolute, server-side sign-out, optional step-up | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | Managed identity used with nobody signed in | The app registration is delegated-only, and on-behalf-of needs a person's token | Holds only while no application permission is added |
 | T5 | Cross-site request forgery | Vault-bound form token and an Origin check on every mutating route, tested | The Event Grid webhook is exempt and checks an Entra token instead (T10) |
@@ -632,7 +632,7 @@ cargo deny check
 cargo audit
 ```
 
-The tests run against mock Entra ID, Resource Graph, Key Vault and Log Analytics servers, so they need no Azure account. CI runs all of these plus the Bicep and container checks, and `main` only takes changes through a pull request with CI passing.
+The tests run against mock Entra ID, Resource Graph, Key Vault and Log Analytics servers, so they need no Azure account. CI runs all of these plus the browser script, oracle, Bicep, Terraform, Sentinel and container checks, and `main` only takes changes through a pull request with CI passing.
 
 ### Which version am I running?
 

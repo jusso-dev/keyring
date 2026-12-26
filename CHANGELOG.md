@@ -58,7 +58,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 
 ### Fixed
 - Reloading the results of an import said "That import has expired" and to choose the file again, which would have imported it twice. It says that the form was sent already, and leads to the secrets.
-- The user guides were read against the program, sentence by sentence, and some fifty statements corrected.
+- The user guides, the deployment guide, the operating procedures, the README and the developer guide were read against the program and the templates, sentence by sentence, and some eighty statements corrected. Among them: email from your own domain needs `notifyDomainVerified` set to `false` for the first deployment, `stepUpMaxAge` needs the `auth_time` claim first, the test of the refusals email couldn't have sent one, and an Azure VM is replaced to change a setting.
 - A session that a new sign-in took the place of ended with no audit event, and one ended to make room for another was logged as run out. `session.expired` now has the reason `replaced` or `too_many_sessions`.
 - An access request's reason that held a phone number was quoted in the email, where a phone's mail app makes it something to tap. It is held back, as an address is.
 - What one session keeps of a person's permissions, and what Keyring keeps of changes in doubt, had no limit.

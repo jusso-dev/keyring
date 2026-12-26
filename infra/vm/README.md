@@ -71,7 +71,7 @@ The deployment makes the config vault, so Keyring's secrets go in after it, and 
 
 4. Point the gateway at the `privateIpAddress` the deployment printed, port 3000, with `/healthz` as its probe.
 
-There is no way in over SSH unless you add a rule for it: the network security group lets only the proxy reach the VM. To read the service's log:
+There is no way in over SSH unless you add a rule for it: the network security group lets only the proxy and Azure's load balancer probe reach the VM. To read the service's log:
 
 ```sh
 az vm run-command invoke -g <rg> -n <name>-vm --command-id RunShellScript \
@@ -80,7 +80,7 @@ az vm run-command invoke -g <rg> -n <name>-vm --command-id RunShellScript \
 
 ## Confidential VMs
 
-`securityType` (`security_type`) `ConfidentialVM` needs a size from the DC or EC families, which is the default with it, and those sizes can't run Trusted Launch. It also needs an image of your own: Microsoft [doesn't list Azure Linux](https://learn.microsoft.com/azure/confidential-computing/confidential-vm-overview#os-support) among the systems confidential VMs support, and both the stock image and the Packer template here are Azure Linux. Build one on a listed system with the binary, `systemd/keyring.service` and `scripts/fetch-config-secrets.sh`, in a definition with `SecurityType=ConfidentialVM`. This hasn't been tried yet.
+`securityType` (`security_type`) `ConfidentialVM` needs a size from the DC or EC families, which is the default with it, and those sizes can't run Trusted Launch. The example files set an ordinary size, so take `vmSize` (`vm_size`) out. It also needs an image of your own: Microsoft [doesn't list Azure Linux](https://learn.microsoft.com/azure/confidential-computing/confidential-vm-overview#os-support) among the systems confidential VMs support, and both the stock image and the Packer template here are Azure Linux. Build one on a listed system with the binary, `systemd/keyring.service` and `scripts/fetch-config-secrets.sh`, in a definition with `SecurityType=ConfidentialVM`. This hasn't been tried yet.
 
 ## Changing a setting or the image
 

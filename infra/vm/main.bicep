@@ -176,7 +176,7 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals while the audit sink is degraded. Needs auditWorkspaceId.')
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink is degraded. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('ACS email domain: AzureManaged, a custom domain, or empty to disable email.')

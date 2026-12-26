@@ -162,7 +162,7 @@ variable "step_up_auth_context" {
 variable "step_up_max_age" {
   type        = number
   default     = 0
-  description = "Minutes since sign-in allowed before sensitive actions (0 disables)."
+  description = "Minutes since sign-in allowed before a sensitive action (showing, copying or sharing a secret, a private key download, a rollback, a PIM role, a purge) (0 disables)."
 }
 
 variable "require_reason" {
@@ -252,7 +252,7 @@ variable "audit_retention_in_days" {
 variable "audit_required" {
   type        = bool
   default     = false
-  description = "Fail closed on reveals/private key downloads while the audit sink is degraded."
+  description = "Refuse to show, copy or share a secret or download a private key while the audit sink is degraded."
 }
 
 variable "notify_domain" {
@@ -276,7 +276,7 @@ variable "notify_domain_verified" {
 variable "notify_types" {
   type        = string
   default     = ""
-  description = "Comma-separated notification types."
+  description = "Comma-separated: access-requests, watched-reads, destructive, role-use, shares, health."
 }
 
 variable "notify_admins" {

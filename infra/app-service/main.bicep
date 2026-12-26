@@ -99,15 +99,15 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
-@description('Conditional Access authentication context ID (c1 to c99) that a reveal, private key download, rollback or purge needs. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Conditional Access authentication context ID (c1 to c99) that a sensitive action needs: showing, copying or sharing a secret, a private key download, a rollback, turning on a PIM role, loosening a reveal limit or a purge. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
 param stepUpAuthContext string = ''
 
-@description('Minutes since the person last signed in for a reveal, private key download, rollback or purge to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Minutes since the person last signed in for a sensitive action, as above, to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
 @minValue(0)
 @maxValue(720)
 param stepUpMaxAge int = 0
 
-@description('Ask for a reason before a secret value is shown or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
+@description('Ask for a reason before a secret is shown, copied or shared or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
 @allowed([
   ''
   'off'
@@ -166,7 +166,7 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals and private key downloads while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')

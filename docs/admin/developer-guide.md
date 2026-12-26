@@ -34,7 +34,7 @@ Architecture and threat details are in [docs/architecture.md](../architecture.md
 | `src/lib.rs`, `src/main.rs`, `src/serve.rs` | Application wiring, `AppState`, graceful HTTP/1 server with connection cap, header read timeout and connection age limits |
 | `src/config.rs` | Startup configuration parsed from environment variables; fails closed on invalid values or unresolved Key Vault references |
 | `src/auth/` | Entra ID OIDC sign-in with PKCE, state and nonce (`oidc.rs`), in-memory sessions (`session.rs`), AES-256-GCM sealed cookies (`crypto.rs`, `cookies.rs`), federated managed identity token client (`assertion.rs`), Conditional Access step-up (`step_up.rs`), and Event Grid JWT verification (`eventgrid.rs`) |
-| `src/azure/` | Plain REST clients over `reqwest` + `rustls` using the signed-in person's OBO token: `token.rs`, `client.rs`, `paging.rs`, `vaults.rs`, `secrets.rs`, `certs.rs`, `keys.rs`, `audit.rs`, `audit_across.rs`, `authz.rs`, `pim.rs`, `share.rs`, `graph.rs`, `fanout.rs` |
+| `src/azure/` | Plain REST clients over `reqwest` + `rustls` using the signed-in person's OBO token: `token.rs`, `client.rs`, `paging.rs`, `vaults.rs`, `secrets.rs`, `certs.rs`, `keys.rs`, `soft_delete.rs`, `audit.rs`, `audit_across.rs`, `audit_keyring.rs`, `used_by.rs`, `access_review.rs`, `authz.rs`, `defender.rs`, `pim.rs`, `share.rs`, `graph.rs`, `fanout.rs`. `write_lock.rs` holds an item while it is changed, between copies of Keyring with the managed identity's token |
 | `src/audit/` | Structured `AuditEvent` schema v1 (`mod.rs`) and async Logs Ingestion API batch sink (`sink.rs`) |
 | `src/notify/` | Azure Communication Services email sender (`sender.rs`), shared redacting `Notice` renderer (`mod.rs`), expiry webhook handler (`expiry.rs`), health notices (`health.rs`), access requests (`access.rs`), activity emails (`activity.rs`) and share emails (`share.rs`) |
 | `src/environments.rs` | Pure multi-environment grouping, promotion ordering, parity matrix, CSV export and in-memory duplicate-value detection |
@@ -43,8 +43,8 @@ Architecture and threat details are in [docs/architecture.md](../architecture.md
 | `templates/` | Askama HTML templates compiled directly into the Rust binary (auto-escaped) |
 | `static/` | Hand-written CSS (`style.css`) following `design.md` tokens, plus small browser scripts (`app.js`, `behaviors.js`, `pins.js`, `tags.js`, `share.js`); no npm or bundler in the product |
 | `tests/` | End-to-end integration tests running against full mock Azure servers in `tests/support/`: `tests/integration/` (consolidated integration crate), isolated log/audit/demo binaries (`audit_events.rs`, `no_secrets_in_logs.rs`, `screenshots.rs`, etc.), and `tests/js/*.test.mjs` (Node script tests) |
-| `infra/` | Bicep templates for App Service, Container Apps, private networking, Event Grid expiry alerts, Azure Monitor access alerts and Microsoft Sentinel content |
-| `docs/` | Markdown sources, draw.io diagrams, walkthrough guides, admin SOPs, design chapters, security pack, enterprise comparison guide, and generated PDF and Word editions |
+| `infra/` | Bicep templates for App Service, Container Apps, an Azure VM, private networking, Event Grid expiry alerts, Azure Monitor access alerts, Azure Policy and Microsoft Sentinel content, and Terraform modules and stacks for the same three hosts |
+| `docs/` | Markdown sources, draw.io diagrams, walkthrough guides, admin SOPs, design chapters, security pack and enterprise comparison guide. The PDF and Word editions are made from them on demand and never committed |
 | `tools/docs/` | Shared Pandoc + WeasyPrint + Word document builders (`build-doc.sh`, `build-admin-docs.py`, `build-guides.py`) |
 | `website/` | Docusaurus documentation site published to GitHub Pages (never included in the Rust binary or Docker image) |
 
@@ -66,7 +66,11 @@ npm run lint:oracles
 npm run test:oracles
 cargo deny --locked check
 cargo audit --deny warnings
+python3 tools/sentinel/package.py --check
+python3 tools/sentinel/validate.py
 ```
+
+CI also checks the Bicep, the Terraform and the container: see section 6.
 
 The entire test suite runs offline against mock Entra ID, Resource Graph, ARM, Key Vault, Log Analytics, Logs Ingestion, Microsoft Graph, ACS and Event Grid servers in `tests/support/`. No Azure subscription is needed.
 
@@ -113,7 +117,7 @@ Keyring enforces its core rules in automated tests so regressions fail CI immedi
 ### 4.2 Adding a `KEYRING_*` setting
 
 1. Parse and validate the variable in `src/config.rs` (`Config::from_lookup`). Reject invalid or empty-where-required values at startup rather than silently disabling a control.
-2. Add it to `.env.example`, `README.md` (Configuration tables), `docs/design/12-appendices.md` (Appendix A), `docs/deploy.md`, and the Bicep templates in `infra/app-service/main.bicep` and `infra/container-apps/main.bicep` if deployers should configure it.
+2. Add it to `NAMES` in `src/settings.rs`, `.env.example`, `README.md` (Configuration tables), `docs/design/12-appendices.md` (Appendix A), `docs/deploy.md`, and the Bicep templates and Terraform stacks for App Service, Container Apps and the VM.
 3. Run `cargo test --test integration docs::`.
 
 ---
@@ -159,7 +163,7 @@ It filters a list, shows, copies and hides a value, goes Back by every way, pins
 Validate every Bicep template and parameter file locally with the Azure CLI:
 
 ```sh
-cd infra
+( cd infra
 for f in */*.bicep; do
   az bicep build --file "$f" --stdout > /dev/null
 done
@@ -169,7 +173,7 @@ for f in */*.example.bicepparam; do
   [ -e "$copy" ] && { echo "$copy is yours: not checked"; continue; }
   cp "$f" "$copy" && az bicep build-params --file "$copy" --stdout > /dev/null
   rm "$copy"
-done
+done )
 ```
 
 A build says only that a template is well formed. Check what the deployment templates refuse, such as an address range that is too wide, and what their safe setups come out as. Bicep works them out on your machine: there is no sign-in and nothing is deployed.
@@ -181,8 +185,8 @@ python3 tools/bicep/check.py
 The Terraform modules and stacks have the same kind of tests, as plans against mocked providers:
 
 ```sh
-cd infra/terraform/stacks/app-service   # or any other module or stack
-terraform init -backend=false && terraform test
+# or any other module or stack
+( cd infra/terraform/stacks/app-service && terraform init -backend=false && terraform test )
 ```
 
 Build and run the hardened distroless container locally:
@@ -199,7 +203,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 ## 7. Continuous integration and release provenance
 
-- `.github/workflows/ci.yml` runs seven jobs on every push and pull request: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations, and `tools/bicep/check.py`), `terraform` (formatting and validation), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
+- `.github/workflows/ci.yml` runs seven jobs on every pull request, every push to `main`, and weekly: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations, and `tools/bicep/check.py`), `terraform` (formatting, validation and the plan tests), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
 - `.github/workflows/release.yml` builds signed `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 
@@ -226,4 +230,4 @@ python3 tools/docs/build-admin-docs.py
 python3 tools/docs/build-guides.py
 ```
 
-Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Generated PDF and DOCX deliverables are ignored by git and built on demand or in release workflows rather than committed to the repository.
+Every builder sets `SOURCE_DATE_EPOCH` and deterministic zip timestamps so unchanged inputs produce reproducible artefacts. Generated PDF and DOCX deliverables are ignored by git and built on demand.

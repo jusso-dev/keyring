@@ -85,7 +85,7 @@ Nothing in Keyring needs changing.
 
 The same Key Vault events can go to Keyring instead of an action group. Keyring then sends the email itself, through Azure Communication Services, with its own subject (`[Keyring] Expiry: secret db-password in kv-prod`), a line such as "db-password in kv-prod expires on 17 Dec 2026 (in 30 days).", the version, the expiry time, a link to the item in Keyring and a link to the expiry dashboard. Set `notifyVia = 'keyring'` in `infra/alerts/main.bicep`.
 
-Keyring never reads the vault for this, and its managed identity has no vault access. The event carries the vault, the object type, the name, the version and the expiry time, which is all the email needs. So no email ever holds a value.
+Keyring never reads the vault for this, and its managed identity has no access to it. The event carries the vault, the object type, the name, the version and the expiry time, which is all the email needs. So no email ever holds a value.
 
 ### What you need first
 
@@ -152,7 +152,7 @@ az rest --method DELETE \
   --uri "https://graph.microsoft.com/v1.0/users/$ME/appRoleAssignments/$ASSIGNMENT"
 ```
 
-Event Grid's own assignment (step 4) stays: it is what gets the token. The app registration stays delegated-only for people: the role isn't an application permission on any API, and Keyring's identity still has no vault access.
+Event Grid's own assignment (step 4) stays: it is what gets the token. The app registration stays delegated-only for people: the role isn't an application permission on any API, and Keyring's identity still has no access to the vaults people use.
 
 ### What Keyring checks
 
@@ -188,7 +188,7 @@ The host templates refuse `expiry` in `notifyTypes`, so set it yourself on the K
 
 Without an allow-list, whoever can change an Event Grid subscription could send Keyring's expiry notices anywhere, so the header is ignored. Each address is still held to `KEYRING_NOTIFY_RATE_PER_HOUR` (default 20 an hour per address). When nobody can be sent an event and at least one allowed recipient is over it, the delivery is answered 503 and the event isn't remembered, so Event Grid sends it again later (its 24 hours of retries cover the one-hour window for one event; if far more items expire together than the limit allows in a day, the rest are dead-lettered, so raise the setting). With no admins and no usable header there is nobody to send to: the delivery is answered 200 and nothing is sent, and Keyring warns about that at start. When some recipients are over it and others aren't, the email goes to those under it and counts as sent: it isn't retried, or they would get it twice, so the others miss that one.
 
-An item's `owner` and `notify` tags can't be used here: reading them needs vault access, which Keyring's identity doesn't have and won't be given. A daily digest, read as a signed-in person, is a possible later option for per-item recipients.
+An item's `owner` and `notify` tags can't be used here: reading them needs access to the vault, which Keyring's identity doesn't have and won't be given. A daily digest, read as a signed-in person, is a possible later option for per-item recipients.
 
 ### Repeats and answers
 
@@ -216,8 +216,8 @@ Each request that reaches the token check writes one `notify.webhook` audit even
 
 ```sh
 cp infra/alerts/keyring.example.bicepparam infra/alerts/keyring.bicepparam
-# Edit: vaultName, keyringBaseUrl, entraAudience, keyringRecipients,
-# deadLetterContainerId and existingSystemTopicName.
+# Edit: vaultName, keyringBaseUrl, entraAudience, keyringRecipients and
+# existingSystemTopicName. Leave deadLetterContainerId empty the first time.
 
 az deployment group create \
   --resource-group <vault's resource group> \
