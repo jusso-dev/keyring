@@ -239,7 +239,7 @@ Keyring's audit page shows who read what when you look. To hear about it without
 | --- | --- | --- |
 | Watched secret read | A `SecretGet` of a listed name, or a `CertificateGet` of a listed certificate | `watchedSecretNames` (empty turns it off) |
 | Purge | Any `SecretPurge`, `CertificatePurge` or `KeyPurge` | `alertOnPurge` (default on) |
-| Repeated refusals | One caller gets more than N refusals (HTTP 403) in 15 minutes | `refusedThreshold` (default 10, 0 turns it off). It looks every five minutes, so one burst can send up to three emails |
+| Repeated refusals | One caller gets more than N refusals (HTTP 403) in 15 minutes, lists of a vault's items aside | `refusedThreshold` (default 10, 0 turns it off). It looks every five minutes, so one burst can send up to three emails |
 
 The read and purge rules run every 5 minutes (`evaluationFrequency`) and take what reached the workspace since the last run. The refusal rule runs every 5 minutes and counts what reached it in the last 15. Going by arrival rather than by the time of the event means a late row is still looked at, up to 2 hours late: Key Vault's log usually takes 3 to 10 minutes to arrive.
 
@@ -308,7 +308,7 @@ Deploy again with a changed list to watch other names. Repeat for each vault you
 
 ### Choosing the refusal threshold
 
-Keyring itself gets 403s when someone opens a vault they lack a role on, so one person browsing can be refused a few times. The default of 10 in 15 minutes is meant to catch a script or a person trying names, not someone clicking around. Look at a normal week on the audit page (the Result column shows `Forbidden`) before you lower it.
+Home, **Expiry** and **Search** list the secrets, certificates and keys of every vault that a person can see, so somebody with no role on one is refused all three on each page. The rule leaves those three lists out. Opening an item that they have no role on still counts, so one person browsing can be refused a few times. The default of 10 in 15 minutes is meant to catch a script or a person trying names, not someone clicking around. Look at a normal week on the audit page (the Result column shows `Forbidden`) before you lower it.
 
 ### Cost
 

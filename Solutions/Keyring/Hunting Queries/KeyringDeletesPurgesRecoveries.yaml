@@ -18,6 +18,7 @@ query: |
       "certificate.delete", "certificate.purge", "certificate.recover",
       "key.delete", "key.purge", "key.recover")
   | where isempty(who) or ActorUpn contains who or ActorObjectId =~ who
+  | summarize take_any(*) by EventId, TimeGenerated
   | project TimeGenerated, Action, ActorUpn, ActorObjectId, Vault, ItemKind, ItemName, Outcome, ReasonCode, ClientIp, KvRequestId
   | order by TimeGenerated desc
 entityMappings:

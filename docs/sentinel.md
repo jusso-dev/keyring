@@ -126,8 +126,8 @@ All Keyring detections query `KeyringAudit_CL` and Key Vault's Log Analytics dia
 | --- | --- |
 | `EventType` | `Read` for `secret.reveal`, `secret.copy.read` and `certificate.download_private_key`; `Create` for create, upload, import and rotate; `Delete` for delete, purge and cancel; `Set` for set, update, enable and disable, rollback, bulk update, set across environments and the write of a copy (`secret.copy.write`); `Enable` for `role.activate` and `share.grant`; `Disable` for `role.deactivate` and `share.revoke`; `Other` for the rest (recover, `request.refused`, `access.request`, `notify.*`) |
 | `EventSubType` | `Recover` for the recover actions |
-| `EventResult` | `Success` for `success`, otherwise `Failure` |
-| `EventResultDetails` | "Denied by Azure", "Refused by Keyring", "Failed", or "Unknown" when Azure gave no clear answer and the change may have been made |
+| `EventResult` | `Success` for `success`, `Partial` for a role or share that PIM holds until somebody approves it (the approval writes no event here), otherwise `Failure` |
+| `EventResultDetails` | "Denied by Azure", "Refused by Keyring", "Failed", "Waiting for approval", or "Unknown" when Azure gave no clear answer and the change may have been made |
 | `EventOriginalResultDetails` | `ReasonCode` |
 | `EventSeverity` | `Medium` for a `csrf` or `cross_site` refusal, `Informational` for a success, otherwise `Low` |
 | `Operation`, `EventOriginalType` | `Action` |

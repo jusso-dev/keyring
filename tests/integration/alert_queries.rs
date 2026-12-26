@@ -19,9 +19,10 @@ fn block(name: &str) -> &'static str {
     &TEMPLATE[from..from + len]
 }
 
-/// Every `'Name'` inside `OperationName in (...)`.
+/// Every `'Name'` inside `OperationName in (...)` or `!in (...)`.
 fn operations_in(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let text = text.replace(" !in (", " in (");
     for part in text.split("OperationName in (").skip(1) {
         let list = &part[..part.find(')').expect("list is closed")];
         for name in list.split(',') {
@@ -105,6 +106,17 @@ fn template_reads_columns_the_way_the_audit_view_does() {
             );
         }
     }
+}
+
+/// The lists that Keyring's own pages ask for aren't somebody trying names.
+#[test]
+fn a_refused_list_is_no_refusal_to_count() {
+    let lists = operations_in(block("refusedQuery"));
+    assert_eq!(lists, ["SecretList", "CertificateList", "KeyList"]);
+    for op in &lists {
+        assert!(OPERATIONS.iter().any(|(known, _)| known == op), "{op}");
+    }
+    assert!(block("refusedQuery").contains("| where OperationName !in ("));
 }
 
 /// An Azure SDK first asks without a token, and Key Vault logs the 401. An

@@ -80,7 +80,10 @@ ParserQuery: |
       Action == "share.revoke", "Disable",
       "Other")
   | where array_length(eventtype_in) == 0 or EventType in~ (eventtype_in)
-  | extend EventResult = iff(Outcome == "success", "Success", "Failure")
+  // PIM took the request, and somebody has to approve it: nothing is on yet, and
+  // the approval writes no event here.
+  | extend Waiting = Outcome == "success" and ReasonCode in ("PendingApproval", "PendingApprovalProvisioning", "PendingAdminDecision")
+  | extend EventResult = case(Waiting, "Partial", Outcome == "success", "Success", "Failure")
   | where eventresult == "*" or EventResult =~ eventresult
   | extend
       EventCount = int(1),
@@ -92,6 +95,7 @@ ParserQuery: |
           Outcome == "refused", "Refused by Keyring",
           ReasonCode in ("outcome_unknown", "cancelled"), "Unknown",
           Outcome == "failed", "Failed",
+          Waiting, "Waiting for approval",
           ""),
       EventOriginalResultDetails = ReasonCode,
       EventSeverity = case(
@@ -149,4 +153,4 @@ ParserQuery: |
       IpAddr = SrcIpAddr,
       Src = SrcIpAddr,
       Application = TargetAppName
-  | project-away Verb
+  | project-away Verb, Waiting

@@ -538,6 +538,11 @@ fn form_again(
 /// What's at the target name, from its versions list and, if it has none,
 /// the deleted secrets. Names and properties only.
 async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) -> AtTarget {
+    // Azure's no, and not Keyring's, on the event of a copy that stops here.
+    let unknown = |e: &AzureError| {
+        crate::audit::note_azure_error(e);
+        AtTarget::Unknown
+    };
     let target = api(state, session, &t.vault);
     match target.versions(&t.name).await {
         Ok(v) if is_managed(&v) => AtTarget::Managed,
@@ -546,10 +551,10 @@ async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) 
             match target.soft_delete().get(&t.name).await {
                 Ok(_) => AtTarget::Deleted,
                 Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
-                Err(_) => AtTarget::Unknown,
+                Err(e) => unknown(&e),
             }
         }
-        Err(_) => AtTarget::Unknown,
+        Err(e) => unknown(&e),
     }
 }
 
@@ -908,16 +913,18 @@ async fn apply_inner(
         // Keyring can't see whether the target has a reveal limit of its
         // own, so a copy could write a version without it. Refused.
         AtTarget::Unknown => {
-            return Err(refused(
-                shell,
+            let problem = Problem::new(
                 StatusCode::CONFLICT,
                 "Keyring couldn't check the target",
                 format!(
                     "Keyring couldn't read {} in {}, so it can't tell whether a copy would keep that secret's reveal limit. Check you can read secrets there, then try again. Nothing was copied.",
                     target.name, target.vault
                 ),
-                &back,
-            ));
+            );
+            return Err(no_store(
+                PageError::new(shell, problem.returning_to(&back)).into_response(),
+            )
+            .into());
         }
         AtTarget::New | AtTarget::Exists(_) => {}
     }

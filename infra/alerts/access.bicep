@@ -83,7 +83,8 @@ var namesLiteral = 'dynamic(${string(watchedSecretNames)})'
 // OperationName, Item, ResultSignature, CallerIpAddress, plus Status (the
 // HTTP status code) for refusals. AzureDiagnostics only has a column once
 // data with it has arrived, so every optional column goes through
-// column_ifexists, as in src/azure/audit.rs.
+// column_ifexists, as in src/azure/audit.rs. In a workspace whose table has
+// its 500 columns already, the rest of the caller is in AdditionalFields.
 //
 // Key Vault's log usually takes 3 to 10 minutes to reach the workspace, and
 // sometimes longer. A rule that looked at the last 5 minutes by event time
@@ -98,12 +99,18 @@ AzureDiagnostics
 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'
 | where Resource =~ vaultName
 | extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path))
+| extend More = parse_json(tostring(column_ifexists('AdditionalFields', '')))
 | extend Who = coalesce(
     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),
+    tostring(More['identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn']),
     tostring(column_ifexists('identity_claim_upn_s', '')),
+    tostring(More['identity_claim_upn']),
     tostring(column_ifexists('identity_claim_appid_g', '')),
+    tostring(More['identity_claim_appid']),
     tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),
-    tostring(column_ifexists('identity_claim_oid_g', '')))
+    tostring(More['identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier']),
+    tostring(column_ifexists('identity_claim_oid_g', '')),
+    tostring(More['identity_claim_oid']))
 | extend Client = tostring(column_ifexists('CallerIPAddress', ''))
 | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))
 '''
@@ -148,8 +155,12 @@ var purgeQuery = '''
 | summarize Count = count() by Who, OperationName, Item, ResultSignature, CallerIpAddress
 '''
 
+// Keyring's pages list a vault's secrets, certificates and keys for whoever
+// opens them, so somebody with no role there is refused those three on each
+// page. That is looking, and not trying names.
 var refusedQuery = '''
 | where Status == 403
+| where OperationName !in ('SecretList', 'CertificateList', 'KeyList')
 | extend Caller = iff(isempty(Who), CallerIpAddress, Who)
 | summarize Refused = count(), Operations = strcat_array(make_set(OperationName, 10), ', '), Addresses = strcat_array(make_set(CallerIpAddress, 10), ', ') by Caller
 '''

@@ -8,6 +8,7 @@
 let vaultName = "kv-app-prod";
 let Keyring = KeyringAudit_CL
 | where Vault =~ vaultName and isnotempty(KvRequestId)
+| summarize take_any(*) by EventId, TimeGenerated
 | project KvRequestId, Action, Outcome, ActorUpn, ClientIp, Reason, Ticket;
 KeyVaultCalls
 | where ResourceId endswith strcat("/vaults/", vaultName)

@@ -676,6 +676,36 @@ async fn a_refusal_is_logged_with_the_rule_it_broke() {
     }
 }
 
+/// Azure said no to the look at where a copy goes, so the event says that, and
+/// not that Keyring did.
+#[tokio::test]
+async fn a_copy_to_where_azure_says_no_is_logged_as_denied() {
+    use support::fault::{Broken, Fault};
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited_with(&ingest, &identity, &[]).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.put("db-password", "x");
+    let there = Fault::at("/secrets/other/versions", Broken::Status(403));
+    *w.kv.state.fault.lock().unwrap() = Some(there);
+    let form = [
+        ("to_vault", "kv-test"),
+        ("to_name", "other"),
+        ("seen", "new"),
+    ];
+    let res = w.post("/v/kv-test/secrets/db-password/copy", &form).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = support::body_text(res).await;
+    assert!(
+        html.contains("Keyring couldn&#39;t check the target"),
+        "{html}"
+    );
+    let rows = events(&w, &ingest, 0, 1).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0]["Action"], "secret.copy.read");
+    assert_eq!(rows[0]["Outcome"], "denied", "{rows:#?}");
+}
+
 /// Signing out where nobody is signed in does nothing, and the event says
 /// that: it isn't a sign-out that worked.
 #[tokio::test]

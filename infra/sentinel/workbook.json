@@ -62,7 +62,7 @@
       "name": "reveals-over-time",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\")\n| summarize Count = count() by bin(TimeGenerated, 1h), Outcome\n| render timechart",
+        "query": "KeyringAudit_CL\n| where Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\")\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Count = count() by bin(TimeGenerated, 1h), Outcome\n| render timechart",
         "size": 0,
         "title": "Secret values read and private keys downloaded over time",
         "timeContextFromParameter": "TimeRange",
@@ -76,7 +76,7 @@
       "name": "top-people",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\") and Outcome == \"success\"\n| summarize Reveals = count(), Vaults = dcount(Vault), LastTime = max(TimeGenerated) by ActorUpn, ActorObjectId\n| top 20 by Reveals",
+        "query": "KeyringAudit_CL\n| where Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\") and Outcome == \"success\"\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Reveals = count(), Vaults = dcount(Vault), LastTime = max(TimeGenerated) by ActorUpn, ActorObjectId\n| top 20 by Reveals",
         "size": 0,
         "title": "Top people by reveals",
         "timeContextFromParameter": "TimeRange",
@@ -90,7 +90,7 @@
       "name": "top-vaults",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where isnotempty(Vault)\n| summarize Events = count(), Reveals = countif(Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\") and Outcome == \"success\"), People = dcount(ActorObjectId) by Vault\n| top 20 by Events",
+        "query": "KeyringAudit_CL\n| where isnotempty(Vault)\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Events = count(), Reveals = countif(Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\") and Outcome == \"success\"), People = dcount(ActorObjectId) by Vault\n| top 20 by Events",
         "size": 0,
         "title": "Top vaults by activity",
         "timeContextFromParameter": "TimeRange",
@@ -104,7 +104,7 @@
       "name": "denied-refused",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where Outcome in (\"denied\", \"refused\")\n| summarize Count = count(), LastTime = max(TimeGenerated), Addresses = make_set(ClientIp, 5) by Outcome, ReasonCode, Action, ActorUpn\n| order by Count desc",
+        "query": "KeyringAudit_CL\n| where Outcome in (\"denied\", \"refused\")\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Count = count(), LastTime = max(TimeGenerated), Addresses = make_set(ClientIp, 5) by Outcome, ReasonCode, Action, ActorUpn\n| order by Count desc",
         "size": 0,
         "title": "Denied by Azure and refused by Keyring",
         "timeContextFromParameter": "TimeRange",
@@ -118,7 +118,7 @@
       "name": "sink-health",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| make-series Events = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step 1h by KeyringInstance\n| render timechart",
+        "query": "KeyringAudit_CL\n| summarize take_any(*) by EventId, TimeGenerated\n| make-series Events = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step 1h by KeyringInstance\n| render timechart",
         "size": 0,
         "title": "Audit sink health: events per hour by Keyring instance. A gap while Keyring was in use means the sink stopped. /healthz/audit has the live state",
         "timeContextFromParameter": "TimeRange",
@@ -132,7 +132,7 @@
       "name": "sink-writers",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| summarize Events = count(), FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), SchemaVersions = make_set(SchemaVersion) by KeyringInstance, KeyringVersion, WriterIdentityClientId\n| extend SinceLast = now() - LastTime\n| order by LastTime desc",
+        "query": "KeyringAudit_CL\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Events = count(), FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), SchemaVersions = make_set(SchemaVersion) by KeyringInstance, KeyringVersion, WriterIdentityClientId\n| extend SinceLast = now() - LastTime\n| order by LastTime desc",
         "size": 0,
         "title": "Writers: each Keyring instance, version and identity, and when it last wrote",
         "timeContextFromParameter": "TimeRange",
@@ -146,7 +146,7 @@
       "name": "person",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "let who = \"{Person:escape}\";\nKeyringAudit_CL\n| where isnotempty(who) and (ActorUpn contains who or ActorObjectId =~ who)\n| project TimeGenerated, Action, Outcome, ReasonCode, Vault, ItemKind, ItemName, ClientIp, UserAgent, Reason, Ticket\n| order by TimeGenerated desc",
+        "query": "let who = \"{Person:escape}\";\nKeyringAudit_CL\n| where isnotempty(who) and (ActorUpn contains who or ActorObjectId =~ who)\n| summarize take_any(*) by EventId, TimeGenerated\n| project TimeGenerated, Action, Outcome, ReasonCode, Vault, ItemKind, ItemName, ClientIp, UserAgent, Reason, Ticket\n| order by TimeGenerated desc",
         "size": 0,
         "title": "One person's activity (set Person above)",
         "timeContextFromParameter": "TimeRange",

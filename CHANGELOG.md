@@ -89,6 +89,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The audit pages showed the newest 500 events and said to narrow the filters for older ones, which only a filter by item, action or person did: an earlier month couldn't be asked for at all. **Up to** sets the last day to show, **Older events** leads to the ones before those on the page, and the CSV's last line says which vault, time and filters it is of.
 - A vault whose log is in a table on the Basic or Auxiliary plan got "refresh the page to try again". The pages say that the plan is why.
 - Switching between Key Vault's log and **Keyring activity**, and trying again after an error, dropped the filters.
+- In a workspace whose `AzureDiagnostics` table has all of its 500 columns, Key Vault's callers are in another field: the audit pages, **Used by**, the access review, the alerts and the Sentinel rule showed an app ID in place of each person. They read both.
+- The **Repeated refusals** alert went off for somebody with no role on a vault who opened Home, **Expiry** or **Search** a few times. It leaves out the lists that those pages ask for.
+- The Sentinel workbook and hunting queries counted an event twice when its batch was sent again, and the parser called a role that waits for approval turned on.
+- A copy stopped because Azure refused to show the target was logged as Keyring's own refusal. It is `denied`, with Azure's code.
 - After a mistake on **Set across environments**, **Activate**, **Revoke** or **Request access**, a sign-in led back to the form without what it was for: Set opened on the vaults of another application, and the others said that there was no such role or share. Each keeps it in its address.
 - **Revoke** asked for a stronger sign-in only after the name was typed, and then lost it. It asks first, as Share does.
 - An email that the email service was too busy for was tried again under the same request ID, which it answers with the same refusal, so it was given up after five minutes. The next try has a new ID.

@@ -437,6 +437,62 @@ macro_rules! item_kql {
     };
 }
 
+/// A field of `AzureDiagnostics` that not every workspace has a column for. The
+/// table takes 500: in one that is full, later fields go into the property bag
+/// `AdditionalFields`, by their names without the suffix that a column has.
+/// <https://learn.microsoft.com/azure/azure-monitor/reference/tables/azurediagnostics>
+macro_rules! optional_field {
+    ($name:literal, $suffix:literal) => {
+        concat!(
+            "tostring(column_ifexists('",
+            $name,
+            "_",
+            $suffix,
+            "', '')),\n    tostring(More['",
+            $name,
+            "'])"
+        )
+    };
+}
+
+/// Where [`optional_field`] looks second.
+macro_rules! more_fields {
+    () => {
+        "| extend More = parse_json(tostring(column_ifexists('AdditionalFields', '')))\n"
+    };
+}
+
+/// The caller's sign-in name, app ID, object ID and managed identity in
+/// `AzureDiagnostics`.
+macro_rules! diagnostics_claim {
+    (upn) => {
+        concat!(
+            optional_field!(
+                "identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn",
+                "s"
+            ),
+            ",\n    ",
+            optional_field!("identity_claim_upn", "s")
+        )
+    };
+    (app) => {
+        optional_field!("identity_claim_appid", "g")
+    };
+    (object) => {
+        concat!(
+            optional_field!(
+                "identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier",
+                "g"
+            ),
+            ",\n    ",
+            optional_field!("identity_claim_oid", "g")
+        )
+    };
+    (managed) => {
+        optional_field!("identity_claim_xms_mirid", "s")
+    };
+}
+
 /// Shared KQL column extraction (`Item`, `ObjectId`, `Who`, `Client`, `Status`) for
 /// `audit` and `audit_across`.
 pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
@@ -459,19 +515,38 @@ pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
     } else {
         concat!(
             item_kql!("tostring(column_ifexists('requestUri_s', ''))"),
-            "| extend Who = coalesce(\n\
-             tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-             tostring(column_ifexists('identity_claim_upn_s', '')),\n\
-             tostring(column_ifexists('identity_claim_appid_g', '')),\n\
-             tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-             tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-         | extend ObjectId = coalesce(\n\
-             tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-             tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+            more_fields!(),
+            "| extend Who = coalesce(\n    ",
+            diagnostics_claim!(upn),
+            ",\n    ",
+            diagnostics_claim!(app),
+            ",\n    ",
+            diagnostics_claim!(object),
+            ")\n| extend ObjectId = coalesce(\n    ",
+            diagnostics_claim!(object),
+            ")\n\
          | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
          | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n"
         )
     }
+}
+
+macro_rules! diagnostics_caller {
+    () => {
+        concat!(
+            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n",
+            more_fields!(),
+            "| extend Upn = coalesce(\n    ",
+            diagnostics_claim!(upn),
+            ")\n| extend AppId = coalesce(\n    ",
+            diagnostics_claim!(app),
+            ")\n| extend ObjectId = coalesce(\n    ",
+            diagnostics_claim!(object),
+            ")\n| extend ManagedId = coalesce(\n    ",
+            diagnostics_claim!(managed),
+            ")\n"
+        )
+    };
 }
 
 /// Shared KQL caller-claims extraction for `used_by` and `access_review`.
@@ -503,30 +578,12 @@ pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool
                  tostring(Claims.oid))\n\
              | extend ManagedId = tostring(Claims.xms_mirid)\n"
         }
-        (false, true) => {
-            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-             | extend Upn = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
-             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
-             | extend ObjectId = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n\
-             | extend ClientInfo = tostring(column_ifexists('clientInfo_s', ''))\n\
+        (false, true) => concat!(
+            diagnostics_caller!(),
+            "| extend ClientInfo = tostring(column_ifexists('clientInfo_s', ''))\n\
              | extend CallerIp = tostring(column_ifexists('CallerIPAddress', ''))\n"
-        }
-        (false, false) => {
-            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-             | extend Upn = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
-             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
-             | extend ObjectId = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n"
-        }
+        ),
+        (false, false) => diagnostics_caller!(),
     }
 }
 

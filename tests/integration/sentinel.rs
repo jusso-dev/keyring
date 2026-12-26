@@ -322,6 +322,20 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
             "AuthorizationFailed",
             "InsufficientPermissions",
         ])
+        // PIM's words for a request that waits for somebody, as Keyring reads
+        // them.
+        .chain(
+            [
+                "PendingApproval",
+                "PendingApprovalProvisioning",
+                "PendingAdminDecision",
+            ]
+            .into_iter()
+            .filter(|w| {
+                use keyring::azure::pim::Outcome;
+                Outcome::of(w) == Some(Outcome::Waiting)
+            }),
+        )
         .collect();
     for (file, s) in literals() {
         // A dotted lower-case literal is an action or an action prefix.

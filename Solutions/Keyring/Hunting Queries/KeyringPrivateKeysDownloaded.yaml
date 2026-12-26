@@ -16,6 +16,7 @@ query: |
   KeyringAudit_CL
   | where Action == "certificate.download_private_key" and Outcome == "success"
   | where isempty(who) or ActorUpn contains who or ActorObjectId =~ who
+  | summarize take_any(*) by EventId, TimeGenerated
   | project TimeGenerated, ActorUpn, ActorObjectId, Vault, ItemName, ClientIp, KvRequestId, Reason, Ticket
   | order by TimeGenerated desc
 entityMappings:
