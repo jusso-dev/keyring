@@ -19,6 +19,9 @@ pub enum EntraAdvice {
     /// [`EntraAdvice::Configuration`]. The numbers come from Microsoft's
     /// error reference and are not yet confirmed on a real tenant.
     PolicyNotMet { code: String },
+    /// Entra couldn't answer just now, which says nothing of the person or of
+    /// Keyring's settings.
+    TryLater,
     /// Most likely a setting in Keyring or its app registration. `code` is
     /// the OAuth error with the first Entra error number, for the admin.
     Configuration { code: String },
@@ -91,6 +94,7 @@ pub fn classify(error: &str, codes: &[u64]) -> EntraAdvice {
     }
     match error {
         "access_denied" => EntraAdvice::Cancelled,
+        "temporarily_unavailable" | "server_error" => EntraAdvice::TryLater,
         // MFA, conditional access, or a sign-in Entra wants redone.
         "interaction_required" | "login_required" => EntraAdvice::SignInAgain,
         "invalid_grant" if codes.iter().any(|c| SIGN_IN_AGAIN_CODES.contains(c)) => {
@@ -99,6 +103,16 @@ pub fn classify(error: &str, codes: &[u64]) -> EntraAdvice {
         other => EntraAdvice::Configuration {
             code: describe_code(other, codes),
         },
+    }
+}
+
+/// The OAuth error to go by for an answer with this HTTP status. Entra says why
+/// it is busy with the status alone, or in a body made for something else.
+pub fn error_of(status: reqwest::StatusCode, error: &str) -> &str {
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        "temporarily_unavailable"
+    } else {
+        error
     }
 }
 
@@ -137,6 +151,22 @@ mod tests {
             EntraAdvice::SignInAgain
         );
         assert_eq!(classify("login_required", &[]), EntraAdvice::SignInAgain);
+    }
+
+    #[test]
+    fn a_busy_entra_is_not_a_refusal() {
+        for error in ["temporarily_unavailable", "server_error"] {
+            assert_eq!(classify(error, &[90033]), EntraAdvice::TryLater);
+        }
+        for (status, error, want) in [
+            (400, "invalid_grant", "invalid_grant"),
+            (401, "invalid_client", "invalid_client"),
+            (429, "invalid_request", "temporarily_unavailable"),
+            (503, "invalid_grant", "temporarily_unavailable"),
+        ] {
+            let status = reqwest::StatusCode::from_u16(status).unwrap();
+            assert_eq!(error_of(status, error), want, "{status}");
+        }
     }
 
     #[test]

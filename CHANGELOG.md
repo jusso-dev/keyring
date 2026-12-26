@@ -87,6 +87,13 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - Deleting a certificate or key said only that it could be recovered until the vault's retention period ends, though Keyring had read how many days that is. The page and the message after give the number, as they do for a secret.
 - A Conditional Access policy on Key Vault itself, met only after sign-in, was called a fault in Keyring's app registration on every vault page. The page says that it is a policy, and to ask which.
 - Where Key Vault wants multifactor authentication and Keyring doesn't, a page across vaults said "Sign out and in again" on each vault. Signing out lost what Entra ID had asked for, so the same rows came back. The page has a **Sign in again** link that asks for it and comes back to the same place. The same goes for a role or a share that PIM wants multifactor authentication for.
+- With step-up on and a role whose PIM settings want another authentication context, confirming it's you for one lost the other, round and round. The sign-in asks for both.
+- When Key Vault went on asking for multifactor authentication after a sign-in that had asked for it, the page offered **Sign in again** each time, because Azure Resource Manager had worked. Each service is judged by its own answer, and the page says who can help.
+- A vault that doesn't accept the sign-in at all, such as one in another organisation, said "Your organisation wants you to sign in again", which led back to the same page. It says what it may be, and leads to another vault too.
+- Entra ID being busy was called a refusal: the page said to check the app registration, and the audit log said `denied`. It is `failed`, and the page says to try again.
+- Declining to give Keyring its permissions, or not being allowed to, was called "Sign-in was cancelled". The page says that the organisation has to approve Keyring.
+- When Keyring's own managed identity gave no token, every page said that Entra ID couldn't be reached. It says that Keyring couldn't sign in as itself, and the audit log has `own_identity`.
+- A form sent after another tab had signed out, or been sent to sign in, went without a word that nothing was saved.
 - Vault owners were emailed that a PIM role had been turned on, and for how long, when it was on already and nothing had changed.
 - With Entra ID down and a person's sign-in due for renewal, a page that reads from several services waited out one timeout for each in turn. They share the first one's answer.
 - Audit events: an item held by another change said `WriteInProgress` and not `item_busy` when set across environments, and a renewal setting that Key Vault took but didn't keep was logged as refused by Keyring. It is `failed` with `not_applied`.

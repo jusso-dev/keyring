@@ -13,7 +13,7 @@
   <script src="{{ crate::routes::assets::url("tags.js") }}" defer></script>
   {%- block scripts %}{% endblock %}
 </head>
-<body data-idle-seconds="{{ shell.idle_seconds() }}">
+<body data-idle-seconds="{{ shell.idle_seconds() }}" data-session="{{ shell.session_tag() }}">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <a class="brand" href="/">{{ icons::brand_logo(30, "hdr") }}<span>Keyring</span></a>

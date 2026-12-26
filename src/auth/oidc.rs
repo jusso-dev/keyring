@@ -72,6 +72,9 @@ impl std::fmt::Debug for PendingLogin {
 pub enum SignInError {
     /// Couldn't reach Entra ID or read its answer.
     Unreachable(String),
+    /// Keyring couldn't get the credential it proves itself with. Entra wasn't
+    /// asked.
+    OwnIdentity(String),
     /// Entra sent back an error, for example the user cancelled or consent is needed.
     Provider { code: String, codes: Vec<u64> },
     /// The browser's side of the sign-in didn't match: no login cookie, an
@@ -87,6 +90,7 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable(m) => write!(f, "identity provider unreachable: {m}"),
+            Self::OwnIdentity(m) => write!(f, "no credential of Keyring's own: {m}"),
             Self::Provider { code, codes } => {
                 write!(f, "identity provider returned {code} {codes:?}")
             }
@@ -563,7 +567,7 @@ impl Oidc {
             .credential
             .form_fields()
             .await
-            .map_err(|e| SignInError::Unreachable(e.to_string()))?;
+            .map_err(|e| SignInError::OwnIdentity(e.to_string()))?;
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -601,7 +605,7 @@ impl Oidc {
         // are kept. Never the rest of the body.
         match serde_json::from_slice::<TokenErrorResponse>(&body) {
             Ok(r) => Err(SignInError::Provider {
-                code: safe_code(&r.error),
+                code: safe_code(entra::error_of(status, &r.error)),
                 codes: if r.error_codes.is_empty() {
                     aadsts_code(r.error_description.as_deref())
                         .into_iter()

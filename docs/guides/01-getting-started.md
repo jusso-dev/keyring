@@ -91,7 +91,7 @@ Everyone who uses Keyring.
 
 | Check | What you see |
 | --- | --- |
-| You've been inactive for 60 minutes, or signed in 12 hours ago | **Sign in to Keyring** with "You were signed out after a while without activity. Sign in again to carry on." |
+| You've been inactive for 60 minutes, or signed in 12 hours ago | **Sign in to Keyring** with "Your session has ended. Sign in again to carry on." |
 | You were signed out while saving a form | "You were signed out before that was saved, so nothing changed. Sign in again, then enter it again." |
 | You can't see any vaults | "You can't see any vaults yet." with what to ask for: the Reader role where your team's vaults live, plus a Key Vault role |
 | A form came from somewhere other than Keyring, or an out-of-date tab | "This request didn't come from Keyring, so it was refused. Go back to Keyring and try again." or **That didn't go through** |

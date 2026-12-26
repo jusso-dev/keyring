@@ -166,11 +166,19 @@ impl Loaded {
     }
 
     fn since_notice(&self) -> Option<String> {
-        self.since.as_ref().map(|day| {
-            format!(
-                "The first event from this vault in this time is from {day}. Either nothing used it before then, or its log starts there."
-            )
-        })
+        let day = self.since.as_ref()?;
+        // With some of the log unread, there may be earlier ones in that.
+        Some(
+            if self.unread() > 0 || !self.partial_workspaces.is_empty() {
+                format!(
+                    "The first event from this vault that Keyring could read in this time is from {day}."
+                )
+            } else {
+                format!(
+                    "The first event from this vault in this time is from {day}. Either nothing used it before then, or its log starts there."
+                )
+            },
+        )
     }
 
     fn unread_notice(&self) -> Option<String> {

@@ -349,18 +349,18 @@
       text.textContent = "";
       done.textContent = "";
     }
-    // Tabs share one session, and a page loaded in any keeps it going. Each
-    // says when it used it. One that was asleep is told late: count from then.
+    // A page loaded in any tab keeps the session going. Each says when, and for
+    // which one: a tab signed out stays so when another signs in anew. One that
+    // was asleep is told late: count from then.
+    var mine = body.getAttribute("data-session");
     var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
     function used() {
       reset(Date.now());
-      if (tabs) tabs.postMessage(Date.now());
+      if (tabs) tabs.postMessage({ at: Date.now(), session: mine });
     }
-    // Used after this tab's time ran out, it is another session: signing in
-    // again elsewhere doesn't make this page's form token good.
     if (tabs) tabs.onmessage = function (e) {
-      if (e.data < deadline && e.data + limit * 1000 > deadline) {
-        reset(e.data);
+      if (e.data.at + limit * 1000 > deadline && (state !== "out" || e.data.session === mine)) {
+        reset(e.data.at);
         check();
       }
     };

@@ -149,7 +149,11 @@ impl super::audit::LogPart for Answer {
         &self.oldest
     }
 
-    fn is_part(&mut self) {
+    fn is_part(&self) -> bool {
+        self.incomplete
+    }
+
+    fn mark_part(&mut self) {
         self.incomplete = true;
     }
 
@@ -162,7 +166,9 @@ impl super::audit::LogPart for Answer {
             entry.callers = callers;
         }
         self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
-        self.oldest = earlier.oldest;
+        if !earlier.oldest.is_empty() {
+            self.oldest = earlier.oldest;
+        }
         if self.newest.is_empty() {
             self.newest = earlier.newest;
         }

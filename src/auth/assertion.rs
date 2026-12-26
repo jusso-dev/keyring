@@ -250,7 +250,7 @@ impl ManagedIdentityTokens {
     async fn fetch_once(&self, resource: &str) -> Result<(Secret, SystemTime), (TokenError, bool)> {
         let mut url = Url::parse(&self.endpoint).map_err(|_| {
             (
-                TokenError::Unreachable("identity endpoint is not a URL".into()),
+                TokenError::OwnIdentity("identity endpoint is not a URL".into()),
                 false,
             )
         })?;
@@ -266,7 +266,7 @@ impl ManagedIdentityTokens {
             let e = HttpError::from(e);
             tracing::warn!(error = %e, "managed identity token service unreachable");
             // Each has waited as long as it may already.
-            (TokenError::from(e), false)
+            (TokenError::OwnIdentity(e.to_string()), false)
         };
         let req = match &self.mode {
             IdentityMode::Platform(header) => self
@@ -289,7 +289,7 @@ impl ManagedIdentityTokens {
                 (429 | 500..=599, _) | (404 | 410, IdentityMode::Imds)
             );
             return Err((
-                TokenError::Unreachable(format!("identity endpoint returned {status}")),
+                TokenError::OwnIdentity(format!("identity endpoint returned {status}")),
                 passes,
             ));
         }
@@ -300,7 +300,7 @@ impl ManagedIdentityTokens {
                 "unreadable managed identity token response"
             );
             (
-                TokenError::Unreachable("unreadable identity token response".into()),
+                TokenError::OwnIdentity("unreadable identity token response".into()),
                 false,
             )
         })?;
@@ -308,7 +308,7 @@ impl ManagedIdentityTokens {
         let Some(expires_at) = parsed.expires_on.at() else {
             tracing::warn!("managed identity token response has no usable expires_on");
             return Err((
-                TokenError::Unreachable("unreadable identity token response".into()),
+                TokenError::OwnIdentity("unreadable identity token response".into()),
                 false,
             ));
         };

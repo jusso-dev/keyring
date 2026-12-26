@@ -132,7 +132,7 @@ pub(super) async fn start(
     // If Entra or Azure wanted MFA, ask for a fresh sign-in, with the challenge
     // when one was sent and an explicit MFA request when it wasn't (#294). The
     // new sign-in takes the place of this one, so a step-up asks for the MFA
-    // this one had, and an MFA sign-in for the context.
+    // this one had, and one for anybody else's challenge for the context.
     let had_mfa = current.as_ref().is_some_and(|s| s.signed_in_for_mfa());
     let had_context = policy.auth_context.as_ref().is_some_and(|c| {
         let facts = current.as_ref().map(|s| s.sign_in_facts());
@@ -151,7 +151,7 @@ pub(super) async fn start(
     } else {
         challenge
     };
-    let claims = if step_up.is_some() || (mfa && had_context) {
+    let claims = if step_up.is_some() || (claims.is_some() && had_context) {
         policy.claims(claims.as_deref())
     } else {
         claims
@@ -192,6 +192,9 @@ pub(super) struct CallbackQuery {
     state: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    /// Only its Entra error number is read. Never shown or logged.
+    #[serde(default)]
+    error_description: Option<String>,
 }
 
 pub(super) async fn callback(
@@ -224,7 +227,9 @@ pub(super) async fn callback(
         (Err(e), ..) => Err(e),
         (Ok(_), Some(code), _) => Err(SignInError::Provider {
             code: crate::auth::oidc::safe_code(&code),
-            codes: Vec::new(),
+            codes: crate::auth::oidc::aadsts_code(q.error_description.as_deref())
+                .into_iter()
+                .collect(),
         }),
         (Ok(p), None, Some(code)) => state.oidc.finish(&p, &code).await.map(|ok| (ok, p)),
         (Ok(_), None, None) => Err(SignInError::Stale("no code returned".into())),
@@ -291,7 +296,10 @@ pub(super) async fn callback(
             let (heading, message, detail) = describe(&err);
             // Entra not answering isn't the browser's doing.
             let status = match err {
-                SignInError::Unreachable(_) => StatusCode::BAD_GATEWAY,
+                SignInError::Unreachable(_) | SignInError::OwnIdentity(_) => {
+                    StatusCode::BAD_GATEWAY
+                }
+                _ if err.advice() == Some(EntraAdvice::TryLater) => StatusCode::BAD_GATEWAY,
                 _ => StatusCode::BAD_REQUEST,
             };
             problem(status, heading, message, detail, "/")
@@ -363,9 +371,13 @@ fn sign_in_failure(err: &SignInError) {
     match err {
         SignInError::Stale(_) => refuse(Refusal::StaleSignIn),
         SignInError::Rejected(_) => refuse(Refusal::IdTokenRejected),
+        SignInError::Provider { .. } if err.advice() == Some(EntraAdvice::TryLater) => {
+            end(Outcome::Failed, "entra_unreachable");
+        }
         // Entra said no, with an OAuth code checked by `safe_code`.
         SignInError::Provider { code, .. } => end(Outcome::Denied, code),
         SignInError::Unreachable(_) => end(Outcome::Failed, "entra_unreachable"),
+        SignInError::OwnIdentity(_) => end(Outcome::Failed, crate::audit::OWN_IDENTITY),
     }
 }
 
@@ -396,7 +408,12 @@ fn describe(err: &SignInError) -> (&'static str, &'static str, Option<String>) {
             "Entra ID stopped the sign-in. Try again. If it keeps happening, ask your admin to check the Keyring app registration.",
             Some(format!("Entra ID gave the code {code}.")),
         ),
-        (SignInError::Unreachable(_), None) => (
+        (SignInError::OwnIdentity(_), None) => (
+            "Keyring couldn't sign in as itself",
+            "Keyring proves who it is to Entra ID with a managed identity, and couldn't get its token, so nobody can sign in. Nothing is wrong with your account. Let whoever runs Keyring know: the identity it is set to use has to be assigned to it.",
+            None,
+        ),
+        (SignInError::Unreachable(_), None) | (_, Some(EntraAdvice::TryLater)) => (
             "Can't reach Microsoft sign-in",
             "Keyring couldn't finish signing you in because Entra ID didn't answer. Wait a minute and try again.",
             None,

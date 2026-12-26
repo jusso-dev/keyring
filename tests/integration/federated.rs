@@ -287,7 +287,7 @@ async fn a_busy_identity_endpoint_is_asked_again() {
 }
 
 #[tokio::test]
-async fn identity_endpoint_down_is_reported_as_unreachable() {
+async fn identity_endpoint_down_is_keyrings_own_fault() {
     let idp = support::start_idp().await;
     // Nothing listens on port 9, so the identity's token service is down.
     let config = support::config_with_identity(
@@ -304,12 +304,36 @@ async fn identity_endpoint_down_is_reported_as_unreachable() {
         .token_for(&session, Resource::Management)
         .await
         .unwrap_err();
-    assert!(matches!(err, TokenError::Unreachable(_)), "{err:?}");
+    assert!(matches!(err, TokenError::OwnIdentity(_)), "{err:?}");
     // Entra was never asked, since there was nothing to ask with.
     assert!(idp.state.token_requests.lock().unwrap().is_empty());
 
-    // The page tells the person Keyring couldn't reach Microsoft sign-in,
-    // without a token in it.
+    // Nobody can sign in either, and the page says whose doing it is.
+    let start = Request::get("/auth/start?return_to=%2F");
+    let res = app
+        .clone()
+        .oneshot(start.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let url = url::Url::parse(&location(&res)).unwrap();
+    let back = format!(
+        "/auth/callback?code=abc&state={}",
+        query(&url, "state").unwrap()
+    );
+    let req = Request::get(back).header(COOKIE, cookie_pair(&res, "keyring_login"));
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = support::body_text(res).await;
+    assert!(
+        html.contains("Keyring couldn&#39;t sign in as itself"),
+        "{html}"
+    );
+
+    // The page tells the person that it isn't about them, without a token in it.
     let res = app
         .oneshot(
             Request::get("/vaults")
@@ -322,9 +346,12 @@ async fn identity_endpoint_down_is_reported_as_unreachable() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
     let html =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(html.contains("Can&#39;t reach Microsoft sign-in"), "{html}");
     assert!(
-        html.contains("Keyring couldn&#39;t reach Entra ID"),
+        html.contains("Keyring couldn&#39;t sign in as itself"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Nothing is wrong with your sign-in"),
         "{html}"
     );
     assert!(!html.contains(MI_ASSERTION));
@@ -421,7 +448,7 @@ async fn a_wrong_identity_header_is_a_failure_not_a_token() {
         .token_for(&session, Resource::KeyVault)
         .await
         .unwrap_err();
-    assert!(matches!(err, TokenError::Unreachable(_)), "{err:?}");
+    assert!(matches!(err, TokenError::OwnIdentity(_)), "{err:?}");
     assert!(idp.state.token_requests.lock().unwrap().is_empty());
 }
 

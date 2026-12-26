@@ -276,6 +276,68 @@ async fn consent_errors_explain_what_to_ask_for() {
     assert!(html.contains("Ask your admin to grant consent"));
 }
 
+/// Entra sends the number that tells these apart in the description. Declining,
+/// or not being allowed, to give Keyring its permissions isn't cancelling: the
+/// same question comes back each time. And a busy Entra refuses nobody.
+#[tokio::test]
+async fn what_entra_said_no_to_is_told_apart() {
+    for (error, number, status, says) in [
+        ("access_denied", None, 400, "Sign-in was cancelled"),
+        (
+            "access_denied",
+            Some(65004),
+            400,
+            "needs to approve Keyring",
+        ),
+        (
+            "access_denied",
+            Some(53003),
+            400,
+            "sign-in rules weren&#39;t met",
+        ),
+        (
+            "temporarily_unavailable",
+            None,
+            502,
+            "Can&#39;t reach Microsoft sign-in",
+        ),
+        (
+            "server_error",
+            Some(90033),
+            502,
+            "Can&#39;t reach Microsoft sign-in",
+        ),
+    ] {
+        let h = Harness::new().await;
+        let (url, login) = h.start("%2F").await;
+        let state = query(&url, "state").unwrap();
+        let said = number.map(|n| format!("&error_description=AADSTS{n}%3A+User+declined"));
+        let back = format!(
+            "/auth/callback?error={error}&state={state}{}",
+            said.unwrap_or_default()
+        );
+        let res = h.get(&back, &[login]).await;
+        assert_eq!(res.status().as_u16(), status, "{error} {number:?}");
+        let html = body(res).await;
+        assert!(html.contains(says), "{error} {number:?}: {html}");
+        assert!(!html.contains("User declined"), "never Entra's words");
+    }
+}
+
+/// A busy Entra answers a token request in the same form as a refusal. Nothing
+/// is wrong with the app registration, and nobody was denied anything.
+#[tokio::test]
+async fn a_busy_entra_isnt_a_refusal() {
+    let h = Harness::new().await;
+    let (session, _) = h.sign_in("/").await;
+    let (status, html) = h
+        .refused_with(&session, "temporarily_unavailable", 90033)
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(html.contains("Can&#39;t reach Microsoft sign-in"), "{html}");
+    assert!(!html.contains("app registration"), "{html}");
+}
+
 #[tokio::test]
 async fn cancelled_sign_in_is_explained() {
     let h = Harness::new().await;
@@ -415,7 +477,7 @@ async fn sign_in_page_states_the_time_limit() {
     let html = body(h.get("/auth/sign-in", &[]).await).await;
     assert!(html.contains("signs you out after 60 minutes without activity"));
     // Signed out, so the idle script has nothing to count.
-    assert!(html.contains("<body data-idle-seconds=\"\">"));
+    assert!(html.contains("<body data-idle-seconds=\"\" data-session=\"\">"));
 }
 
 #[tokio::test]
@@ -478,6 +540,21 @@ async fn timed_out_post_returns_to_the_form_and_says_nothing_was_saved() {
     let html = body(h.get("/", &[session, flash]).await).await;
     assert!(html.contains("Nothing changed. Enter it again."), "{html}");
 
+    // The same when another tab was sent to sign in first, or signed out, and
+    // the cookie has gone.
+    let req = Request::post("/v/kv-test/secrets/-/new")
+        .header("origin", "http://localhost:3000")
+        .header("referer", "http://localhost:3000/secrets/-/new")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("csrf=x&name=db&value=hunter2"))
+        .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    assert!(
+        location(&res).ends_with("&reason=unsaved"),
+        "{}",
+        location(&res)
+    );
+
     // A cross-site referer is not followed.
     let req = Request::post("/v/kv-test/secrets/-/new")
         .header("origin", "http://localhost:3000")
@@ -501,8 +578,13 @@ async fn keepalive_needs_a_session_and_is_not_cached() {
         .await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
-    let html = body(h.get("/", &[session]).await).await;
-    assert!(html.contains("<body data-idle-seconds=\"3600\">"));
+    let html = body(h.get("/", std::slice::from_ref(&session)).await).await;
+    let tag = html
+        .split("<body data-idle-seconds=\"3600\" data-session=\"")
+        .nth(1);
+    let tag = tag.unwrap().split('"').next().unwrap();
+    assert_eq!(tag.len(), 8);
+    assert!(!session.contains(tag), "nothing of the cookie: {tag}");
 }
 
 #[tokio::test]
@@ -572,7 +654,7 @@ async fn unknown_session_sends_back_with_expired_message() {
     assert!(location(&res).ends_with("&reason=expired"));
     assert!(set_cookies(&res).iter().any(|c| c.contains("Max-Age=0")));
     let res = h.get(location(&res), &[]).await;
-    assert!(body(res).await.contains("You were signed out"));
+    assert!(body(res).await.contains("Your session has ended."));
     // Someone who wasn't signed in isn't told that they were signed out.
     let res = h.get("/expiry", &[]).await;
     assert_eq!(location(&res), "/auth/sign-in?return_to=%2Fexpiry");
@@ -940,6 +1022,17 @@ async fn a_page_with_a_refused_part_leads_to_the_sign_in_that_mends_it() {
     let res = w.get("/auth/start?return_to=%2Fsearch%3Fq%3Ddb").await;
     let url = url::Url::parse(&support::location(&res)).unwrap();
     assert_eq!(query(&url, "claims").as_deref(), Some(MFA_ASK));
+    // Another refusal that no sign-in mends leaves what this one asked for.
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 65001));
+    *w.idp.state.grant_error_for.lock().unwrap() = "api.loganalytics.io";
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    let (_, html) = w.page("/v/kv-test/audit").await;
+    assert!(html.contains("approve Keyring"), "{html}");
+    let res = w.get("/auth/start?return_to=%2Fsearch%3Fq%3Ddb").await;
+    let url = url::Url::parse(&support::location(&res)).unwrap();
+    assert_eq!(query(&url, "claims").as_deref(), Some(MFA_ASK));
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 50076));
+    *w.idp.state.grant_error_for.lock().unwrap() = "vault.azure.net";
     // A page that is all about it has its own button, and no notice too.
     let (status, html) = w.page("/v/kv-test/secrets").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -950,6 +1043,42 @@ async fn a_page_with_a_refused_part_leads_to_the_sign_in_that_mends_it() {
     *w.idp.state.grant_error.lock().unwrap() = None;
     let (_, html) = w.page("/search?q=db").await;
     assert!(html.contains("/v/kv-test/secrets/db") && !html.contains(notice));
+}
+
+/// Key Vault still wants MFA after a sign-in that asked for it. Azure's list of
+/// vaults working says nothing of that, so nobody is sent round again.
+#[tokio::test]
+async fn one_service_working_doesnt_end_anothers_loop_guard() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let id = w.cookie.split_once('=').unwrap().1;
+    w.state.sessions.get(id).unwrap().set_mfa_asked();
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 50076));
+    *w.idp.state.grant_error_for.lock().unwrap() = "vault.azure.net";
+    for page in ["/search?q=db", "/search?q=db", "/v/kv-test/secrets"] {
+        let (_, html) = w.page(page).await;
+        assert!(
+            html.contains("Entra ID keeps asking for a stronger sign-in"),
+            "{page}: {html}"
+        );
+        assert!(!html.contains("Sign in again"), "{page}: {html}");
+    }
+}
+
+/// Key Vault turns down the token itself, and a new one: the vault is another
+/// organisation's, say. Signing in again comes to the same.
+#[tokio::test]
+async fn a_vault_that_wont_take_the_sign_in_isnt_your_organisations_doing() {
+    let w = support::world().await;
+    *w.kv.state.fail.lock().unwrap() = Some((401, "Unauthorized"));
+    let (status, html) = w.page("/v/kv-test/secrets").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        html.contains("may belong to another organisation"),
+        "{html}"
+    );
+    assert!(html.contains("Sign in again") && html.contains("Choose another vault"));
+    assert!(!html.contains("Your organisation wants"), "{html}");
 }
 
 /// A session that ran out (700082, an expired refresh token) needs a sign-in,

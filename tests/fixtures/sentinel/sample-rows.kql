@@ -47,11 +47,12 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     9, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "a", "kv-33", "", "",
     8, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "b", "kv-34", "", "",
     7, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "c", "kv-35", "", "",
-    // Kit pressed "Set across environments" once, with no role on five vaults.
+    // Kit pressed "Set across environments" once, with no role on five vaults,
+    // two of which don't have the secret yet.
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env1", "secret", "api-key", "kv-71", "", "",
-    5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env2", "secret", "api-key", "kv-72", "", "",
+    5, "secret.create", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env2", "secret", "api-key", "kv-72", "", "",
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env3", "secret", "api-key", "kv-73", "", "",
-    5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env4", "secret", "api-key", "kv-74", "", "",
+    5, "secret.create", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env4", "secret", "api-key", "kv-74", "", "",
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env5", "secret", "api-key", "kv-75", "", "",
     // A script with Mo's session: five tries in three vaults within a minute.
     4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-one", "secret", "a", "kv-90", "", "",

@@ -1788,6 +1788,7 @@ async fn check_and_write(
         enc(&trimmed_name)
     );
 
+    let shell = shell.coming_back_to(again_url.clone().unwrap_or_else(|| compare_url.clone()));
     Ok(no_store(
         render(&ResultsPage {
             shell,

@@ -241,6 +241,23 @@ impl Shell {
         })
     }
 
+    /// Tells this session from another, for the idle notice of a tab left open.
+    /// The start of its reference in the audit log, which is a keyed hash and
+    /// says nothing of the cookie. Empty when signed out.
+    pub fn session_tag(&self) -> &str {
+        let r = self.request.as_ref();
+        r.and_then(|r| r.session.audit_ref.get(..8)).unwrap_or("")
+    }
+
+    /// Come back to `path` after a new sign-in, not to this page's address:
+    /// for a page that answers a form and can't be opened again by itself.
+    pub fn coming_back_to(mut self, path: String) -> Self {
+        if let Some(r) = self.request.as_mut() {
+            r.path = path;
+        }
+        self
+    }
+
     /// Seconds without a request before sign-out, for the idle warning
     /// script. Empty when signed out.
     pub fn idle_seconds(&self) -> String {

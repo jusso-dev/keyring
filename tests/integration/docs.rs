@@ -283,7 +283,11 @@ fn audit_actions_and_reasons_are_in_the_deploy_doc() {
     for r in Refusal::ALL {
         has(DEPLOY, "deploy.md", &format!("`{}`", r.as_str()));
     }
-    for code in [keyring::audit::OUTCOME_UNKNOWN, keyring::audit::ITEM_BUSY] {
+    for code in [
+        keyring::audit::OUTCOME_UNKNOWN,
+        keyring::audit::ITEM_BUSY,
+        keyring::audit::OWN_IDENTITY,
+    ] {
         has(DEPLOY, "deploy.md", &format!("`{code}`"));
     }
     has(

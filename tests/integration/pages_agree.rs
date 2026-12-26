@@ -508,7 +508,21 @@ async fn an_item_has_one_status() {
     const VAULTS: [&str; 2] = ["kv-pay-dev", "kv-pay-prod"];
     let mut rng = Rng::from_env(0x5eed_0014);
     let mut seen = BTreeSet::new();
-    for _ in 0..4 {
+    let missing = |seen: &BTreeSet<(&str, String)>| {
+        ["secrets", "certificates", "keys"]
+            .into_iter()
+            .find_map(|kind| {
+                ["Active", "Expired", "Not active yet", "Disabled"]
+                    .into_iter()
+                    .find(|status| !seen.iter().any(|(k, s)| *k == kind && s.contains(status)))
+                    .map(|status| (kind, status))
+            })
+    };
+    // Four at least, and until each kind has been in each state.
+    for round in 0..20 {
+        if round >= 4 && missing(&seen).is_none() {
+            break;
+        }
         let states: Vec<Arc<KvState>> = VAULTS.iter().map(|_| Arc::default()).collect();
         for s in &states {
             fill(s, &mut rng);
@@ -540,12 +554,7 @@ async fn an_item_has_one_status() {
             }
         }
     }
-    for kind in ["secrets", "certificates", "keys"] {
-        for status in ["Active", "Expired", "Not active yet", "Disabled"] {
-            let got = seen.iter().any(|(k, s)| *k == kind && s.contains(status));
-            assert!(got, "no {kind} was {status}: {seen:?}");
-        }
-    }
+    assert_eq!(missing(&seen), None, "{seen:?}");
 }
 
 const WORKSPACE: &str = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/law";

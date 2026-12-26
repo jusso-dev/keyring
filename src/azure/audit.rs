@@ -510,7 +510,8 @@ pub(crate) trait LogPart: Sized {
     /// With `earlier`, the log for the time before this one's first event.
     fn after(self, earlier: Self) -> Self;
     /// Some of what there may be wasn't read.
-    fn is_part(&mut self);
+    fn is_part(&self) -> bool;
+    fn mark_part(&mut self);
 }
 
 /// One workspace's log of one vault, for a query of the last `days`.
@@ -546,9 +547,11 @@ where
         Err(_) => return first,
     };
     let earlier = tokio::time::timeout_at(until, ask(!resource_specific, Some(before))).await;
+    // Nothing in it, and all of it was read.
+    let empty = |a: &A| a.oldest().is_empty() && !a.is_part();
     match (first, earlier) {
-        (Ok(a), Ok(Ok(b))) if !b.oldest().is_empty() => Ok(a.after(b)),
-        (Err(_), Ok(Ok(b))) if !b.oldest().is_empty() => Ok(b),
+        (Ok(a), Ok(Ok(b))) if !empty(&b) => Ok(a.after(b)),
+        (Err(_), Ok(Ok(b))) if !empty(&b) => Ok(b),
         (Ok(mut a), other) if !a.oldest().is_empty() => {
             let nothing_there = match other {
                 Ok(Ok(_)) => true,
@@ -556,7 +559,7 @@ where
                 Err(_) => false,
             };
             if !nothing_there {
-                a.is_part();
+                a.mark_part();
             }
             Ok(a)
         }
@@ -1026,13 +1029,19 @@ impl LogPart for VaultLog {
         &self.oldest
     }
 
-    fn is_part(&mut self) {
+    fn is_part(&self) -> bool {
+        self.partial
+    }
+
+    fn mark_part(&mut self) {
         self.partial = true;
     }
 
     fn after(mut self, earlier: Self) -> Self {
         self.events.extend(earlier.events);
-        self.oldest = earlier.oldest;
+        if !earlier.oldest.is_empty() {
+            self.oldest = earlier.oldest;
+        }
         self.partial |= earlier.partial;
         self
     }
@@ -1144,14 +1153,18 @@ mod tests {
 
     impl LogPart for String {
         fn oldest(&self) -> &str {
-            self
+            self.trim_end_matches(" in part")
         }
 
         fn after(self, earlier: Self) -> Self {
             format!("{earlier}+{self}")
         }
 
-        fn is_part(&mut self) {
+        fn is_part(&self) -> bool {
+            self.ends_with("in part")
+        }
+
+        fn mark_part(&mut self) {
             self.push_str(" in part");
         }
     }
@@ -1223,6 +1236,15 @@ mod tests {
         for other in [Some(Err(refused())), None] {
             let (got, _) = asked(Ok(late), other).await;
             assert_eq!(got.unwrap(), format!("{late} in part"), "no telling");
+        }
+
+        // Cut short before it could say what it has: that isn't nothing.
+        let cut: &'static str = " in part";
+        let (got, _) = asked(Ok(late), Some(Ok(cut))).await;
+        assert_eq!(got.unwrap(), format!("{cut}+{late}"));
+        for first in [Ok(""), Err(missing())] {
+            let (got, _) = asked(first, Some(Ok(cut))).await;
+            assert!(got.unwrap().contains(cut));
         }
 
         // Nothing in the table the setting names, or no such table yet.

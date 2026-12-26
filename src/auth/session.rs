@@ -4,7 +4,7 @@
 //! Running more than one copy needs sticky sessions.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -284,12 +284,12 @@ pub struct Session {
     recovery: Mutex<Option<SignInRecovery>>,
     /// When a new sign-in was last what a refusal wanted.
     sign_in_wanted: Mutex<Option<Instant>>,
-    /// This session came from a sign-in that asked Entra for MFA, and no
-    /// on-behalf-of exchange has worked since. Set by the sign-in callback
-    /// from the sealed login cookie, never from the request; cleared by the
-    /// first exchange that works. While set, an MFA refusal shows a page
-    /// instead of looping.
-    mfa_asked: AtomicBool,
+    /// The services, one bit each, that no on-behalf-of exchange has worked for
+    /// since this session's sign-in asked Entra for MFA. All of them are set by
+    /// the sign-in callback, from the sealed login cookie and never from the
+    /// request, and each is cleared by its own first exchange that works. While
+    /// a service's is set, its MFA refusal shows a page instead of looping.
+    mfa_asked: AtomicU8,
     /// The same, for as long as the session lasts: what a service such as
     /// Azure Resource Manager wants is known only once it is asked, after the
     /// exchange for its token has worked.
@@ -392,7 +392,7 @@ impl Session {
     /// sign-in callback only.
     pub fn set_mfa_asked(&self) {
         self.mfa_asked
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            .store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
         self.signed_in_for_mfa
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -403,17 +403,20 @@ impl Session {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// An exchange worked: the MFA sign-in did its job, so a later MFA
-    /// refusal is a new one and gets "Sign in again" with the MFA ask.
-    pub fn clear_mfa_asked(&self) {
+    /// An exchange for this service worked: the MFA sign-in did its job there,
+    /// so a later MFA refusal by it is a new one and gets "Sign in again" with
+    /// the MFA ask.
+    pub fn clear_mfa_asked(&self, service: usize) {
         self.mfa_asked
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+            .fetch_and(!(1 << service), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// True if this session's sign-in asked Entra for MFA and no exchange
-    /// has worked since.
-    pub fn mfa_asked(&self) -> bool {
-        self.mfa_asked.load(std::sync::atomic::Ordering::Relaxed)
+    /// True if this session's sign-in asked Entra for MFA and no exchange for
+    /// `service` has worked since. `None` for the person's own token: true
+    /// while that is so for any service.
+    pub fn mfa_asked(&self, service: Option<usize>) -> bool {
+        let left = self.mfa_asked.load(std::sync::atomic::Ordering::Relaxed);
+        left & service.map_or(u8::MAX, |s| 1 << s) != 0
     }
 
     /// How the person signed in, from the verified ID token.
@@ -1132,7 +1135,7 @@ impl SessionStore {
             selected_vault: Mutex::new(None),
             recovery: Mutex::new(None),
             sign_in_wanted: Mutex::new(None),
-            mfa_asked: AtomicBool::new(false),
+            mfa_asked: AtomicU8::new(0),
             signed_in_for_mfa: AtomicBool::new(false),
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),

@@ -246,7 +246,7 @@ async fn a_log_that_starts_late_says_since_when() {
     let (_, html) = w.page("/v/kv-test/secrets/quiet").await;
     let p = panel(&html);
     assert!(p.contains(&format!(
-        "No secret reads found in the available logs since {day}, the day of this vault&#39;s first event in this period. Logs may be"
+        "No secret reads found in the available logs since {day}, the day of the first event they have from this vault in this period. Logs may be"
     )), "{p}");
     assert_no_assurance(p);
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;

@@ -138,7 +138,7 @@ fn workspace_reason(err: &AzureError) -> String {
 }
 
 /// Why a vault with no events is named.
-const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too.";
+const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too for 7 or 30 days.";
 
 /// The last part of an ARM ID, for showing a workspace.
 fn last_segment(id: &str) -> &str {

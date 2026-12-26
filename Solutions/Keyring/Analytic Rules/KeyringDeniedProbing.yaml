@@ -32,8 +32,9 @@ query: |
   // share, by Azure Resource Manager: a vault's firewall, a disabled item or a
   // sign-in policy says nothing of the person.
   // One press of "Set across environments" sets one name in up to 8 vaults within
-  // a minute or so, and is denied in each. That is somebody without a role, not
-  // somebody looking for one. Nothing else that is as quick is left out.
+  // a minute or so, as secret.create where it isn't there yet, and is denied in
+  // each. That is somebody without a role, not somebody looking for one. Nothing
+  // else that is as quick is left out.
   // Runs every step, so that no burst is split between two runs. Looks back
   // window + delay + step for late rows, and alerts only when a row counted
   // arrived since the last run.
@@ -44,7 +45,7 @@ query: |
   | where ReasonCode in ("ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied", "Forbidden", "AuthorizationFailed", "InsufficientPermissions")
   | summarize Denied = count(), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
       Actions = make_set(Action, 10), ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
-      NotSets = countif(Action != "secret.set"), Names = dcount(tolower(ItemName)),
+      NotSets = countif(Action !in ("secret.set", "secret.create")), Names = dcount(tolower(ItemName)),
       FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
       LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
       by ActorObjectId

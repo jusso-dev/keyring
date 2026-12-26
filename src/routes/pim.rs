@@ -812,6 +812,7 @@ pub(super) async fn activate(
     // so it is treated as changed: the form is shown again, nothing sent.
     let shown = Shown::parse(&form.scope, &form.schedule);
     let here = activate_url(&vault, form.role.trim(), shown.as_ref(), &back);
+    let shell = shell.coming_back_to(here.clone());
     let shell = crate::routes::step_up::require(&state, &session.0, shell, &here, &back)?;
     let Some(principal) = session.0.user.subject.oid.clone().filter(|o| is_guid(o)) else {
         crate::audit::refuse(Refusal::InvalidRequest);
@@ -1032,7 +1033,7 @@ pub(super) async fn activate(
 }
 
 /// Record how a refused or failed ARM call ended on the request's audit
-/// event: `denied` for a 401 or 403, `failed` for anything else, with
+/// event: `denied` when Azure or PIM said no, `failed` for anything else, with
 /// ARM's error code (never its message). Without this a refusal answered
 /// with a page or redirect that isn't an error status would be recorded
 /// as a success.

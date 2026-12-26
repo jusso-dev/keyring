@@ -55,7 +55,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 8. Pick **When** and select **Run report**. Select **Download CSV** to save it.
 
-   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too.
+   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 30 days.
 
 ### Read Keyring's own activity
 

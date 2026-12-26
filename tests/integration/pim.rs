@@ -575,8 +575,19 @@ async fn each_rule_pim_names_lands_on_its_field() {
         assert!(html.contains(&format!("id=\"{field}-error\"")), "{rule}");
         assert!(!html.contains(rule), "never Azure's message");
         assert!(html.contains("Fixing INC-42"), "what was typed is kept");
-        let way_on = html.contains("href=\"/auth/sign-in?return_to=");
-        assert_eq!(way_on, rule == "MfaRule", "{rule}: {html}");
+        let way_on = html.split("href=\"/auth/sign-in?return_to=").nth(1);
+        assert_eq!(way_on.is_some(), rule == "MfaRule", "{rule}: {html}");
+        if let Some(back) = way_on {
+            // To the form for the same role, not to the address it was sent to.
+            let back = back.split('"').next().unwrap();
+            let to = format!("x?to={}", back.replace("&#38;", "&"));
+            let base = url::Url::parse("http://k/").unwrap();
+            let to = base.join(&to).unwrap();
+            let to = to.query_pairs().next().unwrap().1.into_owned();
+            let (status, html) = w.page(&to).await;
+            assert_eq!(status, StatusCode::OK, "{to}");
+            assert!(html.contains("Key Vault Secrets User"), "{to}: {html}");
+        }
     }
     // For MFA, the page leads to a sign-in that asks for it.
     let res = w.get("/auth/start?return_to=%2F").await;
@@ -1225,6 +1236,14 @@ async fn an_acrs_challenge_with_step_up_set() {
         "the justification isn't carried into the sign-in link"
     );
     assert_eq!(puts(&w).len(), 1, "one request, refused by PIM");
+    // The new sign-in takes the place of this one, so it asks for both: for
+    // PIM's alone, the form would ask for a step-up again, and so on.
+    let res = w.get("/auth/start?return_to=%2F").await;
+    let url = url::Url::parse(&location(&res)).unwrap();
+    let claims = url.query_pairs().find(|(k, _)| k == "claims").unwrap().1;
+    let claims: serde_json::Value = serde_json::from_str(&claims).unwrap();
+    assert_eq!(claims["access_token"]["acrs"]["value"], "c2");
+    assert_eq!(claims["id_token"]["acrs"]["value"], "c1");
 }
 
 /// A second schedule, for the same role at the subscription.

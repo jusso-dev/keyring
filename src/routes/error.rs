@@ -382,6 +382,13 @@ impl Problem {
             .with_hint(format!(
                 "Ask your admin to check the Keyring app registration. Entra ID gave the code {code}."
             )),
+            TokenError::OwnIdentity(_) => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "Keyring couldn't sign in as itself",
+                "Keyring proves who it is to Entra ID with a managed identity, and couldn't get its token. Nothing is wrong with your sign-in.",
+            )
+            .with_hint("Let whoever runs Keyring know. The identity named in KEYRING_MANAGED_IDENTITY_CLIENT_ID has to be assigned to it.")
+            .with_next(NextStep::Retry("/".into())),
             TokenError::Unreachable(_) => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Can't reach Microsoft sign-in",
@@ -396,7 +403,15 @@ impl Problem {
     fn from_status(status: u16, code: Option<&str>, message: Option<&str>, need: Need) -> Self {
         let code = code.unwrap_or_default();
         match status {
-            401 => Self::from_token(&TokenError::SignInAgain),
+            // The client has asked once more with a new token by now, and one
+            // that wants more of the sign-in says so with a challenge.
+            401 => Self::new(
+                StatusCode::UNAUTHORIZED,
+                "Azure didn't accept your sign-in",
+                "Keyring asked again with a new token and got the same answer. Signing in again may help. If it doesn't, the vault may belong to another organisation than the one you sign in to, and Keyring can't open it.",
+            )
+            .with_next(NextStep::SignIn("/".into()))
+            .with_also(NextStep::other_vault()),
             403 if code == "SecretDisabled" || code == "KeyDisabled" || code == "CertificateDisabled" => Self::new(
                 StatusCode::FORBIDDEN,
                 "This item is disabled",

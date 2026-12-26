@@ -128,7 +128,8 @@ test("at zero only the visible message speaks", () => {
 
 // The idle notice.
 function idle(opts = {}) {
-  return page(() => [], { body: { "data-idle-seconds": "3600" }, ...opts });
+  const { session = "s1", ...rest } = opts;
+  return page(() => [], { body: { "data-idle-seconds": "3600", "data-session": session }, ...rest });
 }
 const notice = (p) => p.main.querySelector(".idle-notice");
 const stay = (p) => notice(p).querySelector("button");
@@ -258,10 +259,14 @@ test("a tab that was signed out stays so when another tab signs in", async () =>
   const a = idle({ clock, tabs });
   clock.advance(61 * 60_000);
   assert.equal(stay(a).hidden, true, "signed out");
-  idle({ clock, tabs });
+  idle({ clock, tabs, session: "s2" });
   await spoken(a);
   assert.equal(notice(a).hidden, false);
   assert.match(notice(a).querySelector("p").textContent, /You have been signed out/);
+  // A page of the same session means that it hadn't ended: a download had
+  // kept it going, which no tab hears of.
+  idle({ clock, tabs });
+  assert.equal(notice(a).hidden, true);
 });
 
 test("a keepalive that can't reach Keyring can be tried again", async () => {

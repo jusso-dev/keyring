@@ -213,7 +213,8 @@ impl std::fmt::Display for Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Success,
-    /// Azure said no: a 401 or 403.
+    /// Azure said no: a 401 or 403, or PIM's 400 for the same
+    /// ([`crate::azure::pim::not_allowed`]).
     Denied,
     /// Keyring's own check said no. See [`Refusal`].
     Refused,
@@ -872,6 +873,7 @@ pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
         AzureError::Token(TokenError::Unreachable(_)) => {
             (Outcome::Failed, "entra_unreachable".into())
         }
+        AzureError::Token(TokenError::OwnIdentity(_)) => (Outcome::Failed, OWN_IDENTITY.into()),
         AzureError::Network(_) => (Outcome::Failed, "network".into()),
         AzureError::Unreadable => (Outcome::Failed, "unreadable".into()),
     }
@@ -901,6 +903,10 @@ pub fn is_outcome_unknown() -> bool {
 /// The reason code of a request that ended before Keyring could answer it.
 /// Anything it had sent may have been done.
 pub const CANCELLED: &str = "cancelled";
+
+/// The reason code when Keyring's own credential, from its managed identity,
+/// couldn't be had. Entra ID wasn't asked.
+pub const OWN_IDENTITY: &str = "own_identity";
 
 /// The reason code of a change that wasn't sent, because another change to
 /// the item was in progress, or the shared claims couldn't be reached.
