@@ -2125,6 +2125,23 @@ mod tests {
             let sum = |v: Vec<usize>| v.into_iter().sum::<usize>();
             let donut = sum(s.health_donut.iter().map(|x| x.count).collect());
             assert_eq!(donut, shown, "case {case}: the ring");
+            // Its slices go once round, each from where the last one ends.
+            let round = 2.0 * std::f64::consts::PI * 48.0;
+            let mut at = 0.0;
+            for x in &s.health_donut {
+                let number = |t: &str| t.parse::<f64>().unwrap();
+                let (slice, gap) = x.dash_array.split_once(' ').unwrap();
+                let (slice, gap) = (number(slice), number(gap));
+                assert!(slice >= 0.0 && gap >= 0.0, "case {case}: {}", x.label);
+                assert!(
+                    (slice + gap - round).abs() < 0.02,
+                    "case {case}: {}",
+                    x.label
+                );
+                assert!((number(&x.dash_offset) + at).abs() < 0.05, "case {case}");
+                at += slice;
+            }
+            assert!(shown == 0 || (at - round).abs() < 0.05, "case {case}: {at}");
             let bars = sum(s.horizon.iter().map(|x| x.count).collect());
             assert_eq!(bars, on, "case {case}: the horizon");
             let rows = sum(s.vault_rows.iter().map(|x| x.total_items).collect());
