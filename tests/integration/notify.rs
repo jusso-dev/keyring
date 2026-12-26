@@ -1428,6 +1428,47 @@ mod health {
         assert!(m.last().unwrap().0.contains("expires in 3 days"));
     }
 
+    /// Refused at the first try, as when Keyring starts before its role for
+    /// email has taken effect, the step isn't lost: it is tried each hour.
+    #[tokio::test]
+    async fn a_secret_notice_that_wasnt_accepted_is_sent_later() {
+        let r = rig_with(|s| s.per_hour = 100).await;
+        let expires = keyring::dates::parse_iso_date("2026-12-31").unwrap();
+        let start = u64::try_from(expires - 25 * 86_400 + 3600).unwrap();
+        let clock = Arc::new(ManualClock::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(start),
+        ));
+        let w = watch(&r, &clock, None, |s| s.secret_expires = Some(expires));
+        for _ in 0..2 {
+            let refused = Answer::Status(403, None);
+            r.acs.state.script.lock().unwrap().push_back(refused);
+        }
+        w.tick();
+        until("refused", || r.n.health().failed >= 1).await;
+        let tries = health_mail(&r).len();
+        for _ in 0..3 {
+            clock.advance(min(15));
+            w.tick();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(health_mail(&r).len(), tries, "not within the hour");
+        assert_eq!(r.n.health().delivered, 0);
+        clock.advance(min(20));
+        for _ in 0..3 {
+            w.tick();
+        }
+        let m = mails(&r, tries + 1).await;
+        let last = &m[tries].0;
+        assert!(last.contains("expires in 25 days"), "{last}");
+        // Accepted, that step is over.
+        for _ in 0..3 {
+            clock.advance(min(61));
+            w.tick();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(health_mail(&r).len(), tries + 1);
+    }
+
     #[tokio::test]
     async fn email_failing_sends_no_email_about_itself() {
         let r = rig().await;

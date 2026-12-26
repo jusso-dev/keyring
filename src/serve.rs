@@ -46,6 +46,28 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(2 * 60);
 /// How often to log that connections can't be accepted, while it lasts.
 const WARN_EVERY: Duration = Duration::from_secs(60);
 
+/// Set once Keyring is asked to stop, so that work of many steps, such as an
+/// import, starts no more of them and can answer inside [`SHUTDOWN_GRACE`].
+#[derive(Clone, Default)]
+pub struct Stopping(Arc<watch::Sender<bool>>);
+
+impl Stopping {
+    pub fn begin(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn has_begun(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Until [`Self::begin`].
+    pub async fn wait(&self) {
+        let mut rx = self.0.subscribe();
+        // The sender is `self.0`, so it can't have gone.
+        let _ = rx.wait_for(|begun| *begun).await;
+    }
+}
+
 pub async fn serve(
     listener: TcpListener,
     app: Router,

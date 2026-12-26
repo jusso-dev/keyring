@@ -3,8 +3,9 @@
 //!
 //! Each item's work runs as the person, [`CONCURRENCY`] at a time, inside
 //! [`ItemEvents::run`], so each item that reaches Key Vault gets its own
-//! audit event. No new work starts after the start deadline, and Keyring
-//! stops waiting at the stop deadline, well inside the request limit.
+//! audit event. No new work starts after the start deadline, or once Keyring
+//! is asked to stop, and it stops waiting at the stop deadline, well inside
+//! the request limit.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::audit::ItemEvents;
 use crate::azure::AzureError;
+use crate::serve::Stopping;
 
 /// Items worked on at once.
 pub(crate) const CONCURRENCY: usize = 4;
@@ -43,8 +45,9 @@ impl Deadlines {
 pub(crate) enum Ran<T, E> {
     /// The work finished, well or not.
     Done(Result<T, E>),
-    /// Never started: no permit came free before the start deadline. No
-    /// audit event, since nothing reached Key Vault.
+    /// Never started: no permit came free before the start deadline, or
+    /// before Keyring was asked to stop. No audit event, since nothing reached
+    /// Key Vault.
     NotStarted,
     /// Started, but Keyring stopped waiting. Its event says `cancelled`.
     Unknown,
@@ -94,6 +97,7 @@ pub(crate) async fn run_each<I, F, Fut, T, E>(
     items: Vec<(String, I)>,
     events: ItemEvents,
     deadlines: Deadlines,
+    stopping: &Stopping,
     work: F,
 ) -> Vec<Ran<T, E>>
 where
@@ -117,14 +121,18 @@ where
         let events = events.clone();
         let began = began.clone();
         let work = work.clone();
+        let stopping = stopping.clone();
         set.spawn(async move {
             // Waiting for a permit stops at the start deadline too, so an
             // item queued behind slow work is reported as not sent.
-            let Ok(Ok(_permit)) = tokio::time::timeout_at(start_by, permits.acquire_owned()).await
-            else {
+            let permit = tokio::select! {
+                p = tokio::time::timeout_at(start_by, permits.acquire_owned()) => p,
+                () = stopping.wait() => return (i, Ran::NotStarted),
+            };
+            let Ok(Ok(_permit)) = permit else {
                 return (i, Ran::NotStarted);
             };
-            if tokio::time::Instant::now() >= start_by {
+            if tokio::time::Instant::now() >= start_by || stopping.has_begun() {
                 return (i, Ran::NotStarted);
             }
             began[i].store(true, Ordering::SeqCst);
@@ -191,6 +199,7 @@ mod tests {
                 start: Duration::from_millis(200),
                 stop: Duration::from_millis(500),
             },
+            &Stopping::default(),
             move |name: String| {
                 calls.lock().unwrap().push(name);
                 async {
@@ -226,6 +235,7 @@ mod tests {
                 start: Duration::from_secs(30),
                 stop: Duration::from_millis(100),
             },
+            &Stopping::default(),
             |()| async {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 Ok::<(), ()>(())
@@ -237,6 +247,40 @@ mod tests {
         assert_eq!(count(|r| matches!(r, Ran::NotStarted)), 6 - CONCURRENCY);
     }
 
+    /// Asked to stop, Keyring ends what it has begun and starts nothing more,
+    /// so the page of results comes back before it goes.
+    #[tokio::test]
+    async fn nothing_more_starts_once_keyring_is_stopping() {
+        let stopping = Stopping::default();
+        let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let items: Vec<(String, ())> = (0..20).map(|i| (format!("s{i}"), ())).collect();
+        let work = {
+            let (stopping, begun) = (stopping.clone(), begun.clone());
+            move |()| {
+                let (stopping, begun) = (stopping.clone(), begun.clone());
+                async move {
+                    if begun.fetch_add(1, Ordering::SeqCst) + 1 == 2 * CONCURRENCY {
+                        stopping.begin();
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok::<(), ()>(())
+                }
+            }
+        };
+        let results = run_each(
+            items,
+            ItemEvents::for_request(Action::SecretImport, None),
+            Deadlines::STANDARD,
+            &stopping,
+            work,
+        )
+        .await;
+        let done = |r: &&Ran<(), ()>| matches!(r, Ran::Done(Ok(())));
+        let left = |r: &&Ran<(), ()>| matches!(r, Ran::NotStarted);
+        assert_eq!(results.iter().filter(done).count(), 2 * CONCURRENCY);
+        assert_eq!(results.iter().filter(left).count(), 20 - 2 * CONCURRENCY);
+    }
+
     #[tokio::test]
     async fn results_come_back_in_order() {
         let items: Vec<(String, usize)> = (0..6).map(|i| (format!("s{i}"), i)).collect();
@@ -244,6 +288,7 @@ mod tests {
             items,
             ItemEvents::for_request(Action::SecretImport, None),
             Deadlines::STANDARD,
+            &Stopping::default(),
             |i: usize| async move { if i == 3 { Err(i) } else { Ok(i) } },
         )
         .await;

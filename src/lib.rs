@@ -79,6 +79,8 @@ pub struct AppState {
     /// Longest any request may take. Always `routes::headers`' own limit
     /// outside tests.
     pub request_limit: std::time::Duration,
+    /// Set by `main` once it is asked to stop.
+    pub stopping: serve::Stopping,
     /// Sends Keyring's own audit events to Log Analytics, when set.
     pub audit_sink: Option<Arc<AuditSink>>,
     /// Sends email through Azure Communication Services, when set.
@@ -255,6 +257,7 @@ impl AppState {
                 secure: config.is_https(),
             },
             csp,
+            stopping: serve::Stopping::default(),
             audit_observer,
             picker_limits: Arc::new(Mutex::new(notify::rate::BoundedWindowMap::new(
                 routes::share::PICKER_MAX_SESSIONS,

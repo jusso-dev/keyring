@@ -127,8 +127,13 @@ async fn main() -> ExitCode {
         "keyring listening"
     );
 
+    let stopping = state.stopping.clone();
     let app = keyring::app(state);
-    let served = keyring::serve::serve(listener, app, shutdown_signal()).await;
+    let served = keyring::serve::serve(listener, app, async move {
+        shutdown_signal().await;
+        stopping.begin();
+    })
+    .await;
     // After the last request: stop the health timer, let the reads of vault
     // owners queue their email, then send queued email, so its audit events
     // reach the sink, then the sink's own queue, each for up to ten seconds.

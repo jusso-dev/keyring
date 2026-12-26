@@ -182,16 +182,15 @@ pub struct SecretsApi<'a> {
 pub(crate) struct Browse {
     // Numeric bookmarks stay usable. Only upstream-issued links enter this map.
     starts: std::sync::Mutex<BTreeMap<usize, String>>,
-    filtered: tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<SecretItem>>)>>,
+    /// The whole list as a filter last read it, and when that read began.
+    filtered: std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<SecretItem>>)>>,
 }
 
 impl Browse {
     pub(crate) fn expire_inventory(&self, now: std::time::Instant) {
-        if let Ok(mut filtered) = self.filtered.try_lock() {
-            filtered.take_if(|(at, _)| {
-                now.saturating_duration_since(*at) >= crate::auth::session::LIST_TTL
-            });
-        }
+        crate::lock(&self.filtered).take_if(|(at, _)| {
+            now.saturating_duration_since(*at) >= crate::auth::session::LIST_TTL
+        });
     }
 }
 
@@ -208,22 +207,25 @@ impl SecretsApi<'_> {
         continued: bool,
     ) -> Result<std::sync::Arc<Vec<SecretItem>>, AzureError> {
         let cache = self.session.secret_browse(vault);
-        let mut filtered = cache.filtered.lock().await;
         // Opening or refreshing a filter observes external vault writes.
         // Only later pages can reuse the short-lived metadata snapshot.
         if continued
-            && let Some((at, items)) = &*filtered
+            && let Some((at, items)) = &*crate::lock(&cache.filtered)
             && at.elapsed() < crate::auth::session::LIST_TTL
         {
             return Ok(items.clone());
         }
-        *filtered = None;
+        // Not under the lock: a large vault takes a while, and a filter that
+        // was changed again meanwhile shouldn't wait for this one.
+        let began = std::time::Instant::now();
         let items = std::sync::Arc::new(self.list().await?);
+        let mut kept = crate::lock(&cache.filtered);
         // Large inventories are usable for this request without pinning
         // every tag in session memory until expiry.
-        if items.len() <= 1000 {
-            *filtered = Some((std::time::Instant::now(), items.clone()));
+        if kept.as_ref().is_none_or(|(at, _)| *at <= began) {
+            *kept = (items.len() <= 1000).then(|| (began, items.clone()));
         }
+        drop(kept);
         Ok(items)
     }
 

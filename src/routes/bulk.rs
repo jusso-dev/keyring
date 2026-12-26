@@ -1049,6 +1049,7 @@ pub(crate) async fn apply<K: Which>(
         items,
         ItemEvents::for_request(action(kind), state.audit_sink.clone()),
         Deadlines::STANDARD,
+        &state.stopping,
         move |(name, seen): (String, Option<String>)| {
             let api = api.clone();
             let op = work_op.clone();
@@ -1166,7 +1167,8 @@ fn outcome(kind: Kind, ran: Ran<Worked, Failure>) -> (Done, String) {
         Ran::Done(Err(Failure::InDoubt)) => (Done::Unknown, batch::in_doubt(kind.noun())),
         Ran::NotStarted => (
             Done::NotStarted,
-            "Not sent: Keyring ran out of time. Select the rest and try again.".into(),
+            "Not sent: Keyring ran out of time, or is restarting. Select the rest and try again."
+                .into(),
         ),
         Ran::Unknown => (
             Done::Unknown,

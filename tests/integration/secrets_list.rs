@@ -275,3 +275,25 @@ async fn missing_checkpoint_redirects_to_a_repeatable_page() {
         assert!(html.contains(">s0100<") && !html.contains(">s0200<"));
     }
 }
+
+/// A filter reads the whole list, which takes a while in a large vault. One
+/// typed over it meanwhile doesn't wait for the first to end.
+#[tokio::test]
+async fn a_new_filter_doesnt_wait_for_the_last_one() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    w.kv.state.put("api-key", "x");
+    w.kv.state.put("db-password", "x");
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::every_request(Broken::Hang));
+    let first = w.get("/v/kv-test/secrets?q=api");
+    tokio::pin!(first);
+    let slow = tokio::time::timeout(std::time::Duration::from_millis(300), &mut first).await;
+    assert!(slow.is_err(), "the first one is still being read");
+    *w.kv.state.fault.lock().unwrap() = None;
+    let second = w.page("/v/kv-test/secrets?q=db");
+    let (status, html) = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("the second one has its answer");
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(">db-password<"), "{html}");
+}

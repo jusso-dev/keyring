@@ -121,7 +121,8 @@ async fn pfx_with_password_previews_then_imports() {
             &[("upload_id", &id)],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::GONE);
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -144,6 +145,27 @@ async fn pfx_without_readable_certs_still_imports() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+/// The button pressed twice: the second time isn't told to upload the file
+/// again, which would add another version.
+#[tokio::test]
+async fn an_upload_confirmed_twice_says_it_was_sent() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("This form was sent already"), "{html}");
+    assert!(html.contains("href=\"/v/kv-test/certificates\""), "{html}");
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
+    // One that Keyring never held, or holds no longer, has to come again.
+    let res = w.post(confirm, &[("upload_id", "another")]).await;
+    assert_eq!(res.status(), StatusCode::GONE);
 }
 
 #[tokio::test]
@@ -824,7 +846,10 @@ async fn busy_certificate_keeps_upload_until_issuance_finishes() {
         w.post(confirm, &fields).await.status(),
         StatusCode::SEE_OTHER
     );
-    assert_eq!(w.post(confirm, &fields).await.status(), StatusCode::GONE);
+    assert_eq!(
+        w.post(confirm, &fields).await.status(),
+        StatusCode::CONFLICT
+    );
     assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
 }
 

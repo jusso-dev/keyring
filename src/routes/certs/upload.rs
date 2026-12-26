@@ -671,12 +671,21 @@ pub(crate) async fn confirm(
     // can't throw away someone's waiting file.
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let expired = || -> crate::routes::error::Halt {
+        // Pressed again while the first one is with Key Vault, or since. "Upload
+        // it again" would add another version.
+        if session.0.form_is_spent(&f.upload_id) {
+            let list = vault_path(&vault, "/certificates");
+            return crate::routes::forms::sent_already(
+                shell.clone(),
+                (&list, "See the certificates"),
+            );
+        }
         PageError::new(
             shell.clone(),
             Problem::new(
                 StatusCode::GONE,
                 "That upload has expired",
-                "Keyring only holds an uploaded file for 10 minutes, and only for one import. Upload it again.",
+                "Keyring only holds an uploaded file for 10 minutes, and only for one upload. Upload it again.",
             )
             .returning_to(&vault_path(&vault, "/certificates/-/upload")),
         )
@@ -699,6 +708,7 @@ pub(crate) async fn confirm(
         .0
         .take_pending_upload(&vault, &f.upload_id)
         .ok_or_else(expired)?;
+    session.0.take_form(&f.upload_id);
     let is_pfx = up.content_type == PFX;
     let view = UploadView {
         name: up.name.clone(),

@@ -1793,10 +1793,10 @@ async fn check_and_write(
             .remove(&vault_name.to_ascii_lowercase())
             .unwrap_or(Saw::Nothing);
         tried += 1;
-        if started.elapsed() >= batch::START_DEADLINE {
+        if started.elapsed() >= batch::START_DEADLINE || state.stopping.has_begun() {
             all_denied = false;
             row.status = EnvWriteStatus::Failed;
-            row.why = "Not sent: Keyring ran out of time. Set this vault again on its own.".into();
+            row.why = "Not sent: Keyring ran out of time, or is restarting. Set this vault again on its own.".into();
             rows.push(row);
             continue;
         }

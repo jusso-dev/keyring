@@ -83,6 +83,9 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - A copy or rollback that would have a tag too many read the value from Key Vault before it was refused. It is refused before that, and the page before it says so. A copy whose write ran out of time was logged as a read that failed, though the value had been read.
 - **Rotate now** on a disabled key promised that older versions still decrypt and verify. They don't while they are disabled.
 - "Not revoked yet" said to disable a secret to stop the person it was shared with, which leaves its older versions for them to read.
+- The email that Keyring's client secret is about to expire was lost for good if the email service refused it once, as it does before Keyring's role there takes effect. It is tried again each hour.
+- Pressing **Upload** twice said that the file had expired and to upload it again, which would have added a second version.
+- Stopping Keyring during a long import or bulk change cut it off after 20 seconds with no page of results. It ends the items it has begun, starts no more, and says which weren't sent.
 - When a vault logs to two workspaces, one deleted and one that you can't read, **Audit** and "Used by" said that the workspace is gone. They say which role you need.
 - **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that none was issued.
 - Somebody who had signed in with MFA, and then met a service that asks for an authentication context of its own, was told that signing in again won't help, though Entra had never been asked for it. It is passed on, and only one that comes straight back is a dead end.

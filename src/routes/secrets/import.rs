@@ -560,6 +560,7 @@ pub(crate) async fn write_rows<F, Fut>(
     rows: Vec<PendingSecret>,
     events: ItemEvents,
     deadlines: Deadlines,
+    stopping: &crate::serve::Stopping,
     write: F,
 ) -> Vec<(Written, String)>
 where
@@ -571,7 +572,7 @@ where
         .map(|r| (r.name.clone(), r.expected.is_some()))
         .collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
-    batch::run_each(items, events, deadlines, write)
+    batch::run_each(items, events, deadlines, stopping, write)
         .await
         .into_iter()
         .zip(rows_as_given)
@@ -583,7 +584,7 @@ where
             ),
             Ran::NotStarted => (
                 Written::NotStarted,
-                "Not sent: the import ran out of time. Import the rest in a smaller file.".into(),
+                "Not sent: the import ran out of time, or Keyring is restarting. Import the rest in a smaller file.".into(),
             ),
         })
         .collect()
@@ -731,6 +732,7 @@ pub(crate) async fn confirm(
         rows,
         events,
         Deadlines::STANDARD,
+        &state.stopping,
         move |row: PendingSecret| {
             let azure = azure.clone();
             let session = session_arc.clone();
@@ -907,6 +909,7 @@ mod tests {
                 start: Duration::from_millis(200),
                 stop: Duration::from_millis(500),
             },
+            &crate::serve::Stopping::default(),
             move |r: PendingSecret| {
                 calls.lock().unwrap().push(r.name.clone());
                 async {
@@ -945,6 +948,7 @@ mod tests {
             rows,
             ItemEvents::for_request(Action::SecretImport, None),
             Deadlines::STANDARD,
+            &crate::serve::Stopping::default(),
             |r: PendingSecret| async move {
                 if r.name == "s3" {
                     Err(AzureError::Status {

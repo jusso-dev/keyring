@@ -349,6 +349,19 @@ async fn shutdown_sends_what_is_queued() {
     assert_eq!(r.sink.health().dropped_at_shutdown, 0);
 }
 
+/// A request that outlives the sender has its event on standard output only,
+/// and that is counted.
+#[tokio::test]
+async fn an_event_after_shutdown_is_counted() {
+    let r = rig(quick()).await;
+    r.sink.enqueue(&event(0));
+    r.sink.shutdown().await;
+    assert_eq!(r.sink.health().dropped_at_shutdown, 0);
+    r.sink.enqueue(&event(1));
+    let h = r.sink.health();
+    assert_eq!((h.queued, h.dropped_at_shutdown), (0, 1));
+}
+
 #[tokio::test]
 async fn shutdown_gives_up_after_its_grace() {
     let r = rig(Tuning {

@@ -37,7 +37,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 use super::sender::Notifier;
-use super::{Address, Notice, Notification, NotifyType};
+use super::{Address, Enqueued, Notice, Notification, NotifyType};
 use crate::audit::sink::{AuditSink, Health as SinkHealth};
 use crate::audit::{Action, AuditEvent, Observe, Outcome};
 use crate::lock;
@@ -258,6 +258,48 @@ impl SecretStep {
     }
 }
 
+/// How long after an email about the client secret wasn't accepted it is tried
+/// again.
+const SECRET_AGAIN: Duration = Duration::from_secs(3600);
+
+/// What has been emailed about the client secret's date.
+#[derive(Default)]
+struct SecretNotice {
+    /// The last step emailed by this process.
+    sent: Option<SecretStep>,
+    /// The one whose answer isn't known yet.
+    asked: Option<AskedNotice>,
+    /// Not before this, after one that wasn't accepted.
+    again_at: Option<SystemTime>,
+}
+
+struct AskedNotice {
+    at: SystemTime,
+    /// Whether it was accepted.
+    taken: tokio::sync::oneshot::Receiver<bool>,
+    /// The step emailed before it.
+    before: Option<SecretStep>,
+}
+
+impl SecretNotice {
+    /// Should `step` be emailed now?
+    fn is_due(&mut self, step: SecretStep, now: SystemTime) -> bool {
+        use tokio::sync::oneshot::error::TryRecvError;
+        if let Some(mut asked) = self.asked.take() {
+            match asked.taken.try_recv() {
+                Ok(true) => {}
+                Err(TryRecvError::Empty) => self.asked = Some(asked),
+                Ok(false) | Err(TryRecvError::Closed) => {
+                    self.sent = asked.before;
+                    self.again_at = Some(asked.at + SECRET_AGAIN);
+                }
+            }
+        }
+        self.sent.is_none_or(|s| s.urgency() < step.urgency())
+            && self.again_at.is_none_or(|at| now >= at)
+    }
+}
+
 /// Watches the audit sink, the email sender, refusals and the client
 /// secret's date, and emails the admins. Shared by the app state.
 pub struct HealthWatch {
@@ -269,8 +311,7 @@ pub struct HealthWatch {
     sink_incident: Mutex<SinkIncident>,
     /// Email sending is degraded and a `warn` line has said so.
     notify_degraded: Mutex<bool>,
-    /// The last secret step emailed by this process.
-    secret_sent: Mutex<Option<SecretStep>>,
+    secret: Mutex<SecretNotice>,
     stop: watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -301,7 +342,7 @@ impl HealthWatch {
             bursts: Mutex::new(Bursts::default()),
             sink_incident: Mutex::new(SinkIncident::default()),
             notify_degraded: Mutex::new(false),
-            secret_sent: Mutex::new(None),
+            secret: Mutex::default(),
             stop,
             task: Mutex::new(None),
         })
@@ -412,12 +453,8 @@ impl HealthWatch {
         let Some(step) = secret_step(days_left) else {
             return;
         };
-        {
-            let mut sent = lock(&self.secret_sent);
-            if sent.is_some_and(|s| s.urgency() >= step.urgency()) {
-                return;
-            }
-            *sent = Some(step);
+        if !lock(&self.secret).is_due(step, now) {
+            return;
         }
         let date = crate::dates::format_date(expires);
         let n = match step {
@@ -442,7 +479,19 @@ impl HealthWatch {
         .footer(HEALTH_FOOTER)
         .line("Add a new client secret to Keyring's app registration, set ENTRA_CLIENT_SECRET to it and KEYRING_CLIENT_SECRET_EXPIRES to its date, then restart Keyring. Or use the managed identity as the credential, which has no secret to expire.")
         .fact("Expiry date", date);
-        self.send(n);
+        let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
+        // With nobody to send to, another try would change nothing.
+        let hopeless = matches!(
+            put,
+            Enqueued::NoRecipients | Enqueued::Invalid | Enqueued::Off
+        );
+        let mut s = lock(&self.secret);
+        s.asked = (!hopeless).then_some(AskedNotice {
+            at: now,
+            taken,
+            before: s.sent,
+        });
+        s.sent = Some(step);
     }
 
     fn prune(&self, now: SystemTime) {
@@ -459,12 +508,16 @@ impl HealthWatch {
     /// nobody allowed) the notice isn't retried: the sender has counted a
     /// drop, and a later incident sends its own email.
     fn send(&self, n: Notice) {
-        let _ = self.notifier.enqueue(Notification {
+        let _ = self.notifier.enqueue(self.to_admins(n));
+    }
+
+    fn to_admins(&self, n: Notice) -> Notification<Notice> {
+        Notification {
             kind: NotifyType::Health,
             to: self.notifier.admins().to_vec(),
             item: None,
             data: n,
-        });
+        }
     }
 
     /// Count one refusal; return the burst email to send, if this one

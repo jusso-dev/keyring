@@ -248,6 +248,8 @@ struct Queue {
     // Protected events keep their slot until the sender takes them.
     rows: VecDeque<(bool, Vec<u8>)>,
     reservations: usize,
+    /// The sender has ended.
+    closed: bool,
 }
 
 #[derive(Debug)]
@@ -365,6 +367,11 @@ impl AuditSink {
         let anonymous = ev.session_ref.is_none();
         let len = {
             let mut q = lock(&self.queue);
+            // The sender has ended, so this one is only on standard output.
+            if q.closed {
+                self.count_shutdown_drop(1);
+                return;
+            }
             let cap = self.tuning.queue_capacity;
             let occupied = q.rows.len() + q.reservations;
             if anonymous && occupied >= cap - cap / 10 {
@@ -432,19 +439,30 @@ impl AuditSink {
             // Wait until it has stopped, so nothing is counted twice.
             let _ = task.await;
             // The batch being sent when the task was stopped is lost too.
-            let left = std::mem::take(&mut lock(&self.queue).rows).len()
-                + self.in_flight.swap(0, Ordering::Relaxed) as usize;
+            let left = self.close() + self.in_flight.swap(0, Ordering::Relaxed) as usize;
             self.count_shutdown_drop(left);
             tracing::warn!(
                 dropped = dropped() - before,
                 "audit sink: shutdown grace ran out; events still queued were only written to standard output"
             );
-        } else if dropped() > before {
+            return;
+        }
+        // Those of a request that went on after the sender's last look.
+        let left = self.close();
+        self.count_shutdown_drop(left);
+        if dropped() > before {
             tracing::warn!(
                 dropped = dropped() - before,
                 "audit sink: stopped before every event was accepted; the rest were only written to standard output"
             );
         }
+    }
+
+    /// Take no more events. Gives how many were waiting.
+    fn close(&self) -> usize {
+        let mut q = lock(&self.queue);
+        q.closed = true;
+        std::mem::take(&mut q.rows).len()
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
