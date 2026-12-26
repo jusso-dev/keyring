@@ -868,7 +868,9 @@ async fn without_owner(
     name: &str,
 ) -> Vec<String> {
     let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
-    let matrix = load_row(state, session, &writing, name, state.fanout).await;
+    // Before any write, so it can't take the time that those have.
+    let limits = beside_a_page(state.fanout, TIME_LIMIT);
+    let matrix = load_row(state, session, &writing, name, limits).await;
     let row = matrix
         .rows
         .iter()
@@ -1065,6 +1067,9 @@ struct ResultsPage {
     /// Vaults that may or may not have been written.
     unknown: usize,
     compare_url: String,
+    /// The form with the vaults that failed and nothing typed, when this one
+    /// is spent.
+    again_url: Option<String>,
 }
 
 /// How one vault's write ended, short of an Azure error.
@@ -1764,6 +1769,19 @@ async fn check_and_write(
     }
 
     let failed = tried - written - unknown;
+    // This form is spent, and these can go again as they are.
+    let again: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.status == EnvWriteStatus::Failed)
+        .map(|r| r.vault.as_str())
+        .collect();
+    let again_url = (!again.is_empty() && written + unknown > 0).then(|| {
+        format!(
+            "/environments/set?vaults={}&name={}",
+            enc(&again.join(",")),
+            enc(&trimmed_name)
+        )
+    });
     let compare_url = format!(
         "/environments?vaults={}&q={}",
         enc(&selected_csv),
@@ -1779,6 +1797,7 @@ async fn check_and_write(
             failed,
             unknown,
             compare_url,
+            again_url,
         })
         .into_response(),
     ))

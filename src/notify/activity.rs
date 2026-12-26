@@ -47,6 +47,10 @@ use crate::azure::AzureClient;
 use crate::lock;
 
 const ACTIVITY_FOOTER: &str = "Sent by Keyring (activity notices). Keyring never puts a secret value, a reason or a justification in an email.";
+/// Why somebody got an email that is for a vault's owners. The admins get it
+/// when the tag names nobody that Keyring may email, or can't be read, and
+/// beside the owners when a role reaches further than the vault.
+const WHY_YOU: &str = "You get this as an owner of the vault (its keyring-owners tag), or as one of Keyring's admins, because no owner could be emailed or it reaches other vaults too.";
 
 /// Most watched-read emails about one item in an hour.
 pub const READS_PER_ITEM_PER_HOUR: usize = 4;
@@ -469,7 +473,7 @@ impl ActivityWatch {
             .base(ev, heading, true)
             .fact("Vault", item.vault())
             .fact("Item", format!("{} {}", item.kind().as_str(), item.name()))
-            .line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.");
+            .line(WHY_YOU);
         let n = self.reason_facts(ev, n).link(
             self.audit_link(item.vault(), Some(item.name())),
             "Open the item's activity in Keyring",
@@ -508,7 +512,7 @@ impl ActivityWatch {
                 .line("Azure gave no clear answer for some of them, so Keyring can't tell whether those changed. They are marked below.");
         }
         names.extend(unsure.iter().map(|n| format!("{n} (may have changed)")));
-        let mut n = n.line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.");
+        let mut n = n.line(WHY_YOU);
         n.more = names.len().saturating_sub(MAX_LISTED);
         names.truncate(MAX_LISTED);
         n.items = names;
@@ -549,10 +553,10 @@ impl ActivityWatch {
                 "Given. It is on the event in Keyring's audit log.",
             );
         }
-        Some(
-            n.line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.")
-                .link(self.audit_link(&vault.to_ascii_lowercase(), None), "Open the vault's activity in Keyring"),
-        )
+        Some(n.line(WHY_YOU).link(
+            self.audit_link(&vault.to_ascii_lowercase(), None),
+            "Open the vault's activity in Keyring",
+        ))
     }
 
     /// Send to the vault's owners, read as the person off the request path,

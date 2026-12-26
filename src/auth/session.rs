@@ -282,6 +282,8 @@ pub struct Session {
     /// challenge from one refusal is never sent for another, and
     /// `/auth/start` reads both parts at once. See [`SignInRecovery`].
     recovery: Mutex<Option<SignInRecovery>>,
+    /// When a new sign-in was last what a refusal wanted.
+    sign_in_wanted: Mutex<Option<Instant>>,
     /// This session came from a sign-in that asked Entra for MFA, and no
     /// on-behalf-of exchange has worked since. Set by the sign-in callback
     /// from the sealed login cookie, never from the request; cleared by the
@@ -356,6 +358,18 @@ impl Session {
         if valid_claims(claims) {
             self.set_recovery(Some(claims), false);
         }
+    }
+
+    /// Entra or a service refused, and a new sign-in is what it wants. That
+    /// one must follow this session, not a sign-out: what to ask for is in
+    /// [`Self::recovery`].
+    pub fn want_sign_in(&self) {
+        *lock(&self.sign_in_wanted) = Some(Instant::now());
+    }
+
+    /// True if one was wanted at `since` or after it.
+    pub fn sign_in_wanted_since(&self, since: Instant) -> bool {
+        lock(&self.sign_in_wanted).is_some_and(|at| at >= since)
     }
 
     pub fn claims_challenge(&self) -> Option<String> {
@@ -1105,6 +1119,7 @@ impl SessionStore {
             azure_tokens: TokenCache::default(),
             selected_vault: Mutex::new(None),
             recovery: Mutex::new(None),
+            sign_in_wanted: Mutex::new(None),
             mfa_asked: AtomicBool::new(false),
             signed_in_for_mfa: AtomicBool::new(false),
             sign_in: Mutex::new(SignInFacts::default()),

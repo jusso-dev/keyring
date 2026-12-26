@@ -36,7 +36,7 @@
   <p class="notice notice-warn">Couldn't read Defender's alerts: {{ why }}. This isn't the same as having none.</p>
   {% else %}
   {% if !nothing_read() %}<p>{% if open.total() == 0 %}No open alerts{% else %}{% if plans_unknown > 0 %}At least {% endif %}{{ crate::text::count(open.total(), "open alert") }}: {{ open.breakdown() }}{% endif %}{% if plans_unknown > 0 %}, on the subscriptions Keyring could read{% endif %}.{% if capped %} Only the first {{ max_alerts }} alerts were read, open ones first.{% endif %}</p>{% endif %}
-  {% if plans_unknown > 0 %}<p class="notice notice-warn">Keyring couldn't read Defender's plan for {{ plans_unknown }} subscription{% if plans_unknown != 1 %}s{% endif %}, so any alerts there may be missing from this list. Resource Graph only returns what you can read: you may need Security Reader there.</p>{% endif %}
+  {% if plans_unknown > 0 %}<p class="notice notice-warn">Keyring couldn't read Defender's plan for {{ plans_unknown }} subscription{% if plans_unknown != 1 %}s{% endif %}, so any alerts there may be missing from this list. That happens without Security Reader on it, or before Defender for Cloud has been set up there.</p>{% endif %}
   {% if rows.is_empty() %}
   <div class="empty-state"><p>{% if nothing_read() %}No alerts were read.{% else %}No alerts match. Defender only raises alerts on subscriptions where its Key Vault plan is on.{% endif %}</p></div>
   {% else %}
@@ -86,6 +86,7 @@
     </tbody>
   </table>
   {% endcall %}
+  {% if plans_unknown > 0 %}<p class="muted">Unknown: Azure gives Keyring no plan for that subscription. That happens without Security Reader on it, or before Defender for Cloud has been set up there.</p>{% endif %}
   {% endif %}
 </section>
 {% endblock %}

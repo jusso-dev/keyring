@@ -175,8 +175,12 @@ struct Bursts {
 /// The audit sink's incident.
 #[derive(Debug, Default, Clone, Copy)]
 struct SinkIncident {
-    /// When the watcher first saw the sink degraded, and its counts then.
-    since: Option<(SystemTime, SinkHealth)>,
+    /// When the watcher first saw the sink degraded.
+    since: Option<SystemTime>,
+    /// How many were dropped by the last look that found it well. The sink is
+    /// only called degraded some time after its first failure, so what went
+    /// before that is the incident's too.
+    dropped_before: u64,
     /// The "started" email has gone.
     alerted: bool,
 }
@@ -194,20 +198,20 @@ fn dropped(h: &SinkHealth) -> u64 {
 
 impl SinkIncident {
     fn step(&mut self, h: SinkHealth, now: SystemTime, after: Duration) -> Option<SinkStep> {
+        let dropped = dropped(&h).saturating_sub(self.dropped_before);
         if h.degraded {
-            let (start, at_start) = *self.since.get_or_insert((now, h));
+            let start = *self.since.get_or_insert(now);
             if !self.alerted && since(now, start) >= after {
                 self.alerted = true;
-                return Some(SinkStep::Started {
-                    dropped: dropped(&h).saturating_sub(dropped(&at_start)),
-                });
+                return Some(SinkStep::Started { dropped });
             }
             return None;
         }
         let was = std::mem::take(self);
+        self.dropped_before = was.dropped_before + dropped;
         match was.since {
-            Some((start, at_start)) if was.alerted => Some(SinkStep::Recovered {
-                dropped: dropped(&h).saturating_sub(dropped(&at_start)),
+            Some(start) if was.alerted => Some(SinkStep::Recovered {
+                dropped,
                 minutes: since(now, start).as_secs() / 60,
             }),
             _ => None,
@@ -672,18 +676,33 @@ mod tests {
         assert_eq!(i.step(h(true, 4), at(299), five), None);
         assert_eq!(
             i.step(h(true, 10), at(300), five),
-            Some(SinkStep::Started { dropped: 7 })
+            Some(SinkStep::Started { dropped: 10 })
         );
         // Nothing in between.
         assert_eq!(i.step(h(true, 50), at(900), five), None);
         assert_eq!(
             i.step(h(false, 53), at(1500), five),
             Some(SinkStep::Recovered {
-                dropped: 50,
+                dropped: 53,
                 minutes: 25
             })
         );
         assert_eq!(i.step(h(false, 53), at(1530), five), None);
+        // Events refused before the sink counts as degraded are lost in the
+        // incident all the same, and those of an earlier one are not.
+        let mut j = i;
+        assert_eq!(j.step(h(true, 55), at(1560), five), None);
+        assert_eq!(
+            j.step(h(true, 55), at(1860), five),
+            Some(SinkStep::Started { dropped: 2 })
+        );
+        assert_eq!(
+            j.step(h(false, 55), at(1980), five),
+            Some(SinkStep::Recovered {
+                dropped: 2,
+                minutes: 7
+            })
+        );
         // A short blip is never emailed, start or end.
         assert_eq!(i.step(h(true, 53), at(2000), five), None);
         assert_eq!(i.step(h(false, 53), at(2100), five), None);

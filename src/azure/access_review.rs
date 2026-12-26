@@ -142,8 +142,17 @@ impl Answer {
     pub fn cut_before(&self, key: &(String, String)) -> bool {
         self.cut_at.as_ref().is_some_and(|c| key >= c)
     }
+}
 
-    /// With `earlier`, an answer for the time before this one's first event.
+impl super::audit::LogPart for Answer {
+    fn oldest(&self) -> &str {
+        &self.oldest
+    }
+
+    fn is_part(&mut self) {
+        self.incomplete = true;
+    }
+
     fn after(mut self, earlier: Self) -> Self {
         for (key, older) in earlier.items {
             let entry = self.items.entry(key).or_default();
@@ -280,8 +289,6 @@ pub async fn query(
                 .map(parse)
             }
         },
-        |a: &Answer| &a.oldest,
-        Answer::after,
     )
     .await
 }
@@ -345,6 +352,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::azure::audit::LogPart as _;
 
     #[test]
     fn the_vault_name_is_checked_first() {

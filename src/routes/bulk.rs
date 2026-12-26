@@ -1210,7 +1210,7 @@ mod tests {
                 Done::Failed,
                 "Key Vault answered 400 (unrecognised).",
             ),
-            (token(), Done::Failed, "Sign out and in again."),
+            (token(), Done::Failed, "Sign in again."),
             (network(), Done::Failed, "couldn't reach Key Vault"),
             (
                 Failure::InDoubt,

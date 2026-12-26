@@ -703,12 +703,15 @@ async fn a_log_that_starts_inside_the_range_says_since_when() {
     *w.arm.state.audit_raw.lock().unwrap() = vec![raw("AZKVAuditLogs", 5, "alex@example.com")];
     let day = keyring::dates::format_date(support::now_unix() - 5 * 86_400);
     let why = format!(
-        "The first event from this vault in its log is from {day}. Nothing from before then is here."
+        "The first event from this vault in this time is from {day}. Either nothing used it before then, or its log starts there."
     );
     let (_, html) = w.page("/v/kv-test/audit?range=30d").await;
     assert!(html.contains(&why), "{html}");
     let csv = body_text(w.get("/v/kv-test/audit.csv?range=30d").await).await;
-    assert!(csv.contains(&format!("\r\nNOT READ,{why},")), "{csv}");
+    assert!(
+        csv.contains(&format!("\r\nFIRST EVENT,\"{why}\",")),
+        "{csv}"
+    );
     let (_, html) = w.page("/v/kv-test/audit?range=24h").await;
     assert!(!html.contains("The first event from this vault"));
 }

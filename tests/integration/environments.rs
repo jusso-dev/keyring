@@ -514,6 +514,9 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
         let link = format!("href=\"{here}{leads}\"");
         assert_eq!(row.contains("href="), !leads.is_empty(), "{said}: {row}");
         assert!(leads.is_empty() || row.contains(&link), "{said}: {row}");
+        // This form is spent, so what failed has a new one, for it alone.
+        let again = "href=\"/environments/set?vaults=kv-payments-prod&#38;name=api-key\"";
+        assert_eq!(html.contains(again), outcome == "Failed", "{said}: {html}");
         assert!(
             !html.contains("private detail"),
             "{said}: Azure's own words"

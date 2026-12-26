@@ -236,8 +236,15 @@ fn parse(result: QueryResult) -> Answer {
     }
 }
 
-impl Answer {
-    /// With `earlier`, an answer for the time before this one's first event.
+impl super::audit::LogPart for Answer {
+    fn oldest(&self) -> &str {
+        &self.oldest
+    }
+
+    fn is_part(&mut self) {
+        self.incomplete = true;
+    }
+
     fn after(mut self, earlier: Self) -> Self {
         self.callers = add(vec![self.callers, earlier.callers]);
         self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
@@ -301,8 +308,6 @@ pub async fn query(
                 .map(parse)
             }
         },
-        |a: &Answer| &a.oldest,
-        Answer::after,
     )
     .await
 }
@@ -395,6 +400,7 @@ pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::audit::LogPart as _;
 
     fn caller(oid: &str, upn: &str, reads: u64, last: &str, ip: &str) -> Caller {
         Caller {

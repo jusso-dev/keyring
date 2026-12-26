@@ -191,7 +191,7 @@ pub fn merge_posted(
         }
         out
     };
-    let out = match posted.map(str::trim) {
+    let mut out = match posted.map(str::trim) {
         None | Some(KEEP) => keep(),
         Some("") => with(tags, Limit::Open),
         Some(COPY_ONLY) => with(tags, Limit::CopyOnly),
@@ -201,6 +201,12 @@ pub fn merge_posted(
             return keep();
         }
     };
+    // As in `with_fields`: an empty note, which the form shows as none, makes
+    // way for a tag that needs its place.
+    let note = crate::description::TAG;
+    if out.len() > crate::description::MAX_TAGS && out.get(note).is_some_and(String::is_empty) {
+        out.remove(note);
+    }
     if out.len() > crate::description::MAX_TAGS {
         errors.push(
             "reveal",
@@ -407,6 +413,18 @@ mod tests {
         let mut e = FieldErrors::new();
         merge_posted(&full, &cur, Some(""), &mut e);
         assert!(e.is_empty());
+        // So does an empty description, which the form shows as none. One that
+        // says something doesn't.
+        let note = crate::description::TAG.to_owned();
+        for (says, fits) in [("", true), ("Ask us first", false)] {
+            let mut noted = one_less.clone();
+            noted.insert(note.clone(), says.to_owned());
+            let mut e = FieldErrors::new();
+            let out = merge_posted(&noted, &tags(&[]), Some("none"), &mut e);
+            assert_eq!(e.is_empty(), fits, "{says:?}");
+            assert_eq!(out.contains_key(TAG), fits, "{says:?}");
+            assert_eq!(out.contains_key(&note), !fits, "{says:?}");
+        }
     }
 
     #[test]

@@ -967,7 +967,7 @@ fn controls(
     skipped_vaults: usize,
     stale_after_days: u32,
 ) -> Vec<ControlBar> {
-    vec![
+    let mut all = vec![
         control_bar("Azure RBAC enabled", "Azure RBAC", s.rbac, s.vaults),
         // Vaults Azure didn't give a known setting for aren't counted
         // either way, here and for the network and Defender.
@@ -1019,7 +1019,14 @@ fn controls(
             n.enabled(),
         )
         .of_items(skipped_vaults),
-    ]
+    ];
+    // In a report on no vaults there is nothing that wasn't read.
+    if s.vaults == 0 {
+        for c in &mut all {
+            c.unread = false;
+        }
+    }
+    all
 }
 
 /// The average of the controls that apply, and how it is shown.
@@ -1967,6 +1974,20 @@ mod tests {
         let not_read = Defender::not_read("No role");
         assert_eq!(row(true, true, &not_read), (0, "Unknown"));
         assert_eq!(row(false, true, &not_read), (5, "Medium"));
+    }
+
+    /// A report on production vaults for somebody who has none has nothing to
+    /// check. That isn't the same as something that couldn't be read.
+    #[test]
+    fn a_report_on_no_vaults_says_nothing_wasnt_read() {
+        let opts =
+            ReportOptions::sanitized("", "", "", "", "", "", false, true, true, true, true, "Q4");
+        let snap = snapshot(&[], &[], &[], &Defender::default());
+        assert!(snap.controls.iter().all(|c| c.shown() == "None to check"));
+        assert_eq!(snap.score_basis(), "Across 9 security controls");
+        let csv = to_csv(&snap, &opts, "now");
+        let controls = csv.lines().filter(|l| l.starts_with("Control,"));
+        assert_eq!(controls.filter(|l| l.contains("None to check")).count(), 9);
     }
 
     /// Everything that can be wrong with a vault, at once. Each is named, in

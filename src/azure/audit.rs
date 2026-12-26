@@ -376,7 +376,7 @@ pub(crate) fn kv_source_kql(
 macro_rules! item_kql {
     ($uri:literal) => {
         concat!(
-            "| extend Item = extract(@'^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(",
+            "| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(",
             $uri,
             ").Path))\n"
         )
@@ -503,24 +503,31 @@ pub(crate) fn kv_vault_events_kql(
     )
 }
 
+/// What one table has of a vault's log.
+pub(crate) trait LogPart: Sized {
+    /// Time of the vault's first event in it, empty when there is none.
+    fn oldest(&self) -> &str;
+    /// With `earlier`, the log for the time before this one's first event.
+    fn after(self, earlier: Self) -> Self;
+    /// Some of what there may be wasn't read.
+    fn is_part(&mut self);
+}
+
 /// One workspace's log of one vault, for a query of the last `days`.
 ///
 /// A diagnostic setting sends to one of two tables, and changing which leaves
 /// everything before in the other. So when the table it names now doesn't go
 /// back far enough, the other is asked too, for the time before that.
-/// `ask(resource_specific, before)` runs the query; `oldest` reads an answer's
-/// first event, and `with` puts the earlier one behind it.
+/// `ask(resource_specific, before)` runs the query.
 ///
-/// The other table isn't waited for past `until`. Without it the answer still
-/// says where it starts, unless it has nothing: then the failure is the
-/// answer, as an empty log would be taken for one nobody is in.
-pub(crate) async fn both_tables<A, F>(
+/// The other table isn't waited for past `until`. Without it the answer is a
+/// part of the log, and says so, unless it has nothing: then the failure is
+/// the answer, as an empty log would be taken for one nobody is in.
+pub(crate) async fn both_tables<A: LogPart, F>(
     resource_specific: bool,
     days: u32,
     until: tokio::time::Instant,
     ask: impl Fn(bool, Option<i64>) -> F,
-    oldest: impl Fn(&A) -> &str,
-    with: impl Fn(A, A) -> A,
 ) -> Result<A, AzureError>
 where
     F: Future<Output = Result<A, AzureError>>,
@@ -529,9 +536,9 @@ where
     let first = ask(resource_specific, None).await;
     let before = match &first {
         // A quiet day is common, and a change of table within it isn't.
-        Ok(a) if oldest(a).is_empty() && days <= 1 => return first,
-        Ok(a) if oldest(a).is_empty() => now,
-        Ok(a) => match starts_late(oldest(a), days, now) {
+        Ok(a) if a.oldest().is_empty() && days <= 1 => return first,
+        Ok(a) if a.oldest().is_empty() => now,
+        Ok(a) => match starts_late(a.oldest(), days, now) {
             Some(t) => t,
             None => return first,
         },
@@ -540,9 +547,19 @@ where
     };
     let earlier = tokio::time::timeout_at(until, ask(!resource_specific, Some(before))).await;
     match (first, earlier) {
-        (Ok(a), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(with(a, b)),
-        (Err(_), Ok(Ok(b))) if !oldest(&b).is_empty() => Ok(b),
-        (Ok(a), _) if !oldest(&a).is_empty() => Ok(a),
+        (Ok(a), Ok(Ok(b))) if !b.oldest().is_empty() => Ok(a.after(b)),
+        (Err(_), Ok(Ok(b))) if !b.oldest().is_empty() => Ok(b),
+        (Ok(mut a), other) if !a.oldest().is_empty() => {
+            let nothing_there = match other {
+                Ok(Ok(_)) => true,
+                Ok(Err(e)) => super::used_by::is_missing_table(&e),
+                Err(_) => false,
+            };
+            if !nothing_there {
+                a.is_part();
+            }
+            Ok(a)
+        }
         (_, Ok(Err(e))) if !super::used_by::is_missing_table(&e) => Err(e),
         (_, Err(_)) => Err(AzureError::Network(
             "Log Analytics didn't answer in time".into(),
@@ -1004,8 +1021,15 @@ pub struct VaultLog {
     pub partial: bool,
 }
 
-impl VaultLog {
-    /// With `earlier`, the log for the time before this one's first event.
+impl LogPart for VaultLog {
+    fn oldest(&self) -> &str {
+        &self.oldest
+    }
+
+    fn is_part(&mut self) {
+        self.partial = true;
+    }
+
     fn after(mut self, earlier: Self) -> Self {
         self.events.extend(earlier.events);
         self.oldest = earlier.oldest;
@@ -1047,8 +1071,6 @@ pub async fn query(
                 .map(parse_events)
             }
         },
-        |a: &VaultLog| &a.oldest,
-        VaultLog::after,
     )
     .await;
     match answer {
@@ -1120,6 +1142,20 @@ mod tests {
         assert!(!w[1].resource_specific);
     }
 
+    impl LogPart for String {
+        fn oldest(&self) -> &str {
+            self
+        }
+
+        fn after(self, earlier: Self) -> Self {
+            format!("{earlier}+{self}")
+        }
+
+        fn is_part(&mut self) {
+            self.push_str(" in part");
+        }
+    }
+
     /// Runs [`both_tables`] with an answer for each table, as the time of its
     /// first event. Gives the answer and what was asked.
     async fn asked(
@@ -1147,8 +1183,6 @@ mod tests {
                     }
                 }
             },
-            |a: &String| a.as_str(),
-            |a, b| format!("{b}+{a}"),
         )
         .await;
         (got, asked.into_inner().unwrap())
@@ -1182,14 +1216,13 @@ mod tests {
         assert_eq!(got.unwrap(), format!("{OLD}+{late}"));
         assert_eq!(asked_for, [(true, None), (false, Some(t))]);
 
-        for other in [
-            Some(Ok("")),
-            Some(Err(missing())),
-            Some(Err(refused())),
-            None,
-        ] {
+        for other in [Some(Ok("")), Some(Err(missing()))] {
             let (got, _) = asked(Ok(late), other).await;
-            assert_eq!(got.unwrap(), late);
+            assert_eq!(got.unwrap(), late, "nothing came before");
+        }
+        for other in [Some(Err(refused())), None] {
+            let (got, _) = asked(Ok(late), other).await;
+            assert_eq!(got.unwrap(), format!("{late} in part"), "no telling");
         }
 
         // Nothing in the table the setting names, or no such table yet.

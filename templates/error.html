@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ problem.heading }} - Keyring{% endblock %}
+{#- This page has its own button for it. -#}
+{% block sign_in_again %}{% endblock %}
 {% block content %}
 <div class="panel narrow">
   <h1>{{ problem.heading }}</h1>

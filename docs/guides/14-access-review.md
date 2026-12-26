@@ -47,7 +47,7 @@ Not yet confirmed on a real tenant: the 90-day query on a busy vault, certificat
 | --- | --- |
 | You can't read role assignments | A notice with "What to ask for:" and the role, and "Not known" in the access cells, not an empty table |
 | The vault sends no audit logs, or you can't read the workspace | A notice, with "What to ask for:" where a role would help. Every "Used by" cell says "Not known" |
-| The vault's log starts less than 90 days ago | A notice with the day of its first event, and "None found since" that day in the cells with no callers |
+| The vault's first event in the 90 days is more than a day into them | A notice with that day, and "None found since" it in the cells with no callers. The log may start there, or nothing used the vault before |
 | Some items couldn't be listed | "Some of this vault's secrets, certificates or keys couldn't be listed". Those aren't in the report |
 | An item has more than 20 callers | "More not listed. Open the item to see its callers." |
 | The vault uses access policies | Each policy by object ID, with what it allows, and those that read secret values marked |

@@ -168,7 +168,7 @@ impl Loaded {
     fn since_notice(&self) -> Option<String> {
         self.since.as_ref().map(|day| {
             format!(
-                "The first event from this vault in its log is from {day}. Nothing from before then is here."
+                "The first event from this vault in this time is from {day}. Either nothing used it before then, or its log starts there."
             )
         })
     }
@@ -530,7 +530,7 @@ pub(super) async fn csv(
         ("NOT READ", capped),
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
-        ("NOT READ", loaded.since_notice()),
+        ("FIRST EVENT", loaded.since_notice()),
     ] {
         let Some(note) = notice else { continue };
         w.raw(status);

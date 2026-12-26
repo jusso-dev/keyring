@@ -97,7 +97,7 @@ AzureDiagnostics
 | where ingestion_time() > ago(ARRIVED)
 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'
 | where Resource =~ vaultName
-| extend Item = extract(@'^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path))
+| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path))
 | extend Who = coalesce(
     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),
     tostring(column_ifexists('identity_claim_upn_s', '')),
@@ -112,7 +112,7 @@ var resourceSpecificSource = '''
 AZKVAuditLogs
 | where ingestion_time() > ago(ARRIVED)
 | where _ResourceId endswith strcat('/vaults/', tolower(vaultName))
-| extend Item = extract(@'^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(column_ifexists('RequestUri', '')).Path))
+| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(column_ifexists('RequestUri', '')).Path))
 | extend Claims = column_ifexists('Identity', dynamic(null)).claim
 | extend Who = coalesce(
     tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),

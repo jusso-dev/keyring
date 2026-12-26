@@ -268,6 +268,8 @@ pub(crate) struct IdpState {
     /// If set, on-behalf-of and refresh requests fail with this OAuth error
     /// and Entra error code.
     pub grant_error: Mutex<Option<(&'static str, u64)>>,
+    /// Only for a token whose scope has this in it. Empty: for any.
+    pub grant_error_for: Mutex<&'static str>,
     /// Lifetime in seconds of tokens handed out by OBO and refresh.
     pub grant_expires_in: Mutex<u64>,
     /// Discovery document requests served.
@@ -405,6 +407,7 @@ pub(crate) async fn start_idp() -> MockIdp {
         last_token_form: Mutex::new(None),
         token_requests: Mutex::new(Vec::new()),
         grant_error: Mutex::new(None),
+        grant_error_for: Mutex::new(""),
         grant_expires_in: Mutex::new(3600),
         discovery_hits: Mutex::new(0),
         discovery_down: Mutex::new(false),
@@ -606,7 +609,10 @@ fn client_authenticated(form: &[(String, String)]) -> bool {
 /// On-behalf-of and refresh grants. Tokens encode what they were issued for,
 /// so tests can see which token reached the mock Azure API.
 fn other_grant(s: &IdpState, form: &[(String, String)], grant: &str) -> Response {
-    if let Some((error, code)) = *s.grant_error.lock().unwrap() {
+    let asks_for = field(form, "scope").unwrap_or_default();
+    if let Some((error, code)) = *s.grant_error.lock().unwrap()
+        && asks_for.contains(*s.grant_error_for.lock().unwrap())
+    {
         let mut body =
             json!({ "error": error, "error_codes": [code], "error_description": "test" });
         if error == "interaction_required" {

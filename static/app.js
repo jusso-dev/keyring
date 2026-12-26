@@ -356,8 +356,10 @@
       reset(Date.now());
       if (tabs) tabs.postMessage(Date.now());
     }
+    // Used after this tab's time ran out, it is another session: signing in
+    // again elsewhere doesn't make this page's form token good.
     if (tabs) tabs.onmessage = function (e) {
-      if (e.data + limit * 1000 > deadline) {
+      if (e.data < deadline && e.data + limit * 1000 > deadline) {
         reset(e.data);
         check();
       }

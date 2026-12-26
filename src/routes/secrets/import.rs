@@ -1033,7 +1033,7 @@ mod tests {
                 Written::Failed,
                 "Key Vault answered 500",
             ),
-            (token, Written::Failed, "Sign out and in again."),
+            (token, Written::Failed, "Sign in again."),
             (
                 AzureError::Network("refused".into()),
                 Written::Failed,

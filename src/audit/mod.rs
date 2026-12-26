@@ -575,6 +575,9 @@ struct Draft {
     outcome: Option<(Outcome, String)>,
     /// The last failed Azure call, used if nothing else says how it ended.
     azure: Option<(Outcome, String)>,
+    /// A change was sent that got no clear answer, by this request or by an
+    /// item's own part of it. For the page, not the event.
+    in_doubt: bool,
     ctx: DraftContext,
     item_name: Option<String>,
     /// The item's kind, for an action that isn't on one kind of item
@@ -883,19 +886,16 @@ pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 /// [`note_azure_error`] noted for it, so the event doesn't read like one for
 /// a change that certainly wasn't.
 pub fn note_outcome_unknown() {
-    note(|d| d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned())));
+    note(|d| {
+        d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned()));
+        d.in_doubt = true;
+    });
 }
 
-/// Whether [`note_outcome_unknown`] was the last thing said of this request.
+/// Whether [`note_outcome_unknown`] was said of this request, or of an item
+/// whose own part of it ([`ItemEvents::run`]) was cut off with it.
 pub fn is_outcome_unknown() -> bool {
-    CTX.try_with(|d| {
-        let d = lock(d);
-        d.outcome.is_none()
-            && d.azure
-                .as_ref()
-                .is_some_and(|(_, why)| why == OUTCOME_UNKNOWN)
-    })
-    .unwrap_or(false)
+    CTX.try_with(|d| lock(d).in_doubt).unwrap_or(false)
 }
 
 /// The reason code of a request that ended before Keyring could answer it.
@@ -1085,6 +1085,10 @@ impl Drop for Pending {
             return;
         }
         let mut d = std::mem::take(&mut *lock(&self.draft));
+        // The draft here is the item's; the request's own is around it.
+        if d.in_doubt {
+            note(|request| request.in_doubt = true);
+        }
         let observer = d.ctx.observer.take();
         let reservation = d.reservation.take();
         if let Some(ev) = finish_cancelled(d) {

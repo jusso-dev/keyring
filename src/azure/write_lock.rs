@@ -149,6 +149,9 @@ pub(crate) struct WriteGuard {
     remote: Option<Claim>,
     phase: Phase,
     who: String,
+    /// Every claim it needs was had. Until then nothing it comes to is the
+    /// person's doing.
+    claimed: bool,
     /// The change was made.
     made: bool,
 }
@@ -308,6 +311,7 @@ impl WriteLocks {
             remote: None,
             phase: Phase::Ready,
             who: who.to_owned(),
+            claimed: false,
             made: false,
         };
         if let Some(shared) = &self.shared {
@@ -349,6 +353,7 @@ impl WriteLocks {
                 etag,
             });
         }
+        guard.claimed = true;
         Ok(guard)
     }
 
@@ -654,7 +659,7 @@ impl Drop for WriteGuard {
             }
             return;
         }
-        if !self.made {
+        if self.claimed && !self.made {
             self.locks.came_to_nothing(&self.who, &self.key);
         }
         if let Some(claim) = self.remote.take() {
@@ -1319,6 +1324,14 @@ mod tests {
             let guard = locks.acquire("ann", VAULT, "db").await.unwrap();
             guard.write(async { Ok(()) }).await.unwrap();
         }
+        // Nor does what storage, or another copy of Keyring, did.
+        let (base, server) = start_faulty_blob_server(Claims::default(), |_| Fault::Refused).await;
+        let down = test_replica(&base, clock.clone());
+        for _ in 0..2 * MOST_FRUITLESS {
+            let err = down.acquire("ann", VAULT, "db").await.err().unwrap();
+            assert_eq!(NoClaim::of(&err), Some(NoClaim::Unreachable));
+        }
+        server.abort();
         // What is remembered for one person has an end.
         for n in 0..2 * MOST_ITEMS {
             drop(locks.acquire("mallory", VAULT, &format!("item{n}")).await);

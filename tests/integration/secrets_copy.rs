@@ -240,6 +240,28 @@ async fn copy_onto_an_existing_name_adds_a_version() {
     assert_eq!(t.target.current("db-password").unwrap().value, VALUE);
 }
 
+/// Keyring's own time limit can end a copy whose write Key Vault never
+/// answers. It may have been written, so the page doesn't say to try again.
+#[tokio::test]
+async fn a_copy_cut_off_by_the_time_limit_is_in_doubt() {
+    use support::fault::{Broken, Fault};
+    let mut t = two(&[]).await;
+    t.w.state.request_limit = std::time::Duration::from_millis(1500);
+    t.w.app = keyring::app(t.w.state.clone());
+    let form = all_fields("db-copy");
+    let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for (fault, says) in [
+        (Fault::every_request(Broken::Hang), "That took too long"),
+        (Fault::writes(Broken::Hang), "may or may not have been made"),
+    ] {
+        *t.target.fault.lock().unwrap() = Some(fault);
+        let res = t.w.post(COPY, &fields).await;
+        assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+        let html = body_text(res).await;
+        assert!(html.contains(says), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn copy_onto_a_deleted_name_is_refused() {
     let t = two(&[]).await;

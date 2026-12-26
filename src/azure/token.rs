@@ -236,9 +236,7 @@ impl TokenError {
     /// written. No full stop, as it may be followed by more.
     pub(crate) fn in_short(&self) -> &'static str {
         match self {
-            Self::SignInAgain | Self::WantsMore { .. } => {
-                "Sign-in needs refreshing. Sign out and in again"
-            }
+            Self::SignInAgain | Self::WantsMore { .. } => "Sign-in needs refreshing. Sign in again",
             Self::MfaStillNeeded { .. } => "Entra ID keeps asking for a stronger sign-in",
             Self::ConsentNeeded => "Your organisation hasn't approved Keyring for this yet",
             Self::PolicyNotMet { .. } => "Your organisation's sign-in rules weren't met",
@@ -366,6 +364,9 @@ impl TokenBroker {
             Err(e) => Err(e),
         };
         cache.set_failure(resource, result.as_ref().err());
+        if matches!(result, Err(TokenError::SignInAgain)) {
+            session.want_sign_in();
+        }
         let token = result?;
         cache.put(resource, token.clone());
         // The loop guard covers only the sign-in that asked for MFA. Once

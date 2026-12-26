@@ -60,6 +60,7 @@
 {% endcall %}
 
 <div class="actions">
-  <a class="button" href="{{ compare_url }}">Back to Environments</a>
+  {% if let Some(url) = again_url %}<a class="button" href="{{ url }}">Set the ones that failed</a>
+  <a href="{{ compare_url }}">Back to Environments</a>{% else %}<a class="button" href="{{ compare_url }}">Back to Environments</a>{% endif %}
 </div>
 {% endblock %}

@@ -250,6 +250,20 @@ test("a tab told late counts from when the session was used", () => {
   assert.equal(stay(a).hidden, false, "warned, not signed out");
 });
 
+// Signing in again in another tab starts another session, and this page's form
+// token belongs to the one that ended.
+test("a tab that was signed out stays so when another tab signs in", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  clock.advance(61 * 60_000);
+  assert.equal(stay(a).hidden, true, "signed out");
+  idle({ clock, tabs });
+  await spoken(a);
+  assert.equal(notice(a).hidden, false);
+  assert.match(notice(a).querySelector("p").textContent, /You have been signed out/);
+});
+
 test("a keepalive that can't reach Keyring can be tried again", async () => {
   const p = idle({ fetch: () => Promise.reject(new Error("offline")) });
   p.clock.advance(57 * 60_000);

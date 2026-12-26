@@ -114,6 +114,15 @@ pub struct Shell {
     pub sharing: bool,
     /// Step-up is on, so some steps ask for a new sign-in.
     pub step_up: bool,
+    /// What this page is made for, to tell when it needs a new sign-in.
+    request: Option<ForRequest>,
+}
+
+#[derive(Clone)]
+struct ForRequest {
+    session: std::sync::Arc<crate::auth::session::Session>,
+    since: std::time::Instant,
+    path: String,
 }
 
 /// What the reason fields on a form need to know.
@@ -220,6 +229,18 @@ impl Shell {
         self.reason.ticket_pattern.as_deref().unwrap_or_default()
     }
 
+    /// Where to sign in again and come back, when something this page asked
+    /// for was refused until then. The page itself may only have a word on a
+    /// row. Signing out first would lose what the refusal asked for.
+    pub fn sign_in_again(&self) -> Option<String> {
+        let r = self.request.as_ref()?;
+        r.session.sign_in_wanted_since(r.since).then(|| {
+            crate::routes::error::NextStep::SignIn(r.path.clone())
+                .link()
+                .0
+        })
+    }
+
     /// Seconds without a request before sign-out, for the idle warning
     /// script. Empty when signed out.
     pub fn idle_seconds(&self) -> String {
@@ -242,6 +263,19 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             None => Shell::anonymous(),
         };
         shell.flash = parts.extensions.get::<Flash>().cloned();
+        shell.request = parts
+            .extensions
+            .get::<CurrentSession>()
+            .map(|s| ForRequest {
+                session: s.0.clone(),
+                since: std::time::Instant::now(),
+                path: parts
+                    .extensions
+                    .get::<axum::extract::OriginalUri>()
+                    .map_or(&parts.uri, |u| &u.0)
+                    .path_and_query()
+                    .map_or_else(|| "/".into(), |p| p.as_str().to_owned()),
+            });
         if let Some(state) = parts.extensions.get::<crate::AppState>() {
             let config = &state.config;
             shell.reason = ReasonAsk::from_config(config);

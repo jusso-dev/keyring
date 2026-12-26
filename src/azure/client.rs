@@ -375,6 +375,7 @@ fn stronger_sign_in(session: &Session, claims: &str, code: Option<String>) -> To
         return TokenError::MfaStillNeeded { code };
     }
     session.set_recovery(Some(claims), mfa);
+    session.want_sign_in();
     TokenError::WantsMore { code }
 }
 

@@ -462,15 +462,15 @@ async fn a_log_that_starts_late_says_since_when() {
     let html = page(&w).await;
     assert!(row(&html, "quiet").contains(&format!(">None found since {day}<")));
     let why = format!(
-        "The first event from this vault in its log is from {day}, so the report can't tell who used anything before then."
+        "The first event from this vault in the last 90 days is from {day}. If its log starts there, the report can't tell who used anything before then."
     );
-    assert!(html.contains(&why));
+    assert!(html.contains(&why), "{html}");
     assert!(row(&html, "db-password").contains("sam@example.com"));
     let (_, csv) = get_csv(&w).await;
     assert_eq!(
         line(&csv, "quiet")[11],
         format!(
-            "None found in the available logs, which start on {}",
+            "None found in the available logs, whose first event is from {}",
             support::iso_date_in_days(-20)
         )
     );

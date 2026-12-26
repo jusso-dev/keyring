@@ -181,7 +181,7 @@ impl UseCell {
             Self::NotKnown => "NOT KNOWN: see the notes at the end".into(),
             Self::NoneFound { since: None } => "None found in the available logs".into(),
             Self::NoneFound { since: Some(t) } => format!(
-                "None found in the available logs, which start on {}",
+                "None found in the available logs, whose first event is from {}",
                 dates::iso_date(*t)
             ),
             Self::Callers {
@@ -853,7 +853,7 @@ fn looked_at(r: &Report) -> Option<String> {
 /// What a log that starts inside the 90 days leaves out.
 pub(crate) fn starts(day: &str) -> String {
     format!(
-        "The first event from this vault in its log is from {day}, so the report can't tell who used anything before then."
+        "The first event from this vault in the last 90 days is from {day}. If its log starts there, the report can't tell who used anything before then."
     )
 }
 

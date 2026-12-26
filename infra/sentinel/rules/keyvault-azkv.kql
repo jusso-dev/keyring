@@ -1,7 +1,7 @@
 AZKVAuditLogs
 | extend Claims = column_ifexists('Identity', dynamic(null)).claim
 | project TimeGenerated, ResourceId = _ResourceId, OperationName,
-    Item = extract(@'^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(column_ifexists('RequestUri', '')).Path)),
+    Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(column_ifexists('RequestUri', '')).Path)),
     ResultSignature = tostring(column_ifexists('ResultSignature', '')),
     CallerIpAddress = tostring(column_ifexists('CallerIpAddress', '')),
     CorrelationId = tostring(column_ifexists('CorrelationId', '')),

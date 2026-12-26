@@ -920,6 +920,38 @@ async fn mfa_refusal_without_a_challenge_asks_for_mfa_next() {
     assert_eq!(query(&url, "prompt").as_deref(), Some("login"));
 }
 
+/// With MFA wanted for Key Vault alone, a page across vaults still answers,
+/// with a word on each vault. It has to lead to the sign-in that asks for MFA:
+/// signing out first loses what Entra said, and the same rows come back.
+#[tokio::test]
+async fn a_page_with_a_refused_part_leads_to_the_sign_in_that_mends_it() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.put("db", "x");
+    let notice = "Your organisation wants a fresh sign-in";
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 50076));
+    *w.idp.state.grant_error_for.lock().unwrap() = "vault.azure.net";
+    let (status, html) = w.page("/search?q=db&vault=").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Sign-in needs refreshing"), "{html}");
+    assert!(!html.contains("Sign out and"), "{html}");
+    let link = "href=\"/auth/sign-in?return_to=%2Fsearch%3Fq%3Ddb%26vault%3D\"";
+    assert!(html.contains(notice) && html.contains(link), "{html}");
+    let res = w.get("/auth/start?return_to=%2Fsearch%3Fq%3Ddb").await;
+    let url = url::Url::parse(&support::location(&res)).unwrap();
+    assert_eq!(query(&url, "claims").as_deref(), Some(MFA_ASK));
+    // A page that is all about it has its own button, and no notice too.
+    let (status, html) = w.page("/v/kv-test/secrets").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(html.contains("Please sign in again") && !html.contains(notice));
+    // Nor has one that asked Key Vault for nothing, or that got its answer.
+    let (_, html) = w.page("/generator").await;
+    assert!(!html.contains(notice), "{html}");
+    *w.idp.state.grant_error.lock().unwrap() = None;
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(html.contains("/v/kv-test/secrets/db") && !html.contains(notice));
+}
+
 /// A session that ran out (700082, an expired refresh token) needs a sign-in,
 /// not MFA on top: the next one is as plain as the first.
 #[tokio::test]

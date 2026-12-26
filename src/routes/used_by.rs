@@ -200,7 +200,7 @@ fn fill(noun: &str, template: &str) -> String {
 fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
     let period = since.map_or_else(
         || "for this period".to_owned(),
-        |day| format!("since {day}, the day of this vault's first event in them"),
+        |day| format!("since {day}, the day of this vault's first event in this period"),
     );
     fill(noun, template).replace("{period}", &period)
 }

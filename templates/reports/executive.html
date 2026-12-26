@@ -13,6 +13,9 @@
 
 {#- They send the form below, so what is typed there is what is downloaded. -#}
 <div class="commandbar">
+  {#- Enter in a field presses the form's first button, so that one updates the
+      preview, as the one that is seen does. -#}
+  <button type="submit" form="report-form" class="visually-hidden" tabindex="-1" aria-hidden="true">Update preview</button>
   <button type="submit" form="report-form" formaction="/reports/executive/export">Download HTML report</button>
   <span class="cmd-item">{{ ui::icon("csv") }}<button type="submit" form="report-form" formaction="/reports/executive/export" name="format" value="csv" class="cmd">Download CSV</button></span>
   <span class="cmd-item">{{ ui::icon("download") }}<button type="submit" form="report-form" formaction="/reports/executive/export" name="format" value="json" class="cmd">Download JSON</button></span>

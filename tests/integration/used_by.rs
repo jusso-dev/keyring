@@ -246,16 +246,16 @@ async fn a_log_that_starts_late_says_since_when() {
     let (_, html) = w.page("/v/kv-test/secrets/quiet").await;
     let p = panel(&html);
     assert!(p.contains(&format!(
-        "No secret reads found in the available logs since {day}, the day of this vault&#39;s first event in them. Logs may be"
+        "No secret reads found in the available logs since {day}, the day of this vault&#39;s first event in this period. Logs may be"
     )), "{p}");
     assert_no_assurance(p);
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
     let p = panel(&html);
     assert!(p.contains("alex@example.com"));
     assert!(p.contains(&format!(
-        "The first event from this vault in its log is from {day}. Uses before then aren&#39;t counted."
+        "The first event from this vault in this period is from {day}. If its log starts there, uses before then aren&#39;t counted."
     )) || p.contains(&format!(
-        "The first event from this vault in its log is from {day}. Uses before then aren't counted."
+        "The first event from this vault in this period is from {day}. If its log starts there, uses before then aren't counted."
     )));
     assert_coverage(p, 1, 1);
 }

@@ -147,7 +147,7 @@ impl GraphProblem {
             Self::NoConsent => {
                 "Keyring can't search the directory. Either the app registration needs the delegated Microsoft Graph permissions User.ReadBasic.All and GroupMember.Read.All, with admin consent, or your account is a guest's, which can't search it: type the person's object ID instead."
             }
-            Self::SignInAgain => "Your sign-in needs refreshing. Sign out and in again.",
+            Self::SignInAgain => "Your sign-in needs refreshing. Sign in again.",
             Self::Busy => "Microsoft Graph is busy. Try again in a minute.",
             Self::Unavailable => {
                 "Keyring couldn't search the directory just now. Type the person's email address or object ID instead."
