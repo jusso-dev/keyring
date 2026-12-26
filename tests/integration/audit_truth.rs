@@ -273,6 +273,38 @@ async fn an_import_azure_refused_whole_is_logged_as_denied() {
     assert_eq!(whole["ReasonCode"], "none_written");
 }
 
+/// One that wrote some of its secrets, or may have, isn't said to have
+/// written none.
+#[tokio::test]
+async fn an_import_that_went_in_part_is_logged_as_that() {
+    for (how, code) in [
+        (Some(Broken::CutShort), "partly_written"),
+        (Some(Broken::Status(403)), "none_written"),
+        (None, "partly_written"),
+    ] {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = audited(&ingest, &identity).await;
+        let file = support::Part::File("file", ".env", b"A=1\nB=2\n");
+        let res = w
+            .post_multipart("/v/kv-test/secrets/-/import", &[file])
+            .await;
+        let html = support::body_text(res).await;
+        let id = support::hidden_value(&html, "import_id").expect("a preview");
+        if how.is_none() {
+            // Another person made one of them since the preview.
+            w.kv.state.put("A", "theirs");
+        }
+        *w.kv.state.fault.lock().unwrap() = how.map(Fault::writes);
+        w.post("/v/kv-test/secrets/-/import/confirm", &[("import_id", &id)])
+            .await;
+        let rows = events(&w, &ingest, 0, 3).await;
+        let whole = rows.last().unwrap();
+        assert_eq!(whole["Action"], "secret.import", "{rows:#?}");
+        assert_eq!(whole["ReasonCode"], code, "{how:?}: {rows:#?}");
+    }
+}
+
 /// A bulk change is denied as a whole only when Azure refused all of it. One
 /// that got through makes it a partial change, which is another alert.
 #[tokio::test]

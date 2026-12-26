@@ -940,6 +940,45 @@ async fn set_across_environments_enforces_password_policy_owner_reveal_carry_and
     assert!(w.prod.current("db-pass").is_none());
 }
 
+/// The password policy holds for each environment's own value. One that
+/// doesn't meet it is marked as that environment's, and none are written.
+#[tokio::test]
+async fn a_weak_value_for_one_environment_stops_them_all() {
+    let w = multi_world(&[("KEYRING_PASSWORD_POLICY", "min=12,upper,digit")]).await;
+    let post = async |test_value: &str| {
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "StrongDevPass1234"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", test_value),
+            ("owner", "alex@example.com"),
+            ("notify", "ops@example.com"),
+            ("enabled", "1"),
+        ];
+        w.post("/environments/set", &fields).await
+    };
+    let (status, html) = post("Short1").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains("id=\"env-val-2-error\""), "{html}");
+    assert!(!html.contains("id=\"env-val-1-error\""), "{html}");
+    assert!(!html.contains("Short1") && !html.contains("StrongDevPass1234"));
+    assert!(w.dev.current("db-pass").is_none() && w.test.current("db-pass").is_none());
+
+    let (status, html) = post("StrongTestPass5678").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    for (vault, value) in [
+        (&w.dev, "StrongDevPass1234"),
+        (&w.test, "StrongTestPass5678"),
+    ] {
+        let now = vault.current("db-pass").unwrap();
+        assert_eq!(now.value, value);
+        assert_eq!(now.tags["owner"], "alex@example.com");
+        assert_eq!(now.tags["notify"], "ops@example.com");
+    }
+}
+
 #[tokio::test]
 async fn matrix_ignores_unrelated_key_list_failures() {
     let w = multi_world(&[]).await;

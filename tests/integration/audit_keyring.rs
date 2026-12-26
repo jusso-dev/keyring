@@ -176,14 +176,15 @@ async fn filters_go_in_as_literals_and_bad_input_is_refused() {
     assert!(q.contains("let who = \"alex@example.com\";"));
     assert!(q.contains("ago(30d)"));
 
-    for bad in [
-        "/v/kv-test/audit/keyring?item=x%22%20%7C%20union%20*",
-        "/v/kv-test/audit/keyring?person=a%22%3B%20AzureActivity",
-        "/v/kv-test/audit/keyring?action=SecretGet",
-        "/v/kv-test/audit/keyring?action=secret.reveal%22%20or%201%3D%3D1",
+    for (bad, says) in [
+        ("item=x%22%20%7C%20union%20*", "Item names use letters"),
+        ("person=a%22%3B%20AzureActivity", "Search for a person by"),
+        ("action=SecretGet", "Pick an action from the list."),
+        ("action=secret.reveal%22%20or%201%3D%3D1", "Pick an action"),
     ] {
-        let (status, _) = w.page(bad).await;
+        let (status, html) = w.page(&format!("/v/kv-test/audit/keyring?{bad}")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(html.contains(says), "{bad}: {html}");
     }
     assert_eq!(
         w.arm.state.audit_queries.lock().unwrap().len(),

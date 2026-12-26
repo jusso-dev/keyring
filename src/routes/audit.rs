@@ -545,3 +545,31 @@ pub(super) async fn csv(
         w.into_string(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_isnt_said_twice() {
+        for (status, result, says) in [
+            (Some(200), "OK", "200 OK"),
+            (Some(200), "200", "200"),
+            (Some(200), " ", "200"),
+            (None, "Forbidden", "Forbidden"),
+            (None, "", ""),
+        ] {
+            let event = Event {
+                time: String::new(),
+                who: String::new(),
+                operation: String::new(),
+                item: String::new(),
+                result: result.into(),
+                client_ip: String::new(),
+                status,
+                result_type: String::new(),
+            };
+            assert_eq!(result_detail(&event), says);
+        }
+    }
+}

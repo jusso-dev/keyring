@@ -1028,6 +1028,16 @@ mod tests {
         let bare = serde_json::json!({"ruleType": "RoleManagementPolicyEnablementRule",
             "target": {"caller": "EndUser", "level": "Assignment"}});
         assert_eq!(policy_from_rules(&[bare]), Policy::default());
+        // One that doesn't say who it is for, or when, isn't about this.
+        for target in [
+            serde_json::json!({"level": "Assignment"}),
+            serde_json::json!({"caller": "EndUser"}),
+            serde_json::json!({"caller": "EndUser", "level": "Eligibility"}),
+        ] {
+            let rule = serde_json::json!({"ruleType": "RoleManagementPolicyExpirationRule",
+                "maximumDuration": "PT1H", "target": target});
+            assert_eq!(policy_from_rules(&[rule]), Policy::default(), "{target}");
+        }
     }
 
     #[test]

@@ -2317,6 +2317,7 @@ pub(crate) mod tests {
             "https://keyring-mail.email.azure.com",
             "https://a.b.c.communication.azure.com",
             "https://-x.communication.azure.com",
+            "https://x-.communication.azure.com",
             "keyring-mail.communication.azure.com",
         ] {
             let mut env = with_notify(new_identity_env());
