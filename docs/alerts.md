@@ -162,7 +162,7 @@ Every delivery, before anything in its body is read:
 | --- | --- |
 | A bearer token, RS256 only (never `none` or HS*), signed by one of the tenant's published keys (the same cached key set as sign-in; a key Keyring hasn't seen makes it fetch the keys again, at most once every 5 minutes whatever the token says, since claims are read before the signature) | 401 |
 | `iss` is the tenant's v1 (`https://sts.windows.net/<tenant>/`) or v2 (`https://login.microsoftonline.com/<tenant>/v2.0`) issuer, and `tid` is the tenant | 401 |
-| `aud` is exactly `KEYRING_EVENTGRID_AUDIENCE`, or `api://<ENTRA_CLIENT_ID>` when that's unset. Set the template's `entraAudience` to the same | 401 |
+| `aud` is exactly `KEYRING_EVENTGRID_AUDIENCE`, or `api://<ENTRA_CLIENT_ID>` when that's unset. Set the template's `entraAudience` to the same. An app registration that issues v2 tokens, as the Terraform module `entra-app` makes it, needs the client ID in both | 401 |
 | `exp` and `nbf`, with a minute's leeway | 401 |
 | `appid` (v1) or `azp` (v2) is Event Grid's application, and `roles` has `AzureEventGridSecureWebhookSubscriber`. No `scp` (a person's token) | 401 |
 | A request whose token failed takes one from its own counter, 60 a minute. Under it: 401 and an audit event. Over it: 429 with no audit event; a `warn` line, written by the first bad token of a later minute, says how many were dropped. As on every route, each request still gets one line in the request log (method, path and status only). Bad tokens never touch Event Grid's budget below | 401, or 429 over the counter |
@@ -183,7 +183,7 @@ The host templates refuse `expiry` in `notifyTypes`, so set it yourself on the K
 
 ### Who gets the email
 
-- `keyringRecipients` in the template becomes the subscription's `keyring-notify` delivery header. Keyring uses it **only when `KEYRING_NOTIFY_ALLOWED_DOMAINS` is set**, takes at most 10 addresses, parses each strictly and drops any outside the allowed domains. A malformed header refuses the delivery with 400.
+- `keyringRecipients` in the template becomes the subscription's `keyring-notify` delivery header. Keyring uses it **only when `KEYRING_NOTIFY_ALLOWED_DOMAINS` is set**, parses each address strictly and drops any outside the allowed domains. More than 10 addresses, or one that isn't valid, refuses the delivery with 400, and Event Grid doesn't try that one again.
 - Otherwise, or with no header, the email goes to `KEYRING_NOTIFY_ADMINS`.
 
 Without an allow-list, whoever can change an Event Grid subscription could send Keyring's expiry notices anywhere, so the header is ignored. Each address is still held to `KEYRING_NOTIFY_RATE_PER_HOUR` (default 20 an hour per address). When nobody can be sent an event and at least one allowed recipient is over it, the delivery is answered 503 and the event isn't remembered, so Event Grid sends it again later (its 24 hours of retries cover the one-hour window for one event; if far more items expire together than the limit allows in a day, the rest are dead-lettered, so raise the setting). With no admins and no usable header there is nobody to send to: the delivery is answered 200 and nothing is sent, and Keyring warns about that at start. When some recipients are over it and others aren't, the email goes to those under it and counts as sent: it isn't retried, or they would get it twice, so the others miss that one.
@@ -192,7 +192,7 @@ An item's `owner` and `notify` tags can't be used here: reading them needs acces
 
 ### Repeats and answers
 
-Keyring remembers each item, version and event type it has sent for 24 hours, in memory, and doesn't send it again in that time, so Event Grid's retries and repeats send one email. A restart forgets this, so one repeat can follow a restart. At most 10,000 are remembered. When that is full of entries less than a day old, a new event isn't sent and the delivery is answered 503, so Event Grid tries again later; entries are never dropped early, so filling the map can't make a repeat go out.
+Keyring remembers each item, version and event type it has sent for 24 hours, in memory, and doesn't send it again in that time, so Event Grid's retries and repeats send one email. A restart forgets this, so one repeat can follow a restart. With several copies of Keyring, each keeps its own list, and its own hourly limit. At most 10,000 are remembered. When that is full of entries less than a day old, a new event isn't sent and the delivery is answered 503, so Event Grid tries again later; entries are never dropped early, so filling the map can't make a repeat go out.
 
 | Answer | When | Event Grid |
 | --- | --- | --- |
@@ -203,11 +203,11 @@ Keyring remembers each item, version and event type it has sent for 24 hours, in
 | 429 | Over the 120 a minute for good tokens, or over the 60 a minute for bad ones | Retries later |
 | 503 | Keyring's email queue (1,000) or the repeat map is full, every recipient is over `KEYRING_NOTIFY_RATE_PER_HOUR`, or Entra's signing keys couldn't be fetched to check the token (`keys_unavailable`) | Retries later. Events already queued are remembered, so the retry sends only the rest |
 
-Each request that reaches the token check writes one `notify.webhook` audit event with the outcome, a reason code and `notify_event_count`, with no address, except requests over the 60 a minute for bad tokens, which write none. Each email then gets its own `notify.sent` or `notify.failed`.
+Each request that reaches the token check writes one `notify.webhook` audit event with the outcome, a reason code and, once the events could be read, `notify_event_count`, with no address, except requests over the 60 a minute for bad tokens, which write none. Each email then gets its own `notify.sent` or `notify.failed`.
 
 ### Troubleshooting
 
-- **Every delivery is refused with `token_audience`.** If Keyring's app registration issues v2 access tokens (`requestedAccessTokenVersion` 2 in its manifest), `aud` is the client ID GUID, not `api://<client ID>`, so the default audience refuses every delivery. Set `KEYRING_EVENTGRID_AUDIENCE` to the client ID, or leave the registration on v1 tokens. The real-tenant checklist has a row to note which form arrives.
+- **Every delivery is refused with `token_audience`.** If Keyring's app registration issues v2 access tokens (`requestedAccessTokenVersion` 2 in its manifest), `aud` is the client ID GUID, not `api://<client ID>`, so the default audience refuses every delivery. Set `KEYRING_EVENTGRID_AUDIENCE` to the client ID, or leave the registration on v1 tokens. The Terraform module `entra-app` makes a v2 one. Seen in a real tenant on 18-11-2026.
 - **Deliveries refused with `bad_topic`.** The subscription isn't on the vault's own Key Vault system topic. Make it with `infra/alerts/main.bicep`, which uses the vault's system topic.
 - **Deliveries refused with `subscription_not_allowed`.** The vault is in a subscription that isn't in `KEYRING_EVENTGRID_SUBSCRIPTIONS`. Add that subscription's ID to the setting and restart Keyring. Event Grid doesn't retry a 400, so events refused before the change are in the dead-letter container, if you set one.
 - **`recipient_rate_limited` with 503.** Every recipient had `KEYRING_NOTIFY_RATE_PER_HOUR` emails in the last hour. Event Grid retries; raise the setting if many items expire together.
@@ -241,7 +241,7 @@ Keyring's audit page shows who read what when you look. To hear about it without
 
 The read and purge rules run every 5 minutes (`evaluationFrequency`) and take what reached the workspace since the last run. The refusal rule runs every 5 minutes and counts what reached it in the last 15. Going by arrival rather than by the time of the event means a late row is still looked at, up to 2 hours late: Key Vault's log usually takes 3 to 10 minutes to arrive.
 
-Each alert goes to an action group, which emails the addresses you give and can call a webhook. The alert says who (UPN, app ID or object ID, the same as the audit page), what (the operation and the item's name), the caller's IP address and the time window (the 2 hours each run looks back over, not the time of the event, which the audit page has). Key Vault's log has no values in it, so no alert can carry one. The read and purge alerts also come for an attempt Key Vault refused: `ResultSignature` says `Forbidden` rather than `OK` or `NoContent`. A request with no token doesn't count: Azure's SDKs send one before each first read, to learn where to sign in. A refusal alert names the caller, the operations refused and the addresses they came from.
+Each alert goes to an action group, which emails the addresses you give and can call a webhook. The alert says who (UPN, app ID or object ID, the same as the audit page), what (the operation and the item's name), the caller's IP address and the time window (the 2 hours each run looks back over, not the time of the event, which the audit page has). Key Vault's log has no values in it, so no alert can carry one. The read and purge alerts also come for an attempt Key Vault refused: `ResultSignature` says `Forbidden` rather than `OK` or `NoContent`. A try at a watched name that isn't in the vault raises one too, with neither. A request with no token doesn't count: Azure's SDKs send one before each first read, to learn where to sign in. A refusal alert names the caller, the operations refused and the addresses they came from.
 
 Logs take a few minutes to reach the workspace, so an alert usually arrives 5 to 15 minutes after the read.
 
@@ -310,7 +310,7 @@ Keyring itself gets 403s when someone opens a vault they lack a role on, so one 
 
 ### Cost
 
-Log search alert rules are charged per rule and per time series they watch (each distinct caller, operation and item in a run counts as one). Check current [Azure Monitor](https://azure.microsoft.com/pricing/details/monitor/) pricing for your region. Action group emails are free up to a generous monthly limit.
+Log search alert rules are charged per rule and per time series they watch (each distinct caller, operation, item, result and address in a run counts as one). Check current [Azure Monitor](https://azure.microsoft.com/pricing/details/monitor/) pricing for your region. Action group emails are free up to a generous monthly limit.
 
 ### Turn it off
 

@@ -684,6 +684,24 @@ fn files_under(places: &[&str]) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// The app registration's URI is a resource of its own, and Event Grid's app
+/// role is added by hand (docs/alerts.md). The registration would take off,
+/// at the next apply, what it isn't told to leave alone.
+#[test]
+fn the_app_registration_leaves_alone_what_others_set() {
+    let module = include_str!("../../infra/terraform/modules/entra-app/main.tf");
+    assert!(module.contains("resource \"azuread_application_identifier_uri\""));
+    let start = module
+        .find("resource \"azuread_application\" \"this\" {")
+        .unwrap();
+    let app = &module[start..start + module[start..].find("\n}\n").unwrap()];
+    assert!(
+        app.contains("ignore_changes = [identifier_uris, app_role]"),
+        "{app}"
+    );
+    assert!(!app.contains("identifier_uris ="), "set in two places");
+}
+
 /// The README's Configuration section names every `KEYRING_*` setting that
 /// `src/config.rs` reads (#262). The list comes from the `"KEYRING_..."`
 /// string literals in that file, so a new setting fails here until the

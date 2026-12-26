@@ -827,8 +827,10 @@ impl Session {
     }
 
     /// True when the form's token is this session's, whichever vault it
-    /// was rendered for. Only for forms that don't act on a vault: signing
-    /// out and switching vaults.
+    /// was rendered for. Only for forms that aren't about the vault being
+    /// looked at: signing out, switching vaults, the generator, forgetting a
+    /// file; and Set across environments, which shows and names every vault
+    /// it writes to.
     pub fn csrf_matches_any(&self, presented: &str) -> bool {
         self.csrf_vault(presented).is_some()
     }

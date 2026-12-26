@@ -38,7 +38,19 @@ const GROUP_TAGS: [&str; 6] = [
 ];
 
 /// Common vault name suffixes mapped to their normalised environment label.
-const NAME_SUFFIXES: [(&str, &str); 15] = [
+/// The first that fits counts, so what only ends in `-prod` comes before it.
+const NAME_SUFFIXES: [(&str, &str); 26] = [
+    ("-non-production", "nonprod"),
+    ("-nonproduction", "nonprod"),
+    ("-non-prod", "nonprod"),
+    ("-nonprod", "nonprod"),
+    ("-non-prd", "nonprod"),
+    ("-nonprd", "nonprod"),
+    ("-pre-production", "preprod"),
+    ("-preproduction", "preprod"),
+    ("-pre-prod", "preprod"),
+    ("-pre-prd", "preprod"),
+    ("-preprd", "preprod"),
     ("-development", "dev"),
     ("-dev", "dev"),
     ("-testing", "test"),
@@ -120,8 +132,8 @@ impl EnvLabel {
                 "local" | "sandbox" | "sbx" => 5,
                 "dev" | "development" => 10,
                 "test" | "tst" | "testing" | "qa" | "sit" => 20,
-                "uat" | "stage" | "staging" | "preprod" | "preproduction" | "ppd" | "nonprod"
-                | "nonproduction" => 30,
+                "uat" | "stage" | "staging" | "preprod" | "preprd" | "preproduction" | "ppd"
+                | "nonprod" | "nonprd" | "nonproduction" => 30,
                 "prod" | "prd" | "production" | "live"
                     if matches!(before, "non" | "not" | "no" | "pre") =>
                 {
@@ -931,6 +943,37 @@ mod tests {
 
         let unknown = vault("kv-shared", &[]);
         assert!(EnvLabel::of(&unknown).is_empty());
+    }
+
+    /// `non-prod` and `pre-prod` end in `-prod`, and are not production. Nor
+    /// is `kv-app-non` the workload.
+    #[test]
+    fn a_name_that_only_ends_in_prod_isnt_production() {
+        for (name, env, production) in [
+            ("kv-app-non-prod", "nonprod", false),
+            ("kv-app-nonprod", "nonprod", false),
+            ("KV-App-Non-Production", "nonprod", false),
+            ("kv-app-non-prd", "nonprod", false),
+            ("kv-app-pre-prod", "preprod", false),
+            ("kv-app-preprod", "preprod", false),
+            ("kv-app-pre-production", "preprod", false),
+            ("kv-app-preproduction", "preprod", false),
+            ("kv-app-pre-prd", "preprod", false),
+            ("kv-app-prod", "prod", true),
+            ("kv-app-production", "prod", true),
+        ] {
+            let v = EnvVault::from_vault(vault(name, &[]));
+            assert_eq!(v.env.name, env, "{name}");
+            assert_eq!(v.env.is_production(), production, "{name}");
+            let group = v.group.unwrap();
+            assert!(group.eq_ignore_ascii_case("kv-app"), "{name}: {group}");
+        }
+        // Together they are one group, in the order things are promoted.
+        let names = ["kv-app-prod", "kv-app-non-prod", "kv-app-dev"];
+        let groups = discover_groups(&names.map(|n| vault(n, &[])));
+        assert_eq!(groups.len(), 1);
+        let order: Vec<_> = groups[0].vaults.iter().map(|v| &v.vault.name).collect();
+        assert_eq!(order, ["kv-app-dev", "kv-app-non-prod", "kv-app-prod"]);
     }
 
     /// A label people write in their own words still says which environment

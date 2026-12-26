@@ -66,6 +66,13 @@ resource "azuread_application" "this" {
     redirect_uris = local.redirect_uris
   }
 
+  # The app ID URI is set below, by its own resource, and Event Grid's app role
+  # by hand (docs/alerts.md). Without this the next apply would take both off:
+  # without the URI nobody can sign in.
+  lifecycle {
+    ignore_changes = [identifier_uris, app_role]
+  }
+
   # When the person signed in, for KEYRING_STEP_UP_MAX_AGE. Entra leaves it out
   # of the ID token unless the app asks for it.
   optional_claims {

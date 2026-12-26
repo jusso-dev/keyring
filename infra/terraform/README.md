@@ -3,7 +3,7 @@
 Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `azurerm ~> 5.15`, `azapi ~> 2.0`, optional `azuread ~> 3.0`) mirroring the security invariants of Keyring's Bicep templates in `infra/`:
 
 - **Zero standing user-vault roles:** Keyring's user-assigned managed identity only receives `Key Vault Secrets User` on its own config vault, `Monitoring Metrics Publisher` on its own audit DCR (when enabled), and the two-action ACS email sender role on its own Communication Services resource (when enabled).
-- **None of Keyring's own secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment. **State still holds keys of two Azure resources**, because the `azurerm` provider records them, though Keyring never uses them. The Container Apps stack makes a Log Analytics workspace for the environment's console logs, and state has its shared keys: whoever reads them could write false log lines there. With `notify_domain` set, state has the Communication Services resource's access keys: whoever reads those could send email from that resource, past Keyring's allow-list and rate limit. So keep state encrypted and as tightly held as the resources themselves. The Bicep templates have no state. The Container Apps one reads the workspace's key as it deploys, to give it to the environment, and none reads the Communication Services keys.
+- **None of Keyring's own secrets in Terraform state:** `session-secret` (and `entra-client-secret` if not using federated credentials) are never Terraform variables or resources; populate them directly in the config vault after deployment. **State still holds keys of Azure's own**, because the `azurerm` provider records them, though Keyring never uses them. The App Service stack's state has the site's publishing user name and password, which the stack turns off. The Container Apps stack makes a Log Analytics workspace for the environment's console logs, and state has its shared keys: whoever reads them could write false log lines there. With `notify_domain` set, state has the Communication Services resource's access keys: whoever reads those could send email from that resource, past Keyring's allow-list and rate limit. So keep state encrypted and as tightly held as the resources themselves. The Bicep templates have no state. The Container Apps one reads the workspace's key as it deploys, to give it to the environment, and none reads the Communication Services keys.
 - **Schema parity enforced by tests:** `tests/audit_events.rs` verifies that `modules/audit-sink/main.tf` defines the exact same `KeyringAudit_CL` column schema as `src/audit/sink.rs` and `infra/modules/audit-sink.bicep`.
 
 ## Layout
@@ -13,7 +13,7 @@ Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `az
 | `modules/config-vault/` | Config Key Vault (RBAC, 90-day soft delete, purge protection, optional private endpoint) + user-assigned managed identity |
 | `modules/audit-sink/` | `KeyringAudit_CL` custom Log Analytics table, Direct DCR, and `Monitoring Metrics Publisher` role |
 | `modules/notify/` | Azure Communication Services email + two-action custom sender role (no access keys) |
-| `modules/entra-app/` | Single-tenant Entra ID app registration (`api://<client_id>/access_as_user`, delegated permissions only, redirect URIs, optional federated credential for Keyring's managed identity) |
+| `modules/entra-app/` | Single-tenant Entra ID app registration (`api://<client_id>/access_as_user`, delegated permissions only, redirect URIs, optional federated credential for Keyring's managed identity). Its tokens are v2, so expiry email through Keyring's own webhook needs `KEYRING_EVENTGRID_AUDIENCE` set to the client ID ([alerts.md](../../docs/alerts.md#what-keyring-checks)) |
 | `stacks/container-apps/` | Enterprise Azure Container Apps deployment (internal/external ingress, a delegated /27 VNet subnet, zone redundancy, private DNS, audit sink, ACS email) |
 | `stacks/app-service/` | Enterprise Azure App Service (Linux container) deployment (VNet integration, inbound & config-vault private endpoints, zone redundancy, ARR affinity, diagnostic logs) |
 | `stacks/vm/` | Enterprise Azure VM / Confidential VM deployment (Trusted Launch or AMD SEV-SNP Confidential VM, private VNet NIC, NSG, IMDS managed identity, Compute Gallery image or Azure Linux 3.0) |
@@ -25,7 +25,8 @@ AzureRM 5 leaves Azure resource provider registration to the subscription admini
 ```sh
 cd infra/terraform/stacks/container-apps
 cp terraform.tfvars.example terraform.tfvars
-# Edit terraform.tfvars (never committed; .gitignore skips *.tfvars)
+# Edit terraform.tfvars (never committed; .gitignore skips *.tfvars).
+# Its allowed_ip_ranges is only an example: with it as it is, nobody can reach Keyring.
 
 terraform init
 # First pass: create the config vault and managed identity
@@ -35,7 +36,8 @@ terraform apply -var="config_only=true"
 az role assignment create --role "Key Vault Secrets Officer" --assignee <your sign-in name> \
   --scope $(az keyvault show -n <config_vault_name> --query id -o tsv)
 
-# Set session-secret in the config vault (and add the federated credential in Entra)
+# Set session-secret in the config vault (and add the federated credential in Entra).
+# With config_vault_private_endpoint_subnet_id set, do it from inside that network.
 az keyvault secret set --vault-name <config_vault_name> --name session-secret --value "$(openssl rand -base64 48)"
 
 # Second pass: deploy the Container App

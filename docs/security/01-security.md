@@ -11,18 +11,18 @@ Out of scope: Microsoft's underlying platform controls (Entra ID, Azure Key Vaul
 | Principle | What it means in Keyring |
 |---|---|
 | Act strictly as the person | Every Key Vault, Resource Graph, ARM, Log Analytics and Microsoft Graph (sharing) call carries an on-behalf-of (OBO) token for the signed-in person. Keyring's managed identity has no role on any vault people use: only Key Vault Secrets User on Keyring's own config vault |
-| Store nothing | No database and no disk writes. Sessions, OBO tokens and short-lived metadata caches exist only in server memory; restarting Keyring clears them |
+| Store nothing | No database and no disk writes. Sessions, with each person's access and refresh tokens, short-lived metadata caches, and a file or import being looked over (a private key, or values, for up to 10 minutes) exist only in server memory; restarting Keyring clears them |
 | Fail closed | Malformed startup settings stop the process; unknown `keyring-reveal` values act as `none`; degraded audit sink blocks reveals when `KEYRING_AUDIT_REQUIRED=true`; missing or invalid form tokens, origins, reasons or webhook JWTs are refused before any downstream call |
 | Never log or echo secrets | Secret values, private keys, tokens, cookies, query strings, headers and Azure error messages are never logged by Keyring (tested at `TRACE` in text and JSON) and never written back into forms on validation failure |
-| Complete audit coverage | Every mutating or reveal POST route goes through `audited(...)` and emits exactly one schema-versioned audit event regardless of outcome (`tests/audit_events.rs`) |
+| Complete audit coverage | Every mutating or reveal POST route goes through `audited(...)` and emits a schema-versioned audit event regardless of outcome, and one more for each item or vault that an import, bulk change, copy or set across environments writes (`tests/audit_events.rs`) |
 | Minimal, verified supply chain | Single static Rust binary (~8 MB distroless image), `forbid(unsafe_code)`, no Node.js or npm in the product, `cargo deny` and `cargo audit` on every change, CycloneDX SBOMs and signed release provenance |
-| Honest control boundaries | Keyring controls (step-up, reason gate, password policy, owner rule, reveal limits, duplicate-value guard) protect the Keyring path and audit trail; every page and document states plainly that Azure CLI and portal users are governed by Azure RBAC and Conditional Access |
+| Honest control boundaries | Keyring controls (step-up, reason gate, password policy, owner rule, reveal limits, duplicate-value guard) protect the Keyring path and audit trail; the documents, and the pages for reveal limits and the password policy, state plainly that Azure CLI and portal users are governed by Azure RBAC and Conditional Access |
 
 # Trust boundaries and identities
 
 | Boundary | From | To | Authentication | Authorisation |
 |---|---|---|---|---|
-| B1 | Browser | Keyring | Random 256-bit session ID in `HttpOnly`, `SameSite=Lax`, `__Host-` (HTTPS) cookie; OIDC Auth Code + PKCE (S256) + state + nonce | Session validity (1 hour idle, 12 hours absolute); per-vault CSRF token and Origin check on every non-GET |
+| B1 | Browser | Keyring | Random 256-bit session ID in `HttpOnly`, `SameSite=Lax`, `__Host-` (HTTPS) cookie; OIDC Auth Code + PKCE (S256) + state + nonce | Session validity (1 hour idle, 12 hours absolute); CSRF token and Origin check on every non-GET. The token is bound to a vault wherever the page is about one; Set across environments, which names every vault it writes to, takes this session's token for any |
 | B2 | Keyring | Entra ID token endpoint | Federated managed identity assertion (`api://AzureADTokenExchange`) or client secret | Delegated-only app registration; OBO exchange requires a live user token |
 | B3 | Keyring | Azure Key Vault (`*.vault.azure.net`) | User's OBO token for `https://vault.azure.net` | Azure RBAC or Key Vault access policies on the vault or item |
 | B4 | Keyring | Azure Resource Manager & Resource Graph | User's OBO token for `https://management.azure.com` | User's Azure Reader / PIM / Role Assignment permissions; Security Reader (or Reader) for Defender for Key Vault plans and alerts in `securityresources`, which Keyring reads and never changes. Alert text is untrusted: cleaned, escaped and formula-guarded, with only Azure portal links kept |
@@ -31,6 +31,7 @@ Out of scope: Microsoft's underlying platform controls (Entra ID, Azure Key Vaul
 | B7 | Keyring | Azure Monitor Logs Ingestion API (audit sink) | Keyring's user-assigned managed identity (`https://monitor.azure.com`) | **Monitoring Metrics Publisher** on the single `KeyringAudit_CL` data collection rule only |
 | B8 | Keyring | Azure Communication Services (email) | Keyring's user-assigned managed identity (`https://communication.azure.com`) | Custom role with only `CommunicationServices/Read` and `/Write` on the single ACS resource |
 | B9 | Azure Event Grid | Keyring `/hooks/eventgrid` | App-only Entra JWT (RS256, tenant JWKS, issuer, audience, Event Grid app ID, subscriber app role) | `topic` must be a Key Vault resource ID; subscription checked against `KEYRING_EVENTGRID_SUBSCRIPTIONS` |
+| B10 | Keyring | Azure Blob Storage (only with `KEYRING_WRITE_LOCK_ACCOUNT`) | Keyring's user-assigned managed identity (`https://storage.azure.com`) | **Storage Blob Data Contributor** on the one container of write claims, which hold no value or name |
 
 ## Managed identity least privilege
 
@@ -68,15 +69,16 @@ Each control below maps directly to its implementation in `src/` and automated v
 | C17 | TLS (rustls + ring), HTTPS-only outbound, fixed public cloud hosts, no redirects | `src/http.rs`, `src/config.rs` | `tests/integration/hardening.rs`, `tests/integration/federated.rs` |
 | C18 | Server & memory limits (512 connections, header/request timeouts, bounded queues) | `src/serve.rs`, `src/routes/mod.rs`, `src/azure/fanout.rs` | `tests/integration/serve.rs`, `tests/integration/hardening.rs` |
 | C19 | Supply-chain controls (`Cargo.lock`, `deny.toml`, SBOMs, pinned actions/digests) | `deny.toml`, `Dockerfile`, `.github/workflows/*.yml` | CI `cargo deny`, `cargo audit`, `cargo cyclonedx` |
-| C20 | Runtime hardening (`forbid(unsafe_code)`, distroless, non-root, read-only FS, unwind) | `Cargo.toml`, `Dockerfile`, `src/routes/mod.rs` | CI container checks, `src/routes/mod.rs` panic test |
+| C20 | Runtime hardening (`forbid(unsafe_code)`, distroless, non-root, unwind; a read-only file system on the VM and in the `docker run` examples, as App Service and Container Apps have no setting for it) | `Cargo.toml`, `Dockerfile`, `src/routes/mod.rs` | CI container checks, `src/routes/mod.rs` panic test |
 | C21 | Browser data limits (30 s auto-hide, clipboard clear, safe pins cleared on sign-out) | `static/app.js`, `static/pins.js` | `tests/js/*.test.mjs`, `tests/integration/pins.rs` |
-| C22 | Store nothing (no database, no disk writes, short-lived memory caches) | Whole codebase | `Dockerfile` (`--read-only`), `tests/no_secrets_in_logs.rs` |
+| C22 | Store nothing (no database, no disk writes, short-lived memory caches) | Whole codebase | `.github/workflows/ci.yml` (runs the image with `--read-only`), `tests/no_secrets_in_logs.rs` |
 | C23 | Per-item reveal limits (`keyring-reveal`: `copy-only` or `none`, fail-closed) | `src/reveal_limit.rs`, `src/routes/reveal_limit.rs` | `tests/integration/reveal_limits.rs`, `tests/reveal_limits_log.rs` |
 | C24 | Access request rate limits, owner-only routing and anti-phishing quoting | `src/routes/access_request.rs`, `src/notify/access.rs` | `tests/integration/access_request.rs` |
 | C25 | Activity email allow-list gating, IP redaction and per-item rate cap | `src/notify/activity.rs` | `tests/integration/activity_emails.rs` |
-| C26 | Secret sharing scope pinning, PIM enforcement (no silent fallback) & revoke bounds | `src/routes/share.rs`, `src/azure/share.rs` | `tests/integration/share.rs` |
+| C26 | Secret sharing scope pinning, PIM enforcement (a policy that refuses is never stepped round; with no PIM licence the page says so and a plain assignment is made, marked Overdue at its end) & revoke bounds | `src/routes/share.rs`, `src/azure/share.rs` | `tests/integration/share.rs` |
 | C27 | Narrow delegated Graph use (sharing only, never group members, never logged) | `src/azure/graph.rs`, `static/share.js` | `tests/integration/share.rs`, `tests/no_secrets_in_logs.rs` |
-| C28 | Multi-environment safety (value-blind matrix, duplicate-value guard across prod/non-prod, stricter reveal-limit carry-forward, per-vault audit events) | `src/environments.rs`, `src/routes/environments.rs` | `tests/integration/environments.rs`, `tests/audit_events.rs`, `tests/integration/accessibility.rs` |
+| C28 | Multi-environment safety (value-blind matrix, duplicate-value guard within one form, stricter reveal-limit carry-forward, per-vault audit events) | `src/environments.rs`, `src/routes/environments.rs` | `tests/integration/environments.rs`, `tests/audit_events.rs`, `tests/integration/accessibility.rs` |
+| C29 | Defender alert text kept as data (cleaned, capped, escaped, formula-guarded; Azure portal links only) | `src/defender.rs`, `src/azure/defender.rs`, `templates/defender.html` | `tests/integration/defender.rs` |
 :::
 
 # Fail-closed and refusal behaviour
@@ -84,11 +86,11 @@ Each control below maps directly to its implementation in `src/` and automated v
 | Condition | Result | Audit event |
 |---|---|---|
 | Invalid or missing startup variable (including unresolved `@Microsoft.KeyVault(...)` or weak `SESSION_SECRET`) | Process refuses to start with explicit variable name | Startup error on stderr |
-| Forged, missing or cross-vault CSRF token | HTTP 403 / stale form page; zero Azure calls | `outcome=refused`, `reason_code=csrf` |
+| Forged or missing CSRF token, or one for another vault where the page is about one | HTTP 403 / stale form page; zero Azure calls | `outcome=refused`, `reason_code=csrf` |
 | Cross-site `Origin` / `Sec-Fetch-Site` on any non-GET (except `/hooks/eventgrid`) | HTTP 403; zero Azure calls | `outcome=refused`, `reason_code=cross_site` |
-| Audit sink degraded for > 60 s with `KEYRING_AUDIT_REQUIRED=true` | Reveals, copies and private key downloads refused (HTTP 503) | `outcome=refused`, `reason_code=audit_unavailable` |
+| Audit sink degraded for > 60 s, or its queue full, with `KEYRING_AUDIT_REQUIRED=true` | Reveals, copies, shares, taking a share back, and private key downloads refused (HTTP 503) | `outcome=refused`, `reason_code=audit_unavailable` |
 | Unknown `keyring-reveal` tag value or case variant | Treated as `none` (refuses reveal, copy and private key download) | `outcome=refused`, `reason_code=reveal_limited` |
-| Duplicate secret value entered across prod and non-prod in `/environments/set` without explicit confirmation | HTTP 422 inline refusal; zero vaults written; values never echoed | `secret.multi_env_set`, `outcome=refused`, `reason_code=invalid_request` |
+| The same value entered for two environments in `/environments/set` without explicit confirmation | HTTP 422 inline refusal; zero vaults written; values never echoed | `secret.multi_env_set`, `outcome=refused`, `reason_code=invalid_request` |
 | Event Grid delivery from unlisted subscription (`KEYRING_EVENTGRID_SUBSCRIPTIONS`) | HTTP 400; no dedupe or email queued | `notify.webhook`, `outcome=refused`, `reason_code=subscription_not_allowed` |
 | Unhandled panic in a request handler | HTTP 500 plain page with security headers; panic message never logged; other sessions survive | Request error line (location only) |
 
@@ -104,11 +106,11 @@ The highest-impact threats and residual risks for security reviewers are summari
 |---|---|---|---|---|
 | T1 | Elevation | Keyring used to reach vaults a person cannot access | C1, C2 (OBO only, zero vault role on managed identity) | None beyond the person's own Azure RBAC |
 | T2 | Spoofing | Stolen session cookie | C4, C10 (`HttpOnly`, `__Host-`, 1 h idle / 12 h max, step-up max age) | Valid until idle/max timeout or sign-out; set `KEYRING_STEP_UP_MAX_AGE` |
-| T3 | Elevation | Managed identity abused as an app-only client | C2 (delegated-only app registration) | Holds while no application permissions are added to the registration |
+| T3 | Elevation | Managed identity abused as an app-only client | C2 (delegated-only app registration) | Holds while no application permissions are added to the registration. Without the federated credential, a stolen identity token can read the client secret from Keyring's config vault |
 | T12 | Info disclosure | Secret values or tokens written to logs | C8 (`Secret` redaction, zeroise, TRACE log tests) | Copies inside upstream HTTP/OIDC crates are not zeroised |
 | T28 | Info disclosure | Bypassing Keyring UI controls via Azure CLI or portal | C23, C10, C11, C16 | Keyring controls apply only to Keyring; enforce Conditional Access on Key Vault for all paths |
 | T29 | Elevation | Stolen session used to share secrets (`KEYRING_SHARING=true`) | C26, C10, C11, C13, Sentinel shares rule | Step-up and reason gate are opt-in; enable both when sharing is on |
-| T35 | Info disclosure | Reusing a dev/test secret value in production via `/environments/set` | C28 (in-memory duplicate check blocks prod/non-prod reuse unless confirmed; never logs values) | An operator can still tick confirmation for genuinely shared credentials; Sentinel and audit events record every vault written |
+| T35 | Info disclosure | Reusing a dev/test secret value in production via `/environments/set` | C28 (in-memory duplicate check refuses a value typed for two environments unless confirmed; never logs values) | An operator can still tick confirmation for genuinely shared credentials, save the same value in two goes, or use Copy to another vault; Sentinel and audit events record every vault written |
 | T36 | Tampering | Multi-environment write attempting to weaken an existing vault's `keyring-reveal` limit | C23, C28 (fail-closed preflight metadata verification refuses writes if existing metadata cannot be checked; `reveal_limit::carry` preserves stricter limit on every target vault) | Azure Key Vault `SetSecret` lacks server-side version preconditions, so a concurrent admin tightening `keyring-reveal` between preflight and `PUT` is a narrow race; loosening intentionally requires the item's Edit details flow with step-up and reason |
 | T39 | Spoofing, DoS | Keyring reachable by anyone on the internet | Templates deploy privately or with trusted IP ranges only (deny by default, SCM too) and accept only single IPv4 ranges of /16 or narrower; the inbound Event Grid route is refused | A hand-built front end can still open it; pair trusted ranges with Conditional Access |
 
@@ -137,14 +139,17 @@ Keyring gives Security Operations Centres (SOCs) four correlated, zero-secret te
 ![SOC logging, correlation and Sentinel telemetry pipeline.](../diagrams/drawio/export/07-soc-logging-telemetry.png)
 :::
 
-SOC analysts join these streams via three keys, the first once it is confirmed that your vault records Keyring's request ID (`docs/sentinel.md`): `KvRequestId == AZKVAuditLogs.CorrelationId`, `ActorObjectId == SigninLogs.UserId`, and `SessionRef` (an HMAC-SHA256 session handle that never exposes cookies). Enable `KEYRING_AUDIT_REQUIRED=true` in production so reveals, copies, shares and private key downloads fail closed if the audit sink degrades for more than 60 seconds, and deploy `infra/sentinel/main.bicep` for the ASIM Audit Event parser (`vimAuditEventKeyring`), eight scheduled analytic rules, six hunting queries and the Keyring Audit workbook. See `docs/sentinel.md` and Section 10 of the Design Document for full KQL playbooks, MITRE ATT&CK mappings and triage runbooks.
+SOC analysts join these streams via two keys, the first once it is confirmed that your vault records Keyring's request ID (`docs/sentinel.md`): `KvRequestId == AZKVAuditLogs.CorrelationId` and `ActorObjectId == SigninLogs.UserId`. `SessionRef` (an HMAC-SHA256 session handle that never exposes cookies) groups one session's events in Keyring's own table. Enable `KEYRING_AUDIT_REQUIRED=true` in production so reveals, copies, shares and private key downloads fail closed if the audit sink degrades for more than 60 seconds, and deploy `infra/sentinel/main.bicep` for the ASIM Audit Event parser (`vimAuditEventKeyring`), eight scheduled analytic rules (all created off, and two of them only with `keyringOutboundIps` set), six hunting queries and the Keyring Audit workbook. See `docs/sentinel.md` and Section 10 of the Design Document for full KQL playbooks, MITRE ATT&CK mappings and triage runbooks.
 
 # Verification boundaries
 
 ::: unconfirmed
-**Confirmed on a real tenant:** Key Vault REST calls for secrets, certificates and keys (11–13 November 2026) and an interactive browser run against a real Entra tenant (17 November 2026).
+**Confirmed on a real tenant** (the record of runs is in `docs/real-vault-checklist.md`):
 
-**Verified against comprehensive mock services only:** Production App Service and Container Apps deployments, Entra PIM activation and approval flows, Conditional Access `acrs` step-up, the Logs Ingestion audit sink and Microsoft Sentinel rules, secret sharing through PIM `AdminAssign`, and multi-environment comparison and writes. Confirmed on a real tenant on 18-11-2026: email from an Azure-managed domain, and the Event Grid webhook's validation and delivery. A custom email domain, and the health and role use emails, are still to confirm.
+- Key Vault REST calls for secrets, certificates and keys (11 to 22 November 2026), and Keyring's Defender query against real Resource Graph (23 November)
+- signing in and using Keyring in a browser (17 November)
+- a deployment to Azure with email from an Azure-managed domain, and the Event Grid webhook's validation and delivery (18 November)
+- the demand for MFA when Conditional Access wants it for Azure Resource Manager (19 November).
 
-Before production go-live, execute and sign off every applicable row of `docs/real-vault-checklist.md` in a non-production Azure subscription.
+**Tested against mock services only:** PIM activation and approval, Conditional Access step-up, the audit sink and the Sentinel rules on a real workspace, sharing through PIM, comparing and writing across environments, a custom email domain, and the health and role use emails. The rows for them in the checklist are still open.
 :::
