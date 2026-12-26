@@ -1131,7 +1131,7 @@ fn horizon(n: &ItemCounts) -> Vec<HorizonBar> {
             "0-30d",
             n.within_30,
             "bar-danger",
-            "#dc2626",
+            "#c81e32",
             // Two of the dashboard's groups: 7 days, and 8 to 30.
             "/expiry",
         ),
@@ -1156,7 +1156,7 @@ fn horizon(n: &ItemCounts) -> Vec<HorizonBar> {
             "180d+",
             n.later,
             "bar-ok",
-            "#0f766e",
+            "#117a49",
             "/expiry?group=later",
         ),
         (

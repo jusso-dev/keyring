@@ -10,6 +10,16 @@ const DESIGN: &str = include_str!("../../design.md");
 /// Lightness (0 to 1), chroma and hue in degrees.
 type Oklch = (f64, f64, f64);
 
+/// The numbers in an `oklch(48% 0.19 258)`.
+fn oklch(value: &str) -> Option<Oklch> {
+    let inner = value.strip_prefix("oklch(")?.strip_suffix(')')?;
+    let mut n = inner
+        .split_whitespace()
+        .map(|n| n.trim_end_matches('%').parse::<f64>().unwrap());
+    let colour = (n.next()? / 100.0, n.next()?, n.next()?);
+    n.next().is_none().then_some(colour)
+}
+
 /// `--color-<name>` to its OKLCH value, as written and as numbers.
 fn tokens() -> BTreeMap<&'static str, (&'static str, Oklch)> {
     CSS.lines()
@@ -17,15 +27,9 @@ fn tokens() -> BTreeMap<&'static str, (&'static str, Oklch)> {
         .filter_map(|l| l.split_once(':'))
         .map(|(name, value)| {
             let value = value.split(';').next().unwrap().trim();
-            let numbers: Vec<f64> = value
-                .strip_prefix("oklch(")
-                .and_then(|v| v.strip_suffix(')'))
-                .unwrap_or_else(|| panic!("--color-{name} isn't oklch(): {value}"))
-                .split_whitespace()
-                .map(|n| n.trim_end_matches('%').parse().unwrap())
-                .collect();
-            assert_eq!(numbers.len(), 3, "--color-{name}: {value}");
-            (name, (value, (numbers[0] / 100.0, numbers[1], numbers[2])))
+            let colour =
+                oklch(value).unwrap_or_else(|| panic!("--color-{name} isn't oklch(): {value}"));
+            (name, (value, colour))
         })
         .collect()
 }
@@ -242,6 +246,26 @@ fn the_stylesheet_keeps_to_the_type_shape_and_decoration_rules() {
             !colour.iter().any(|c| value.contains(c)),
             "not a token: {at}"
         );
+    }
+}
+
+/// The preview of a report has the colour that its download has, and white
+/// text is readable on it.
+#[test]
+fn a_reports_preview_has_its_colour() {
+    let css = css();
+    let all = declarations(&css);
+    for theme in keyring::executive::ReportTheme::ALL {
+        let class = format!(".report-theme-{}", theme.slug());
+        let (_, _, value) = all.iter().find(|(s, ..)| *s == class).unwrap();
+        let colour = oklch(value).unwrap();
+        let [r, g, b] = srgb(colour);
+        assert_eq!(
+            format!("#{r:02x}{g:02x}{b:02x}"),
+            theme.primary_hex(),
+            "{class}"
+        );
+        assert!(contrast(colour, (1.0, 0.0, 0.0)) >= 4.5, "{class}");
     }
 }
 

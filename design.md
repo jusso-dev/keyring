@@ -219,7 +219,8 @@ heights and three weights.
 - **Top bar** (48px, dark chrome): the mark and "Keyring", then the vault
   switcher (a "Vault" label, the vault name and "Change vault", or "Choose
   a vault"), the global search, and the signed-in person with "Sign out"
-  at the right. Below 48rem it wraps and search takes its own row.
+  at the right. Below 48rem it wraps: the mark and the vault share a row,
+  then search, then the person.
 - **Search** is a plain GET form to `/search` with a visually hidden
   label, styled like the Azure portal's: a 20rem field on chrome-2 with a
   rule-strong border, chrome-ink text and a leading 16px search icon in
@@ -238,8 +239,8 @@ heights and three weights.
   Each item has a hand-drawn 16px inline SVG icon (`aria-hidden`, drawn in
   `currentColor`), placed beside the link inside the item so the link's
   text is just its label. The current item has the accent tint, a 3px accent
-  bar on the left and weight 600. Below 48rem the groups become wrapping
-  rows, labels hidden, with an underline for the current item.
+  bar on the left and weight 600. Below 48rem the items wrap in one run,
+  group labels hidden, with an underline for the current one.
 - **Work area**: paper background. Panels and tables sit on white.
 
 ## Page header

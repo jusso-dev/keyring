@@ -968,7 +968,7 @@ details.bulk > summary {
 details.bulk > summary { list-style: none; }
 details.bulk > summary::-webkit-details-marker { display: none; }
 details.bulk[open] > summary::after { margin-top: 0.125rem; transform: rotate(225deg); }
-details.bulk > .filters { border-left: 0; border-right: 0; border-radius: 0; background: var(--color-paper); }
+details.bulk > .filters:last-child { margin: 0; border-width: 1px 0 0; border-radius: 0; background: var(--color-paper); }
 details.bulk:not([open]) + .table-wrap table, details.bulk + .table-wrap table { border-top-left-radius: 0; border-top-right-radius: 0; }
 
 /* There is more of the table past the edge (static/behaviors.js says so). */
@@ -1606,12 +1606,13 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 .report-cover { padding: var(--space-md); border-radius: var(--radius); color: var(--color-accent-ink); background: var(--color-chrome); }
 .report-cover p { margin: 0; }
 .report-cover-title { margin: var(--space-2xs) 0; font-size: var(--text-title); line-height: var(--lh-title); font-weight: 600; }
-.report-theme-cobalt { background: oklch(41% 0.18 258); }
-.report-theme-navy { background: oklch(28% 0.09 258); }
-.report-theme-emerald { background: oklch(42% 0.13 156); }
-.report-theme-slate { background: oklch(36% 0.03 255); }
-.report-theme-burgundy { background: oklch(38% 0.14 12); }
-.report-theme-teal { background: oklch(44% 0.1 210); }
+/* As the downloaded report has them: tests/integration/design.rs compares. */
+.report-theme-cobalt { background: oklch(51.94% 0.2217 261.71); }
+.report-theme-navy { background: oklch(30.5% 0.084 261.9); }
+.report-theme-emerald { background: oklch(50% 0.112 158.1); }
+.report-theme-slate { background: oklch(37.2% 0.039 257.3); }
+.report-theme-burgundy { background: oklch(41% 0.15 10.3); }
+.report-theme-teal { background: oklch(49.53% 0.0826 211.8); }
 .report-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-sm); margin: var(--space-sm) 0; }
 .report-figures > div { display: flex; flex-direction: column; }
 .report-figures dt { color: var(--color-ink-2); }
@@ -1641,11 +1642,12 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 @media (max-width: 48rem) {
   input:not([type="checkbox"]):not([type="radio"]), select, textarea, textarea.mono:not([readonly]) { font-size: var(--text-subtitle); line-height: var(--lh-subtitle); }
   .layout { grid-template-columns: minmax(0, 1fr); align-content: start; }
-  .brand { min-width: 0; }
-  .side-nav { border-right: none; border-bottom: 1px solid var(--color-rail-rule); padding: var(--space-3xs) var(--space-2xs); display: flex; flex-wrap: wrap; gap: 0 var(--space-2xs); }
-  .nav-group + .nav-group { margin-top: 0; padding-top: 0; border-top: 0; }
+  .brand > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .vault-picker { flex: 0 1 auto; }
+  .side-nav { border-right: none; border-bottom: 1px solid var(--color-rail-rule); padding: var(--space-3xs) var(--space-2xs); display: flex; flex-wrap: wrap; gap: 0 2px; }
+  .nav-group { display: contents; }
   .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; padding: 0; }
-  .side-nav ul { display: flex; flex-wrap: wrap; gap: 0 2px; }
+  .side-nav ul { display: contents; }
   .side-nav li + li { margin-top: 0; }
   .nav-icon { display: none; }
   .side-nav a { border-left: none; border-radius: var(--radius) var(--radius) 0 0; border-bottom: 3px solid transparent; padding: var(--space-3xs) var(--space-2xs); }
