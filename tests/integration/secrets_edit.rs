@@ -167,6 +167,15 @@ async fn a_name_that_isnt_free_keeps_the_form() {
         assert!(!html.contains("typed-Value-1"), "{code}");
         assert!(!html.contains("private detail"), "{code}");
     }
+    // Key Vault says no more than "Conflict", and it is a deleted one.
+    w.kv.state.put("db", "x");
+    w.kv.state.soft_delete("db");
+    let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, "Conflict");
+    *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+    let form = [("name", "db"), ("value", "x"), ("enabled", "on")];
+    let html = body_text(w.post("/v/kv-test/secrets/-/new", &form).await).await;
+    assert!(html.contains("Review and recover db"), "{html}");
+    assert!(!html.contains("id=\"name-error\""), "{html}");
 }
 
 #[tokio::test]

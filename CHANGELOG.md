@@ -55,6 +55,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- On a secret's page, **Across environments** said "None" for the expiry, owner and last change of the secret in a vault that couldn't be read, or where the name belongs to a certificate. It says **Not read** and **On the certificate**.
 - A bulk change, an import and **Set across environments** said "Sign in again" whenever Keyring couldn't get a token, even when Entra ID couldn't be reached or an admin had to approve Keyring first. Each says which, as do the notes on a vault that couldn't be read.
 - The audit event of a new secret or certificate whose name was taken had the reason and request ID of Keyring's look-up to find out why, not of the write.
 - A certificate's **Other names** said "None" when it only had a user principal name, a directory name or a registered ID. They are listed now, and a name of a kind Keyring can't read is said to be there.

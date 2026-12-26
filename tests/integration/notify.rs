@@ -472,6 +472,33 @@ async fn shutdown_says_when_an_email_may_have_been_sent() {
     }
 }
 
+/// Still waiting for a token to send it with, nothing has gone to ACS, even
+/// if the email before it may have.
+#[tokio::test]
+async fn shutdown_before_a_token_came_is_not_maybe_sent() {
+    let r = rig_with(|s| {
+        s.tuning.give_up_after = Duration::from_millis(200);
+        s.tuning.shutdown_grace = Duration::from_millis(100);
+    })
+    .await;
+    // The first is given up on after a server error, which says nothing.
+    let busy = std::iter::repeat_n(Answer::Status(500, None), 100);
+    r.acs.state.script.lock().unwrap().extend(busy);
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("the first to end", || r.n.health().unknown == 1).await;
+    // The next is refused, so Keyring asks for a new token, slowly.
+    r.acs.state.script.lock().unwrap().clear();
+    let refused = Answer::Status(401, None);
+    r.acs.state.script.lock().unwrap().push_back(refused);
+    *r.identity.state.delay.lock().unwrap() = Duration::from_secs(30);
+    let tries = r.acs.state.attempts().len();
+    assert!(r.n.enqueue(notice(&["bo@example.com"])).is_queued());
+    until("the refusal", || r.acs.state.attempts().len() == tries + 1).await;
+    r.n.shutdown().await;
+    let h = r.n.health();
+    assert_eq!((h.unknown, h.dropped_at_shutdown), (1, 1), "{h:?}");
+}
+
 #[tokio::test]
 async fn shutdown_counts_an_accepted_email_waiting_for_a_check_slot() {
     // Nine accepted, eight checks busy: the ninth waits for a slot, and

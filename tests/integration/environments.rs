@@ -366,7 +366,8 @@ async fn other_environments_are_asked_for_the_one_name() {
     *w.prod.delay.lock().unwrap() = std::time::Duration::from_secs(60);
     let (status, html) = w.get(page).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(html.matches(">Not read<").count(), 1, "{html}");
+    let unread = html.matches(">Not read<").count();
+    assert_eq!(unread, 4, "one vault's four cells: {html}");
     assert!(html.contains("Disabled"), "the others still show");
 }
 
@@ -498,6 +499,35 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
             "{said}: Azure's own words"
         );
     }
+}
+
+/// Beside a secret, each other environment has what is known of it there. A
+/// vault that couldn't be read isn't said to have no expiry and no owner, nor
+/// is a certificate's own secret.
+#[tokio::test]
+async fn an_environment_that_wasnt_read_isnt_said_to_have_none() {
+    let w = multi_world(&[]).await;
+    w.dev.put("api-key", "x");
+    w.test.add_cert("api-key", true, "UEZY");
+    let refused = (Method::GET, "/versions".to_owned(), 403, "ForbiddenByRbac");
+    w.prod.fail_each.lock().unwrap().push(refused);
+    let list = (Method::GET, "/secrets$".to_owned(), 403, "ForbiddenByRbac");
+    w.prod.fail_each.lock().unwrap().push(list);
+    let (status, html) = w.get("/v/kv-payments-dev/secrets/api-key").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = |vault: &str| -> String {
+        let table = html.split("id=\"env-siblings-caption\"").nth(1).unwrap();
+        let row = table.split("<tr>").find(|r| r.contains(vault)).unwrap();
+        row.split("</tr>").next().unwrap().to_owned()
+    };
+    let prod = row("kv-payments-prod");
+    assert_eq!(prod.matches(">Not read<").count(), 4, "{prod}");
+    let test = row("kv-payments-test");
+    assert!(test.contains(">Belongs to a certificate<"), "{test}");
+    assert_eq!(test.matches(">On the certificate<").count(), 3, "{test}");
+    assert!(!prod.contains(">None<") && !test.contains(">None<"));
+    // One that was read, and has none, does say so.
+    assert!(row("kv-payments-dev").contains(">None<"));
 }
 
 /// What the form was checked against may be a minute old, so each vault's
