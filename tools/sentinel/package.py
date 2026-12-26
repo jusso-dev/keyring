@@ -206,6 +206,8 @@ def build_main_template() -> dict[str, Any]:
         schema_version = str(parser["Normalization"]["Version"])
 
         saved_search_props: dict[str, Any] = {
+            # Without it Azure refuses to change a saved search it already has.
+            "etag": "*",
             "category": "ASIM",
             "displayName": title,
             "query": query,
@@ -322,6 +324,8 @@ def build_main_template() -> dict[str, Any]:
                 "eventGroupingSettings", {"aggregationKind": "AlertPerResult"}
             ),
         }
+        if rule.get("incidentConfiguration"):
+            rule_template_props["incidentConfiguration"] = rule["incidentConfiguration"]
 
         nested_rule = {
             "type": "Microsoft.OperationalInsights/workspaces/providers/alertRuleTemplates",

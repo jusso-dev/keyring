@@ -10,8 +10,9 @@
 //   off, and each is turned on by its own parameter. Deploying with the
 //   defaults creates nothing that raises an alert.
 //
-// The two rules that compare with Key Vault's log need Keyring's outbound
-// addresses (keyringOutboundIps). With none, they aren't created at all.
+// The two rules that compare with Key Vault's log need the addresses Key
+// Vault sees Keyring at (keyringOutboundIps). With none, they aren't created
+// at all.
 //
 // Keyring stores nothing and runs nothing for this: Sentinel runs the rules
 // as itself. The query text lives in the .kql files next to this one, which
@@ -40,20 +41,20 @@ param deployHuntingQueries bool = true
 @description('Add the Keyring workbook.')
 param deployWorkbook bool = true
 
-@description('Which table the vaults\' diagnostic settings write Key Vault\'s log to, for the two rules that compare with it: AzureDiagnostics or AZKVAuditLogs ("Resource specific").')
+@description('Which table the vaults\' diagnostic settings write Key Vault\'s log to, for the two rules and the hunting query that compare with it: AzureDiagnostics or AZKVAuditLogs ("Resource specific").')
 @allowed([
   'AzureDiagnostics'
   'AZKVAuditLogs'
 ])
 param keyVaultTable string = 'AzureDiagnostics'
 
-@description('Keyring\'s outbound IP addresses, as Key Vault sees them (the App Service outbound addresses, or the Container Apps environment\'s static outbound IP or NAT gateway). Keyring can\'t know these itself. Leave empty and the audit gap and unmatched SecretGet rules aren\'t created.')
+@description('Addresses Key Vault sees Keyring at, each an address or a range such as 10.20.0.0/27: the App Service outbound addresses, or the Container Apps environment\'s static outbound IP. With virtual network integration, the NAT gateway or firewall\'s public address, and Keyring\'s own subnet for vaults it reaches by private endpoint. Keyring can\'t know these itself. Leave empty and the audit gap and unmatched SecretGet rules aren\'t created.')
 param keyringOutboundIps array = []
 
 @description('Names of Keyring\'s own config vaults (configVaultName in the host template). Azure reads the session secret from there as Keyring\'s identity, from Keyring\'s addresses, with no person and no Keyring event, so the audit gap and unmatched SecretGet rules leave these vaults out. Needed when the config vault logs to this workspace, which it does when auditWorkspaceId names it.')
 param keyringConfigVaults array = []
 
-@description('Minutes rows can take to arrive in KeyringAudit_CL after they happen. Each rule looks back this much further than it runs, and counts a row in the run after it arrives, so a late row is neither missed nor raised twice. Measure it in your workspace (see docs/sentinel.md) and set it above what you see.')
+@description('Minutes rows can take to arrive in KeyringAudit_CL after they happen. Each rule looks back this much further than its window, and counts a row once it arrives, so a late row isn\'t missed. Measure it in your workspace (see docs/sentinel.md) and set it above what you see.')
 @minValue(0)
 @maxValue(60)
 param ingestionDelayMinutes int = 10
@@ -64,7 +65,7 @@ param enableManyReveals bool = false
 @description('Values read and private keys downloaded by one person in the window that raise an alert.')
 @minValue(2)
 param revealThreshold int = 20
-@description('Window for the many reveals rule, in minutes. The rule also runs this often.')
+@description('Window for the many reveals rule, in minutes. The rule runs this often, or every 15 minutes if the window is longer.')
 @minValue(5)
 @maxValue(1440)
 param revealWindowMinutes int = 60
@@ -78,7 +79,7 @@ param enableRevealNewIp bool = false
 param newIpWindowHours int = 1
 
 // Denied across vaults
-@description('Turn on: one person denied by Key Vault in several vaults (probing).')
+@description('Turn on: one person denied by Azure for want of a role or an access policy in several vaults (probing). One press of "Set across environments" isn\'t counted.')
 param enableDeniedProbing bool = false
 @description('Distinct vaults one person must be denied in to raise an alert.')
 @minValue(2)
@@ -86,13 +87,13 @@ param probingVaults int = 3
 @description('Denied events one person must have, across those vaults, to raise an alert.')
 @minValue(1)
 param probingDenied int = 5
-@description('Window for the probing rule, in minutes. The rule also runs this often.')
+@description('Window for the probing rule, in minutes. The rule runs this often, or every 15 minutes if the window is longer.')
 @minValue(5)
 @maxValue(1440)
 param probingWindowMinutes int = 60
 
 // Outside working hours
-@description('Turn on: a purge, private key download or other watched action outside working hours.')
+@description('Turn on: a purge, private key download or other watched action outside working hours. What Keyring refused, and items a bulk change had no need to change, aren\'t counted.')
 param enableOffHours bool = false
 @description('Actions the working hours rule watches, by exact name.')
 param offHoursActions array = [
@@ -136,18 +137,18 @@ param enableAppAttack bool = false
 @description('Such refusals from one address in the window that raise an alert.')
 @minValue(1)
 param attackThreshold int = 5
-@description('Window for the attack rule, in minutes. The rule also runs this often.')
+@description('Window for the attack rule, in minutes. The rule runs this often, or every 15 minutes if the window is longer.')
 @minValue(5)
 @maxValue(1440)
 param attackWindowMinutes int = 15
 
 // Shares (#286)
-@description('Turn on: a secret shared through Keyring with a guest account, or more than shareThreshold shares by one person in the window.')
+@description('Turn on: a secret shared through Keyring with a guest account, or more than shareThreshold shares by one person in the window. A guest inside a group isn\'t seen: a share to a group is recorded as one to a group.')
 param enableShares bool = false
 @description('Shares by one person in the window above which an alert is raised.')
 @minValue(1)
 param shareThreshold int = 5
-@description('Window for the shares rule, in minutes. The rule also runs this often.')
+@description('Window for the shares rule, in minutes. The rule runs this often, or every 15 minutes if the window is longer.')
 @minValue(5)
 @maxValue(1440)
 param shareWindowMinutes int = 60
@@ -190,6 +191,14 @@ var keyVaultLet = 'let keyringIps = ${ipsLiteral};\nlet configVaults = ${configV
 var hasIps = !empty(keyringOutboundIps)
 var delayLet = 'let delay = ${ingestionDelayMinutes}m;\n'
 
+// The rules that count over a window run every 15 minutes, or every window if
+// that is shorter, so that a burst isn't split between two runs that each see
+// too little of it. A burst still going then raises an alert in each run:
+// incidentBy puts them in one incident.
+var revealStep = min(revealWindowMinutes, 15)
+var probingStep = min(probingWindowMinutes, 15)
+var attackStep = min(attackWindowMinutes, 15)
+var shareStep = min(shareWindowMinutes, 15)
 
 var accountEntity = {
   entityType: 'Account'
@@ -224,11 +233,12 @@ var allRules = [
     enabled: enableManyReveals
     displayName: 'Keyring: many secret reveals by one person'
     description: 'One person revealed or copied secret values or downloaded private keys through Keyring ${revealThreshold} or more times in ${revealWindowMinutes} minutes.'
-    query: 'let window = ${revealWindowMinutes}m;\n${delayLet}let revealThreshold = ${revealThreshold};\n${loadTextContent('rules/many-reveals.kql')}'
-    frequency: 'PT${revealWindowMinutes}M'
-    period: 'PT${revealWindowMinutes + ingestionDelayMinutes}M'
+    query: 'let window = ${revealWindowMinutes}m;\n${delayLet}let step = ${revealStep}m;\nlet revealThreshold = ${revealThreshold};\n${loadTextContent('rules/many-reveals.kql')}'
+    frequency: 'PT${revealStep}M'
+    period: 'PT${revealWindowMinutes + ingestionDelayMinutes + revealStep}M'
     tactics: ['CredentialAccess', 'Collection']
     entities: [accountEntity, ipEntity]
+    incidentBy: ['Account']
   }
   {
     key: 'reveal-new-ip'
@@ -241,18 +251,20 @@ var allRules = [
     period: 'P14D'
     tactics: ['CredentialAccess', 'InitialAccess']
     entities: [accountEntity, ipEntity]
+    incidentBy: []
   }
   {
     key: 'denied-probing'
     create: true
     enabled: enableDeniedProbing
     displayName: 'Keyring: one person denied in several vaults'
-    description: 'Key Vault denied one person through Keyring at least ${probingDenied} times across ${probingVaults} or more vaults in ${probingWindowMinutes} minutes.'
-    query: 'let window = ${probingWindowMinutes}m;\n${delayLet}let probingVaults = ${probingVaults};\nlet probingDenied = ${probingDenied};\n${loadTextContent('rules/denied-probing.kql')}'
-    frequency: 'PT${probingWindowMinutes}M'
-    period: 'PT${probingWindowMinutes + ingestionDelayMinutes}M'
+    description: 'Azure denied one person through Keyring for want of a role or an access policy at least ${probingDenied} times across ${probingVaults} or more vaults in ${probingWindowMinutes} minutes.'
+    query: 'let window = ${probingWindowMinutes}m;\n${delayLet}let step = ${probingStep}m;\nlet probingVaults = ${probingVaults};\nlet probingDenied = ${probingDenied};\n${loadTextContent('rules/denied-probing.kql')}'
+    frequency: 'PT${probingStep}M'
+    period: 'PT${probingWindowMinutes + ingestionDelayMinutes + probingStep}M'
     tactics: ['Discovery']
     entities: [accountEntity, ipEntity]
+    incidentBy: ['Account']
   }
   {
     key: 'off-hours'
@@ -265,6 +277,7 @@ var allRules = [
     period: 'PT${offHoursWindowMinutes + ingestionDelayMinutes}M'
     tactics: ['Impact', 'CredentialAccess']
     entities: [accountEntity, ipEntity]
+    incidentBy: []
   }
   {
     key: 'app-attack'
@@ -272,11 +285,12 @@ var allRules = [
     enabled: enableAppAttack
     displayName: 'Keyring: forged or cross-site requests'
     description: 'Keyring refused ${attackThreshold} or more requests from one address in ${attackWindowMinutes} minutes as a forged form (csrf) or a cross-site post (cross_site): a possible attack on Keyring itself.'
-    query: 'let window = ${attackWindowMinutes}m;\n${delayLet}let attackThreshold = ${attackThreshold};\n${loadTextContent('rules/app-attack.kql')}'
-    frequency: 'PT${attackWindowMinutes}M'
-    period: 'PT${attackWindowMinutes + ingestionDelayMinutes}M'
+    query: 'let window = ${attackWindowMinutes}m;\n${delayLet}let step = ${attackStep}m;\nlet attackThreshold = ${attackThreshold};\n${loadTextContent('rules/app-attack.kql')}'
+    frequency: 'PT${attackStep}M'
+    period: 'PT${attackWindowMinutes + ingestionDelayMinutes + attackStep}M'
     tactics: ['InitialAccess']
     entities: [ipEntity, accountEntity]
+    incidentBy: ['IP']
   }
   {
     key: 'shares'
@@ -284,23 +298,25 @@ var allRules = [
     enabled: enableShares
     displayName: 'Keyring: secret shared with a guest, or many shares'
     description: 'A person shared a secret through Keyring with a guest account, or made more than ${shareThreshold} shares in ${shareWindowMinutes} minutes. A share is a Key Vault Secrets User assignment made as that person.'
-    query: 'let window = ${shareWindowMinutes}m;\n${delayLet}let shareThreshold = ${shareThreshold};\n${loadTextContent('rules/shares.kql')}'
-    frequency: 'PT${shareWindowMinutes}M'
-    period: 'PT${shareWindowMinutes + ingestionDelayMinutes}M'
+    query: 'let window = ${shareWindowMinutes}m;\n${delayLet}let step = ${shareStep}m;\nlet shareThreshold = ${shareThreshold};\n${loadTextContent('rules/shares.kql')}'
+    frequency: 'PT${shareStep}M'
+    period: 'PT${shareWindowMinutes + ingestionDelayMinutes + shareStep}M'
     tactics: ['Persistence', 'CredentialAccess']
     entities: [accountEntity, ipEntity]
+    incidentBy: ['Account']
   }
   {
     key: 'audit-gap'
     create: hasIps
     enabled: enableAuditGap
     displayName: 'Keyring: no audit events while Key Vault saw Keyring'
-    description: 'No Keyring audit events in ${auditGapHours} hours, while Key Vault logged reads or changes from Keyring\'s outbound addresses. The audit sink may be broken or turned off.'
-    query: 'let window = ${auditGapHours}h;\n${keyVaultLet}${loadTextContent('rules/audit-gap.kql')}'
+    description: 'No Keyring audit events in ${auditGapHours} hours, while Key Vault logged reads or changes from Keyring\'s addresses. The audit sink may be broken or turned off.'
+    query: 'let window = ${auditGapHours}h;\n${delayLet}${keyVaultLet}${loadTextContent('rules/audit-gap.kql')}'
     frequency: 'PT${auditGapHours}H'
-    period: 'PT${auditGapHours}H'
+    period: 'PT${auditGapHours * 60 + ingestionDelayMinutes}M'
     tactics: ['DefenseEvasion']
     entities: [vaultEntity, keyVaultIpEntity]
+    incidentBy: []
   }
   {
     key: 'unmatched-secret-get'
@@ -322,6 +338,7 @@ var allRules = [
       keyVaultIpEntity
       vaultEntity
     ]
+    incidentBy: []
   }
 ]
 
@@ -352,10 +369,12 @@ resource alertRules 'Microsoft.SecurityInsights/alertRules@2024-09-01' = [
       incidentConfiguration: {
         createIncident: true
         groupingConfiguration: {
-          enabled: false
+          enabled: !empty(rule.incidentBy)
           reopenClosedIncident: false
           lookbackDuration: 'PT5H'
-          matchingMethod: 'AllEntities'
+          // Azure refuses 'Selected' with nothing selected.
+          matchingMethod: empty(rule.incidentBy) ? 'AllEntities' : 'Selected'
+          groupByEntities: rule.incidentBy
         }
       }
     }
@@ -448,7 +467,7 @@ var huntingQueries = [
     key: 'side-by-side'
     displayName: 'Keyring: Key Vault\'s log beside Keyring\'s'
     description: 'Every Key Vault call for one vault, with the Keyring event that made it, if any. The CorrelationId match is still to be confirmed on a real vault.'
-    query: loadTextContent('hunting/side-by-side.kql')
+    query: 'let KeyVaultCalls = ${keyVaultSource};\n${loadTextContent('hunting/side-by-side.kql')}'
     tactics: 'DefenseEvasion'
   }
 ]

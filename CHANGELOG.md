@@ -81,6 +81,13 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - **My access** offered **Activate** for an eligible role that an admin has also given outright at the same scope, which PIM can only refuse. It says **On now**.
 - Uploading a `.pem` in which one certificate's last line is cut short lost the private key after it: the check said that the key belongs to the certificate, and Key Vault then refused the file.
 - **Deleted secrets** and **Deleted keys** offered **Recover** and **Permanently delete** on the secret and key behind a deleted certificate, which only come back, or go, with the certificate. They are marked **Managed by a certificate** and lead to it.
+- The Sentinel rules, tried for the first time on a KQL engine and with events over time instead of one set of rows:
+  - The rules that count (many reveals, denied in several vaults, forged requests, shares) missed a burst that fell across two runs: 38 reads in 49 minutes could raise nothing at a threshold of 20. They run every 15 minutes, and a burst that goes on stays in one incident.
+  - The working hours rule raised an alert for each of the 100 items of a bulk change, and for what Keyring refused. It raises one for each person, action and vault.
+  - The probing rule fired on one press of "Set across environments" by somebody without a role on the vaults, and on a vault's firewall.
+  - The audit gap rule didn't see an outage in which people only edited items, nor a call from the subnet of a private endpoint, and could fire when Keyring's row was a little later than Key Vault's.
+  - `keyringOutboundIps` takes ranges as well as addresses.
+- The Sentinel hunting query that puts Key Vault's log beside Keyring's reads the table chosen by `keyVaultTable`, the ones for values read and private keys downloaded leave out attempts that failed, and the packaged solution can be deployed over an earlier one.
 - Two Sentinel rules compared names to the letter, though Key Vault's are the same in any case: the one for probing could count a vault twice, and the one for reads with no event could match nothing.
 - Sharing a secret with somebody who has it already said only "Not shared" when PIM refused it. It says **Already shared**, how to change the end date, and that Azure takes some minutes to finish a revoke.
 - **Environments** called a secret **In sync** when one of the vaults compared couldn't be read. It says **In sync where read**, on the page and in the CSV.

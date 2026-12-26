@@ -1025,7 +1025,7 @@ pub(crate) async fn apply<K: Which>(
                         Ok(Worked::Changed(words))
                     }
                     Plan::NoChange(words) => {
-                        audit::end(Outcome::Success, "no_change");
+                        audit::end(Outcome::Success, audit::NO_CHANGE);
                         Ok(Worked::NoChange(words))
                     }
                     Plan::Blocked(why, words) => {

@@ -1,14 +1,15 @@
 // Many secret values read or private keys downloaded by one person in a short
 // time. Copying a secret to another vault reads it as well.
-// Rows can arrive late, so the rule looks back window + delay, and only
-// alerts when a row counted arrived in the last window.
-// Set by main.bicep: window, delay, revealThreshold
+// Runs every step, so that no burst is split between two runs. Rows can
+// arrive late, so it looks back window + delay + step, and only alerts when a
+// row counted arrived since the last run.
+// Set by main.bicep: window, delay, step, revealThreshold
 KeyringAudit_CL
-| where TimeGenerated > ago(window + delay)
+| where TimeGenerated > ago(window + delay + step)
 | where Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key") and Outcome == "success"
 | summarize Reveals = count(), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
     ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
     FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
     LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
     by ActorObjectId
-| where Reveals >= revealThreshold and LastArrived > ago(window)
+| where Reveals >= revealThreshold and LastArrived > ago(step)

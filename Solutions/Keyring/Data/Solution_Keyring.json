@@ -30,7 +30,7 @@
   ],
   "Metadata": "SolutionMetadata.json",
   "BasePath": "Solutions/Keyring",
-  "Version": "3.0.0",
+  "Version": "3.1.0",
   "TemplateSpec": true,
   "Is1PConnector": false
 }

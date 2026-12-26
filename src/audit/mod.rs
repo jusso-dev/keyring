@@ -906,6 +906,10 @@ pub const CANCELLED: &str = "cancelled";
 /// the item was in progress, or the shared claims couldn't be reached.
 pub const ITEM_BUSY: &str = "item_busy";
 
+/// The reason code of a success that had nothing to do: the item, or the
+/// role, was already as asked.
+pub const NO_CHANGE: &str = "no_change";
+
 /// See [`ITEM_BUSY`].
 pub fn note_item_busy() {
     note(|d| d.azure = Some((Outcome::Failed, ITEM_BUSY.to_owned())));

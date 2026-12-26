@@ -90,7 +90,7 @@
       "name": "top-vaults",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where isnotempty(Vault)\n| summarize Events = count(), Reveals = countif(Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\")), People = dcount(ActorObjectId) by Vault\n| top 20 by Events",
+        "query": "KeyringAudit_CL\n| where isnotempty(Vault)\n| summarize Events = count(), Reveals = countif(Action in (\"secret.reveal\", \"secret.copy.read\", \"certificate.download_private_key\") and Outcome == \"success\"), People = dcount(ActorObjectId) by Vault\n| top 20 by Events",
         "size": 0,
         "title": "Top vaults by activity",
         "timeContextFromParameter": "TimeRange",

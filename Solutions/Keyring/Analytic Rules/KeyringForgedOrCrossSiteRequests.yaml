@@ -9,7 +9,7 @@ requiredDataConnectors:
     dataTypes:
       - KeyringAudit_CL
 queryFrequency: 15m
-queryPeriod: 25m
+queryPeriod: 40m
 triggerOperator: gt
 triggerThreshold: 0
 tactics:
@@ -19,20 +19,22 @@ relevantTechniques:
 query: |
   let window = 15m;
   let delay = 10m;
+  let step = 15m;
   let attackThreshold = 5;
   // Requests Keyring refused as a forged form or a cross-site post: a possible
   // attack on Keyring itself.
-  // Looks back window + delay for late rows; alerts only when a row counted
-  // arrived in the last window.
-  // Set by main.bicep: window, delay, attackThreshold
+  // Runs every step, so that no burst is split between two runs. Looks back
+  // window + delay + step for late rows, and alerts only when a row counted
+  // arrived since the last run.
+  // Set by main.bicep: window, delay, step, attackThreshold
   KeyringAudit_CL
-  | where TimeGenerated > ago(window + delay)
+  | where TimeGenerated > ago(window + delay + step)
   | where Outcome == "refused" and ReasonCode in ("csrf", "cross_site")
   | summarize Refused = count(), Reasons = make_set(ReasonCode, 5), Actions = make_set(Action, 10),
       UserAgents = make_set(UserAgent, 5), take_any(ActorObjectId, ActorUpn),
       LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated), LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
       by ClientIp
-  | where Refused >= attackThreshold and LastArrived > ago(window)
+  | where Refused >= attackThreshold and LastArrived > ago(step)
 entityMappings:
   - entityType: IP
     fieldMappings:
@@ -46,5 +48,14 @@ entityMappings:
         columnName: ActorUpn
 eventGroupingSettings:
   aggregationKind: AlertPerResult
-version: 1.0.0
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - IP
+version: 1.1.0
 kind: Scheduled

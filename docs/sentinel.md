@@ -17,8 +17,8 @@ Before enabling Sentinel rules in production, confirm these six baseline setting
 1. **Structured logs & sink on**: set `KEYRING_LOG_FORMAT=json` and configure `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID` and `KEYRING_AUDIT_STREAM` (`infra/modules/audit-sink.bicep`).
 2. **Fail-closed reveals**: set `KEYRING_AUDIT_REQUIRED=true` so reveals, copies, shares and private key downloads pause if the audit sink degrades for more than 60 seconds.
 3. **True client IPs**: set `KEYRING_TRUSTED_PROXY_HOPS` to match your reverse proxy / Front Door / Application Gateway hop count so `reveal-new-ip` and `app-attack` see real browser IPs.
-4. **Reason & ticket enrichment**: set `KEYRING_REQUIRE_REASON=reveal` (or `all`) and `KEYRING_REASON_TICKET_PATTERN` so every sensitive audit row carries change/incident context.
-5. **Diagnostic settings on every vault**: verify all production Key Vaults send `AuditEvent` to Log Analytics (`AZKVAuditLogs` preferred) using Keyring's **Vault health** view.
+4. **Reason & ticket enrichment**: set `KEYRING_REQUIRE_REASON=reveal` (or `all`) and `KEYRING_REASON_TICKET_PATTERN` so audit rows carry change/incident context. `reveal` asks for one on reveals, copies, shares and private key downloads; `all` on every change too, such as a purge, a delete or a bulk change.
+5. **Diagnostic settings on every vault**: verify all production Key Vaults send `AuditEvent` to Log Analytics (`AZKVAuditLogs` preferred) using the audit log column of Keyring's vault list: **On** means Log Analytics. **On, not in Log Analytics** means the log goes somewhere the rules and Keyring's audit pages can't read, though **Vault health** passes it.
 6. **Health probe monitoring**: probe `/healthz/audit` and `/healthz/notify` from inside your network (both return HTTP 503 when degraded; Azure Monitor's availability tests come from the internet and can't reach them) and enable `health` in `KEYRING_NOTIFY_TYPES`.
 
 ## What is in the table
@@ -31,7 +31,7 @@ One row per event. The columns are `COLUMNS` in `src/audit/sink.rs`, listed with
 | `EventId` | A random ID for the event |
 | `SchemaVersion` | `1` |
 | `Action` | What was done: `secret.reveal`, `secret.import`, `certificate.download_private_key`, `secret.purge`, `session.sign_in` and the rest in deploy.md |
-| `Outcome` | `success`, `denied` (Azure said 401 or 403), `refused` (Keyring's own check said no) or `failed` |
+| `Outcome` | `success`, `denied` (Azure, Entra or PIM said no), `refused` (Keyring's own check said no) or `failed` |
 | `ReasonCode` | Azure's error code, or Keyring's reason, such as `csrf`, `cross_site`, `typed_name_mismatch`, `purge_disabled`, `audit_unavailable` |
 | `ActorObjectId`, `ActorTenantId`, `ActorUpn` | The person, from the verified ID token |
 | `SessionRef` | A keyed hash of the session, so one session's events join up |
@@ -39,6 +39,8 @@ One row per event. The columns are `COLUMNS` in `src/audit/sink.rs`, listed with
 | `Vault`, `ItemKind`, `ItemName`, `ItemVersion` | What was acted on |
 | `KvRequestId` | The `x-ms-client-request-id` Keyring sent on its last Key Vault call for the request |
 | `Reason`, `Ticket` | Free text a person typed: the reason and ticket when `KEYRING_REQUIRE_REASON` is set, the PIM justification and ticket on `role.activate`, and the request reason/ticket on `access.request`; empty otherwise |
+| `Role`, `RoleScope`, `RoleDuration` | The role turned on, turned off, asked for or shared with |
+| `Notify*`, `RevealLimit*`, `Share*` | An email Keyring sent or couldn't, a change to an item's reveal limit, a share: see deploy.md for each |
 | `WriterIdentityClientId`, `KeyringInstance`, `KeyringVersion` | The writer |
 
 No row holds a secret value, a token or Azure's error message.
@@ -79,7 +81,8 @@ Supply `workspaceName` and `location` (defaulting to the resource group's region
 
 ```sh
 cp infra/sentinel/main.example.bicepparam infra/sentinel/main.bicepparam
-# Edit: workspaceName, keyVaultTable, keyringOutboundIps, and the enable... switches you want.
+# Edit: workspaceName, keyVaultTable, keyringOutboundIps, keyringConfigVaults,
+# and the enable... switches you want.
 az deployment group create -g <workspace resource group> \
   -f infra/sentinel/main.bicep -p infra/sentinel/main.bicepparam
 ```
@@ -106,6 +109,8 @@ az deployment group create -g <workspace resource group> \
   --template-file Solutions/Keyring/Package/mainTemplate.json \
   --parameters workspace=<workspace name> workspace-location=<workspace region>
 ```
+
+This adds the parsers, and *templates* of the rules, hunting queries and workbook: no rule runs yet. Create each rule you want from **Analytics > Rule templates**. For the two that compare with Key Vault's log, first fill in `keyringIps` and `configVaults` in the query.
 
 No Logic App playbooks are included; Keyring uses Azure Monitor action groups and Event Grid for expiry and access notifications (`infra/alerts/`).
 
@@ -157,26 +162,34 @@ Check it with Microsoft's testers: `vimAuditEventKeyring | getschema | invoke AS
 
 ## Analytic rules
 
-Each is a Sentinel Scheduled rule, created with `enabled` set to its parameter (default `false`). Each maps the person to an Account entity (Entra object ID and sign-in name) and the address to an IP entity; the two Key Vault rules also map the vault as an Azure resource. Thresholds and windows are parameters. `severity` sets all of them (default `Medium`).
+Each is a Sentinel Scheduled rule, created with `enabled` set to its parameter (default `false`). Each maps the person to an Account entity (Entra object ID and sign-in name) and the address to an IP entity. The two Key Vault rules map the vault as an Azure resource and the address Key Vault saw; the unmatched rule has the person's object ID only, and the audit gap rule no person. Thresholds and windows are parameters. `severity` sets all of them (default `Medium`).
 
 | Rule | File | Turned on by | Parameters |
 | --- | --- | --- | --- |
 | Many secret reveals by one person | `rules/many-reveals.kql` | `enableManyReveals` | `revealThreshold` (20), `revealWindowMinutes` (60). Counts `secret.reveal`, `secret.copy.read` and `certificate.download_private_key` |
-| Secret revealed from a new address | `rules/reveal-new-ip.kql` | `enableRevealNewIp` | `newIpWindowHours` (1). Looks back 14 days. An address is known once the person has read a value from it, or used Keyring from it more than a day before, so signing in there and waiting an hour isn't enough (waiting a day is). Only for people seen more than a day before, so a first use doesn't alert |
-| One person denied in several vaults | `rules/denied-probing.kql` | `enableDeniedProbing` | `probingVaults` (3), `probingDenied` (5), `probingWindowMinutes` (60). Counts `Outcome == "denied"`, which only reads of a value, downloads and changes write. A page Key Vault refuses to fill writes no Keyring event, so someone only opening vaults isn't seen: the refusal alert in [alerts.md](alerts.md#access-alerts) reads Key Vault's own log for that |
-| Sensitive action outside working hours | `rules/off-hours.kql` | `enableOffHours` | `offHoursActions` (the three purges and `certificate.download_private_key`), `offHoursTerms` (`bulk`), `utcOffsetMinutes` (600), `workStartHour` (8), `workEndHour` (18), `workDays` (Monday to Friday), `offHoursWindowMinutes` (15) |
+| Secret revealed from a new address | `rules/reveal-new-ip.kql` | `enableRevealNewIp` | `newIpWindowHours` (1). Looks back 14 days. An address is known once the person has read a value from it, or used Keyring from it more than a day before, so signing in there and waiting an hour isn't enough (waiting a day is). Only for people seen more than a day before, so a first use doesn't alert. Somebody not seen in the last 14 days counts as new, so their first read doesn't either |
+| One person denied in several vaults | `rules/denied-probing.kql` | `enableDeniedProbing` | `probingVaults` (3), `probingDenied` (5), `probingWindowMinutes` (60). Counts what Azure denied for want of a role or an access policy: not a vault's firewall, a disabled item or a sign-in policy. One press of **Set across environments** is denied in up to 8 vaults at once, so the denials must be spread over more than two minutes, or over more than 8 vaults. Only reads of a value, downloads and changes write an event. A page Key Vault refuses to fill writes none, so someone only opening vaults isn't seen: the refusal alert in [alerts.md](alerts.md#access-alerts) reads Key Vault's own log for that, one vault at a time, so one refusal in each of many vaults raises neither |
+| Sensitive action outside working hours | `rules/off-hours.kql` | `enableOffHours` | `offHoursActions` (the three purges and `certificate.download_private_key`), `offHoursTerms` (`bulk`), `utcOffsetMinutes` (600), `workStartHour` (8), `workEndHour` (18), `workDays` (Monday to Friday), `offHoursWindowMinutes` (15). One alert for each person, action and vault in a run, with the items named. What Keyring refused doesn't count, nor an item a bulk change had no need to change |
 | Forged or cross-site requests | `rules/app-attack.kql` | `enableAppAttack` | `attackThreshold` (5), `attackWindowMinutes` (15). Counts `refused` with `csrf` or `cross_site` by address |
-| Secret shared with a guest, or many shares | `rules/shares.kql` | `enableShares` | `shareThreshold` (5), `shareWindowMinutes` (60). Counts successful `share.grant` by person: any share whose `SharePrincipalType` is `guest`, or more than the threshold in the window |
-| No audit events while Key Vault saw Keyring | `rules/audit-gap.kql` | `enableAuditGap` | `auditGapHours` (6), and needs `keyringOutboundIps` |
+| Secret shared with a guest, or many shares | `rules/shares.kql` | `enableShares` | `shareThreshold` (5), `shareWindowMinutes` (60). Counts `share.grant` by person, made or perhaps made (`outcome_unknown`, `cancelled`): any share whose `SharePrincipalType` is `guest`, or more than the threshold in the window. A share to a group is recorded as `group`, so a guest in it isn't seen |
+| No audit events while Key Vault saw Keyring | `rules/audit-gap.kql` | `enableAuditGap` | `auditGapHours` (6), and needs `keyringOutboundIps`. It needs a whole window with no Keyring event at all, so it can take nearly twice `auditGapHours` to notice. One event from any Keyring that writes to the table is enough to keep it quiet |
 | SecretGet from Keyring with no audit event | `rules/unmatched-secret-get.kql` | `enableUnmatchedSecretGet` | Needs `keyringOutboundIps`. Leave off for now (below) |
 
-**Bulk changes.** The working hours rule matches any action with `bulk` as a part of its name (split at `.` and `_`): today `secret.bulk_update`, `certificate.bulk_update` and `key.bulk_update` (#244), one event per item changed, and any bulk action added later.
+**Bulk changes.** The working hours rule matches any action with `bulk` as a part of its name (split at `.` and `_`): today `secret.bulk_update`, `certificate.bulk_update` and `key.bulk_update` (#244), one event for the request and one for each item looked at, and any bulk action added later.
 
-**Late rows.** Rows can reach the table some minutes after they happen. Each rule looks back `ingestionDelayMinutes` (default 10) further than it runs, and counts a row in the run after it arrives (by `ingestion_time()`), so a late row is neither missed nor raised twice. Measure the delay in your workspace with the checklist's "Sentinel: ingestion delay" row and set the parameter above it.
+**Late rows.** Rows can reach the table some minutes after they happen. Every rule but the unmatched one (which looks at calls over an hour old) looks back `ingestionDelayMinutes` (default 10) further than its window, and goes by when a row arrived (`ingestion_time()`), so a late row isn't missed. Measure the delay in your workspace with the checklist's "Sentinel: ingestion delay" row and set the parameter above it.
+
+**Bursts.** The rules that count (many reveals, denied, forged requests, shares) run every 15 minutes, or every window if that is shorter, and look back that much further too. A burst is then never split between two runs that each see too little of it, though they may count up to 25 minutes more than the window, with the defaults. A burst that goes on raises an alert in each run: they join one incident for that person (for forged requests, that address) for five hours.
 
 **Working hours** may run past midnight (`workStartHour` 22, `workEndHour` 6). They use a fixed offset from UTC, so they don't follow daylight saving. Set `utcOffsetMinutes` for the half of the year that matters more, or widen the hours.
 
-**Keyring's outbound addresses.** The last two rules compare with Key Vault's log, which sees Keyring's outbound address, not the browser's. Keyring can't know that address, so give it in `keyringOutboundIps`: the App Service app's outbound IP addresses (`az webapp show --query outboundIpAddresses`), or the Container Apps environment's static outbound IP or NAT gateway. With the list empty, those two rules aren't created at all. Name Keyring's own config vault in `keyringConfigVaults`: Azure reads the session secret from it when Keyring starts and on a refresh, from the same addresses and with no Keyring event, so without this a quiet night can look like a broken sink. Set `keyVaultTable` to the table your vaults' diagnostic settings write to.
+**Keyring's addresses.** The last two rules compare with Key Vault's log, which sees Keyring's address, not the browser's. Keyring can't know that address, so give every one in `keyringOutboundIps`, each an address or a range:
+
+- App Service without virtual network integration: the app's outbound IP addresses (`az webapp show --query outboundIpAddresses`).
+- App Service with `vnetIntegrationSubnetId`, or Container Apps in your own network: the public address of the NAT gateway or firewall that the traffic leaves by. The app's own outbound addresses aren't used then.
+- Vaults that Keyring reaches by private endpoint: the range of Keyring's own subnet, such as `10.20.0.0/27`.
+
+With a wrong or missing address the rules say nothing, so check: look for one of Keyring's reads in Key Vault's log, and compare `CallerIPAddress`. With the list empty, those two rules aren't created at all. Name Keyring's own config vault in `keyringConfigVaults`: Azure reads the session secret from it when Keyring starts and on a refresh, from the same addresses and with no Keyring event, so without this a quiet night can look like a broken sink. Set `keyVaultTable` to the table your vaults' diagnostic settings write to.
 
 **The unmatched SecretGet rule** joins Key Vault's `CorrelationId` to Keyring's `KvRequestId`. That Key Vault records Keyring's `x-ms-client-request-id` as `CorrelationId` hasn't been confirmed on a real vault yet (see the [checklist](real-vault-checklist.md), "Sentinel: kv_request_id is CorrelationId"). Until it has, the rule would alert on every read Keyring makes. Leave `enableUnmatchedSecretGet` off until that row passes. A rollback reads the old value and then writes it, so its event carries the write's request ID; the rule counts a read as matched if the same person has a reveal, rollback, copy or private key download on the same item within two minutes.
 
@@ -195,7 +208,7 @@ Saved under "Hunting Queries", one for each fixed report on Keyring's audit page
 | One person's activity | `hunting/person-activity.kql` |
 | Key Vault's log beside Keyring's, for one vault | `hunting/side-by-side.kql` |
 
-The first five take an optional `who` at the top. The last relies on the `CorrelationId` match above.
+The first four take an optional `who` at the top, part of a sign-in name or a whole object ID. One person's activity needs it. The last needs `vaultName`, and relies on the `CorrelationId` match above.
 
 ## Workbook
 

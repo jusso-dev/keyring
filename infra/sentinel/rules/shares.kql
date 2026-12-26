@@ -1,11 +1,14 @@
 // Secrets shared through Keyring (#286) that need a look: a share to a
 // guest account, or more than shareThreshold shares by one person in the
 // window. A share Azure gave no clear answer to counts too: it may have been
-// made. Rows can arrive late, so the rule looks back window + delay, and
-// only alerts when a row counted arrived in the last window.
-// Set by main.bicep: window, delay, shareThreshold
+// made. A share to a group is recorded as "group", so a guest in it isn't
+// seen here.
+// Runs every step, so that no burst is split between two runs. Rows can
+// arrive late, so it looks back window + delay + step, and only alerts when a
+// row counted arrived since the last run.
+// Set by main.bicep: window, delay, step, shareThreshold
 KeyringAudit_CL
-| where TimeGenerated > ago(window + delay)
+| where TimeGenerated > ago(window + delay + step)
 | where Action == "share.grant"
 | where Outcome == "success" or ReasonCode in ("outcome_unknown", "cancelled")
 | extend PrincipalType = tostring(column_ifexists("SharePrincipalType", "")),
@@ -16,4 +19,4 @@ KeyringAudit_CL
     FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
     LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
     by ActorObjectId
-| where (Guests > 0 or Shares > shareThreshold) and LastArrived > ago(window)
+| where (Guests > 0 or Shares > shareThreshold) and LastArrived > ago(step)

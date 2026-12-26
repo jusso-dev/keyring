@@ -251,12 +251,13 @@ fn every_column_used_is_in_the_table() {
 }
 
 /// The columns of `KeyVaultCalls`, which each `rules/keyvault-*.kql`
-/// projects for the two rules that read Key Vault's log.
+/// projects for the rules and the hunting query that read Key Vault's log.
 const KEY_VAULT_CALLS: &[&str] = &[
     "TimeGenerated",
     "ResourceId",
     "OperationName",
     "Item",
+    "ResultSignature",
     "CallerIpAddress",
     "CorrelationId",
     "CallerObjectId",
@@ -309,6 +310,14 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
             keyring::audit::OUTCOME_UNKNOWN,
             keyring::audit::CANCELLED,
             keyring::audit::ITEM_BUSY,
+            keyring::audit::NO_CHANGE,
+        ])
+        // Azure's own codes for a role or an access policy that isn't there.
+        .chain([
+            "ForbiddenByRbac",
+            "ForbiddenByPolicy",
+            "AccessDenied",
+            "Forbidden",
         ])
         .collect();
     for (file, s) in literals() {
@@ -351,7 +360,7 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
 }
 
 /// The string literals a column is compared with: `Column == "x"`,
-/// `Column in ("x", "y")` and `Column !in (...)`.
+/// `Column != "x"`, `Column in ("x", "y")` and `Column !in (...)`.
 fn compared_with(q: &str, column: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, _) in q.match_indices(column) {
@@ -361,8 +370,9 @@ fn compared_with(q: &str, column: &str) -> Vec<String> {
             continue;
         }
         let rest = q[i + column.len()..].trim_start();
+        let equals = rest.strip_prefix("==").or(rest.strip_prefix("!="));
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        let list = if let Some(r) = rest.strip_prefix("==") {
+        let list = if let Some(r) = equals {
             // Keep both quotes, so the literal check below sees a literal.
             let r = r.trim_start();
             match r.strip_prefix('"').and_then(|t| t.find('"')) {
@@ -720,8 +730,8 @@ fn the_docs_cover_each_rule_and_its_switch() {
 #[test]
 fn compared_with_reads_equality_and_lists() {
     let q = r#"| where Outcome == "success" and ReasonCode in ("csrf", "cross_site")
-| where Outcome !in ("denied") and Verb == "set" and Outcome == other"#;
-    assert_eq!(compared_with(q, "Outcome"), ["success", "denied"]);
+| where Outcome !in ("denied") and Verb == "set" and Outcome == other and Outcome != "failed""#;
+    assert_eq!(compared_with(q, "Outcome"), ["success", "denied", "failed"]);
     assert_eq!(compared_with(q, "ReasonCode"), ["csrf", "cross_site"]);
     assert_eq!(compared_with(q, "Verb"), ["set"]);
     // Not the column itself inside another name.
