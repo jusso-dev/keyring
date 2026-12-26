@@ -435,5 +435,13 @@
   document.querySelectorAll("form[data-live-filter]").forEach(liveFilter);
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
   document.querySelectorAll("[data-reveal]").forEach(reveal);
+  // Back to a shown value would post its form, and read the secret, again.
+  // Once it is left, its place in the history is where Hide goes. No sooner,
+  // or Safari would reload it by posting to the new address.
+  document.querySelectorAll("[data-hide-link]").forEach(function (link) {
+    if (window.history) window.addEventListener("pagehide", function () {
+      window.history.replaceState(null, "", link.href);
+    });
+  });
   idleNotice(document.body);
 })();

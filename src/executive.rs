@@ -1955,6 +1955,76 @@ mod tests {
         assert_eq!(row(false, true, &not_read), (5, "Medium"));
     }
 
+    /// Everything that can be wrong with a vault, at once. Each is named, in
+    /// this order, and weighs more in production.
+    #[test]
+    fn every_weakness_of_a_vault_is_named_and_weighed() {
+        let now = 1_760_000_000;
+        let items = [
+            // Expired from this second on, not from the next.
+            make_item("kv-a", "now", ItemType::Secret, Some(now), now),
+            make_item("kv-a", "soon", ItemType::Secret, Some(now + DAY), now),
+            make_item("kv-a", "old", ItemType::Key, None, now - 400 * DAY),
+        ];
+        let no_plan = Defender::from_rows(Ok(vec![("sub-1".into(), "Free".into())]), Ok(vec![]));
+        for (env, risk) in [
+            ("prod", 5 + 3 + 6 + 5 + 6 + 3 + 2 + 1 + 3),
+            ("dev", 5 + 3 + 3 + 2 + 3 + 3 + 2 + 1 + 1),
+        ] {
+            let mut v = make_vault("kv-a", env, false, false, false);
+            v.rbac = false;
+            v.health.soft_delete = Some(false);
+            let row = &snapshot(&[v], &items, &[], &no_plan).vault_rows[0];
+            let named: Vec<&str> = row.issues_summary.split(", ").collect();
+            assert_eq!(
+                named,
+                [
+                    "1 expired",
+                    "1 within 30 days",
+                    "No purge protection",
+                    "Public network open",
+                    "Soft delete off",
+                    "Legacy access policy",
+                    "No vault owner",
+                    "1 stale",
+                    "Defender for Key Vault off",
+                ]
+            );
+            assert_eq!((row.risk_score, row.risk_label), (risk, "High"), "{env}");
+        }
+    }
+
+    /// The environment with the most in it has the longest bar, and the
+    /// others are to its scale. A little is never drawn as nothing.
+    #[test]
+    fn environment_bars_are_to_scale() {
+        let now = 1_760_000_000;
+        let vaults = ["dev", "test", "uat", "prod"]
+            .map(|env| make_vault(&format!("kv-{env}"), env, true, true, true));
+        let mut items = Vec::new();
+        for (env, n) in [("dev", 50), ("uat", 1), ("prod", 100)] {
+            let vault = format!("kv-{env}");
+            items.extend(
+                (0..n).map(|i| make_item(&vault, &format!("s{i}"), ItemType::Secret, None, now)),
+            );
+        }
+        let snap = snapshot(&vaults, &items, &[], &all_read());
+        let bars: Vec<_> = snap
+            .env_distribution
+            .iter()
+            .map(|e| (e.label.as_str(), e.total_items, e.bar_width))
+            .collect();
+        assert_eq!(
+            bars,
+            [
+                ("dev", 50, 100),
+                ("test", 0, 4),
+                ("uat", 1, 8),
+                ("prod", 100, 200)
+            ]
+        );
+    }
+
     /// Whatever is in the estate, the report's parts add up to each other
     /// and its actions come in the order of their priorities.
     #[test]

@@ -155,7 +155,7 @@
 {%- let field_name = "name" %}
   <label for="name">Name</label>
   <p class="field-help" id="name-help">Letters, numbers and hyphens, up to 127 characters. You can't rename a {{ noun }} later.</p>
-  <input id="name" name="name" type="text" value="{{ value }}" required maxlength="127" pattern="[A-Za-z0-9-]+"{% call ident() %}{% endcall %}{% call aria("name", "name-help") %}{% endcall %}>
+  <input id="name" name="name" type="text" value="{{ value }}" required maxlength="127" pattern="[A-Za-z0-9\-]+"{% call ident() %}{% endcall %}{% call aria("name", "name-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 {%- endmacro -%}
 

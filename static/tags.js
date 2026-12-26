@@ -78,6 +78,7 @@
     hidden.className = "visually-hidden";
     button.appendChild(hidden);
     button.addEventListener("click", function () {
+      button.focus(); // Safari leaves focus where it was on a click.
       var gone = function () {
         row.parentNode.removeChild(row);
         add.hidden = false;

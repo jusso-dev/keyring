@@ -33,8 +33,10 @@ website/node_modules
 website/build
 website/.docusaurus
 
-# Oracle test packages at the repository root.
+# Oracle test packages at the repository root, and what the gap check keeps
+# while it runs.
 /node_modules
+/.oracle-gaps-*/
 
 # Generated PDF/DOCX documentation deliverables (built from Markdown sources).
 docs/*.pdf

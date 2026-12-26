@@ -48,6 +48,15 @@ test("plain copy says what was copied, and when it failed", async () => {
   assert.equal(status.textContent, "Couldn't copy the JWK. Select it and copy it yourself.");
 });
 
+// Back to a page that came from a post sends the post again, and this one
+// reads a secret. Safari also reloads the post, whatever the address says.
+test("once a shown value is left, Back goes where Hide does", () => {
+  const p = page((h) => [h("a", { href: "/v/kv/secrets/db", "data-hide-link": "", text: "Hide" })]);
+  assert.deepEqual(p.replaced, [], "a reload still asks for the value again");
+  p.win.dispatch("pagehide");
+  assert.deepEqual(p.replaced, ["/v/kv/secrets/db"]);
+});
+
 // A list page as templates/secrets/list.html renders it.
 function listPage(names, { paged = false } = {}) {
   return page((h) => [

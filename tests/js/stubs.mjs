@@ -293,6 +293,7 @@ export function page(
     return s === "*" ? [...this.descendants()] : qsa.call(this, s);
   };
   const assigned = [];
+  const replaced = [];
   const fetches = [];
   const win = {
     listeners: {},
@@ -300,6 +301,7 @@ export function page(
     closed: false,
     localStorage: storage,
     location: { origin: "https://keyring.example", assign: (u) => assigned.push(u) },
+    history: { replaceState: (state, title, url) => replaced.push(url) },
     close() {
       this.closed = true;
     },
@@ -341,7 +343,7 @@ export function page(
   });
   // `script` may be a list, run in order, as the page's deferred scripts are.
   for (const name of [].concat(script)) vm.runInContext(SCRIPTS[name], ctx, { filename: `static/${name}` });
-  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, fetches, h };
+  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, replaced, fetches, h };
 }
 
 // Let promise callbacks run.
