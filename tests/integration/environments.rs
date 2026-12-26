@@ -370,6 +370,215 @@ async fn other_environments_are_asked_for_the_one_name() {
     assert!(html.contains("Disabled"), "the others still show");
 }
 
+/// What the results page makes of each answer that a vault can give, and
+/// where it leads. The other vault is written all the same.
+#[tokio::test]
+async fn each_answer_of_a_vault_is_said_as_what_it_is() {
+    let get = Method::GET;
+    let put = Method::PUT;
+    let versions = "/secrets/api-key/versions";
+    let here = "/v/kv-payments-prod";
+    for (method, path, status, code, outcome, says, leads) in [
+        (
+            &put,
+            "$",
+            403,
+            "ForbiddenByRbac",
+            "Refused",
+            "Needs Key Vault Secrets Officer",
+            "/my-access",
+        ),
+        (
+            &get,
+            versions,
+            403,
+            "ForbiddenByRbac",
+            "Refused",
+            "Needs Key Vault Secrets Officer",
+            "/my-access",
+        ),
+        (
+            &get,
+            versions,
+            500,
+            "InternalError",
+            "Failed",
+            "wasn&#39;t written",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsDeletedButRecoverable",
+            "Deleted",
+            "A deleted secret called api-key",
+            "/secrets/-/deleted",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsBeingRecovered",
+            "Failed",
+            "is being recovered",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsBeingDeleted",
+            "Failed",
+            "is being deleted",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "Conflict",
+            "Failed",
+            "Key Vault is busy with a secret",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            400,
+            "BadParameter",
+            "Failed",
+            "Key Vault refused it (BadParameter)",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            500,
+            "InternalError",
+            "Unknown",
+            "",
+            "/secrets/api-key",
+        ),
+    ] {
+        let w = multi_world(&[]).await;
+        let part = if path == "$" {
+            "/secrets/api-key$"
+        } else {
+            path
+        };
+        let fault = (method.clone(), part.to_owned(), status, code);
+        w.prod.fail_each.lock().unwrap().push(fault);
+        let (got, html) = w
+            .post(
+                "/environments/set",
+                &[
+                    ("vaults", "kv-payments-dev,kv-payments-prod"),
+                    ("name", "api-key"),
+                    ("env-vault-1", "kv-payments-dev"),
+                    ("env-val-1", "for-dev"),
+                    ("env-vault-2", "kv-payments-prod"),
+                    ("env-val-2", "for-prod"),
+                    ("enabled", "1"),
+                ],
+            )
+            .await;
+        let said = format!("{method} {path} {status} {code}");
+        assert_eq!(got, StatusCode::OK, "{said}");
+        assert_eq!(w.dev.version_count("api-key"), 1, "{said}");
+        let row = html.split("item-name\">kv-payments-prod<").nth(1).unwrap();
+        let row = row.split("</tr>").next().unwrap();
+        assert!(row.contains(&format!(">{outcome}</span>")), "{said}: {row}");
+        assert!(row.contains(says), "{said}: {row}");
+        let link = format!("href=\"{here}{leads}\"");
+        assert_eq!(row.contains("href="), !leads.is_empty(), "{said}: {row}");
+        assert!(leads.is_empty() || row.contains(&link), "{said}: {row}");
+        assert!(
+            !html.contains("private detail"),
+            "{said}: Azure's own words"
+        );
+    }
+}
+
+/// Each mistake is named beside its field, and nothing is written.
+#[tokio::test]
+async fn each_mistake_on_the_set_form_is_named_beside_its_field() {
+    let w = multi_world(&[]).await;
+    let good = [
+        ("vaults", "kv-payments-dev,kv-payments-prod"),
+        ("name", "api-key"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "for-dev"),
+        ("env-vault-2", "kv-payments-prod"),
+        ("env-val-2", "for-prod"),
+        ("enabled", "1"),
+    ];
+    let long = "x".repeat(300);
+    let huge = "x".repeat(26_000);
+    for (field, value, beside, says) in [
+        ("name", "not a name", "name", "letters, numbers and hyphens"),
+        ("content_type", &long, "content_type", "at most 255"),
+        (
+            "content_type",
+            "application/vnd.keyring.login+json;v=1",
+            "content_type",
+            "structured content types can&#39;t be set here",
+        ),
+        (
+            "not_before",
+            "2027-02-30",
+            "not_before",
+            "Enter a real date",
+        ),
+        ("expires", "2027-02-30", "expires", "real date"),
+        ("expires", "2020-01-01", "expires", "already passed"),
+        ("description", &long, "description", "up to 256 characters"),
+        ("owner", "nobody", "owner", "one plain email address"),
+        ("notify", "nobody", "notify", "plain email address"),
+        ("reveal", "sometimes", "reveal", "Pick a reveal limit"),
+        ("env-val-2", &huge, "env-val-2", "Key Vault&#39;s limit"),
+        ("env-vault-2", "", "env-val-1", "incomplete"),
+        (
+            "env-vault-2",
+            "kv-elsewhere",
+            "env-val-1",
+            "no longer available",
+        ),
+        (
+            "env-vault-2",
+            "kv-payments-dev",
+            "env-val-1",
+            "More than one value",
+        ),
+        ("env-val-2", "for-dev", "allow_duplicate", "the same value"),
+    ] {
+        let mut form = good.to_vec();
+        form.retain(|(k, _)| *k != field);
+        form.push((field, value));
+        let (status, html) = w.post("/environments/set", &form).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}={value:.20}"
+        );
+        let error = html.split(&format!("id=\"{beside}-error\"")).nth(1);
+        let error = error.unwrap_or_else(|| panic!("{field}={value:.20}: no error at {beside}"));
+        let error = error.split("</p>").next().unwrap().to_lowercase();
+        assert!(
+            error.contains(&says.to_lowercase()),
+            "{field}={value:.20}: {error}"
+        );
+        assert!(!html.contains("for-prod"), "a value isn't sent back");
+    }
+    assert_eq!(
+        (
+            w.dev.version_count("api-key"),
+            w.prod.version_count("api-key")
+        ),
+        (0, 0)
+    );
+}
+
 /// The page of results came from the form, so to reload it, or go Back to it,
 /// is to send the form again. What somebody has set since stays.
 #[tokio::test]

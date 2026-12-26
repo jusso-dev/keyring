@@ -38,7 +38,7 @@ use crate::routes::batch;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
 use crate::routes::forms::{FieldErrors, name_problem, once_id, spend_once};
-use crate::routes::lifecycle::Kind;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{
@@ -1071,8 +1071,8 @@ enum WriteError {
 }
 
 impl WriteError {
-    /// What the results page says. Never Azure's message.
-    fn words(&self) -> (EnvWriteStatus, String) {
+    /// What the results page says of `name`. Never Azure's message.
+    fn words(&self, name: &str) -> (EnvWriteStatus, String) {
         let denied = |e: &AzureError| {
             matches!(
                 e,
@@ -1084,6 +1084,10 @@ impl WriteError {
         };
         match self {
             Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
+            Self::Check(AzureError::Token(_)) | Self::Write(AzureError::Token(_)) => (
+                EnvWriteStatus::Denied,
+                "Keyring couldn't get a token for Key Vault as you. Sign in again.".to_owned(),
+            ),
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
@@ -1099,15 +1103,19 @@ impl WriteError {
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault.".to_owned(),
             ),
-            Self::Write(AzureError::Status {
-                status: 409,
-                code: Some(c),
-                ..
-            }) if c.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
-                || c.eq_ignore_ascii_case("Conflict") =>
-            {
-                (EnvWriteStatus::Failed, STILL_DELETED.to_owned())
+            // It was free when it was looked at, or that couldn't be seen.
+            Self::Write(e @ AzureError::Status { status: 409, .. }) => {
+                let why = NotFree::of(e);
+                let status = match why {
+                    NotFree::Deleted => EnvWriteStatus::BlockedDeleted,
+                    _ => EnvWriteStatus::Failed,
+                };
+                (status, why.says(Kind::Secret, name))
             }
+            Self::Write(AzureError::Status { status: 429, .. }) => (
+                EnvWriteStatus::Failed,
+                "Key Vault was too busy. Set this vault again later.".to_owned(),
+            ),
             Self::Write(AzureError::Status { status, code, .. }) => (
                 EnvWriteStatus::Failed,
                 match code.as_deref() {
@@ -1124,9 +1132,6 @@ impl WriteError {
         }
     }
 }
-
-const STILL_DELETED: &str =
-    "A deleted secret with this name is still kept in this vault. Recover it first.";
 
 /// Set `name` in one vault, inside its own audit event. The secret there is
 /// read first (properties only) and the write fails closed: a certificate's
@@ -1179,7 +1184,7 @@ async fn write_one(
             return block(
                 EnvWriteStatus::BlockedDeleted,
                 Refusal::InvalidRequest,
-                STILL_DELETED,
+                &NotFree::Deleted.says(Kind::Secret, name),
             );
         }
     }
@@ -1716,7 +1721,7 @@ async fn check_and_write(
                 (status, String::new())
             }
             Ok(Ok(Wrote::Blocked(status, why))) => (status, why),
-            Ok(Err(e)) => e.words(),
+            Ok(Err(e)) => e.words(&trimmed_name),
             Err(_) => (
                 EnvWriteStatus::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written."
