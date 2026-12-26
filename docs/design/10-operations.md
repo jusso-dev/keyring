@@ -158,6 +158,20 @@ When email itself can't be sent, Keyring logs one `warn` line and `/healthz/noti
 | Moving to the managed identity | Add the federated credential, redeploy with `useFederatedCredential=true` (Container Apps: two runs with `keepClientSecretEntry`), then delete the client secret | Removes the only long-lived credential |
 | `SESSION_SECRET` | Set a new value in the config vault and restart | Everyone is signed out; sign-ins in progress restart. `session_ref` values change |
 
+## Size
+
+One small container is enough for most organisations: the Container Apps template gives Keyring a quarter of a CPU and 512 MB. Measured with a release build on 26-12-2026, against stand-ins for Azure on the same machine (macOS, so take the figures as a guide):
+
+| What | Memory |
+| --- | --- |
+| Keyring with nobody signed in | About 11 MB |
+| Each signed-in person | About 3 KB |
+| Each person who opened Home, a search, the expiry pages or a report in the last minute | About 600 bytes for each secret, certificate and key they can see, with three tags on each |
+
+So 20 people searching 10,000 items in the same minute take about 120 MB. With 88,000 items in 40 vaults, a search took about 0.1 seconds once the vaults had been read. Reading them the first time depends on Key Vault: one request for every 25 items, six vaults at a time.
+
+Raise `memory` in `infra/container-apps/main.bicep` if many people work across very large estates at once. More copies (`replicas`) also spread people out, and need `writeLockAccount`.
+
 ## Upgrade
 
 Build and push a new image (or take a released one and verify its attestation with `gh attestation verify`), change `image` to the new digest, and run the same `az deployment group create`. Sessions are in memory, so people are signed out on each restart. The image's `org.opencontainers.image.revision` label says which commit is running. Read `CHANGELOG.md` for changes, especially audit schema changes and new settings.
