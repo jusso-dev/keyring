@@ -828,3 +828,61 @@ async fn a_list_goes_back_the_way_it_came() {
         assert_eq!(seen.len(), 1, "{list} goes back to its start");
     }
 }
+
+/// Somebody who can see more vaults than Keyring reads at once is told so on
+/// every page and in every file that covers "every" vault: a file goes to
+/// people who never see the page.
+#[tokio::test]
+async fn a_part_of_the_vaults_never_passes_for_all() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = (0..101)
+        .map(|i| support::vault_row(&format!("kv-{i:03}"), "sub-a", true))
+        .collect();
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::settings_to("logs", true));
+    w.kv.state.put("db-password", "x");
+    for page in [
+        "/",
+        "/expiry",
+        "/expiry/age",
+        "/vault-health",
+        "/search?q=db",
+        "/audit?report=reads",
+        "/reports/executive",
+    ] {
+        let (status, html) = w.page(page).await;
+        assert_eq!(status, 200, "{page}");
+        let said = words(&html);
+        let first = said.contains("first 100 ") && said.contains("by name");
+        assert!(first, "{page}: {said}");
+    }
+    for file in [
+        "/expiry.csv",
+        "/expiry/age.csv",
+        "/vault-health.csv",
+        "/audit.csv?report=reads",
+        "/reports/executive/export?format=csv",
+        "/reports/executive/export?format=json",
+        "/reports/executive/export",
+    ] {
+        let res = w.get(file).await;
+        assert_eq!(res.status(), 200, "{file}");
+        let text = support::body_text(res).await.to_lowercase();
+        let said = text.contains("first 100 of 101 vaults")
+            || (text.contains("\"visible_vaults\": 101") && text.contains("\"capped\": true"));
+        let tail: String = text
+            .chars()
+            .rev()
+            .take(1500)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        assert!(said, "{file}: {tail}");
+    }
+    // One that was left out can still be asked for by itself.
+    for page in ["/expiry", "/expiry/age", "/vault-health", "/search"] {
+        let (_, html) = w.page(&format!("{page}?q=db&vault=kv-100")).await;
+        let said = words(&html);
+        assert!(!said.contains("the first 100 by name"), "{page}: {said}");
+    }
+}

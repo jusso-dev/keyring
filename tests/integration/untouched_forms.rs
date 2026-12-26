@@ -343,3 +343,194 @@ async fn a_form_with_an_error_keeps_what_was_typed() {
     }
     assert!(returned > cases() / 2, "only {returned} forms came back");
 }
+
+/// Each form filled in as a browser would, but for one thing that can't be
+/// right: it comes back with the reason beside that field, and nothing is
+/// written.
+#[tokio::test]
+async fn one_thing_wrong_on_a_form_is_said_beside_it() {
+    const NEW: &str = "/v/kv-test/secrets/-/new";
+    const VALUE: &str = "/v/kv-test/secrets/dated/value";
+    const EDIT: &str = "/v/kv-test/secrets/dated/edit";
+    const CERTIFICATE: &str = "/v/kv-test/certificates/-/new";
+    const KEY: &str = "/v/kv-test/keys/-/new";
+    const ROTATION: &str = "/v/kv-test/keys/app-key/rotation";
+    let not_real = "isn&#39;t a real date. Use the date picker or type YYYY-MM-DD.";
+    let passed = "The expiry date has already passed.";
+    type Wrong = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let cases: Vec<Wrong> = vec![
+        (
+            NEW,
+            &[("content_type", "256 LETTERS")],
+            "content_type",
+            "up to 255 characters.",
+        ),
+        (NEW, &[("expires", "2031-02-30")], "expires", not_real),
+        (NEW, &[("expires", "YESTERDAY")], "expires", passed),
+        (NEW, &[("not_before", "soon")], "not_before", not_real),
+        (
+            VALUE,
+            &[("content_type", "256 LETTERS")],
+            "content_type",
+            "up to 255 characters.",
+        ),
+        (VALUE, &[("expires", "never")], "expires", not_real),
+        (
+            EDIT,
+            &[("content_type", "256 LETTERS")],
+            "content_type",
+            "up to 255 characters.",
+        ),
+        (
+            EDIT,
+            &[("not_before", "")],
+            "not_before",
+            "remove the start date",
+        ),
+        (
+            EDIT,
+            &[("expires", "")],
+            "expires",
+            "remove the expiry date",
+        ),
+        (
+            CERTIFICATE,
+            &[("common_name", "65 LETTERS")],
+            "common_name",
+            "up to 64 characters.",
+        ),
+        (
+            CERTIFICATE,
+            &[("common_name", "CN=a,O=b")],
+            "common_name",
+            "without CN= or commas.",
+        ),
+        (
+            KEY,
+            &[("key_type", "DSA")],
+            "key_type",
+            "Pick a key type from the list.",
+        ),
+        (
+            KEY,
+            &[("ops", "import")],
+            "ops",
+            "Pick operations from the list.",
+        ),
+        (
+            KEY,
+            &[("key_type", "EC-P-256"), ("ops", "encrypt")],
+            "ops",
+            "only sign and verify.",
+        ),
+        (KEY, &[("expires", "YESTERDAY")], "expires", passed),
+        (KEY, &[("expires", "31/12/2031")], "expires", not_real),
+        (
+            ROTATION,
+            &[("rotate_when", "now")],
+            "rotate_days",
+            "Pick when to rotate from the list.",
+        ),
+        (ROTATION, &[("rotate_days", "3")], "rotate_days", "7"),
+        (
+            ROTATION,
+            &[
+                ("rotate_when", "expiry"),
+                ("rotate_days", "30"),
+                ("expiry", ""),
+            ],
+            "rotate_days",
+            "so set an expiry too.",
+        ),
+        (
+            ROTATION,
+            &[("expiry", "60"), ("rotate_days", "58")],
+            "rotate_days",
+            "pick 53 days or fewer",
+        ),
+        (
+            ROTATION,
+            &[("expiry", ""), ("notify_before", "30")],
+            "notify_before",
+            "so set an expiry too.",
+        ),
+        (
+            ROTATION,
+            &[("expiry", "60"), ("notify_before", "60")],
+            "notify_before",
+            "Pick fewer days than the expiry.",
+        ),
+    ];
+    let w = support::world().await;
+    let day = 86_400;
+    w.kv.state.put_with("dated", "x", |v| {
+        v.nbf = Some(support::now_unix() - 30 * day);
+        v.exp = Some(support::now_unix() + 300 * day);
+    });
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    let filled: &[(&str, &str)] = &[
+        ("name", "new-item"),
+        ("value", "x"),
+        ("common_name", "app.example.com"),
+    ];
+    let before = crate::hardening::kv_snapshot(&w);
+    let post = async |path: &str, wrong: &[(&str, &str)]| {
+        let (_, html) = w.page(path).await;
+        let mut form = support::browser::untouched_form(&html, path);
+        form.retain(|(k, _)| k != "csrf");
+        for (name, value) in filled.iter().chain(wrong) {
+            let value = match *value {
+                "65 LETTERS" => "x".repeat(65),
+                "256 LETTERS" => "x".repeat(256),
+                "YESTERDAY" => support::iso_date_in_days(-1),
+                "TOMORROW" => support::iso_date_in_days(1),
+                given => given.to_owned(),
+            };
+            // What the page has no field for isn't sent.
+            if html.contains(&format!("name=\"{name}\"")) {
+                form.retain(|(k, _)| k != name);
+                form.push(((*name).to_owned(), value));
+            }
+        }
+        let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let res = w.post(path, &form).await;
+        (res.status(), support::body_text(res).await)
+    };
+    for (path, wrong, field, says) in &cases {
+        let (status, html) = post(path, wrong).await;
+        assert_eq!(status, 422, "{path} {wrong:?}: {html}");
+        let at = html.find(&format!("id=\"{field}-error\""));
+        let at = at.unwrap_or_else(|| panic!("{path} {wrong:?}: nothing by {field}: {html}"));
+        let said = &html[at..at + html[at..].find("</p>").unwrap()];
+        assert!(said.contains(says), "{path} {wrong:?}: {said}");
+        assert_eq!(
+            html.matches("<p class=\"field-error\"").count(),
+            1,
+            "{path} {wrong:?}"
+        );
+        assert_eq!(
+            before,
+            crate::hardening::kv_snapshot(&w),
+            "{path} {wrong:?}"
+        );
+    }
+    // And with nothing wrong, each of them goes through.
+    for (path, name) in [
+        (NEW, "a-secret"),
+        (VALUE, ""),
+        (EDIT, ""),
+        (CERTIFICATE, "a-certificate"),
+        (KEY, "a-key"),
+        (ROTATION, ""),
+    ] {
+        let (status, html) = post(path, &[("name", name)]).await;
+        assert_eq!(status, 303, "{path}: {html}");
+    }
+    let (status, _) = post(VALUE, &[("expires", "TOMORROW")]).await;
+    assert_eq!(status, 303);
+}

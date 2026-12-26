@@ -564,9 +564,29 @@ async fn ready(
             Problem::from_azure(&e, Need::ReadSecrets).returning_to(back),
         )
         .into()),
-        Ok(Err(e)) => {
+        // Azure's own no: without PIM there is nothing to be eligible for.
+        Ok(Err(
+            e @ AzureError::Status {
+                status: 400..=428 | 430..=499,
+                ..
+            },
+        )) => {
             tracing::info!(error = %e, "PIM eligibility read failed");
             Err(not_eligible())
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "PIM eligibility read failed");
+            end_with_azure(&e);
+            Err(PageError::new(
+                shell.clone(),
+                Problem::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Keyring couldn't read your eligible roles",
+                    "Azure gave an error, so Keyring can't tell whether you can turn this role on. Nothing was changed. Try again in a minute.",
+                )
+                .returning_to(&activate_url(vault, role, shown, back)),
+            )
+            .into())
         }
         Err(_) => {
             crate::audit::end(AuditOutcome::Failed, "timeout");
@@ -576,7 +596,8 @@ async fn ready(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Azure took too long",
                     "Keyring couldn't read your eligible roles in time. Nothing was changed. Try again.",
-                ),
+                )
+                .returning_to(&activate_url(vault, role, shown, back)),
             )
             .into())
         }

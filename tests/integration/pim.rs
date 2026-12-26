@@ -1739,3 +1739,29 @@ async fn the_same_form_can_be_sent_again_only_after_a_refusal() {
     }
     assert_eq!(puts(&w).len(), 2);
 }
+
+/// An error from Azure isn't an answer. Someone whose roles couldn't be read
+/// isn't sent to ask for one that they may have.
+#[tokio::test]
+async fn roles_that_couldnt_be_read_arent_said_to_be_missing() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let link = format!("{FORM}?role={SECRETS_USER}");
+    for (status, missing) in [(400, true), (403, true), (429, false), (500, false)] {
+        w.arm.state.authz.lock().unwrap().pim.eligible_status = Some(status);
+        let (_, asked) = w.page(&link).await;
+        let sent = body_text(w.post(FORM, &form_fields(&[])).await).await;
+        for html in [asked, sent] {
+            assert_eq!(
+                html.contains("Nothing to activate"),
+                missing,
+                "{status}: {html}"
+            );
+            let unread = "Keyring couldn&#39;t read your eligible roles";
+            assert_eq!(html.contains(unread), !missing, "{status}: {html}");
+            // Trying again is asking the same thing.
+            let again = html.contains(&format!("href=\"{FORM}?role={SECRETS_USER}"));
+            assert_eq!(again, !missing, "{status}: {html}");
+        }
+    }
+    assert!(puts(&w).is_empty());
+}
