@@ -6,6 +6,7 @@ use axum::response::Html;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
+use crate::azure::{AzureError, vaults};
 use crate::executive::{OrgSnapshot, ReportScope};
 use crate::routes::assets::render;
 use crate::routes::reports::load_org_snapshot;
@@ -13,7 +14,7 @@ use crate::routes::shell::{Section, Shell};
 
 /// Maximum time Home will wait for the live organisation snapshot before
 /// rendering the navigation shell without charts. Shorter than the 60-second
-/// report fan-out deadline and covers `list_vaults` as well.
+/// report fan-out deadline and covers the list of vaults as well.
 const HOME_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Template)]
@@ -36,10 +37,11 @@ pub(super) async fn index(
     // Load live organisation-wide metadata stats for the signed-in user.
     // Bounded by `HOME_SNAPSHOT_TIMEOUT` so stalled private vaults never hold
     // up the Home page; errors and timeouts are logged before degrading.
-    let (snapshot, no_summary) = match tokio::time::timeout(
-        HOME_SNAPSHOT_TIMEOUT,
-        load_org_snapshot(&state, &session, ReportScope::All),
-    )
+    let (snapshot, no_summary) = match tokio::time::timeout(HOME_SNAPSHOT_TIMEOUT, async {
+        let url = &state.config.management_url;
+        let vaults = vaults::recent_vaults(&state.azure, &session.0, url, "").await?;
+        Ok::<_, AzureError>(load_org_snapshot(&state, &session, ReportScope::All, &vaults).await)
+    })
     .await
     {
         Ok(Ok(snap)) => (Some(snap).filter(OrgSnapshot::has_vaults), None),

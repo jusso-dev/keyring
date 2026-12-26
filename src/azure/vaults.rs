@@ -2,6 +2,8 @@
 //! with Azure Resource Graph.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -272,24 +274,60 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
     Ok(rows)
 }
 
-/// Every vault the user can see, sorted by name.
+/// Every vault the user can see, sorted by name, asked of Azure now. For a
+/// page about the vaults themselves, or before a write or an email.
 pub async fn list_vaults(
     azure: &AzureClient,
     session: &Session,
     management_url: &str,
 ) -> Result<Vec<Vault>, AzureError> {
+    let generation = session.permissions_generation();
     let (rows, subs) = tokio::join!(
         run_query::<VaultRow>(azure, session, management_url, VAULTS_QUERY),
         run_query::<SubscriptionRow>(azure, session, management_url, SUBSCRIPTIONS_QUERY),
     );
     let rows = rows?;
+    // Nor is having none: they may have been given a role just now.
+    let keep = subs.is_ok() && !rows.is_empty();
     // Missing subscription names aren't worth failing over; show the ID.
     let subs: HashMap<String, String> = subs
         .unwrap_or_default()
         .into_iter()
         .map(|s| (s.subscription_id.to_ascii_lowercase(), s.name))
         .collect();
-    Ok(map_vaults(rows, &subs))
+    let all = map_vaults(rows, &subs);
+    if keep {
+        session.keep_vaults_at(Arc::new(all.clone()), Instant::now(), generation);
+    }
+    Ok(all)
+}
+
+/// The same, from the session's copy when it is under a minute old. Azure
+/// answers each person 15 queries in five seconds, and a list takes two of
+/// them: opening a few pages at once would have some of them wait.
+/// <https://learn.microsoft.com/azure/governance/resource-graph/concepts/guidance-for-throttled-requests>
+///
+/// `vault` is one that the caller needs, or empty. If the copy doesn't have
+/// it, Azure is asked again, so a new vault can be used as soon as Azure
+/// lists it.
+pub(crate) async fn recent_vaults(
+    azure: &AzureClient,
+    session: &Session,
+    management_url: &str,
+    vault: &str,
+) -> Result<Arc<Vec<Vault>>, AzureError> {
+    let has_it = |all: &Vec<Vault>| {
+        vault.is_empty() || all.iter().any(|v| v.name.eq_ignore_ascii_case(vault))
+    };
+    if let Some(all) = session
+        .cached_vaults_at(Instant::now())
+        .filter(|a| has_it(a))
+    {
+        return Ok(all);
+    }
+    list_vaults(azure, session, management_url)
+        .await
+        .map(Arc::new)
 }
 
 #[derive(Deserialize)]

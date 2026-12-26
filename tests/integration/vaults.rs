@@ -259,3 +259,104 @@ async fn a_subscription_without_a_name_is_offered_by_its_id() {
         assert!(option.contains(&format!(">{shown}</option>")), "{option}");
     }
 }
+
+/// How often Azure has been asked for the vaults.
+fn asked(w: &support::World) -> usize {
+    let requests = w.arm.state.requests.lock().unwrap();
+    let list = keyring::azure::vaults::VAULTS_QUERY;
+    requests.iter().filter(|r| r["query"] == list).count()
+}
+
+async fn three_vaults() -> support::World {
+    let kv = |name| {
+        let state = std::sync::Arc::new(support::keyvault::KvState::default());
+        state.put("db-password", "x");
+        (name, state)
+    };
+    support::world_of_vaults_with(vec![kv("kv-one"), kv("kv-two"), kv("kv-new")], &[]).await
+}
+
+/// Azure answers each person 15 queries in five seconds, so going from page
+/// to page mustn't list the vaults for each. The pages about the vaults
+/// themselves ask every time, and what they were told is what the rest use.
+#[tokio::test]
+async fn going_from_page_to_page_lists_the_vaults_once() {
+    let w = three_vaults().await;
+    let browse = [
+        "/",
+        "/search?q=db",
+        "/expiry",
+        "/expiry/age",
+        "/v/kv-one/secrets",
+        "/v/kv-one/secrets/db-password",
+        "/v/kv-two/secrets/db-password",
+        "/v/kv-two/keys",
+        "/v/kv-two/access",
+        "/audit?report=refused",
+    ];
+    for path in browse.iter().chain(&browse) {
+        let (status, _) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    assert_eq!(asked(&w), 1);
+    for (n, path) in ["/vaults", "/vault-health", "/reports/executive", "/vaults"]
+        .iter()
+        .enumerate()
+    {
+        w.page(path).await;
+        assert_eq!(asked(&w), 2 + n, "{path}");
+    }
+    w.page("/search?q=db").await;
+    assert_eq!(asked(&w), 5, "what /vaults was told is used");
+    // A role turned on may show more vaults. My access is where that's seen.
+    w.page("/v/kv-one/my-access").await;
+    let before = asked(&w);
+    w.page("/search?q=db").await;
+    assert!(asked(&w) == before && before > 5, "{before}");
+}
+
+/// A vault that Azure lists only now can be used at once where it is named,
+/// and everywhere once somebody looks at the list of vaults.
+#[tokio::test]
+async fn a_new_vault_is_found_before_the_kept_list_is_old() {
+    let w = three_vaults().await;
+    let all = w.arm.state.vaults.lock().unwrap().clone();
+    let hide = |all: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        all.iter()
+            .filter(|v| v["name"] != "kv-new")
+            .cloned()
+            .collect()
+    };
+    let finds_it = |html: &str| html.contains("href=\"/v/kv-new/secrets/db-password\"");
+    *w.arm.state.vaults.lock().unwrap() = hide(&all);
+    assert!(!finds_it(&w.page("/search?q=db").await.1));
+    *w.arm.state.vaults.lock().unwrap() = all;
+    // By name, it is there. The search across all of them is as it was.
+    let (_, html) = w.page("/search?q=db&vault=kv-new").await;
+    assert!(finds_it(&html), "{html}");
+    assert!(
+        finds_it(&w.page("/search?q=db").await.1),
+        "and kept from then on"
+    );
+}
+
+/// Nothing that is less than the whole answer is kept.
+#[tokio::test]
+async fn only_a_good_list_of_vaults_is_kept() {
+    let w = three_vaults().await;
+    let all = w.arm.state.vaults.lock().unwrap().clone();
+    // Refused, and then none at all: a role given just now changes both.
+    *w.arm.state.fail.lock().unwrap() = Some((403, "AuthorizationFailed"));
+    let (status, _) = w.page("/search?q=db").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    *w.arm.state.fail.lock().unwrap() = None;
+    w.arm.state.vaults.lock().unwrap().clear();
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(!html.contains("db-password</a>"), "{html}");
+    *w.arm.state.vaults.lock().unwrap() = all;
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(
+        html.contains("href=\"/v/kv-one/secrets/db-password\""),
+        "{html}"
+    );
+}

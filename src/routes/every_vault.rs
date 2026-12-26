@@ -51,7 +51,8 @@ pub(super) async fn choose(
     session: &CurrentSession,
     vault: &str,
 ) -> Result<Chosen, AzureError> {
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+    let url = &state.config.management_url;
+    let all = vaults::recent_vaults(&state.azure, &session.0, url, vault).await?;
     let mut vault_names: Vec<String> = all
         .iter()
         .map(|v| v.name.clone())

@@ -13,9 +13,8 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::AzureError;
 use crate::azure::secrets::now_ts;
-use crate::azure::vaults::{self, is_valid_vault_name};
+use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::environments::EnvLabel;
 use crate::executive::{
     OrgSnapshot, ReportOptions, ReportScope, ReportTheme, default_period, format_generated_utc,
@@ -27,7 +26,8 @@ use crate::routes::every_vault::{self, MAX_VAULTS};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 
-/// Load an organisation-wide metadata snapshot for the signed-in user.
+/// Load an organisation-wide metadata snapshot for the signed-in user, of
+/// `all_vaults`, the ones that they can see.
 ///
 /// Reuses the session's short-lived metadata cache (`every_vault::read`).
 /// Only names and properties are read, never secret values.
@@ -35,10 +35,9 @@ pub(crate) async fn load_org_snapshot(
     state: &AppState,
     session: &CurrentSession,
     scope: ReportScope,
-) -> Result<OrgSnapshot, AzureError> {
+    all_vaults: &[Vault],
+) -> OrgSnapshot {
     let now = now_ts();
-    let all_vaults =
-        vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
     // Asked for production only, a vault nobody labelled would go missing
     // without a word.
     let left_out = all_vaults
@@ -47,8 +46,9 @@ pub(crate) async fn load_org_snapshot(
         .filter(|v| scope == ReportScope::Production && EnvLabel::of(v).is_empty())
         .count();
     let mut matching: Vec<_> = all_vaults
-        .into_iter()
+        .iter()
         .filter(|v| is_valid_vault_name(&v.name) && scope.matches_vault(v))
+        .cloned()
         .collect();
     matching.sort_by(|a, b| a.name.cmp(&b.name));
     let visible = matching.len();
@@ -86,10 +86,10 @@ pub(crate) async fn load_org_snapshot(
         &defender,
         now,
     );
-    Ok(OrgSnapshot {
+    OrgSnapshot {
         unlabelled_left_out: left_out,
         ..snapshot
-    })
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -199,8 +199,9 @@ pub(super) async fn page(
     let shell = shell.at(Section::Reports);
     let now = now_ts();
     let opts = query.options(now);
-    let snap = match load_org_snapshot(&state, &session, opts.scope).await {
-        Ok(s) => s,
+    let url = &state.config.management_url;
+    let vaults = match vaults::list_vaults(&state.azure, &session.0, url).await {
+        Ok(v) => v,
         Err(e) => {
             return Err(PageError::new(
                 shell,
@@ -209,6 +210,7 @@ pub(super) async fn page(
             .into());
         }
     };
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults).await;
     let generated_utc = format_generated_utc(now);
 
     let html_export_url = format!(
@@ -259,8 +261,9 @@ pub(super) async fn export(
     let shell = shell.at(Section::Reports);
     let now = now_ts();
     let opts = query.options(now);
-    let snap = match load_org_snapshot(&state, &session, opts.scope).await {
-        Ok(s) => s,
+    let url = &state.config.management_url;
+    let vaults = match vaults::list_vaults(&state.azure, &session.0, url).await {
+        Ok(v) => v,
         Err(e) => {
             return Err(PageError::new(
                 shell,
@@ -269,6 +272,7 @@ pub(super) async fn export(
             .into());
         }
     };
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults).await;
     let generated_utc = format_generated_utc(now);
     let slug = safe_filename_slug(&opts.client_name, opts.white_label);
 

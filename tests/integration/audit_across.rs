@@ -608,6 +608,8 @@ async fn an_empty_report_claims_no_more_than_was_read() {
         .lock()
         .unwrap()
         .retain(|v| v["name"] != "kv-quiet");
+    // The list of vaults is kept for a minute, but this page asks for it.
+    w.page("/vaults").await;
     let (_, html) = w.page("/audit?report=refused").await;
     let said = empty(&html);
     assert!(

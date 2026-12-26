@@ -639,7 +639,8 @@ pub(crate) async fn siblings_for_secret(
     name: &str,
 ) -> Option<SiblingsView> {
     let start = tokio::time::Instant::now();
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url);
+    let url = &state.config.management_url;
+    let all = vaults::recent_vaults(&state.azure, &session.0, url, vault);
     let all = tokio::time::timeout(TIME_LIMIT, all).await.ok()?.ok()?;
     let group = environments::group_for_vault(&all, vault)?;
     let mut env_vaults = group.vaults;

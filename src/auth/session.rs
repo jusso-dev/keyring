@@ -26,7 +26,8 @@ pub const PENDING_UPLOAD_TTL: Duration = Duration::from_secs(10 * 60);
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How long a vault's list of names and properties is reused by search and
-/// the expiry dashboard before Key Vault is asked again.
+/// the expiry dashboard before Key Vault is asked again, and how long the
+/// list of vaults is before Resource Graph is.
 pub const LIST_TTL: Duration = Duration::from_secs(60);
 
 /// Most one-use forms a session remembers having acted on.
@@ -244,6 +245,11 @@ struct ListCache {
     map: HashMap<String, CachedList>,
 }
 
+struct CachedVaults {
+    read_at: Instant,
+    vaults: Arc<Vec<crate::azure::vaults::Vault>>,
+}
+
 #[derive(Default)]
 struct PermissionsCache {
     generation: u64,
@@ -301,6 +307,10 @@ pub struct Session {
     /// [`PERMISSIONS_TTL`], with a generation counter so a read started before
     /// a drop can't put its stale answer back.
     permissions: Mutex<PermissionsCache>,
+    /// The vaults the person can see, as last listed, for [`LIST_TTL`].
+    /// Dropped with the permissions, and under the same generation: a role
+    /// may show more vaults, or fewer.
+    vaults: Mutex<Option<CachedVaults>>,
     tokens: Mutex<UserTokens>,
     created: Instant,
     /// Nanoseconds since [`created`](Self::created) when last touched.
@@ -626,11 +636,43 @@ impl Session {
             .map(|c| c.perms.clone())
     }
 
-    /// Drop every permission read, after a role was turned on or off.
+    /// Drop every permission read, and the list of vaults, after a role was
+    /// turned on or off.
     pub(crate) fn forget_permissions(&self) {
         let mut cache = lock(&self.permissions);
         cache.generation = cache.generation.wrapping_add(1);
         cache.map.clear();
+        *lock(&self.vaults) = None;
+    }
+
+    /// The vaults the person can see, if they were listed within the last
+    /// [`LIST_TTL`].
+    pub(crate) fn cached_vaults_at(
+        &self,
+        now: Instant,
+    ) -> Option<Arc<Vec<crate::azure::vaults::Vault>>> {
+        lock(&self.vaults)
+            .as_ref()
+            .filter(|c| now.saturating_duration_since(c.read_at) < LIST_TTL)
+            .map(|c| c.vaults.clone())
+    }
+
+    /// Keep the list of vaults, unless the permissions were dropped since
+    /// `generation` was taken. See [`Self::keep_permissions_at`].
+    pub(crate) fn keep_vaults_at(
+        &self,
+        vaults: Arc<Vec<crate::azure::vaults::Vault>>,
+        now: Instant,
+        generation: u64,
+    ) {
+        // Held until the list is in place, so it can't be dropped between.
+        let cache = lock(&self.permissions);
+        if generation == cache.generation {
+            *lock(&self.vaults) = Some(CachedVaults {
+                read_at: now,
+                vaults,
+            });
+        }
     }
 
     /// Take this before reading permissions from Azure, and hand it to
@@ -679,6 +721,7 @@ impl Session {
         lock(&self.lists)
             .map
             .retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
+        lock(&self.vaults).take_if(|c| now.saturating_duration_since(c.read_at) >= LIST_TTL);
     }
 
     fn last_seen(&self) -> Instant {
@@ -1044,6 +1087,7 @@ impl SessionStore {
             lists: Mutex::new(ListCache::default()),
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
+            vaults: Mutex::new(None),
             tokens: Mutex::new(tokens),
             created: now,
             last_seen_ns: AtomicU64::new(0),
@@ -1458,6 +1502,35 @@ pub(crate) mod tests {
         // A read begun after is kept as usual.
         s.keep_permissions_at(scope, None, t0, s.permissions_generation());
         assert!(s.cached_permissions_at(scope, t0).is_some());
+    }
+
+    #[test]
+    fn the_vaults_are_kept_a_minute_or_until_a_role_changes() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        let none = || Arc::new(Vec::new());
+        assert!(s.cached_vaults_at(t0).is_none());
+        s.keep_vaults_at(none(), t0, s.permissions_generation());
+        let last = t0 + LIST_TTL - Duration::from_millis(1);
+        assert!(s.cached_vaults_at(last).is_some());
+        assert!(s.cached_vaults_at(t0 + LIST_TTL).is_none());
+        // Swept from memory too, not only passed over.
+        s.drop_stale_lists(last);
+        assert!(s.cached_vaults_at(t0).is_some());
+        s.drop_stale_lists(t0 + LIST_TTL);
+        assert!(s.cached_vaults_at(t0).is_none());
+        // A list begun before a role was turned on isn't kept.
+        let before = s.permissions_generation();
+        s.keep_vaults_at(none(), t0, before);
+        s.forget_permissions();
+        assert!(s.cached_vaults_at(t0).is_none());
+        s.keep_vaults_at(none(), t0, before);
+        assert!(
+            s.cached_vaults_at(t0).is_none(),
+            "the stale answer was kept"
+        );
     }
 
     #[test]

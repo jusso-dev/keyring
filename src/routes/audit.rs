@@ -253,11 +253,12 @@ pub(super) async fn vault_id(
     if let Some(id) = session.0.vault_id_for(vault) {
         return Ok(Some(id));
     }
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+    let url = &state.config.management_url;
+    let all = vaults::recent_vaults(&state.azure, &session.0, url, vault).await?;
     let id = all
-        .into_iter()
+        .iter()
         .find(|v| v.name.eq_ignore_ascii_case(vault))
-        .map(|v| v.id);
+        .map(|v| v.id.clone());
     if let Some(id) = &id {
         session.0.set_vault_id_for(vault, id.clone());
     }
