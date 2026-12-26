@@ -72,13 +72,36 @@ async fn slow_headers_are_cut_off() {
     assert!(n == 0 || text.starts_with("HTTP/1.1 408"), "{text}");
 }
 
-/// The next request's headers have the same time to arrive, so a connection
-/// nobody is using doesn't keep its place under the cap.
+/// A proxy that keeps its connections would now and then send a request on
+/// one just as Keyring closed it, and show a gateway error. So no connection
+/// is kept: the answer says so, and the end comes with it.
+#[tokio::test]
+async fn a_connection_carries_one_request() {
+    let (addr, _tx, _handle) = start().await;
+    for path in ["/healthz", "/static/style.css", "/", "/nowhere"] {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // Nothing here asks for the connection to be closed.
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out))
+            .await
+            .expect("still open")
+            .unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let (head, body) = text.split_once("\r\n\r\n").expect("a whole answer");
+        assert!(head.contains("connection: close"), "{path}: {head}");
+        assert!(!body.is_empty() || head.contains("location: "), "{path}");
+    }
+}
+
+/// One that sends nothing at all has as long as one that sends its headers
+/// slowly.
 #[tokio::test]
 async fn idle_connections_are_closed() {
     let (addr, _tx, _handle) = start().await;
     let mut s = TcpStream::connect(addr).await.unwrap();
-    assert!(health(&mut s).await.starts_with("HTTP/1.1 200"));
     let idle = Instant::now();
     let limit = keyring::serve::HEADER_READ_TIMEOUT;
     let mut buf = [0u8; 1];
@@ -109,11 +132,19 @@ async fn start_with(
     (addr, tx)
 }
 
-/// Send one keep-alive request and read until the reply body ("ok").
-async fn health(s: &mut TcpStream) -> String {
-    s.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+/// A connection that has begun a request, and holds its place until
+/// [`finish`].
+async fn begin(addr: std::net::SocketAddr) -> TcpStream {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n")
         .await
         .unwrap();
+    s
+}
+
+/// Send the rest of the request, and read the answer up to its body ("ok").
+async fn finish(s: &mut TcpStream) -> String {
+    s.write_all(b"\r\n").await.unwrap();
     let mut out = Vec::new();
     let mut buf = [0u8; 1024];
     while !out.ends_with(b"ok") {
@@ -131,18 +162,22 @@ async fn connections_past_the_cap_wait_their_turn() {
         ..Default::default()
     })
     .await;
-    let mut first = TcpStream::connect(addr).await.unwrap();
-    assert!(health(&mut first).await.starts_with("HTTP/1.1 200"));
+    let mut first = begin(addr).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // The second connection isn't served while the first holds the slot.
-    let mut second = TcpStream::connect(addr).await.unwrap();
-    let waiting = tokio::time::timeout(Duration::from_millis(300), health(&mut second)).await;
-    assert!(waiting.is_err(), "served past the cap");
-    // Once the first closes, the second is served.
-    drop(first);
-    let out = tokio::time::timeout(Duration::from_secs(5), health(&mut second))
-        .await
-        .expect("served after a slot freed");
-    assert!(out.starts_with("HTTP/1.1 200"));
+    let mut second = begin(addr).await;
+    {
+        let served = finish(&mut second);
+        tokio::pin!(served);
+        let waiting = tokio::time::timeout(Duration::from_millis(300), &mut served).await;
+        assert!(waiting.is_err(), "served past the cap");
+        // The first one's answer frees the slot, with its client still there.
+        assert!(finish(&mut first).await.starts_with("HTTP/1.1 200"));
+        let out = tokio::time::timeout(Duration::from_secs(5), served)
+            .await
+            .expect("served after a slot freed");
+        assert!(out.starts_with("HTTP/1.1 200"));
+    }
 }
 
 #[tokio::test]
@@ -153,9 +188,8 @@ async fn old_connections_are_closed() {
         close_grace: Duration::from_millis(200),
     })
     .await;
-    let mut s = TcpStream::connect(addr).await.unwrap();
-    assert!(health(&mut s).await.starts_with("HTTP/1.1 200"));
-    // An idle keep-alive connection is closed once it's too old.
+    // One that is still sending its headers is closed once it's too old.
+    let mut s = begin(addr).await;
     let mut buf = [0u8; 64];
     let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf))
         .await
@@ -239,15 +273,18 @@ async fn broken_requests_cost_nothing_and_break_nothing() {
         }
     }
     assert!(answered > 20, "only {answered} were answered");
-    // Every place is free again, all at once.
+    // Every place is free again, all at once: the last to come is served
+    // while the others hold theirs.
     let mut open = Vec::new();
     for _ in 0..PLACES {
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        let ok = tokio::time::timeout(Duration::from_secs(5), health(&mut s)).await;
+        open.push(begin(addr).await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for mut s in open.into_iter().rev() {
+        let ok = tokio::time::timeout(Duration::from_secs(5), finish(&mut s)).await;
         assert!(
             ok.expect("a place is still held")
                 .starts_with("HTTP/1.1 200")
         );
-        open.push(s);
     }
 }

@@ -2,8 +2,14 @@
 //!
 //! Like `axum::serve`, plus limits on slow or greedy clients:
 //! - request headers must arrive within [`HEADER_READ_TIMEOUT`], so a client
-//!   trickling headers can't hold a connection open. The wait for the next
-//!   request counts, so an idle connection closes after that long too;
+//!   trickling headers, or sending nothing, can't hold a connection open;
+//! - a connection carries one request. Were it kept for the next one, the
+//!   limit above would close it after ten quiet seconds, and a proxy that
+//!   sent a request on it at that moment would show a gateway error in place
+//!   of the answer. App Service and Container Apps keep theirs for minutes,
+//!   with no setting for it. A new connection from the proxy beside it costs
+//!   nothing next to a call to Azure, and its place under the cap is free as
+//!   soon as the answer is sent;
 //! - at most [`MAX_CONNECTIONS`] connections are open at once. Past that,
 //!   new ones wait in the listen backlog instead of using up file handles;
 //! - a connection is asked to close after [`MAX_CONNECTION_AGE`], and is cut
@@ -74,6 +80,7 @@ pub async fn serve_with(
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
+        .keep_alive(false)
         .max_buf_size(64 * 1024);
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     // Flips to true when shutdown starts, telling every connection to close.
