@@ -232,13 +232,21 @@ impl Recovery {
         }
     }
 
-    /// Finishes "You can recover it ...".
+    /// Finishes "You can recover it ..." before a delete.
     pub(crate) fn period(&self) -> String {
+        let left = self.left();
         match self.days {
-            Some(1) => "for 1 day after it's deleted".into(),
-            Some(d) => format!("for {d} days after it's deleted"),
-            None => "until the vault's retention period ends. Each vault sets its own, from 7 to 90 days".into(),
+            Some(_) => format!("{left} after it's deleted"),
+            None => format!("{left}. Each vault sets its own, from 7 to 90 days"),
         }
+    }
+
+    /// The same, just after one.
+    pub(crate) fn left(&self) -> String {
+        self.days.map_or_else(
+            || "until the vault's retention period ends".into(),
+            |d| format!("for {}", crate::text::days(d)),
+        )
     }
 
     /// One sentence for a detail page about what happens on delete.

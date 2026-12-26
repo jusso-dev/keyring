@@ -42,11 +42,4 @@ impl Lifecycle for Secrets {
             )),
         }
     }
-
-    fn deleted_message(name: &str, recovery: Recovery) -> String {
-        format!(
-            "Deleted {name}. You can recover it from deleted secrets {}.",
-            recovery.period()
-        )
-    }
 }

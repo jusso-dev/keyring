@@ -197,7 +197,7 @@ async fn the_limit_comes_before_step_up_and_the_reason() {
     let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(
-        html.contains(REFUSED),
+        html.contains(REFUSED) && html.contains("Nothing was read."),
         "not the reason or step-up page: {html}"
     );
     let (s, html) = post(
@@ -272,6 +272,19 @@ async fn copy_to_another_vault_none_is_refused_before_the_read() {
     assert!(target.current("db-copy").is_none());
     let (s, _) = w.page(&format!("{SECRET}/copy")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// A limit set between the check and the read refuses the copy too, and
+/// nothing is written.
+#[tokio::test]
+async fn copy_to_another_vault_none_set_before_the_read_is_refused() {
+    let (w, source, target) = two("copy-only").await;
+    *source.tags_on_value_read.lock().unwrap() = Some(limit("none"));
+    let to = [("to_vault", "kv-prod"), ("to_name", "db-copy")];
+    let (s, html) = post(&w, &format!("{SECRET}/copy"), &to).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains(REFUSED) && html.contains("Keyring read it from Key Vault"));
+    assert!(target.current("db-copy").is_none());
 }
 
 #[tokio::test]

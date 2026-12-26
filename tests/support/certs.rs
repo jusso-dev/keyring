@@ -13,7 +13,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
 use super::json_response;
-use super::keyvault::KvState;
+use super::keyvault::{KvState, Retention};
 
 #[derive(Clone, Debug)]
 pub(crate) struct CertVersion {
@@ -225,8 +225,8 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-fn attrs(v: &CertVersion) -> Value {
-    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": "Recoverable+Purgeable"});
+fn attrs(v: &CertVersion, retention: Retention) -> Value {
+    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": retention.0, "recoverableDays": retention.1});
     if let Some(e) = v.exp {
         a["exp"] = json!(e);
     }
@@ -236,21 +236,21 @@ fn attrs(v: &CertVersion) -> Value {
     a
 }
 
-fn item(b: &str, name: &str, v: &CertVersion, with_version: bool) -> Value {
+fn item(b: &str, r: Retention, name: &str, v: &CertVersion, with_version: bool) -> Value {
     let id = if with_version {
         format!("{b}/certificates/{name}/{}", v.version)
     } else {
         format!("{b}/certificates/{name}")
     };
-    let mut out = json!({"id": id, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"id": id, "attributes": attrs(v, r), "tags": v.tags});
     if let Some(d) = &v.der {
         out["x5t"] = json!(thumb(d));
     }
     out
 }
 
-fn bundle(b: &str, name: &str, c: &StoredCert, v: &CertVersion) -> Value {
-    let mut out = item(b, name, v, true);
+fn bundle(b: &str, r: Retention, name: &str, c: &StoredCert, v: &CertVersion) -> Value {
+    let mut out = item(b, r, name, v, true);
     if let Some(d) = &v.der {
         out["cer"] = json!(STANDARD.encode(d));
     }
@@ -291,7 +291,11 @@ async fn list(
         .lock()
         .unwrap()
         .iter()
-        .filter_map(|(n, c)| c.versions.last().map(|v| item(&b, n, v, false)))
+        .filter_map(|(n, c)| {
+            c.versions
+                .last()
+                .map(|v| item(&b, s.retention(), n, v, false))
+        })
         .collect();
     page(items, &q, &uri, &b)
 }
@@ -317,7 +321,7 @@ async fn versions(
     page(
         c.versions
             .iter()
-            .map(|v| item(&b, &name, v, true))
+            .map(|v| item(&b, s.retention(), &name, v, true))
             .collect(),
         &q,
         &uri,
@@ -335,7 +339,7 @@ async fn get_current(
     match s.certs.lock().unwrap().get(&name) {
         Some(c) => json_response(
             StatusCode::OK,
-            bundle(&b, &name, c, c.versions.last().unwrap()),
+            bundle(&b, s.retention(), &name, c, c.versions.last().unwrap()),
         ),
         None => err(404, "CertificateNotFound"),
     }
@@ -353,7 +357,7 @@ async fn get_version(
         return err(404, "CertificateNotFound");
     };
     match c.versions.iter().find(|v| v.version == version) {
-        Some(v) => json_response(StatusCode::OK, bundle(&b, &name, c, v)),
+        Some(v) => json_response(StatusCode::OK, bundle(&b, s.retention(), &name, c, v)),
         None => err(404, "CertificateNotFound"),
     }
 }
@@ -408,7 +412,7 @@ async fn update_version(
     }
     let certs = s.certs.lock().unwrap();
     let c = &certs[&name];
-    json_response(StatusCode::OK, bundle(&b, &name, c, &v))
+    json_response(StatusCode::OK, bundle(&b, s.retention(), &name, c, &v))
 }
 
 /// "Get Certificate Issuers".
@@ -637,7 +641,7 @@ async fn import(
     let c = certs.get(&name).unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, c, c.versions.last().unwrap()),
+        bundle(&b, s.retention(), &name, c, c.versions.last().unwrap()),
     )
 }
 
@@ -752,11 +756,9 @@ async fn delete(
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedCert, retention: (&str, u32)) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedCert, r: Retention) -> Value {
     let v = d.cert.versions.last().unwrap();
-    let mut out = item(b, name, v, false);
-    out["attributes"]["recoveryLevel"] = json!(retention.0);
-    out["attributes"]["recoverableDays"] = json!(retention.1);
+    let mut out = item(b, r, name, v, false);
     out["recoveryId"] = json!(format!("{b}/deletedcertificates/{name}"));
     out["deletedDate"] = json!(d.deleted);
     out["scheduledPurgeDate"] = json!(d.purge);

@@ -19,7 +19,6 @@ impl Lifecycle for Certificates {
     const MANAGE: Need = Need::ManageCertificates;
 
     /// Make sure there's something to delete before asking for the name.
-    /// On submit Key Vault's own answer is enough.
     async fn check_delete(
         state: &AppState,
         session: &CurrentSession,
@@ -28,16 +27,16 @@ impl Lifecycle for Certificates {
         shell: Shell,
         stage: Stage,
     ) -> Result<(Shell, Recovery), Halt> {
-        if stage == Stage::Form
-            && let Err(e) = api(state, session, vault).get_cert(name, None).await
-        {
-            return Err(azure_problem(
+        match api(state, session, vault).get_cert(name, None).await {
+            Ok(cert) => Ok((shell, Recovery::of(&cert.attributes))),
+            Err(e) if stage == Stage::Form => Err(azure_problem(
                 shell,
                 &e,
                 Need::ReadCertificates,
                 &Self::KIND.item_url(vault, name),
-            ));
+            )),
+            // It is only read for the message.
+            Err(_) => Ok((shell, Recovery::default())),
         }
-        Ok((shell, Recovery::default()))
     }
 }

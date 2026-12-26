@@ -321,7 +321,7 @@ async fn confirm_preserves_creations_and_replacements_since_preview() {
     w.kv.state.put("existing", "replacement");
     let (status, result) = confirm(&w, &html).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(result.matches("changed since the preview").count(), 2);
     assert_eq!(w.kv.state.current("new").unwrap().value, "concurrent");
     assert_eq!(w.kv.state.current("existing").unwrap().value, "replacement");
 }
@@ -345,7 +345,7 @@ async fn confirm_refuses_same_version_policy_and_managed_state_changes() {
         secrets.get_mut("managed").unwrap().managed = true;
     }
     let (_, result) = confirm(&w, &html).await;
-    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(result.matches("changed since the preview").count(), 2);
     assert_eq!(w.kv.state.version_count("policy"), 1);
     assert_eq!(w.kv.state.version_count("managed"), 1);
 }
@@ -473,4 +473,21 @@ async fn a_file_that_comes_in_pieces_is_read_whole() {
         let now = w.kv.state.current(&format!("NAME-{n}")).unwrap();
         assert_eq!(now.value, format!("value-{n}-{}", "x".repeat(40)));
     }
+}
+
+/// A secret deleted and purged since the preview has changed: nothing is
+/// there to recover, and the row doesn't say so.
+#[tokio::test]
+async fn a_name_purged_after_the_preview_isnt_called_deleted() {
+    let w = support::world().await;
+    w.kv.state.put("late", "x");
+    let (_, html) = preview(&w, b"late=new\n", ".env").await;
+    w.kv.state.secrets.lock().unwrap().remove("late");
+    let (_, html) = confirm(&w, &html).await;
+    assert!(!html.contains("Blocked by a deleted secret"), "{html}");
+    assert!(
+        html.contains("The secret has changed since the preview."),
+        "{html}"
+    );
+    assert!(w.kv.state.current("late").is_none());
 }

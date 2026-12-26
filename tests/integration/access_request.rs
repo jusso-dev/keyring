@@ -516,3 +516,38 @@ async fn a_request_from_an_item_starts_with_that_item() {
     let (_, html) = r.w.page(&url).await;
     assert!(html.contains("name=\"scope\" value=\"vault\""), "{html}");
 }
+
+/// An owner who asks is among the people it goes to, so has no copy of
+/// their own as well.
+#[tokio::test]
+async fn an_owner_who_asks_gets_one_email() {
+    let r = rig(Some("owner@example.com; Alex@Example.com")).await;
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    until_mail(&r, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mail = until_mail(&r, 1).await;
+    assert_eq!(mail.len(), 1, "{mail:#?}");
+    let to = recipients(&mail[0]);
+    assert_eq!(to.len(), 2, "{to:?}");
+    assert!(to[1].eq_ignore_ascii_case("alex@example.com"), "{to:?}");
+}
+
+/// A request that the form refuses still says in the audit log what was
+/// asked for.
+#[tokio::test]
+async fn a_request_turned_back_is_logged_with_its_role_and_item() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with("access-requests", Some("owner@example.com"), &sink).await;
+    let res = r.w.post(FORM, &fields(&[("reason", "why")])).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rows = crate::audit_truth::events(&r.w, &ingest, 0, 1).await;
+    let row = rows.last().unwrap();
+    assert_eq!(row["Action"], "access.request", "{row:#?}");
+    assert_eq!(row["Outcome"], "refused", "{row:#?}");
+    assert_eq!(row["Role"], SECRETS_USER, "{row:#?}");
+    assert_eq!(row["ItemName"], "db-password", "{row:#?}");
+}

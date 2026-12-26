@@ -66,6 +66,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 
 ### Fixed
 - A blank page after a reveal. Showing a secret leaves `…/reveal` in the address bar, and reloading that address, reopening the tab, or signing in again from it gave an empty 405. Any address that only takes a form now goes to the page the form is on.
+- Deleting a certificate or key said only that it could be recovered until the vault's retention period ends, though Keyring had read how many days that is. The page and the message after give the number, as they do for a secret.
 - A Conditional Access policy on Key Vault itself, met only after sign-in, was called a fault in Keyring's app registration on every vault page. The page says that it is a policy, and to ask which.
 - Vault owners were emailed that a PIM role had been turned on, and for how long, when it was on already and nothing had changed.
 - With Entra ID down and a person's sign-in due for renewal, a page that reads from several services waited out one timeout for each in turn. They share the first one's answer.

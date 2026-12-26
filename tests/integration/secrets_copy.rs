@@ -126,6 +126,29 @@ async fn the_form_lists_the_vaults_you_can_see() {
     );
 }
 
+/// The name in the address fills in the form only when it could be one.
+#[tokio::test]
+async fn a_name_that_cant_be_is_refused_and_never_filled_in() {
+    let t = two(&[]).await;
+    for (asked, filled) in [
+        ("other", "other"),
+        ("a%20b", "db-password"),
+        ("", "db-password"),
+    ] {
+        let html = body_text(t.w.get(&format!("{COPY}?to_name={asked}")).await).await;
+        let field = format!("name=\"to_name\" type=\"text\" value=\"{filled}\"");
+        assert!(html.contains(&field), "{asked}: {html}");
+    }
+    let review = format!("{COPY}/review?to_vault=kv-prod&to_name=a%20b");
+    let res = t.w.get(&review).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("id=\"to_name-error\""), "{html}");
+    let (status, _) = post(&t, COPY, &all_fields("a b")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!((t.value_reads(), t.writes()), (0, 0));
+}
+
 #[tokio::test]
 async fn copy_to_a_new_name() {
     let t = two(&[]).await;

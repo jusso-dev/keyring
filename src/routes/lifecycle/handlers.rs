@@ -48,14 +48,6 @@ pub(crate) trait Lifecycle: Send + Sync + 'static {
         shell: Shell,
         stage: Stage,
     ) -> impl Future<Output = Result<(Shell, Recovery), Halt>> + Send;
-
-    /// The message after a delete.
-    fn deleted_message(name: &str, _recovery: Recovery) -> String {
-        format!(
-            "Deleted {name}. You can recover it from deleted {}.",
-            Self::KIND.plural()
-        )
-    }
 }
 
 /// Key Vault's calls for a kind of item in the vault at `vault_url`.
@@ -151,7 +143,11 @@ pub(crate) async fn delete<L: Lifecycle>(
         Ok(()) => Ok(super::redirect_with(
             &state,
             &L::KIND.list_url(&vault),
-            L::deleted_message(&name, recovery),
+            format!(
+                "Deleted {name}. You can recover it from deleted {} {}.",
+                L::KIND.plural(),
+                recovery.left()
+            ),
         )),
         Err(e) => Err(write_problem(
             shell,

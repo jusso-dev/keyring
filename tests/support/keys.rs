@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use super::json_response;
-use super::keyvault::KvState;
+use super::keyvault::{KvState, Retention};
 
 #[derive(Clone, Debug)]
 pub(crate) struct KeyVersion {
@@ -114,8 +114,8 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-fn attrs(v: &KeyVersion) -> Value {
-    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": "Recoverable+Purgeable"});
+fn attrs(v: &KeyVersion, retention: Retention) -> Value {
+    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": retention.0, "recoverableDays": retention.1});
     if let Some(e) = v.exp {
         a["exp"] = json!(e);
     }
@@ -125,20 +125,27 @@ fn attrs(v: &KeyVersion) -> Value {
     a
 }
 
-fn item(b: &str, name: &str, v: &KeyVersion, with_version: bool, managed: bool) -> Value {
+fn item(
+    b: &str,
+    r: Retention,
+    name: &str,
+    v: &KeyVersion,
+    with_version: bool,
+    managed: bool,
+) -> Value {
     let kid = if with_version {
         format!("{b}/keys/{name}/{}", v.version)
     } else {
         format!("{b}/keys/{name}")
     };
-    let mut out = json!({"kid": kid, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"kid": kid, "attributes": attrs(v, r), "tags": v.tags});
     if managed {
         out["managed"] = json!(true);
     }
     out
 }
 
-fn bundle(b: &str, name: &str, v: &KeyVersion, managed: bool) -> Value {
+fn bundle(b: &str, r: Retention, name: &str, v: &KeyVersion, managed: bool) -> Value {
     let mut key =
         json!({"kid": format!("{b}/keys/{name}/{}", v.version), "kty": v.kty, "key_ops": v.ops});
     if v.kty.starts_with("RSA") {
@@ -149,7 +156,7 @@ fn bundle(b: &str, name: &str, v: &KeyVersion, managed: bool) -> Value {
         key["x"] = json!(EC_X.trim());
         key["y"] = json!(EC_Y.trim());
     }
-    let mut out = json!({"key": key, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"key": key, "attributes": attrs(v, r), "tags": v.tags});
     if managed {
         out["managed"] = json!(true);
     }
@@ -171,7 +178,11 @@ async fn list(
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|(n, k)| k.versions.last().map(|v| item(&b, n, v, false, k.managed)))
+            .filter_map(|(n, k)| {
+                k.versions
+                    .last()
+                    .map(|v| item(&b, s.retention(), n, v, false, k.managed))
+            })
             .collect(),
     )
 }
@@ -188,7 +199,7 @@ async fn versions(
         Some(k) => page(
             k.versions
                 .iter()
-                .map(|v| item(&b, &name, v, true, k.managed))
+                .map(|v| item(&b, s.retention(), &name, v, true, k.managed))
                 .collect(),
         ),
         None => page(Vec::new()),
@@ -204,7 +215,13 @@ async fn get_current(
     match s.keys.lock().unwrap().get(&name) {
         Some(k) => json_response(
             StatusCode::OK,
-            bundle(&b, &name, k.versions.last().unwrap(), k.managed),
+            bundle(
+                &b,
+                s.retention(),
+                &name,
+                k.versions.last().unwrap(),
+                k.managed,
+            ),
         ),
         None => err(404, "KeyNotFound"),
     }
@@ -221,7 +238,10 @@ async fn get_version(
         return err(404, "KeyNotFound");
     };
     match k.versions.iter().find(|v| v.version == version) {
-        Some(v) => json_response(StatusCode::OK, bundle(&b, &name, v, k.managed)),
+        Some(v) => json_response(
+            StatusCode::OK,
+            bundle(&b, s.retention(), &name, v, k.managed),
+        ),
         None => err(404, "KeyNotFound"),
     }
 }
@@ -265,7 +285,7 @@ async fn update_version(
             .collect();
     }
     v.updated = t;
-    json_response(StatusCode::OK, bundle(&b, &name, v, managed))
+    json_response(StatusCode::OK, bundle(&b, s.retention(), &name, v, managed))
 }
 
 async fn create(
@@ -322,7 +342,13 @@ async fn create(
     let keys = s.keys.lock().unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, keys[&name].versions.last().unwrap(), false),
+        bundle(
+            &b,
+            s.retention(),
+            &name,
+            keys[&name].versions.last().unwrap(),
+            false,
+        ),
     )
 }
 
@@ -345,7 +371,13 @@ async fn rotate(
     let keys = s.keys.lock().unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, keys[&name].versions.last().unwrap(), false),
+        bundle(
+            &b,
+            s.retention(),
+            &name,
+            keys[&name].versions.last().unwrap(),
+            false,
+        ),
     )
 }
 
@@ -428,12 +460,14 @@ async fn delete(
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedKey, retention: (&str, u32)) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedKey, r: Retention) -> Value {
     // Key Vault sends the deleted key's attributes, with its recovery level
     // and retention: https://learn.microsoft.com/rest/api/keyvault/keys/get-deleted-key/get-deleted-key
-    let mut attributes = d.key.versions.last().map_or_else(|| json!({}), attrs);
-    attributes["recoveryLevel"] = json!(retention.0);
-    attributes["recoverableDays"] = json!(retention.1);
+    let attributes = d
+        .key
+        .versions
+        .last()
+        .map_or_else(|| json!({}), |v| attrs(v, r));
     json!({"kid": format!("{b}/keys/{name}"), "managed": d.key.managed, "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
 }
 

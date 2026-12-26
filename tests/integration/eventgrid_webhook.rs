@@ -1189,3 +1189,43 @@ async fn a_delivery_is_asked_for_again_when_the_keys_cannot_be_fetched() {
         assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     }
 }
+
+/// A delivery that is turned away leaves an event that says why.
+#[tokio::test]
+async fn a_delivery_turned_away_leaves_an_event_with_the_reason() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with(&sink, |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    let token = good_token(&r);
+    let big = " ".repeat(1024 * 1024 + 1);
+    let length = big.len().to_string();
+    let json = "application/json";
+    for (kind, length, body, status, code) in [
+        ("text/plain", None, "[]", 415, "not_json"),
+        (json, Some(&length), &big[..], 413, "too_large"),
+        // With no length given, it is found out by reading it.
+        (json, None, &big[..], 413, "too_large"),
+        (json, None, "{not json", 400, "not_events"),
+    ] {
+        let skip = ingest.state.rows().len();
+        let mut req = Request::post(HOOK)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", kind);
+        if let Some(n) = length {
+            req = req.header("content-length", n);
+        }
+        let req = req.body(Body::from(body.to_owned())).unwrap();
+        let res = r.w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().as_u16(), status, "{code}");
+        let rows = crate::audit_truth::events(&r.w, &ingest, skip, 1).await;
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_eq!(rows[0]["Action"], "notify.webhook", "{rows:#?}");
+        assert_eq!(rows[0]["Outcome"], "refused", "{rows:#?}");
+        assert_eq!(rows[0]["ReasonCode"], code, "{rows:#?}");
+    }
+}

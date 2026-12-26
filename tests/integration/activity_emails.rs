@@ -283,6 +283,17 @@ async fn the_other_watched_reads_send() {
         "{}",
         text(&m[1])
     );
+    // Copy.
+    let copy = [("to_vault", "kv-test"), ("to_name", "db-copy")];
+    let res = w.post("/v/kv-test/secrets/db-password/copy", &copy).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let m = mails(&acs, 3).await;
+    assert_eq!(to(&m[2]), ["sam@example.com"]);
+    assert!(
+        text(&m[2]).contains("to copy it to another vault"),
+        "{}",
+        text(&m[2])
+    );
 }
 
 #[tokio::test]

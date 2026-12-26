@@ -1590,3 +1590,41 @@ async fn revoking_one_persons_share_asks_pim_about_them_alone() {
         assert_eq!(last["properties"]["principalId"], who);
     }
 }
+
+/// Access that has no end date can't be past it, and a share made by
+/// somebody else isn't one of mine.
+#[tokio::test]
+async fn my_shares_has_only_mine_and_no_date_is_never_overdue() {
+    let World { w, .. } = world().await;
+    let give = |n: u32, secret: &str, to: &str, by: Option<&str>| support::share::Assigned {
+        name: format!("dddddddd-0000-0000-0000-00000000000{n}"),
+        scope: format!("{VAULT_ID}/secrets/{secret}"),
+        role: SECRETS_USER.into(),
+        principal_id: to.into(),
+        principal_type: "User".into(),
+        description: by.map(|by| format!("Shared by Keyring by {by} until {}", dmy(4))),
+    };
+    w.arm.state.share.lock().unwrap().assignments = vec![
+        give(1, "for-ever", USER_OID, None),
+        give(2, "by-me", BLAIR, Some(USER_OID)),
+        give(3, "by-guest", BLAIR, Some(GUEST)),
+    ];
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let (mine, made) = html.split_once("Shared by me").unwrap();
+    assert!(
+        mine.contains("for-ever") && mine.contains("No end date"),
+        "{mine}"
+    );
+    assert!(!html.contains("Overdue"), "{html}");
+    assert!(
+        made.contains("by-me") && !made.contains("by-guest"),
+        "{made}"
+    );
+    assert!(!made.contains("(Azure removes it)"), "{made}");
+    // Through PIM, Azure does.
+    w.arm.state.share.lock().unwrap().assignments.clear();
+    share_with(&w, BLAIR, "", &in_days(5)).await;
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let made = html.split_once("Shared by me").unwrap().1;
+    assert!(made.contains("(Azure removes it)"), "{made}");
+}

@@ -293,13 +293,9 @@ async fn broken_requests_cost_nothing_and_break_nothing() {
 /// from.
 #[tokio::test]
 async fn an_event_has_the_address_of_the_connection() {
-    use crate::audit_sink::sink_settings;
     let ingest = support::ingestion::start().await;
     let identity = support::start_identity().await;
-    let w = support::world_configured(sink_settings(&ingest, &identity), |c| {
-        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
-    })
-    .await;
+    let w = crate::audit_truth::audited(&ingest, &identity).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(keyring::serve::serve(

@@ -641,7 +641,7 @@ fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, 
             ),
         Err(AzureError::Status { status: 412, .. }) => (
             Written::Failed,
-            "The secret changed after preview. Review it again before importing.".into(),
+            "The secret has changed since the preview. Import the file again to see what it would do now.".into(),
         ),
         Err(e @ AzureError::Status { status: 409, .. }) => {
             let why = NotFree::of(e);
@@ -995,7 +995,7 @@ mod tests {
             (
                 azure(412, "ChangedSincePreview"),
                 Written::Failed,
-                "changed after preview",
+                "has changed since the preview",
             ),
             (
                 azure(422, "TagLimit"),

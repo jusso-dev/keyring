@@ -26,7 +26,7 @@ impl Lifecycle for Keys {
         shell: Shell,
         _stage: Stage,
     ) -> Result<(Shell, Recovery), Halt> {
-        let (_, shell) = unmanaged_key(state, session, vault, name, shell).await?;
-        Ok((shell, Recovery::default()))
+        let (key, shell) = unmanaged_key(state, session, vault, name, shell).await?;
+        Ok((shell, Recovery::of(&key.attributes)))
     }
 }

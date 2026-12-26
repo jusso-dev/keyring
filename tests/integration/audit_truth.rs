@@ -153,8 +153,21 @@ async fn check_events(strict: bool) {
 }
 
 /// A world with the audit sink on, writing to `ingest`.
-async fn audited(ingest: &MockIngestion, identity: &support::MockIdentity) -> support::World {
-    let w = support::world_configured(sink_settings(ingest, identity), |c| {
+pub(crate) async fn audited(
+    ingest: &MockIngestion,
+    identity: &support::MockIdentity,
+) -> support::World {
+    audited_with(ingest, identity, &[]).await
+}
+
+pub(crate) async fn audited_with(
+    ingest: &MockIngestion,
+    identity: &support::MockIdentity,
+    extra: &[(&'static str, &str)],
+) -> support::World {
+    let mut settings = sink_settings(ingest, identity);
+    settings.extend(extra.iter().map(|(k, v)| (*k, (*v).to_owned())));
+    let w = support::world_configured(settings, |c| {
         c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
     })
     .await;
@@ -430,4 +443,143 @@ async fn a_held_item_and_an_ignored_change_have_codes_of_their_own() {
     let row = &rows[0];
     assert_eq!(row["Outcome"], "failed", "{row}");
     assert_eq!(row["ReasonCode"], "not_applied", "{row}");
+}
+
+/// A new version of a secret with `n` tags that start with `letter`.
+fn with_tags(w: &support::World, name: &str, letter: char, n: usize) {
+    w.kv.state.put_with(name, "x", |v| {
+        v.tags = (0..n)
+            .map(|i| (format!("{letter}{i}"), "v".into()))
+            .collect();
+    });
+}
+
+/// A new version of `db-password` that nobody may see the value of.
+fn never_shown(w: &support::World) {
+    w.kv.state.put_with("db-password", "x", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+}
+
+/// What Keyring itself refuses is logged as refused, with the rule that it
+/// broke, so refusals can be counted by rule.
+#[tokio::test]
+async fn a_refusal_is_logged_with_the_rule_it_broke() {
+    struct Case {
+        on: &'static [(&'static str, &'static str)],
+        there: fn(&support::World),
+        path: &'static str,
+        form: &'static [(&'static str, &'static str)],
+        code: &'static str,
+    }
+    const REVEAL: &str = "/v/kv-test/secrets/db-password/reveal";
+    const COPY: &str = "/v/kv-test/secrets/db-password/copy";
+    const BULK: &str = "/v/kv-test/secrets/-/bulk/apply";
+    const TO_FREE: &[(&str, &str)] = &[("to_vault", "kv-test"), ("to_name", "free")];
+    const OWNERS: &[(&str, &str)] = &[("KEYRING_REQUIRE_OWNER", "true")];
+    let case = |code, on, there, path, form| Case {
+        on,
+        there,
+        path,
+        form,
+        code,
+    };
+    for c in [
+        case("reveal_limited", &[], never_shown, REVEAL, &[]),
+        case("reveal_limited", &[], never_shown, COPY, TO_FREE),
+        case(
+            "reveal_limited",
+            &[],
+            |_| {},
+            BULK,
+            &[
+                ("item", "db-password"),
+                ("op", "tag_set"),
+                ("tag_name", "keyring-reveal"),
+                ("tag_value", "any"),
+            ],
+        ),
+        // A full secret that would have to take the limit as well.
+        case(
+            "tag_limit",
+            &[],
+            |w| {
+                w.kv.state.put_with("db-password", "x", |v| {
+                    v.tags.insert("keyring-reveal".into(), "copy-only".into());
+                });
+                with_tags(w, "other", 'b', 15);
+            },
+            COPY,
+            &[
+                ("to_vault", "kv-test"),
+                ("to_name", "other"),
+                ("seen", "as the review has it"),
+            ],
+        ),
+        // Going back to a version with a limit, with no room to keep it.
+        case(
+            "tag_limit",
+            &[],
+            |w| {
+                never_shown(w);
+                with_tags(w, "db-password", 'a', 15);
+            },
+            "/v/kv-test/secrets/db-password/rollback",
+            &[("version", "the limited one")],
+        ),
+        case("owner_required", OWNERS, |_| {}, COPY, TO_FREE),
+        case(
+            "owner_required",
+            OWNERS,
+            |_| {},
+            "/v/kv-test/secrets/-/new",
+            &[("name", "new-item"), ("value", "x"), ("enabled", "on")],
+        ),
+        case(
+            "owner_required",
+            OWNERS,
+            |_| {},
+            BULK,
+            &[("item", "db-password"), ("op", "owner_remove")],
+        ),
+        case(
+            "typed_name_mismatch",
+            &[],
+            |_| {},
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", "another")],
+        ),
+    ] {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = audited_with(&ingest, &identity, c.on).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        (c.there)(&w);
+        let limited = {
+            let secrets = w.kv.state.secrets.lock().unwrap();
+            let limited = |v: &&support::keyvault::Version| v.tags.contains_key("keyring-reveal");
+            let found = secrets["db-password"].versions.iter().find(limited);
+            found.map(|v| v.version.clone()).unwrap_or_default()
+        };
+        let mut form = c.form.to_vec();
+        let review = format!("{COPY}/review?to_vault=kv-test&to_name=other");
+        let (_, review) = w.page(&review).await;
+        let seen = support::hidden_value(&review, "seen").unwrap_or_default();
+        for (name, value) in &mut form {
+            match *name {
+                "version" => *value = &limited,
+                "seen" => *value = &seen,
+                _ => {}
+            }
+        }
+        let before = crate::hardening::kv_snapshot(&w);
+        let status = w.post(c.path, &form).await.status();
+        let rows = events(&w, &ingest, 0, 1).await;
+        let what = format!("{} ({status}): {rows:#?}", c.path);
+        assert!(status.is_client_error(), "{what}");
+        assert_eq!(rows.len(), 1, "{what}");
+        assert_eq!(rows[0]["Outcome"], "refused", "{what}");
+        assert_eq!(rows[0]["ReasonCode"], c.code, "{what}");
+        assert_eq!(before, crate::hardening::kv_snapshot(&w), "{what}");
+    }
 }

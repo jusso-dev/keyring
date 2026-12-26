@@ -616,3 +616,122 @@ async fn only_the_webhook_skips_the_origin_check() {
     assert!(src.contains("path == crate::notify::expiry::HOOK_PATH"));
     assert_eq!(keyring::notify::expiry::HOOK_PATH, "/hooks/eventgrid");
 }
+
+/// What the next page says after each change that was made.
+const TOLD: [(&str, &str); 25] = [
+    ("/secrets/-/new", "Created new-item."),
+    (
+        "/secrets/-/import/cancel",
+        "Keyring has forgotten that file. Nothing was imported.",
+    ),
+    (
+        "/secrets/-/deleted/{name}/recover",
+        "Recovering old-secret, with its value and versions. It can take a few seconds to show in secrets. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/secrets/-/deleted/{name}/purge",
+        "Permanently deleted old-secret.",
+    ),
+    (
+        "/secrets/{name}/delete",
+        "Deleted db-password. You can recover it from deleted secrets for 90 days.",
+    ),
+    (
+        "/secrets/{name}/value",
+        "Saved a new version of db-password. The old value is still in its versions.",
+    ),
+    ("/secrets/{name}/edit", "Saved changes to db-password."),
+    ("/secrets/{name}/enabled", "Disabled db-password."),
+    (
+        "/secrets/{name}/rollback",
+        "Rolled back db-password. Version (version) is a copy of (version) and is now current. Nothing was deleted.",
+    ),
+    (
+        "/certificates/-/upload/cancel",
+        "Keyring has forgotten that file. Nothing was uploaded.",
+    ),
+    (
+        "/certificates/-/new",
+        "Creating new-item. This usually takes a few seconds.",
+    ),
+    (
+        "/certificates/-/deleted/{name}/recover",
+        "Recovering old-cert, with every version. It can take a few seconds to show in certificates. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/certificates/-/deleted/{name}/purge",
+        "Permanently deleted old-cert.",
+    ),
+    (
+        "/certificates/{name}/delete",
+        "Deleted web-tls. You can recover it from deleted certificates for 90 days.",
+    ),
+    ("/certificates/{name}/details", "Saved changes to web-tls."),
+    ("/certificates/{name}/enabled", "Disabled web-tls."),
+    (
+        "/certificates/{name}/renewal",
+        "Saved what happens near expiry for web-tls.",
+    ),
+    ("/keys/-/new", "Created new-item."),
+    (
+        "/keys/-/deleted/{name}/recover",
+        "Recovering old-key, with every version. It can take a few seconds to show in keys. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/keys/-/deleted/{name}/purge",
+        "Permanently deleted old-key.",
+    ),
+    ("/keys/{name}/details", "Saved changes to app-key."),
+    ("/keys/{name}/enabled", "Disabled app-key."),
+    (
+        "/keys/{name}/rotate",
+        "Rotated app-key. Version (version) is now current. Older versions still work for decrypting and verifying.",
+    ),
+    (
+        "/keys/{name}/rotation",
+        "Saved the rotation policy for app-key.",
+    ),
+    (
+        "/keys/{name}/delete",
+        "Deleted app-key. You can recover it from deleted keys for 90 days.",
+    ),
+];
+
+/// A change that was made is said to be, by name, at the top of the page it
+/// leads to: the words for that change and no other.
+#[tokio::test]
+async fn the_page_after_a_change_says_what_was_done() {
+    let version = regex::Regex::new("[0-9a-f]{8}").unwrap();
+    let mut told = Vec::new();
+    for (pattern, _, post) in crate::route_sweep::routes() {
+        if !post || !pattern.starts_with("/v/") {
+            continue;
+        }
+        let w = seeded().await;
+        let path = crate::route_sweep::fill(
+            &mut crate::bug_history_props::Rng::from_env(1),
+            &pattern,
+            true,
+        );
+        let form = form_that_works(&w, &path, false).await;
+        let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let res = w.post(&path, &fields).await;
+        let Some(flash) = support::flash_cookie(&res) else {
+            continue;
+        };
+        let to = support::location(&res);
+        let mut req = axum::http::Request::get(&to);
+        req = req.header("cookie", format!("{}; {flash}", w.cookie));
+        let req = req.body(axum::body::Body::empty()).unwrap();
+        let next = tower::ServiceExt::oneshot(w.app.clone(), req)
+            .await
+            .unwrap();
+        let html = support::body_text(next).await;
+        let at = html.find("data-flash>").expect("a message") + "data-flash>".len();
+        let said = html[at..].split("</p>").next().unwrap().to_owned();
+        let said = version.replace_all(&said, "(version)").into_owned();
+        told.push((pattern.trim_start_matches("/v/{vault}").to_owned(), said));
+    }
+    let told: Vec<_> = told.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    assert_eq!(told, TOLD, "{told:#?}");
+}

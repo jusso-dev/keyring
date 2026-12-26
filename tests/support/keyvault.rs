@@ -709,7 +709,7 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-type Retention = (&'static str, u32);
+pub(super) type Retention = (&'static str, u32);
 
 fn attrs(v: &Version, r: Retention) -> Value {
     let mut a = json!({

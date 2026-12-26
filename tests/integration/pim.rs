@@ -1618,15 +1618,10 @@ async fn my_access_says_only_what_is_so() {
 /// with the role, where it is, for how long, and why.
 #[tokio::test]
 async fn the_event_for_a_role_says_what_pim_did() {
-    use crate::audit_sink::sink_settings;
-    use crate::audit_truth::events;
+    use crate::audit_truth::{audited, events};
     let ingest = support::ingestion::start().await;
     let identity = support::start_identity().await;
-    let w = support::world_configured(sink_settings(&ingest, &identity), |c| {
-        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
-    })
-    .await;
-    let w = ready(w);
+    let w = ready(audited(&ingest, &identity).await);
     {
         let mut m = w.arm.state.authz.lock().unwrap();
         m.pim.eligible = vec![(RG.into(), SECRETS_USER.into(), SCHEDULE.into())];
