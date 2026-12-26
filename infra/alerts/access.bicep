@@ -133,14 +133,18 @@ var sinceLastRunSpan = toLower(replace(evaluationFrequency, 'PT', ''))
 var sinceLastRun = '${vaultLet}${replace(tableSource, 'ARRIVED', sinceLastRunSpan)}${columns}'
 var lastQuarterHour = '${vaultLet}${replace(tableSource, 'ARRIVED', '15m')}${columns}'
 
+// An Azure SDK's first request carries no token: the 401 it gets says where to
+// sign in, and the read follows. It isn't one itself, and names nobody.
 var readsQuery = '''
 | where OperationName in ('SecretGet', 'CertificateGet')
 | where Item in~ (watched)
+| where isnotempty(Who) or Status != 401
 | summarize Count = count() by Who, OperationName, Item, ResultSignature, CallerIpAddress
 '''
 
 var purgeQuery = '''
 | where OperationName in ('SecretPurge', 'CertificatePurge', 'KeyPurge')
+| where isnotempty(Who) or Status != 401
 | summarize Count = count() by Who, OperationName, Item, ResultSignature, CallerIpAddress
 '''
 
@@ -172,7 +176,7 @@ var rules = filter(
       enabled: !empty(watchedSecretNames)
       key: 'reads'
       displayName: 'Watched secret read in ${vaultName}'
-      description: 'A watched secret or certificate in ${vaultName} was read (SecretGet or CertificateGet).'
+      description: 'A watched secret or certificate in ${vaultName} was read (SecretGet or CertificateGet), or somebody was refused it: ResultSignature says which.'
       severity: 2
       query: 'let watched = ${namesLiteral};\n${sinceLastRun}${readsQuery}'
       measure: 'Count'
@@ -184,7 +188,7 @@ var rules = filter(
       enabled: alertOnPurge
       key: 'purges'
       displayName: 'Purge in ${vaultName}'
-      description: 'A secret, certificate or key in ${vaultName} was purged (permanently deleted).'
+      description: 'A secret, certificate or key in ${vaultName} was purged (permanently deleted), or a purge was refused: ResultSignature says which.'
       severity: 1
       query: '${sinceLastRun}${purgeQuery}'
       measure: 'Count'

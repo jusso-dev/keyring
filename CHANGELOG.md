@@ -81,6 +81,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - **My access** offered **Activate** for an eligible role that an admin has also given outright at the same scope, which PIM can only refuse. It says **On now**.
 - Uploading a `.pem` in which one certificate's last line is cut short lost the private key after it: the check said that the key belongs to the certificate, and Key Vault then refused the file.
 - **Deleted secrets** and **Deleted keys** offered **Recover** and **Permanently delete** on the secret and key behind a deleted certificate, which only come back, or go, with the certificate. They are marked **Managed by a certificate** and lead to it.
+- The alerts for a watched secret read and for a purge also came, with nobody's name, for the request without a token that Azure's SDKs send first. They don't now, and say that an attempt may have been refused.
 - The access review showed a secret with only a `rotation` tag, such as `quarterly`, as rotated by "quarterly" with an unknown result. It shows the tag, as the secret's own page does.
 - The Sentinel rules, tried for the first time on a KQL engine and with events over time instead of one set of rows:
   - The rules that count (many reveals, denied in several vaults, forged requests, shares) missed a burst that fell across two runs: 38 reads in 49 minutes could raise nothing at a threshold of 20. They run every 15 minutes, and a burst that goes on stays in one incident.

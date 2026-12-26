@@ -107,6 +107,20 @@ fn template_reads_columns_the_way_the_audit_view_does() {
     }
 }
 
+/// An Azure SDK first asks without a token, and Key Vault logs the 401. An
+/// alert for it would name nobody, beside the one for the read itself.
+#[test]
+fn a_request_with_no_token_is_neither_a_read_nor_a_purge() {
+    for name in ["readsQuery", "purgeQuery"] {
+        assert!(
+            block(name).contains("| where isnotempty(Who) or Status != 401\n"),
+            "{name}"
+        );
+    }
+    // The refusal rule counts 403 only.
+    assert!(block("refusedQuery").starts_with("| where Status == 403\n"));
+}
+
 /// Key Vault's log takes minutes to reach the workspace, so a rule that went
 /// by the time of the event would miss what arrived after it ran.
 #[test]
