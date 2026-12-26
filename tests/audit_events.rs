@@ -1216,6 +1216,43 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(ev["outcome"], "success");
     assert_eq!(ev["actor_oid"], OID);
     assert!(ev["session_ref"].is_string());
+    // Again in the same browser, as a step-up does: a new session, and the
+    // event of the one that it takes the place of.
+    let cookie = |res: &axum::response::Response, name: &str| {
+        res.headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .find(|c| c.starts_with(name) && !c.ends_with('='))
+            .unwrap()
+    };
+    let first = cookie(&res, "keyring_session=");
+    let old_ref = ev["session_ref"].clone();
+    let res = get("/auth/start?return_to=%2F".into(), Some(first.clone())).await;
+    let url = url::Url::parse(&support::location(&res)).unwrap();
+    let q = |k: &str| {
+        url.query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+            .unwrap()
+    };
+    let login = cookie(&res, "keyring_login=");
+    *w.idp.state.nonce.lock().unwrap() = Some(q("nonce"));
+    let back = format!("/auth/callback?code=abc&state={}", q("state"));
+    let res = get(back, Some(format!("{login}; {first}"))).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let events = capture.take_events();
+    let of = |action: &str| {
+        let mut found = events.iter().filter(|e| e["action"] == action);
+        let one = found.next().unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(found.next().is_none(), "{events:#?}");
+        one
+    };
+    let ended = of("session.expired");
+    assert_eq!(ended["reason_code"], "replaced");
+    assert_eq!(ended["session_ref"], old_ref);
+    assert_eq!(ended["actor_oid"], OID);
+    assert_ne!(of("session.sign_in")["session_ref"], old_ref);
     let res = get("/auth/callback?code=abc&state=forged".into(), None).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let ev = capture.one_event("sign in failed");
@@ -1237,6 +1274,28 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(expired.len(), 1, "{expired:#?}");
     assert_eq!(expired[0]["action"], "session.expired");
     assert_eq!(expired[0]["actor_oid"], OID);
+    assert!(expired[0].get("reason_code").is_none(), "it ran out");
+    // One more than a person may have: the one idle the longest makes room.
+    let person = keyring::auth::session::User {
+        name: "Alex Example".into(),
+        username: None,
+        subject: keyring::auth::session::UserId {
+            sub: "sub".into(),
+            oid: Some(OID.into()),
+            tid: None,
+        },
+    };
+    for _ in 0..=keyring::auth::session::MAX_SESSIONS_PER_USER {
+        let tokens = keyring::auth::session::UserTokens {
+            access_token: keyring::secret::Secret::new("x"),
+            expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+            refresh_token: None,
+        };
+        w.state.sessions.create(person.clone(), tokens);
+    }
+    let made_room = capture.one_event("too many sessions");
+    assert_eq!(made_room["action"], "session.expired");
+    assert_eq!(made_room["reason_code"], "too_many_sessions");
 
     // --- Step-up: a sensitive action sent off to confirm it's you ------
     let w = seeded(&[("KEYRING_STEP_UP_AUTH_CONTEXT", "c1")]).await;

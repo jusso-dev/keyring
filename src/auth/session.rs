@@ -46,6 +46,9 @@ pub const MAX_SESSIONS: usize = 10_000;
 /// to grey out buttons before ARM is asked again. See
 /// [`crate::routes::hints`].
 pub const PERMISSIONS_TTL: Duration = Duration::from_secs(5 * 60);
+/// Most scopes whose permissions one session keeps. Each item's page has its
+/// own, whether or not there is an item.
+const MAX_SCOPES: usize = 500;
 
 /// The person's permissions at one scope, as last read. `None` means
 /// "don't hint": an access policy vault, where they don't cover data
@@ -698,6 +701,9 @@ impl Session {
         if generation != cache.generation {
             return;
         }
+        if cache.map.len() >= MAX_SCOPES {
+            cache.map.clear();
+        }
         cache.map.insert(
             scope.to_ascii_lowercase(),
             CachedPermissions {
@@ -948,12 +954,28 @@ impl SessionIndex {
     }
 }
 
-fn record_expired(session: &Session, sink: Option<&crate::audit::sink::AuditSink>) {
-    use crate::audit::{Action, AuditEvent, Outcome, record};
-    record(
-        AuditEvent::new(Action::SessionExpired, Outcome::Success).by(session),
-        sink,
-    );
+/// The reason code of a session ended by the same browser signing in again, as
+/// every step-up does.
+pub const REPLACED: &str = "replaced";
+/// The reason code of a session ended to make room for a new one. See
+/// [`MAX_SESSIONS_PER_USER`].
+pub const TOO_MANY_SESSIONS: &str = "too_many_sessions";
+
+/// The event for a session that ended other than by signing out: `why`, or
+/// `None` when it ran out of time.
+fn record_ended(
+    session: &Session,
+    why: Option<&'static str>,
+    sink: Option<&crate::audit::sink::AuditSink>,
+) {
+    crate::audit::record(ended(session, why), sink);
+}
+
+fn ended(session: &Session, why: Option<&'static str>) -> crate::audit::AuditEvent {
+    use crate::audit::{Action, AuditEvent, Outcome};
+    let mut ev = AuditEvent::new(Action::SessionExpired, Outcome::Success).by(session);
+    ev.reason_code = why.map(str::to_owned);
+    ev
 }
 
 fn rlock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -1117,8 +1139,11 @@ impl SessionStore {
             idx.insert(id.clone(), session.clone());
             (expired, evicted)
         };
-        for s in expired.iter().chain(&evicted) {
-            record_expired(s, self.sink());
+        for s in &expired {
+            record_ended(s, None, self.sink());
+        }
+        for s in &evicted {
+            record_ended(s, Some(TOO_MANY_SESSIONS), self.sink());
         }
         if !evicted.is_empty() {
             tracing::info!(
@@ -1140,13 +1165,8 @@ impl SessionStore {
             let removed = wlock(&self.sessions).remove(id);
             if let Some(session) = removed {
                 // Found by the browser that holds it, so its details belong.
-                use crate::audit::{Action, AuditEvent, Outcome, from_this_browser, record};
-                record(
-                    from_this_browser(
-                        AuditEvent::new(Action::SessionExpired, Outcome::Success).by(&session),
-                    ),
-                    self.sink(),
-                );
+                use crate::audit::{from_this_browser, record};
+                record(from_this_browser(ended(&session, None)), self.sink());
             }
             return None;
         }
@@ -1172,7 +1192,17 @@ impl SessionStore {
             s.drop_stale_permissions(now);
         }
         for s in &expired {
-            record_expired(s, self.sink());
+            record_ended(s, None, self.sink());
+        }
+    }
+
+    /// End the session that a new sign-in in the same browser takes the place
+    /// of, if there is one.
+    pub fn replace(&self, id: &str) {
+        if let Some(old) = self.remove(id) {
+            use crate::audit::{from_this_browser, record};
+            let why = (!old.expired_at(Instant::now())).then_some(REPLACED);
+            record(from_this_browser(ended(&old, why)), self.sink());
         }
     }
 
@@ -1535,6 +1565,20 @@ pub(crate) mod tests {
             s.cached_vaults_at(t0).is_none(),
             "the stale answer was kept"
         );
+    }
+
+    #[test]
+    fn a_session_keeps_only_so_many_scopes() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        for n in 0..3 * MAX_SCOPES {
+            let scope = format!("/vaults/kv/secrets/s{n}");
+            s.keep_permissions_at(&scope, None, t0, s.permissions_generation());
+            assert!(s.cached_permissions_at(&scope, t0).is_some(), "the latest");
+            assert!(lock(&s.permissions).map.len() <= MAX_SCOPES);
+        }
     }
 
     #[test]

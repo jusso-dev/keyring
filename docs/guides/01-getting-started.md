@@ -97,7 +97,7 @@ Everyone who uses Keyring.
 
 ## What is recorded
 
-Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you sign out and `session.expired` when a session runs out. Browsing, choosing a vault and searching write nothing.
+Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you sign out and `session.expired` when a session runs out, or makes way for a newer one. Browsing, choosing a vault and searching write nothing.
 
 ## Troubleshooting
 

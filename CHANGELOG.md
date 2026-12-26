@@ -23,6 +23,7 @@ Do these as you deploy the new image. Each is explained under the headings below
 If you deployed the VM templates from `main` before a release, `allowedProxySourcePrefix` (Bicep) or `allowed_proxy_source_prefix` (Terraform) is now required, and is your reverse proxy's own range.
 
 ### Security
+- With `KEYRING_AUDIT_REQUIRED`, only a copy's read had a place kept in the audit queue. The event of its write, the only one that says where the secret went, could be pushed out of a full queue. Both have a place before anything is read.
 - With `KEYRING_REQUIRE_REASON=all`, a signed-in person could make a bulk change, set a value across environments or create a key without giving a reason, by sending the form's token twice, a wrong one first. The check read the first and stood aside, and the change was made on the second and logged as if no reason had been needed. A form that gives a field the check reads more than once is refused. `reveal` wasn't affected.
 - `pin-project-lite` 0.2.17 was yanked from crates.io, failing `cargo deny`. Updated to 0.2.19.
 - A signed-in person could block every Keyring change to an item: send a write, then close the connection while Key Vault was answering. The dropped request left the item's write claim held for good, so edit, set value, enable and disable, delete, recover, rollback, tags, copy and bulk changes to it all returned 503 until a restart (or, with `KEYRING_WRITE_LOCK_ACCOUNT`, until an operator deleted the claim blob). Each request now runs in its own task, so a client that hangs up no longer cancels it: the write finishes and releases its claim as usual. A write whose outcome is really unknown (a Key Vault server error, a network failure, or Keyring's own time limit) still keeps its claim for reconciliation. Found by a Strix scan (run `keyring_f0c5`, vuln-0002).
@@ -56,6 +57,10 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- A session that a new sign-in took the place of ended with no audit event, and one ended to make room for another was logged as run out. `session.expired` now has the reason `replaced` or `too_many_sessions`.
+- An access request's reason that held a phone number was quoted in the email, where a phone's mail app makes it something to tap. It is held back, as an address is.
+- What one session keeps of a person's permissions, and what Keyring keeps of changes in doubt, had no limit.
+- The audit events of a private key download and of an edit to a secret's details had no version, so after a renewal nothing said which key had left. A request that ran out of time could be logged with the reason of an earlier look-up, such as `SecretNotFound` for a secret that was there: it is `timeout`.
 - On a secret's page, **Across environments** said "None" for the expiry, owner and last change of the secret in a vault that couldn't be read, or where the name belongs to a certificate. It says **Not read** and **On the certificate**.
 - A bulk change, an import and **Set across environments** said "Sign in again" whenever Keyring couldn't get a token, even when Entra ID couldn't be reached or an admin had to approve Keyring first. Each says which, as do the notes on a vault that couldn't be read.
 - The audit event of a new secret or certificate whose name was taken had the reason and request ID of Keyring's look-up to find out why, not of the write.

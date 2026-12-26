@@ -90,8 +90,57 @@ const SLASHES: [char; 7] = [
 ///   it (`word.tld`, `www.x`, `10.0.0.1`, `example。com`);
 /// - no colon, or a look-alike, with anything but white space after it
 ///   (`https:`, `mailto:x`, `host:8080`);
-/// - no two slashes or backslashes in a row (`//host`, `\\server`).
+/// - no two slashes or backslashes in a row (`//host`, `\\server`);
+/// - no phone number, which a phone's mail app dials when tapped.
 pub fn is_quotable(text: &str) -> bool {
+    no_address(text) && !has_phone_number(text)
+}
+
+/// Fewest digits together that a mail app may take for a phone number.
+const PHONE_DIGITS: usize = 7;
+
+/// Seven digits or more with nothing but a phone number's punctuation between
+/// them. Not a date as Keyring writes it, nor digits that run on from a
+/// letter, as in `INC0012345`.
+fn has_phone_number(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let is_digit = |i: usize| chars.get(i).is_some_and(|c| c.is_numeric());
+    let is_date = |i: usize| {
+        let shape = [4, 7].iter().all(|n| chars.get(i + n) == Some(&'-'));
+        let digits = [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|n| is_digit(i + n));
+        shape && digits && !is_digit(i + 10)
+    };
+    let mut together = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_numeric() {
+            let starts = i == 0 || !chars[i - 1].is_numeric();
+            if starts && is_date(i) {
+                (together, i) = (0, i + 10);
+                continue;
+            }
+            if starts && i > 0 && chars[i - 1].is_alphabetic() {
+                // Part of a word: pass over all of it.
+                together = 0;
+                while is_digit(i) {
+                    i += 1;
+                }
+                continue;
+            }
+            together += 1;
+            if together >= PHONE_DIGITS {
+                return true;
+            }
+        } else if c.is_alphabetic() {
+            together = 0;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn no_address(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     for (i, c) in chars.iter().enumerate() {
         let next = chars.get(i + 1).copied();
@@ -114,15 +163,15 @@ pub fn is_quotable(text: &str) -> bool {
 /// True when a ticket can be quoted. With `KEYRING_REASON_TICKET_PATTERN`
 /// set, the ticket has already matched it; otherwise it must be 1 to
 /// [`MAX_PLAIN_TICKET`] of letters, digits, `-`, `_`, `#` and `/`. Either
-/// way it must also pass [`is_quotable`], so a loose pattern such as `.*`
-/// can't put a link in an email.
+/// way it must hold no address, as for [`is_quotable`], so a loose pattern such
+/// as `.*` can't put a link in an email. A ticket may be a long number.
 pub fn ticket_is_quotable(ticket: &str, pattern_set: bool) -> bool {
     let shape = pattern_set
         || ((1..=MAX_PLAIN_TICKET).contains(&ticket.len())
             && ticket
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'/')));
-    shape && is_quotable(ticket)
+    shape && no_address(ticket)
 }
 
 const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The vault's owners are asked, and the person who asked gets their own copy. Keyring never puts a secret value in an email.";
@@ -386,6 +435,9 @@ mod tests {
             "Rotating after the incident. Then closing it",
             "日本語のテスト",
             "ticket #42 / step 3",
+            "INC0012345 and CHG0031234, for 12 people",
+            "From 2026-12-26 to 2027-01-02",
+            "Port 8080 on 3 hosts, error 500100",
         ] {
             assert!(is_quotable(ok), "{ok}");
         }
@@ -424,6 +476,14 @@ mod tests {
             "evil\u{2488}com",
             "x\u{33C7}uk",
             "evil\u{2026}com",
+            "Call me on +61 400 000 000 before you grant this",
+            "ring (02) 5550-1234",
+            "5551234",
+            "0400\u{a0}000\u{a0}000",
+            "\u{ff10}\u{ff14}00 000 000",
+            "x0400000000 0400000000",
+            "2026-12-26 0400 000 000",
+            "2026-12-2612345678",
         ] {
             assert!(!is_quotable(bad), "{bad} should be withheld");
         }
@@ -431,7 +491,14 @@ mod tests {
 
     #[test]
     fn tickets_are_quoted_only_when_plain() {
-        for ok in ["INC0012345", "CHG-42", "JIRA_7", "#42", "ops/42"] {
+        for ok in [
+            "INC0012345",
+            "CHG-42",
+            "JIRA_7",
+            "#42",
+            "ops/42",
+            "100045678",
+        ] {
             assert!(ticket_is_quotable(ok, false), "{ok}");
         }
         for bad in [

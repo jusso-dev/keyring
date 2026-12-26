@@ -348,3 +348,44 @@ async fn a_look_up_to_explain_a_conflict_stays_out_of_the_event() {
         assert_eq!(row["KvRequestId"], ids[write].as_str(), "{calls:?}: {row}");
     }
 }
+
+/// A private key that left Keyring, and a secret whose details changed: the
+/// event says which version it was, as a reveal's does.
+#[tokio::test]
+async fn the_event_says_which_version_it_was() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    w.kv.state.put("db-password", "two");
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let secret = w.kv.state.current("db-password").unwrap().version;
+    let certificate = w.kv.state.certs.lock().unwrap()["web-tls"]
+        .versions
+        .last()
+        .unwrap()
+        .version
+        .clone();
+    let edit = "/v/kv-test/secrets/db-password/edit";
+    let (_, html) = w.page(edit).await;
+    let mut form = support::browser::untouched_form(&html, edit);
+    form.retain(|(k, _)| k != "csrf" && k != "description");
+    form.push(("description".into(), "Changed".into()));
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    for (n, (path, form, version)) in [
+        (edit, &form[..], &secret),
+        (
+            "/v/kv-test/certificates/web-tls/download-key",
+            &[("confirm_name", "web-tls")][..],
+            &certificate,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let status = w.post(path, form).await.status();
+        assert!(!status.is_client_error(), "{path}: {status}");
+        let rows = events(&w, &ingest, n, 1).await;
+        assert_eq!(rows[0]["Outcome"], "success", "{path}: {rows:#?}");
+        assert_eq!(rows[0]["ItemVersion"], version.as_str(), "{path}");
+    }
+}

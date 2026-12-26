@@ -948,7 +948,18 @@ impl ItemEvents {
         item: &str,
         work: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
+        self.run_with(None, item, work).await
+    }
+
+    /// The same, with the event's place in the queue taken beforehand.
+    pub(crate) async fn run_with<T, E>(
+        &self,
+        reservation: Option<sink::Reservation>,
+        item: &str,
+        work: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         let draft = Arc::new(Mutex::new(Draft {
+            reservation,
             action: Some(self.action),
             ctx: self.ctx.clone(),
             item_name: Some(item.to_owned()),
@@ -971,8 +982,15 @@ impl ItemEvents {
                 .get_or_insert((Outcome::Failed, "failed".to_owned()));
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         };
+        let reservation = d.reservation.take();
         if let Some(ev) = finish(d, status) {
-            record_to(ev, self.sink.as_deref(), observer.as_deref());
+            record_with(
+                reservation,
+                ev,
+                self.sink.as_deref(),
+                observer.as_deref(),
+                &Facts::default(),
+            );
         }
         res
     }
@@ -1090,10 +1108,13 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     let (outcome, reason_code) = match (d.outcome, d.azure) {
         (Some((o, r)), _) => (o, (!r.is_empty()).then_some(r)),
         _ if status.is_success() || status.is_redirection() => (Outcome::Success, None),
-        (None, Some((o, r))) => (o, Some(r)),
-        (None, None) if status == axum::http::StatusCode::GATEWAY_TIMEOUT => {
+        // Sent, and cut off before the answer: it may have been done.
+        (None, Some((o, r))) if r == OUTCOME_UNKNOWN => (o, Some(r)),
+        // Out of time, whatever a call before that had said.
+        _ if status == axum::http::StatusCode::GATEWAY_TIMEOUT => {
             (Outcome::Failed, Some("timeout".into()))
         }
+        (None, Some((o, r))) => (o, Some(r)),
         (None, None) if status.is_server_error() => (Outcome::Failed, Some("server_error".into())),
         (None, None) => (
             Outcome::Refused,
@@ -1397,6 +1418,16 @@ mod tests {
         let ev = finish(d, StatusCode::UNPROCESSABLE_ENTITY).unwrap();
         assert_eq!(ev.outcome, Outcome::Refused);
         assert_eq!(ev.reason_code.as_deref(), Some("typed_name_mismatch"));
+        // Out of time is what ended it, not a call that had failed before.
+        let mut d = draft(Some(Action::SecretCopyRead));
+        d.azure = Some((Outcome::Failed, "SecretNotFound".into()));
+        let ev = finish(d, StatusCode::GATEWAY_TIMEOUT).unwrap();
+        assert_eq!(ev.reason_code.as_deref(), Some("timeout"));
+        // Unless a change was with Azure at the time.
+        let mut d = draft(Some(Action::SecretDelete));
+        d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.into()));
+        let ev = finish(d, StatusCode::GATEWAY_TIMEOUT).unwrap();
+        assert_eq!(ev.reason_code.as_deref(), Some(OUTCOME_UNKNOWN));
         // A failed Azure call the handler got past doesn't count.
         let mut d = draft(Some(Action::SecretCreate));
         d.azure = Some((Outcome::Failed, "SecretNotFound".into()));

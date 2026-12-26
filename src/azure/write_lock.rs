@@ -294,6 +294,11 @@ impl WriteLocks {
             {
                 return Err(held());
             }
+            // One left in doubt goes when its item is next claimed, which may
+            // be never.
+            if active.len() >= 1_000 {
+                active.retain(|_, c| c.expires_at.load(Ordering::Acquire) > now);
+            }
             active.insert(key.clone(), local.clone());
         }
         let mut guard = WriteGuard {

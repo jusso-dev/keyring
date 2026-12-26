@@ -963,6 +963,66 @@ async fn required_reveal_is_reserved_and_survives_queue_pressure() {
     );
 }
 
+/// A copy writes two events, and only the second says where the secret went.
+/// Both have their places before anything is read, whatever else is queued
+/// while it runs.
+#[tokio::test]
+async fn both_events_of_a_required_copy_survive_queue_pressure() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            queue_capacity: 8,
+            batch_max: 50,
+            flush_every: Duration::from_secs(120),
+            ..quick()
+        };
+    })
+    .await;
+    w.kv.state.put("db-password", "fixture");
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    let vaults = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.vaults.lock().unwrap() = vaults;
+    let flood = || {
+        for n in 0..20 {
+            let mut ordinary = event(n);
+            ordinary.session_ref = Some("signed-in".into());
+            sink.enqueue(&ordinary);
+        }
+    };
+    let path = "/v/kv-test/secrets/db-password/copy";
+    let copy = |to: &'static str| [("to_vault", "kv-test"), ("to_name", to), ("tags", "on")];
+    let fields = copy("db-copy");
+    *w.kv.state.delay.lock().unwrap() = Duration::from_millis(100);
+    let while_it_runs = async {
+        until("the read", || !w.kv.state.value_reads().is_empty()).await;
+        flood();
+    };
+    let (res, ()) = tokio::join!(w.post(path, &fields), while_it_runs);
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    // With no room for two, the next one is refused before it reads.
+    *w.kv.state.delay.lock().unwrap() = Duration::ZERO;
+    let reads = w.kv.state.value_reads().len();
+    let status = w.post(path, &copy("db-other")).await.status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(w.kv.state.value_reads().len(), reads);
+    assert!(w.kv.state.current("db-other").is_none());
+    sink.shutdown().await;
+    let rows = ingest.state.rows();
+    for (action, item) in [
+        ("secret.copy.read", "db-password"),
+        ("secret.copy.write", "db-copy"),
+    ] {
+        let found = rows
+            .iter()
+            .find(|r| r["Action"] == action && r["Outcome"] == "success");
+        let row = found.unwrap_or_else(|| panic!("no {action}: {rows:#?}"));
+        assert_eq!(row["ItemName"], item);
+    }
+}
+
 /// Keyring's own backoff doesn't hold up the last send: the endpoint may
 /// be back, and there is no later.
 #[tokio::test]

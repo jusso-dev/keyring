@@ -56,7 +56,7 @@ Who gets it: the addresses in the vault's `keyring-owners` tag, read as the pers
 
 What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to open the vault's Access control in the Azure portal and one to see who has access in Keyring.
 
-The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, and no two slashes in a row. Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
+The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, no two slashes in a row, and no seven digits together as in a phone number (a date, or a ticket such as `INC0012345`, is fine). Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
 
 What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope asked for or the smallest scope that will do. If it isn't, there is nothing to do.
 

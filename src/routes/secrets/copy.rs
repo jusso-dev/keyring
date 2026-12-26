@@ -723,6 +723,7 @@ async fn apply_inner(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
+    let (place, shell) = crate::routes::audit_gate::reserve_another(&state, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let target = (f.to_vault.as_str(), f.to_name.as_str());
     let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
@@ -953,7 +954,7 @@ async fn apply_inner(
         .in_vault(&target.vault);
     let target_api = api(&state, &session, &target.vault);
     let written = events
-        .run(&target.name, async {
+        .run_with(place, &target.name, async {
             let r = guard.write(target_api.set(&target.name, &body)).await;
             if let Ok(new) = &r {
                 crate::audit::note_version(new.version());

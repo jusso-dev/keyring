@@ -259,7 +259,7 @@ pub(super) async fn callback(
             let session_name = state.cookies.name(SESSION_COOKIE);
             // Fresh ID every sign-in, and drop any old session.
             if let Some(old) = cookies::get(&headers, &session_name) {
-                state.sessions.remove(old);
+                state.sessions.replace(old);
             }
             let (id, s) = state.sessions.create_session(user, tokens);
             s.set_sign_in_facts(facts);

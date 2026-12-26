@@ -821,6 +821,7 @@ pub(crate) async fn update(
     )
     .await?;
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
+    crate::audit::note_version(item.version());
     // The whole form is written back, so refuse if someone else saved a
     // new version or changed this one since the form was opened.
     if !is_current(&f, &item) {
