@@ -16,7 +16,7 @@ Key Vault Secrets Officer alone can't share: Azure decides who can create a role
 
 ## Before you start
 
-- Check your Keyring has sharing on: the secret's page has a **Share** button.
+- Check your Keyring has sharing on: the secret's page has a **Share** button. Disabled, with "Needs a role that can give roles, such as Owner" beside it, sharing is on but your roles don't allow it.
 - Know who to share with: their name, email address or object ID, or a security group's name.
 - Pick the last day they need it. Keyring allows up to a set number of days (30 unless whoever runs Keyring set `KEYRING_SHARE_MAX_DAYS` otherwise).
 - Know whether your tenant has Privileged Identity Management (PIM, with Entra ID P2). It decides whether the access ends by itself.

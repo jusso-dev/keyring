@@ -148,8 +148,6 @@ struct Selection {
     active_group: Option<String>,
     /// How to ask for the same comparison again.
     asked: Asked,
-    /// True when the requested selection had more than `MAX_COMPARE_VAULTS`.
-    capped: bool,
     /// Vaults asked for but not in `selected`, and why, so a comparison
     /// never looks whole without them.
     left_out: Vec<(String, &'static str)>,
@@ -231,8 +229,7 @@ fn select_vaults(
     };
 
     environments::sort_env_vaults(&mut selected);
-    let capped = selected.len() > MAX_COMPARE_VAULTS;
-    if capped {
+    if selected.len() > MAX_COMPARE_VAULTS {
         let past = selected.split_off(MAX_COMPARE_VAULTS);
         left_out.extend(past.into_iter().map(|v| (v.vault.name, PAST_THE_CAP)));
     }
@@ -242,7 +239,6 @@ fn select_vaults(
         selected,
         active_group,
         asked,
-        capped,
         left_out,
     }
 }
@@ -307,7 +303,8 @@ struct MatrixPage {
     query: EnvQuery,
     vaults_csv: String,
     asked: Asked,
-    capped: bool,
+    /// Vaults past `MAX_COMPARE_VAULTS`, which are those nearest production.
+    past_the_cap: Vec<String>,
     /// Vaults asked for that the person can't see.
     not_visible: Vec<String>,
     /// The group asked for, when there is none of that name now.
@@ -519,11 +516,12 @@ pub(super) async fn page(
     };
     let clear_url = sel.asked.link("/environments");
 
-    let no_group = sel
-        .left_out
-        .iter()
-        .find(|(_, why)| *why == NO_GROUP)
-        .map(|(group, _)| group.clone());
+    let left_out = |because: &str| -> Vec<String> {
+        let these = sel.left_out.iter().filter(|(_, why)| *why == because);
+        these.map(|(name, _)| name.clone()).collect()
+    };
+    let (no_group, not_visible) = (left_out(NO_GROUP).pop(), left_out(NOT_VISIBLE));
+    let past_the_cap = left_out(PAST_THE_CAP);
     Ok(render(&MatrixPage {
         shell,
         groups,
@@ -536,13 +534,8 @@ pub(super) async fn page(
         query,
         vaults_csv,
         asked: sel.asked,
-        capped: sel.capped,
-        not_visible: sel
-            .left_out
-            .into_iter()
-            .filter(|(_, why)| *why == NOT_VISIBLE)
-            .map(|(vault, _)| vault)
-            .collect(),
+        past_the_cap,
+        not_visible,
         no_group,
         max_vaults: MAX_COMPARE_VAULTS,
         tag_options,

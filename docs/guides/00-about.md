@@ -19,11 +19,11 @@ Keyring has no roles of its own. You use it with your own Azure roles, the same 
 | Role | Azure roles it means | Typical people | Walkthroughs |
 | --- | --- | --- | --- |
 | Reader | Reader on the vault (or its resource group or subscription), plus Key Vault Reader for names and dates | Anyone who needs to know what exists and when it expires | 01, 03, 08, 09, 10 |
-| Secrets officer | Key Vault Secrets Officer on the vault. Key Vault Secrets User reads values but can't change them | Application teams who look after their own secrets | 01 to 03, 06, 07, 08, 10, 13 |
+| Secrets officer | Key Vault Secrets Officer on the vault. Key Vault Secrets User reads values but can't change them | Application teams who look after their own secrets | 01 to 03, 06, 07, 08, 10, 13, 17 |
 | Certificates officer | Key Vault Certificates Officer. Key Vault Certificate User to download a private key | Platform and web teams who look after TLS certificates | 01, 03, 04, 07, 08 |
 | Crypto officer | Key Vault Crypto Officer | Teams whose apps sign, encrypt or wrap with keys | 01, 03, 05, 07, 08 |
-| Vault administrator | Key Vault Administrator, or the three officer roles together. To share a secret, also Owner or User Access Administrator (or Key Vault Data Access Administrator, where there is no PIM) | The people who own a vault | All of 01 to 13, and 16 |
-| Auditor | Reader on the vaults, Log Analytics Reader on the workspaces they send their logs to, and Security Reader on the subscriptions for Defender alerts | Security, risk and audit staff | 11, 14, 15, 18 |
+| Vault administrator | Key Vault Administrator, or the three officer roles together. To share a secret, also Owner or User Access Administrator (or Key Vault Data Access Administrator, where there is no PIM) | The people who own a vault | All of 01 to 13, and 16 to 18 |
+| Auditor | Reader on the vaults, Log Analytics Reader on the workspaces they send their logs to, and Security Reader on the subscriptions for Defender alerts | Security, risk and audit staff | 11, 14, 15, 18, 19 |
 
 The README's role table lists the role for every action, one row at a time. Ask whoever looks after your vaults for a role; Keyring can't grant one.
 
@@ -31,7 +31,7 @@ The README's role table lists the role for every action, one row at a time. Ask 
 
 Key Vault decides. Every read and change goes to Azure as you, with your own token. If Azure says no, Keyring shows "You don't have access" with the role to ask for. Keyring has no access of its own to any vault, and it stores no secrets, values or lists. Restarting it forgets everything except what is in Azure.
 
-Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. Most buttons your roles don't allow stay on the page but are disabled, with "Needs" and the role beside them. **Share**, **Download with private key**, **Rotation policy** and **Change renewal** have no hint: Azure says no when you use them. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
+Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. Most buttons your roles don't allow stay on the page but are disabled, with "Needs" and the role beside them; **Share** says "Needs a role that can give roles, such as Owner". **Download with private key**, **Rotation policy** and **Change renewal** have no hint: Azure says no when you use them. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
 
 Keyring adds a few checks of its own. These depend on how your Keyring is set up, and the walkthroughs say where each applies:
 
@@ -76,3 +76,4 @@ Each walkthrough names the Keyring audit actions its steps write, such as `secre
 | 16 | Share a secret |
 | 17 | Collaborate across environments |
 | 18 | Defender alerts |
+| 19 | Executive reports |

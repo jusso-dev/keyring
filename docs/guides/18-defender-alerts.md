@@ -19,7 +19,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 1. Select **Defender alerts** in the left menu, under **Across vaults**.
 
-   **Coverage** lists each subscription your vaults are in, how many of those vaults you can see, and whether **Defender for Key Vault** is **On**, **Off** or **Unknown**. Unknown has the reason beside it, for example that Resource Graph returned no plan for that subscription.
+   **Coverage** lists each subscription your vaults are in, how many of those vaults you can see, and whether **Defender for Key Vault** is **On**, **Off** or **Unknown**. With any Unknown, a note under the table says why that happens.
 
 2. Read the notice above the table if there is one: "Defender for Key Vault is off on 1 subscription. Nothing watches those vaults for unusual access." Pass it on to whoever looks after Defender for Cloud.
 
@@ -45,7 +45,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 - **Home**: how many alerts are open and a table of the most urgent, under **Defender alerts**, and how many vaults Defender covers, under **Security posture**.
 - **Vault health**: the **Defender for Key Vault** check warns when the plan is off or the vault has open alerts. See [09 Vault health](09-vault-health.md).
-- **Executive reports**: a "Defender for Key Vault" control, open alerts in each vault's risk, remediation actions, and a Defender row in the CSV.
+- **Executive reports**: a "Defender for Key Vault" control, open alerts in each vault's risk, remediation actions, and a Defender row in the CSV. See [19 Executive reports](19-executive-reports.md).
 
 ## What Keyring checks
 
@@ -53,7 +53,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 | --- | --- |
 | You don't have Security Reader or Reader on the subscription | **Unknown** for its plan, and a notice that alerts there may be missing: Azure leaves out what you can't see without saying so |
 | Azure refuses the whole query | "Couldn't read Defender's alerts" with the reason, and "This isn't the same as having none." The CSV has a `NOT READ` line |
-| A subscription has no plan Keyring can read | **Unknown**, with the reason, never On |
+| A subscription has no plan Keyring can read | **Unknown**, never On, and a note under the table: "Azure gives Keyring no plan for that subscription." |
 | More than 1,000 open alerts | Keyring says it couldn't read them all and points you to Defender for Cloud, rather than showing a short count |
 | An alert's text contains odd characters or a link | Alert titles and entities come from whoever set the alert off, so they're shown as plain text. Only links to the Azure portal are kept |
 
@@ -76,3 +76,4 @@ Not yet confirmed on a real tenant: the alert fields and the plan rows. See "Def
 - [09 Vault health](09-vault-health.md)
 - [11 Audit](11-audit.md)
 - [15 For auditors](15-auditors.md)
+- [19 Executive reports](19-executive-reports.md)

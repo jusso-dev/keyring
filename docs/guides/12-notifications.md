@@ -43,7 +43,7 @@ Sent to the Keyring admins only, when Keyring itself is in trouble:
 | **Keyring's audit sink is failing** | Keyring's own audit table hasn't accepted records for over five minutes |
 | **Keyring's audit sink has recovered** | It is sending again |
 | **Many refused requests in a short time** | One person or address was refused more than a set number of times in 15 minutes. Names them and the count, with a link to the person's activity. One for an address has no link, as nobody was signed in: Keyring's own log has those |
-| **Keyring's client secret expires soon** | 30, 14, 7 and 1 days before Keyring's own client secret expires |
+| **Keyring's client secret expires soon** | 30, 14, 7 and 1 days before Keyring's own client secret expires, and on the day |
 | **Keyring's client secret has expired** | Once the date has passed. Nobody can sign in until it is replaced |
 
 ### Access requests

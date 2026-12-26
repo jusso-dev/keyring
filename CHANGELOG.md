@@ -130,6 +130,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The address of an executive report had the month in it that it was made in, so a bookmark opened in January made January's report with "Dec 2026" on its cover. The month is there only when somebody typed another.
 - A report with Keyring's name left off, and no other given, ended with "Prepared by Security report".
 - A vault with a name like `kv-pay-prod-dr` wasn't counted as production, and was in a group of its own on **Environments**.
+- With more than 8 vaults, **Environments** said that it showed the first 8 and not which it left out, which are those nearest production. It names them.
 - A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
 - With seven or more vaults that never answer, Home showed no summary at all, however often it was reloaded. It shows what it could read.
 - The vault list said that audit logs were off when they only go somewhere other than Log Analytics.
@@ -429,6 +430,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - `KEYRING_EXPIRY_WARN_DAYS` (1 to 365, default 30), and `expiryWarnDays` in both Bicep templates. Home and the executive report's expiring count and action follow it.
 - Twelve more real-vault checklist rows in `tests/real_vault.rs` (21 in all): typed content types, value and description limits, line breaks, tag round trips, tags replaced as a whole, certificate and key Edit details, certificate tags on backing items, `created` on list calls, `managed` backing items and rotation tags. All 21 run on 22-11-2026 against a throwaway vault, and the mock Key Vault now matches every answer (#170).
 - Microsoft Sentinel Content Hub V3 solution package under `Solutions/Keyring/` (ASIM parsers, 8 analytic rule YAMLs, 6 hunting query YAMLs, workbook, `mainTemplate.json` and `createUiDefinition.json`), one-click Deploy to Azure ARM template (`infra/sentinel/azuredeploy.json`), and packaging/validation scripts in `tools/sentinel/` (#301).
+- A walkthrough of **Executive reports**: what each setting does, how the score and the risk are worked out, and what a report says when something could not be read.
 
 ### Changed
 - **Calmer pages, with less to read.** Colour marks what needs attention and little else, headings and labels are in plain case, and shadows, side stripes and boxes inside boxes are gone. Each fact is said once on a page, and help under a field says only what its label can't.

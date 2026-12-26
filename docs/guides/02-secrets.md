@@ -142,13 +142,13 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
     ![Deleted secrets.](../images/screenshots/deleted.png)
 
-28. Select **Recover** on its row, or **Details** and then **Recover** and the name.
+28. Select **Recover** on its row, or its name and then **Recover** and the name.
 
     Keyring says "Recovering" and the name: "It can take a few seconds to show". It comes back with every version and its value.
 
 ### Permanently delete
 
-29. Only if your Keyring allows it and the vault has no purge protection: open the deleted secret with **Details** and select **Permanently delete**.
+29. Only if your Keyring allows it and the vault has no purge protection: select the deleted secret's name and then **Permanently delete**.
 
 30. Type the name to confirm and select **Permanently delete**.
 

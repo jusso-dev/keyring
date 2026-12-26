@@ -93,7 +93,7 @@ Importing a name that's already in the vault makes the file's value its new curr
 
 | Problem | What to do |
 | --- | --- |
-| **Review changes** is disabled with "Needs" and a role | The hint reads your role on the whole vault. If your role is on some items only, the change may still work: Key Vault decides each one |
+| **Review changes** is disabled with "Needs" and a role | Changing many at once needs the role on the whole vault. If yours is on some items only, change each from its own page |
 | Some rows say **Refused by Azure** | You lack the role on those items. The others went through |
 | **This form was sent already** | You reloaded the page of results of a bulk change or an import, or went back to it, and the browser sent the form again. Keyring did nothing the second time. Select the link to see how things are, and start again if there is more to change |
 | Rows say **Not sent** | The request ran out of time, or Keyring was being restarted. Import or change the rest again |

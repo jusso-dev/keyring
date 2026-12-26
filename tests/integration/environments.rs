@@ -1994,8 +1994,13 @@ async fn vaults_left_out_of_a_comparison_are_named() {
     assert!(html.contains("name=\"vaults\" value=\"kv-payments-dev,KV-GONE\""));
 }
 
+fn without_tags(html: &str) -> String {
+    let tag = regex::Regex::new("<[^>]+>").unwrap();
+    tag.replace_all(html, "").into_owned()
+}
+
 /// A group by name, in any case, and the cap: the vaults past it are named
-/// in the file, and they are the ones nearest production.
+/// on the page and in the file, and they are the ones nearest production.
 #[tokio::test]
 async fn a_group_can_be_picked_and_a_large_one_is_capped() {
     let w = multi_world(&[]).await;
@@ -2015,7 +2020,9 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
         .collect();
     *w.arm.state.vaults.lock().unwrap() = rows;
     let (_, html) = w.get("/environments?group=big").await;
-    assert!(html.contains("Showing the first 8 vaults"), "{html}");
+    let text = without_tags(&html);
+    let said = "Showing the first 8 vaults in this selection. Not compared: kv-app4. Use";
+    assert!(text.contains(said), "{text}");
     assert!(
         html.contains("href=\"/environments.csv?group=big&#38;"),
         "{html}"
@@ -2025,4 +2032,12 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
         csv.contains("kv-app4,NOT READ,Past the 8 vaults one comparison holds"),
         "{csv}"
     );
+
+    // With no groups it is every vault: too many to name them all.
+    let rows = (10..33).map(|i| support::vault_row(&format!("kv-{i}"), "sub-nonprod", true));
+    *w.arm.state.vaults.lock().unwrap() = rows.collect();
+    let (_, html) = w.get("/environments").await;
+    let text = without_tags(&html);
+    assert!(text.contains("Not compared: kv-18, kv-19, "), "{text}");
+    assert!(text.contains(", kv-29 and 3 more. Use"), "{text}");
 }

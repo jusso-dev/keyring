@@ -44,7 +44,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
    - **Allow the private key to be downloaded**: needed if the certificate will be installed outside Azure. Untick to keep the key in Key Vault for good.
    - **Stored as**: PFX or PEM.
    - **Near expiry**: **Renew automatically**, **Email the vault's certificate contacts** or **Do nothing**, and **Days before expiry**.
-   - The **Tags** rows.
+   - **Ownership and notes**: who looks after it, what it's for, and the **Tags** rows.
 
 8. Select **Create certificate**.
 

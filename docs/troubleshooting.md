@@ -44,7 +44,7 @@ Most problems show a plain message in Keyring that says what's wrong and who to 
 | Audit across vaults lists vaults or workspaces it couldn't read | Each says why: no diagnostic setting, no Reader role on the vault to see its settings, or no Log Analytics Reader on the workspace. "Not read in time" means it took too long; open that vault's own audit page |
 | "Your organisation needs to approve Keyring" on the audit page only (AADSTS65001) | The app registration is missing the delegated **Log Analytics API > Data.Read** permission, or it hasn't been consented to. Add it and grant admin consent |
 | "Microsoft sign-in didn't finish" | Entra stopped the sign-in. Try again; if it keeps happening, check the app registration and its redirect URI |
-| "Microsoft sign-in said no" with `invalid_scope` (AADSTS65005 or 70011) | The `access_as_user` scope isn't exposed, or `ENTRA_API_SCOPE` doesn't match it |
+| "Microsoft sign-in didn't finish" with the code `invalid_scope` | The `access_as_user` scope isn't exposed, or `ENTRA_API_SCOPE` doesn't match it |
 | "Please sign in again" while using Keyring | Your organisation wants a fresh sign-in, for example for MFA or a conditional access policy. Sign in again |
 | "Sign-in expired" straight after signing in | Sign-in took over 10 minutes, was started in another tab, or the browser blocked cookies |
 | Signed out after a restart or deployment | Expected. Sessions are only in memory |
