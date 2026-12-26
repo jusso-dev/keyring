@@ -1213,6 +1213,17 @@ async fn activation_is_tied_to_the_eligibility_the_form_showed() {
     assert_eq!(scope.to_lowercase(), VAULT.to_lowercase());
     assert!(form.contains("the vault kv-test"), "{form}");
 
+    // A link made for one that has gone opens on the nearest, and says so.
+    for (schedule, changed) in [(VAULT_SCHEDULE, false), ("/subscriptions/sub-a/gone", true)] {
+        let link = format!("{FORM}?role={SECRETS_USER}&scope={VAULT}&schedule={schedule}");
+        let (_, html) = w.page(&link).await;
+        assert_eq!(
+            html.contains("Your eligible roles changed"),
+            changed,
+            "{html}"
+        );
+    }
+
     // The vault eligibility goes before the form is posted. Only the
     // subscription is left: nothing is sent, and the form comes back
     // showing the subscription and saying it changed.
@@ -1706,4 +1717,25 @@ async fn the_form_starts_at_an_hour_and_asks_for_a_reason_when_unsure() {
     let html = body_text(res).await;
     assert!(html.contains("Say why you need the role"), "{html}");
     assert!(puts(&w).is_empty());
+}
+
+/// A role that PIM refused can be asked for again from the same page. One
+/// that it took can't be asked for twice.
+#[tokio::test]
+async fn the_same_form_can_be_sent_again_only_after_a_refusal() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let (_, html) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    let once = hidden_value(&html, "once").unwrap();
+    let form = form_fields(&[("once", &once)]);
+    let is = |status: &str| serde_json::json!({"properties": {"status": status}});
+    for (answer, says) in [
+        ("Denied", "refused"),
+        ("Provisioned", "is on for"),
+        ("Provisioned", "This form was sent already"),
+    ] {
+        reply(&w, 201, is(answer));
+        let html = body_text(w.post(FORM, &form).await).await;
+        assert!(html.contains(says), "{answer}: {html}");
+    }
+    assert_eq!(puts(&w).len(), 2);
 }

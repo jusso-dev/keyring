@@ -390,6 +390,21 @@ async fn other_content_types_behave_as_before() {
         .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(w.kv.state.current("sneaky").is_none());
+    // The same on one that is there already.
+    w.kv.state.put("ordinary", "x");
+    for path in ["value", "edit"] {
+        let path = format!("/v/kv-test/secrets/ordinary/{path}");
+        let shown = crate::route_sweep::shown_by(&w, &path).await;
+        let mut form: Vec<(&str, &str)> = shown.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        form.push(("value", "y"));
+        form.push(("content_type", "application/vnd.keyring.login+json;v=1"));
+        let res = w.post(&path, &form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let html = body_text(res).await;
+        assert!(html.contains("Keyring&#39;s own secret types"), "{html}");
+        let now = w.kv.state.current("ordinary").unwrap();
+        assert_eq!((now.value.as_str(), now.content_type), ("x", None));
+    }
 }
 
 #[tokio::test]

@@ -573,6 +573,9 @@ async fn unknown_session_sends_back_with_expired_message() {
     assert!(set_cookies(&res).iter().any(|c| c.contains("Max-Age=0")));
     let res = h.get(location(&res), &[]).await;
     assert!(body(res).await.contains("You were signed out"));
+    // Someone who wasn't signed in isn't told that they were signed out.
+    let res = h.get("/expiry", &[]).await;
+    assert_eq!(location(&res), "/auth/sign-in?return_to=%2Fexpiry");
 }
 
 #[tokio::test]

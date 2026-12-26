@@ -227,6 +227,20 @@ async fn bad_files_get_plain_errors() {
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
 }
 
+/// Which of two files was meant can't be told, so neither is kept.
+#[tokio::test]
+async fn a_second_file_is_refused() {
+    let w = support::world().await;
+    let second = [Part::File("file", "b.pfx", PLAIN)];
+    let (status, html) = preview(&w, PLAIN, "a.pfx", &second).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("The upload didn&#39;t come through"),
+        "{html}"
+    );
+    assert!(hidden_value(&html, "upload_id").is_none(), "nothing kept");
+}
+
 #[tokio::test]
 async fn bad_name_keeps_other_fields_not_the_password() {
     let w = support::world().await;

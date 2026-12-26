@@ -7,7 +7,7 @@ use crate::support;
 
 use axum::http::StatusCode;
 use support::share::{LEAK, MockGraph, Person, start_graph};
-use support::{SECRETS_USER, USER_OID, body_text, location};
+use support::{SECRETS_USER, USER_OID, body_text, hidden_value, location};
 
 const VAULT_ID: &str =
     "/subscriptions/sub-a/resourceGroups/rg-kv-test/providers/Microsoft.KeyVault/vaults/kv-test";
@@ -1655,5 +1655,45 @@ async fn an_object_id_can_be_typed() {
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{who}");
         let html = body_text(res).await;
         assert!(html.contains(says), "{who}: {html}");
+    }
+}
+
+/// The last day of a share is still the share's: it isn't overdue then, and
+/// it can be ended early.
+#[tokio::test]
+async fn a_share_on_its_last_day_can_be_revoked() {
+    for by_pim in [true, false] {
+        let World { w, .. } = world().await;
+        if !by_pim {
+            w.arm.state.share.lock().unwrap().pim_fail = Some((400, "AadPremiumLicenseRequired"));
+        }
+        share_with(&w, BLAIR, "", &in_days(0)).await;
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        assert!(
+            html.contains(&dmy(0)) && !html.contains("Overdue"),
+            "{html}"
+        );
+        let at = html.find("/share/revoke?").expect("a way to revoke it");
+        let link = html[at..]
+            .split('"')
+            .next()
+            .unwrap()
+            .replace("&#38;", "&")
+            .replace("&amp;", "&");
+        let (status, html) = w
+            .page(&format!("/v/kv-test/secrets/db-password{link}"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        let assignment = hidden_value(&html, "assignment").unwrap_or_default();
+        let principal = hidden_value(&html, "principal").unwrap_or_default();
+        let form = [
+            ("assignment", assignment.as_str()),
+            ("principal", principal.as_str()),
+            ("confirm_name", "db-password"),
+        ];
+        let res = w
+            .post("/v/kv-test/secrets/db-password/share/revoke", &form)
+            .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "by PIM: {by_pim}");
     }
 }

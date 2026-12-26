@@ -210,6 +210,37 @@ async fn fixed_pages_answer_and_reject_bare_hyphen() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A shortened address, or one with a slash after it, still gets there. It
+/// never leads off the site.
+#[tokio::test]
+async fn an_address_nearly_right_goes_to_the_page() {
+    let w = support::world().await;
+    let to = async |path: &str| {
+        let res = w.get(path).await;
+        let went = (res.status() == StatusCode::SEE_OTHER).then(|| support::location(&res));
+        went.unwrap_or_else(|| res.status().to_string())
+    };
+    let secrets = "/v/kv-test/secrets";
+    for (typed, page) in [
+        ("/v/kv-test", secrets),
+        ("/v/kv-test/", "/v/kv-test"),
+        ("/v/kv-test/secrets/", secrets),
+        ("/v/kv-test/secrets//", secrets),
+        ("/vaults/?q=prod", "/vaults?q=prod"),
+        ("/v/kv_test", "404 Not Found"),
+        ("/v", "404 Not Found"),
+        ("//", "404 Not Found"),
+        ("//evil.example/", "/"),
+        ("//evil.example//x/", "/"),
+        ("/\\evil.example/", "/"),
+    ] {
+        assert_eq!(to(typed).await, page, "{typed}");
+    }
+    // A form sent there isn't, since it would arrive as a visit.
+    let res = w.post("/v/kv-test/secrets/-/new/", &[]).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn expiry_rows_link_straight_to_the_item() {
     let w = support::world().await;

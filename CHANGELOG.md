@@ -65,6 +65,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
 - A blank page after a reveal. Showing a secret leaves `…/reveal` in the address bar, and reloading that address, reopening the tab, or signing in again from it gave an empty 405. Any address that only takes a form now goes to the page the form is on.
 - Deleting a certificate or key said only that it could be recovered until the vault's retention period ends, though Keyring had read how many days that is. The page and the message after give the number, as they do for a secret.
 - A Conditional Access policy on Key Vault itself, met only after sign-in, was called a fault in Keyring's app registration on every vault page. The page says that it is a policy, and to ask which.

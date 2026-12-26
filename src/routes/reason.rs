@@ -306,6 +306,14 @@ fn is_purge(action: Action) -> bool {
     )
 }
 
+/// Whether the reason page may hold what was posted, to post it again. Never
+/// a value, in any field.
+fn can_carry(action: Action, fields: &[(String, String)]) -> bool {
+    fields.len() <= MAX_CARRIED_FIELDS
+        && !action.holds_secret_material()
+        && !fields.iter().any(|(k, _)| k == "value")
+}
+
 /// The page that asks for a reason. `problems` is `None` the first time,
 /// when the form had no reason field at all.
 fn ask(
@@ -322,9 +330,7 @@ fn ask(
         .filter(|(k, _)| !NOT_CARRIED.contains(&k.as_str()))
         .cloned()
         .collect();
-    let carry = carried.len() <= MAX_CARRIED_FIELDS
-        && !action.holds_secret_material()
-        && !carried.iter().any(|(k, _)| k == "value");
+    let carry = can_carry(action, &carried);
     let errors = problems.map_or_else(FieldErrors::new, |p| said(config, &p, carry));
     let field = |k: &str| {
         fields
@@ -513,6 +519,37 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_page_never_holds_a_value() {
+        let posted = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|n| ((*n).to_owned(), "x".to_owned()))
+                .collect()
+        };
+        assert!(can_carry(Action::SecretReveal, &posted(&["version"])));
+        assert!(!can_carry(
+            Action::SecretReveal,
+            &posted(&["version", "value"])
+        ));
+        // A typed secret's parts have names of their own.
+        for action in [
+            Action::SecretCreate,
+            Action::SecretSet,
+            Action::SecretMultiEnvSet,
+        ] {
+            assert!(
+                !can_carry(action, &posted(&["name", "password"])),
+                "{action:?}"
+            );
+            assert!(!can_carry(action, &[]), "{action:?}");
+        }
+        let most = posted(&["item"; MAX_CARRIED_FIELDS]);
+        assert!(can_carry(Action::SecretBulkUpdate, &most));
+        let more = posted(&["item"; MAX_CARRIED_FIELDS + 1]);
+        assert!(!can_carry(Action::SecretBulkUpdate, &more));
+    }
 
     #[test]
     fn targets_come_from_the_route() {

@@ -50,16 +50,18 @@ mod vault_health;
 mod vaults;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Path, Request};
 use axum::handler::Handler;
+use axum::http::Method;
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{MethodRouter, any, get, post};
 
 use crate::AppState;
 use crate::audit::Action;
-use crate::routes::error::{PageError, Problem};
-use crate::routes::shell::Shell;
+use crate::auth::{CurrentSession, return_to};
+use crate::routes::error::{Halt, PageError, Problem};
+use crate::routes::shell::{Section, Shell};
 
 /// Largest request body for ordinary forms.
 pub const MAX_FORM_BYTES: usize = 64 * 1024;
@@ -98,6 +100,7 @@ where
 /// here and start with `vault_ctx::path_vault`.
 fn vault_routes() -> Router<AppState> {
     Router::new()
+        .route("/", get(vault_home))
         .route("/secrets", get(secrets::list))
         .route(
             "/secrets/-/new",
@@ -508,7 +511,26 @@ fn panicked(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
     .into_response()
 }
 
-async fn not_found(shell: Shell) -> Response {
+/// The address of a vault itself, which people shorten a longer one to.
+async fn vault_home(
+    session: CurrentSession,
+    shell: Shell,
+    Path(vault): Path<String>,
+) -> Result<Redirect, Halt> {
+    let (vault, _) = vault_ctx::path_vault(&session, shell, Section::Secrets, &vault)?;
+    Ok(Redirect::to(&vault_ctx::vault_path(&vault, "/secrets")))
+}
+
+/// No page has a slash at the end of its address, so one typed there is
+/// taken off.
+async fn not_found(shell: Shell, req: Request) -> Response {
+    let (path, query) = (req.uri().path(), req.uri().query());
+    let page = path.trim_end_matches('/');
+    if req.method() == Method::GET && page != path && !page.is_empty() {
+        let to = query.map_or_else(|| page.to_owned(), |q| format!("{page}?{q}"));
+        // Never off this site: `//evil.example/` has a slash at the end too.
+        return Redirect::to(&return_to::sanitise(Some(&to))).into_response();
+    }
     PageError::new(shell, Problem::not_found()).into_response()
 }
 

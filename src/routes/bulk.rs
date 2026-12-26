@@ -1471,6 +1471,21 @@ mod tests {
             panic!()
         };
         assert_eq!(why, "Replaces its owner.");
+        for (op, on, says) in [
+            (Op::Enable, false, "Enables it."),
+            (Op::Disable, true, "Disables it."),
+            (Op::Enable, true, "Already enabled."),
+            (Op::Disable, false, "Already disabled."),
+        ] {
+            let cur = Current {
+                enabled: on,
+                ..Current::default()
+            };
+            let (Plan::Change(why, _) | Plan::NoChange(why)) = plan(Kind::Secret, &op, &cur) else {
+                panic!()
+            };
+            assert_eq!(why, says);
+        }
         let with = Current {
             tags: tags.clone(),
             ..cur.clone()
