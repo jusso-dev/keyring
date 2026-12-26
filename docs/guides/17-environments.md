@@ -13,7 +13,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 ## Before you start
 
-- Keyring automatically groups vaults that share an Azure ARM tag (`keyring-group`, `app`, `service`, `workload` or `system`) or a standard naming prefix with an environment suffix such as `-dev`, `-test`, `-uat`, `-staging` or `-prod`.
+- Keyring automatically groups vaults that share an Azure ARM tag (`keyring-group`, `app`, `application`, `service`, `workload` or `system`) or a standard naming prefix with an environment suffix such as `-dev`, `-test`, `-uat`, `-staging` or `-prod`.
 - Environment badges come from each vault's `keyring-env`, `env`, `environment` or `stage` ARM tag, or from the suffix.
 - Even without tags or standard names, you can pick any 2 to 8 vaults you can see.
 
@@ -23,7 +23,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 1. Select **Environments** in the left menu (or **Compare environments** on the **Vaults** page).
 
-   Keyring opens the first environment group it found, ordered left to right from lower environments (`dev`, `test`) to higher environments (`prod`), and lists every non-certificate secret across those vaults. "Only names and properties are read, never values."
+   Keyring opens the first environment group it found, or with none, the vaults you can see, ordered left to right from lower environments (`dev`, `test`) to higher environments (`prod`), and lists every non-certificate secret across those vaults. Only the first 8 are compared, and the page names any it left out. "Only names and properties are read, never values."
 
    ![Secrets compared across dev, test and prod environments.](../images/guides/17-environments.png)
 
@@ -31,7 +31,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 3. Look at the summary tiles across the top: **Total secrets**, **Missing in an environment**, **Needs attention**, **Metadata differs** and **In sync**. Select any tile to filter the table to those rows. The tiles count what matches the search, tag and owner filters.
 
-   Rows with problems sit at the top: missing secrets first, then expired, expiring, disabled or stale secrets, then metadata differences (such as a different owner, content type, reveal limit or enabled state between environments), then secrets that are in sync.
+   Rows with problems sit at the top: missing secrets first, then expired, expiring, disabled or stale secrets, then metadata differences (such as a different owner, content type or reveal limit between environments), then secrets that are in sync.
 
 4. Narrow the table with **Search**, **Tag**, **Parity** or **Owned by me**, then select **Apply** (or **Clear** to reset). A comparison of more than 100 secrets is split into pages; the tiles and the CSV count them all.
 
@@ -42,7 +42,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 6. On a cell marked **Missing**, choose how to add it:
 
    - Select **Create** to open **Create a secret** in that target vault with the secret's **Name** (and Keyring type, if typed) already filled in, ready for you to type that environment's own value.
-   - Select **Copy from** (shown when another environment has an active, copyable secret) to open **Copy to another vault** with the target vault and name already picked, so you can promote the value without showing it.
+   - Select **Copy from** (shown when another environment has an enabled secret that isn't set to no reveal) to open **Copy to another vault** with the target vault and name already picked, so you can promote the value without showing it.
 
 7. You can also jump between environments from any secret's own page: when a vault belongs to an environment group, the secret's page shows an **Across environments** panel listing every sibling vault, its status, dates and owner. Select a vault to open the secret there, or use **Create**, **Copy to** that vault, **Set across environments** and **Compare all**.
 
@@ -60,7 +60,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 11. Select **Save across environments**.
 
-    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, **Unknown** if Key Vault gave no clear answer (open the secret to check), or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing**, and finish that environment.
+    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, **Unknown** if Key Vault gave no clear answer (open the secret to check), **Failed** with the reason, or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing** (or with its old change date, if the secret was already there), and finish that environment.
 
 ## What Keyring checks
 
@@ -72,13 +72,13 @@ This walkthrough shows how to compare secrets side by side across environments (
 | `KEYRING_REQUIRE_OWNER` is on, **Owner** is blank, and the secret has no owner to keep in a vault you typed a value for | Refused inline on **Owner**, naming those vaults; nothing is written. Where each vault's secret already has an owner, leave it blank to keep them |
 | A value is a PEM key or certificate that lost its line breaks | Refused inline beside that vault's input. Each box holds one line, so set a value with line breaks from that vault's own **Create a secret** or **Set a new value** page |
 | A target vault already has a stricter `keyring-reveal` limit (`copy-only` or `none`) | Keyring automatically carries the stricter limit onto the new version; **Set across environments** never weakens an existing reveal limit |
-| A target vault has a certificate's backing secret or a soft-deleted secret of that name | That vault is marked **Managed** or **Deleted** without overwriting; the other environments still write |
+| A target vault has a certificate's backing secret or a soft-deleted secret of that name | That vault is marked **Managed** or **Deleted** without overwriting; the other environments still write. A secret with its own type, such as a Login, is marked **Typed secret** and left alone |
 | `KEYRING_REQUIRE_REASON=all` is on | Asks for a reason (and ticket if configured) before writing. Without one the form is shown again with what you typed, bar the values |
 
 ## What is recorded
 
 - Browsing **Environments** and downloading the CSV read only names and properties and write no audit event.
-- **Set across environments** writes one `secret.multi_env_set` event for the request (with `partly_written` or `none_written` if any environment was refused or failed) plus one `secret.create` or `secret.set` event per vault attempted, each carrying that vault's name, `kv_request_id`, version, reason and ticket. No secret values are ever logged.
+- **Set across environments** writes one `secret.multi_env_set` event for the request (with `partly_written` or `none_written` if any environment was refused, failed or gave no clear answer) plus one `secret.create` or `secret.set` event per vault attempted, each carrying that vault's name, `kv_request_id`, version, reason and ticket. No secret values are ever logged.
 
 ## Troubleshooting
 

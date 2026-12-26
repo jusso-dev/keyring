@@ -8,7 +8,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 | --- | --- | --- |
 | See the **Access** page and each item's **Access** section | Reader | The vault |
 | Ask the vault's owners for a role | None, if your Keyring has access requests turned on. Without Reader the request goes to Keyring's admins, as Keyring can't see who the owners are | |
-| Turn on a role through PIM, see **My access**, turn a role off | An eligible PIM assignment of a Key Vault role (Entra ID P2 or Governance), and Reader on the vault to see role names | The vault, or above it |
+| Turn on a role through PIM, see **My access**, turn a role off | An eligible PIM assignment of a Key Vault role (Entra ID P2 or Governance), and Reader on the vault: without it there is no **Activate**, and **My access** can't open | The vault, or above it |
 
 ## Before you start
 
@@ -70,7 +70,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 
 11. Select **Deactivate** beside a role you turned on, to switch it off before its time runs out.
 
-    Keyring says "Role turned off. Key Vault can take a few minutes to see the change."
+    Keyring says "Role turned off. Key Vault can take a few minutes to see the change." In the first five minutes it says "PIM keeps a role on for its first five minutes, so it's still on. Turn it off again in a few minutes."
 
 ### Request access when PIM isn't available
 
@@ -101,7 +101,7 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | Check | What you see |
 | --- | --- |
 | You can't read role assignments | A message and "What to ask for:" with the role (usually Reader), not an empty table |
-| No PIM in your tenant, or no eligible role | The "You don't have access" page with no **Activate** |
+| No PIM in your tenant, no eligible role, or no Reader on the vault | The "You don't have access" page with no **Activate** |
 | PIM couldn't be read for the role's settings | "Keyring couldn't read this role's PIM settings, so it asks for a reason and offers up to" 8 hours. PIM checks the request either way |
 | You asked for longer than PIM allows | "PIM allows this role for up to" the maximum. "Pick a shorter time." Nothing is sent to Azure |
 | PIM wants you to confirm it's you | Keyring sends you to sign in with the challenge and back to the form |

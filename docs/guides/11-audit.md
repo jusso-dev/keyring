@@ -55,7 +55,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 8. Pick **When** and select **Run report**. Select **Download CSV** to save it.
 
-   A report reads every vault you can see, so it can take up to a minute. Vaults and workspaces you can't read are listed, not hidden.
+   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden.
 
 ### Read Keyring's own activity
 
@@ -65,7 +65,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 ### Read an audit row and check it against Key Vault's log
 
-10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status) and **From** (the caller's IP address).
+10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status beside any but **Allowed**) and **From** (the caller's IP address).
 
 11. To check a Keyring action against Key Vault, find the action's Keyring event in Keyring's own log or in the `KeyringAudit_CL` table, and note its `kv_request_id` (`KvRequestId` in the table). **Keyring activity** doesn't show it. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
 
@@ -92,7 +92,7 @@ Nothing. Reading audit pages, reports and CSVs writes no Keyring audit event.
 | --- | --- |
 | A reveal you just did isn't shown | Key Vault's events take a few minutes to arrive. Try again shortly |
 | A certificate create shows **Accepted** | Key Vault answered 202 Accepted. That is a success |
-| **Keyring activity** is missing | Your Keyring isn't set up with its own audit table, or it is in another workspace |
+| **Keyring activity** is missing | Whoever runs Keyring hasn't set `KEYRING_AUDIT_WORKSPACE_ID`, the workspace that holds Keyring's own audit table |
 
 ## Related walkthroughs
 

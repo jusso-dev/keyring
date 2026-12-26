@@ -52,11 +52,11 @@ Know the three records that come up:
 
 ## What Keyring checks
 
-Keyring writes an audit event for every reveal, private key download, create, change, delete, recover, purge, sign-in, failed sign-in, sign-out and session expiry, and for every refusal. Events name the person by Entra object ID, tenant ID and sign-in name, from their verified sign-in. They never hold a secret value, a token or Azure's error message.
+Keyring writes an audit event for every reveal, private key download, create, change, delete, recover, purge, sign-in, failed sign-in, sign-out and session expiry, and for every refused action on a vault or its items. Events name the person by Entra object ID, tenant ID and sign-in name, from their verified sign-in. They never hold a secret value, a token or Azure's error message.
 
 ## What is recorded
 
-Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's log shows your Log Analytics queries only in the workspace's own query log.
+Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's log doesn't show your Log Analytics queries. Those are only in the workspace's own query log.
 
 ## Troubleshooting
 
@@ -68,7 +68,7 @@ Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's
 
 ## How Keyring is protected
 
-The [threat model](../threat-model.md) shows the trust boundaries, where each threat is stopped and what is left, with all 39 STRIDE threats. Keyring is never reachable from the whole internet: only privately or from trusted IP ranges (T39).
+The [threat model](../threat-model.md) shows the trust boundaries, where each threat is stopped and what is left, with all 39 STRIDE threats. Keyring's deployment templates only allow private access or trusted IP ranges. A front end you build yourself can still open it to everyone (T39).
 
 ## Related walkthroughs
 

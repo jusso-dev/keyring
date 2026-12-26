@@ -203,6 +203,23 @@ async fn a_name_deleted_after_the_preview_is_reported_as_blocked() {
     assert!(html.contains("Blocked by a deleted secret"), "{html}");
 }
 
+/// The page of results came from the form, so reloading it sends the form
+/// again. The file has been imported: "choose it again" would do so twice.
+#[tokio::test]
+async fn results_that_are_reloaded_say_that_the_import_was_done() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"A=1\n", ".env").await;
+    let (status, results) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(results.contains("Imported 1 secret"), "{results}");
+    let (status, again) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(again.contains("This form was sent already"), "{again}");
+    assert!(again.contains("href=\"/v/kv-test/secrets\">See the secrets</a>"));
+    assert!(!again.contains("Choose the file again"), "{again}");
+    assert_eq!(w.kv.state.version_count("A"), 1);
+}
+
 #[tokio::test]
 async fn start_again_forgets_the_file() {
     let w = support::world().await;

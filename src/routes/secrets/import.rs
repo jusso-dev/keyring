@@ -29,7 +29,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::flash;
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, sent_already};
 use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::form::Properties;
 use crate::routes::secrets::reveal::no_store;
@@ -685,6 +685,12 @@ pub(crate) async fn confirm(
         .take_pending_import(&f.import_id)
         .filter(|u| u.vault == vault)
     else {
+        // The results reloaded, or gone back to. "Choose the file again" would
+        // have it imported twice.
+        if session.0.form_is_spent(&f.import_id) {
+            let secrets = vault_path(&vault, "/secrets");
+            return Err(sent_already(shell, (&secrets, "See the secrets")));
+        }
         crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
         return Err(PageError::new(
             shell,
@@ -697,6 +703,7 @@ pub(crate) async fn confirm(
         )
         .into());
     };
+    session.0.take_form(&import.id);
     let PendingImport { rows, skipped, .. } = import;
     // A row a Keyring-side rule refused gets its own `refused` event,
     // with the fixed reason code and nothing about the value or addresses.

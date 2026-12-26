@@ -319,6 +319,7 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
     ("This form was sent already", "src/routes/forms.rs"),
     ("That didn't go through", "src/routes/error.rs"),
     ("That import has expired", "src/routes/secrets/import.rs"),
+    ("May have changed", "src/notify/activity.rs"),
     ("That version is disabled", "src/routes/secrets/versions.rs"),
     (
         "That's already the current version",

@@ -115,7 +115,7 @@ Copying the public key writes nothing.
 
 | Problem | What to do |
 | --- | --- |
-| The rotation policy shows a near-expiry event you didn't set | Key Vault gives every new key a default policy (a notice 30 days before expiry). Keyring treats that as no policy set |
+| The Azure portal shows a near-expiry notice on a key that Keyring says has no rotation policy | Key Vault gives every new key a default policy (a notice 30 days before expiry). Keyring treats that as no policy set |
 | **Rotate now** is missing | The key belongs to a certificate. Renew the certificate instead |
 | Rotated, but an app still uses the old version | Apps that name a version keep using it. Apps that ask for the key by name get the new one |
 

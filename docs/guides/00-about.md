@@ -31,13 +31,13 @@ The README's role table lists the role for every action, one row at a time. Ask 
 
 Key Vault decides. Every read and change goes to Azure as you, with your own token. If Azure says no, Keyring shows "You don't have access" with the role to ask for. Keyring has no access of its own to any vault, and it stores no secrets, values or lists. Restarting it forgets everything except what is in Azure.
 
-Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. A button your roles don't allow stays on the page but is disabled, with "Needs" and the role beside it. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
+Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. Most buttons your roles don't allow stay on the page but are disabled, with "Needs" and the role beside them. **Share**, **Download with private key**, **Rotation policy** and **Change renewal** have no hint: Azure says no when you use them. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
 
 Keyring adds a few checks of its own. These depend on how your Keyring is set up, and the walkthroughs say where each applies:
 
 - typing an item's name before a delete or a permanent delete
 - a reason, and maybe a ticket, before a value is shown or anything is changed (`KEYRING_REQUIRE_REASON`)
-- confirming it's you with a fresh or stronger sign-in before a value is shown, a private key is downloaded, a secret is rolled back, copied or shared, a role is turned on, a reveal limit is loosened, or anything is purged (step-up)
+- confirming it's you with a fresh or stronger sign-in before a value is shown, a private key is downloaded, a secret is rolled back, copied or shared, a share is revoked, a role is turned on, a reveal limit is loosened, or anything is purged (step-up)
 - a password policy for passwords you type (`KEYRING_PASSWORD_POLICY`)
 - an owner on every item (`KEYRING_REQUIRE_OWNER`)
 - no permanent deletes unless they are turned on (`KEYRING_ALLOW_PURGE`)

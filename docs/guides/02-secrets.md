@@ -22,7 +22,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 1. Select **Secrets**.
 
-   The list shows each secret's status, description, owner, content type, when its value last changed and when it expires. A narrow window leaves out the description, the content type and then the change date. Open a secret to see those and its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those. With more than 100 secrets they count the page you are on.
+   The list shows each secret's status, description, owner, content type, when its value last changed and when it expires. A narrow window leaves out the content type, the description and then the change date. Open a secret to see those and its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those. With more than 100 secrets they count the page you are on.
 
    ![The secrets list.](../images/screenshots/secrets-list.png)
 
@@ -112,7 +112,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 20. Select **Versions**.
 
-    Every value the secret has had is listed, newest first, with **Show value** for each enabled version and **Roll back to this** for each older one.
+    Every value the secret has had is listed, newest first, with **Show value** for each enabled version and **Roll back to this** for each older one that is enabled.
 
 21. Select **Roll back to this** on the version you want.
 

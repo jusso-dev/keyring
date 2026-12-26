@@ -41,7 +41,7 @@ Everyone who uses Keyring.
 
 4. Use the menu on the left. It has four groups. **Vault**: **Secrets**, **Certificates** and **Keys**. **Across vaults**: **Vaults**, **Environments**, **Expiry**, **Vault health**, **Defender alerts** and **Search**. **Governance**: **Audit**, **Access**, **My access** and **Executive reports**. **Tools**: **Generator**.
 
-   Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Environments, Expiry, Vault health and search cover every vault you can see.
+   Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Expiry, Vault health, Defender alerts and search cover every vault you can see, and Environments compares up to 8 of them at a time. Audit opens reports across your vaults until you choose one.
 
 ### Choose a vault
 
@@ -55,7 +55,7 @@ Everyone who uses Keyring.
 
 7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
 
-   Keyring says "Now working in kv-payments-prod." and shows that vault's secrets. The top bar now shows **Vault** and the vault's name, with **Change vault** to pick another.
+   Keyring shows that vault's secrets. After **Open** it also says "Now working in kv-payments-prod." The top bar now shows **Vault** and the vault's name, with **Change vault** to pick another.
 
    Until you choose one, **Secrets**, **Certificates** and **Keys** in the menu open the list of vaults.
 
@@ -71,11 +71,11 @@ Everyone who uses Keyring.
 
 ### Pin and come back
 
-9. Open a vault's list or an item, and select **Pin** under its heading.
+9. Open a vault's list or an item, and select **Pin** beside its heading.
 
    The vault or item is added to **Pinned** on the home page and the vault list. **Recently opened** there lists the last 10 items you opened. **Clear** empties them.
 
-   Pins live in your browser only (names and addresses, never values). They are cleared when you sign out. In a private window, or with site data blocked, there is no **Pin** button and Keyring works the same without it.
+   Pins live in your browser only (names and addresses, never values). They are cleared when you sign out. If your browser blocks site data, there is no **Pin** button and Keyring works the same without it.
 
 ### Stay signed in, and sign out
 

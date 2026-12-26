@@ -37,6 +37,8 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
 1. Open the secret and select **Share**.
 
+   If your Keyring asks you to confirm it's you, you see **Confirm it's you**, sign in again, and come back to the form.
+
    The page says Keyring gives the person or group "the Key Vault Secrets User role on this one secret, as you, until the date you pick".
 
 2. In **Share with**, type part of a name and pick the person or security group from the list. Or type their exact email address or object ID.
@@ -49,8 +51,6 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
 5. Select **Share**.
 
-   If your Keyring asks you to confirm it's you, you see **Confirm it's you**, sign in again, and come back to the form.
-
    You are back on the secret's page with one of:
 
    - "Shared" the secret "with" them "until" the date. "Azure removes this access at the end of that day."
@@ -59,7 +59,7 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
    When your Keyring sends share emails, the person gets one naming the secret, the vault, the end date and you, with a link to the secret's page, and you get a receipt. A group gets none, and nobody is emailed while PIM waits for approval.
 
-Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secret" section of [real-vault-checklist.md](../real-vault-checklist.md).
+Not yet confirmed on a real tenant: every sharing step but the recipient's email. See the "Sharing a secret" section of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ### See who a secret is shared with
 
@@ -71,7 +71,7 @@ Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secre
 
 7. Under **Shared with**, select **Revoke** beside the share. Only shares Keyring made on this one secret have **Revoke**.
 
-8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**.
+8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**. If you see **Confirm it's you**, sign in again: you come back to the secret's page with nothing revoked, so start the revoke again.
 
    Keyring says "Revoked the share of" the secret. "Azure can take a few minutes to apply it."
 
@@ -81,7 +81,7 @@ Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secre
 
 9. Select **My access**, then **My shares**. This page needs Reader on the vault. With only a share, use the link in the email you got, or open the vault by its name and then the secret by its name.
 
-   **Shared with me** lists secrets in this vault shared with you, who shared each and until when ("Not known" for a share made through PIM). **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
+   **Shared with me** lists secrets in this vault shared with you, who shared each ("Not known" for a share made through PIM) and until when. **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
 
 ## What Keyring checks
 
@@ -89,7 +89,7 @@ Keyring refuses these before anything changes in Azure:
 
 | Check | What you see |
 | --- | --- |
-| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | No **Share** button when the current version has the tag, and **Shared with** says why. A share tried anyway says "This secret has a reveal limit": Keyring won't give anyone else access to read it |
+| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | No **Share** button when any version has the tag, and **Shared with** says why. For an older version, take the tag off it with the Azure CLI, or make a new secret. A share tried anyway says "This secret has a reveal limit": Keyring won't give anyone else access to read it |
 | The vault uses access policies | No **Share** button. A share tried anyway says "This vault can't share one secret": access policies can only give access to every secret in the vault |
 | The secret belongs to a certificate | "This secret belongs to a certificate", with a link to open the certificate |
 | You picked yourself | "That's you. You can't share a secret with yourself. Nothing was shared." |

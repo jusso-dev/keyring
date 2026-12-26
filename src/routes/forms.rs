@@ -44,8 +44,13 @@ pub(crate) fn spend_once(
     if !is_guid(posted) || session.0.take_form(posted) {
         return Ok(shell);
     }
+    Err(sent_already(shell, see))
+}
+
+/// The page for a form that Keyring took once before.
+pub(crate) fn sent_already(shell: Shell, see: (&str, &'static str)) -> Halt {
     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-    Err(PageError::new(
+    PageError::new(
         shell,
         Problem::new(
             StatusCode::CONFLICT,
@@ -54,7 +59,7 @@ pub(crate) fn spend_once(
         )
         .leading_to(see.0, see.1),
     )
-    .into())
+    .into()
 }
 
 /// Outcome of reading a bounded secret multipart file part (such as a `.env`,

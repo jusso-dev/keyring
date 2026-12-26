@@ -72,8 +72,8 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 | Nothing ticked | "Tick at least one secret in the list first." |
 | More than 100 ticked | "You can change up to 100 secrets at a time." |
 | A certificate's backing secret or key is ticked | **Can't change**: it belongs to the certificate. The others change |
-| An item already has 15 tags | **Can't change** for that item |
-| An expiry date on certificates | Not offered: "A certificate's expiry date comes from the certificate. Renew it to change it." |
+| An item already has 15 tags and the change would add one | **Can't change** for that item |
+| An expiry date on certificates | Not offered. A certificate's expiry date comes from the certificate, so renew it to change it |
 | The typed number for Disable didn't match | The number is asked for again, with "Nothing was disabled. To confirm, type" the number "exactly" |
 | Your Keyring needs an owner | **Remove the owner** isn't offered. An import row without an owner, unless the secret it goes onto has one: "It has no owner, and Keyring is set to need one. Add an owner column with an address for each row." |
 | Your Keyring has a password policy | A row whose value misses it: "Its value doesn't meet Keyring's password policy." The rest is imported |
@@ -95,7 +95,7 @@ Importing a name that's already in the vault makes the file's value its new curr
 | --- | --- |
 | **Review changes** is disabled with "Needs" and a role | The hint reads your role on the whole vault. If your role is on some items only, the change may still work: Key Vault decides each one |
 | Some rows say **Refused by Azure** | You lack the role on those items. The others went through |
-| **This form was sent already** | You reloaded the page of results, or went back to it, and the browser sent the form again. Keyring did nothing the second time. Select the link to see how things are, and start again if there is more to change |
+| **This form was sent already** | You reloaded the page of results of a bulk change or an import, or went back to it, and the browser sent the form again. Keyring did nothing the second time. Select the link to see how things are, and start again if there is more to change |
 | Rows say **Not sent** | The request ran out of time. Import or change the rest again |
 | A `.env` import skips every row | Your Keyring needs an owner, and a `.env` file has no owner column, so it can only go onto secrets that have one. Use a CSV with an `owner` column |
 

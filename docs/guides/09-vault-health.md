@@ -64,7 +64,7 @@ Nothing. Vault health writes no audit event.
 
 | Problem | What to do |
 | --- | --- |
-| **Audit logs** warns but **Vaults** says "On, not in Log Analytics" | The vault sends its logs to storage only. That passes here, but Keyring's audit pages can't read it |
+| **Audit logs** warns but **Vaults** says "On, not in Log Analytics" | The vault sends its logs somewhere other than Log Analytics, such as storage or an event hub. That passes here, but Keyring's audit pages can't read it |
 | A check says Unknown | Keyring couldn't read it as you. You may need Key Vault Reader on that vault |
 | **Defender for Key Vault** warns that it is off | Ask whoever looks after Microsoft Defender for Cloud to turn on the Key Vault plan for that subscription |
 | **Defender for Key Vault** warns about open alerts | Open **Defender alerts** to see them, then look into them in Defender for Cloud |
