@@ -160,6 +160,21 @@ pub(crate) fn filter_forms(html: &str, typed: &str) -> Vec<FilterForm> {
         .collect()
 }
 
+/// What the drop-down with this name offers: each value and its words.
+pub(crate) fn options(html: &str, select: &str) -> Vec<(String, String)> {
+    let start = html
+        .find(&format!("<select id=\"{select}\""))
+        .unwrap_or_else(|| panic!("no drop-down {select}"));
+    let list = &html[start..start + html[start..].find("</select>").unwrap()];
+    list.match_indices("<option")
+        .map(|(at, _)| {
+            let (tag, end) = tag_at(list, at + 1);
+            let words = list[end..].split("</").next().unwrap();
+            (tag.get("value").unwrap().to_owned(), decode(words))
+        })
+        .collect()
+}
+
 /// The fields of the form that posts to `action`, in order.
 pub(crate) fn untouched_form(html: &str, action: &str) -> Vec<(String, String)> {
     let (_, at) = forms(html)

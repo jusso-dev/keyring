@@ -30,6 +30,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::flash;
 use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::form::Properties;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
@@ -561,14 +562,17 @@ where
     F: Fn(PendingSecret) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = Result<(), Failure>> + Send + 'static,
 {
-    let exists: Vec<bool> = rows.iter().map(|r| r.expected.is_some()).collect();
+    let rows_as_given: Vec<_> = rows
+        .iter()
+        .map(|r| (r.name.clone(), r.expected.is_some()))
+        .collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
     batch::run_each(items, events, deadlines, write)
         .await
         .into_iter()
-        .zip(exists)
-        .map(|(ran, exists)| match ran {
-            Ran::Done(res) => outcome_of(&res, exists),
+        .zip(rows_as_given)
+        .map(|(ran, (name, exists))| match ran {
+            Ran::Done(res) => outcome_of(&name, &res, exists),
             Ran::Unknown => (
                 Written::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written.".into(),
@@ -609,8 +613,8 @@ pub(crate) fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Opti
     )
 }
 
-/// What one write came to, and the reason code for the results page.
-fn outcome_of(res: &Result<(), Failure>, exists: bool) -> (Written, String) {
+/// What writing `name` came to, and what the results page says of it.
+fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, String) {
     let res = match res {
         Ok(()) => Ok(()),
         Err(Failure::InDoubt) => return (Written::Unknown, batch::in_doubt("secret")),
@@ -639,11 +643,14 @@ fn outcome_of(res: &Result<(), Failure>, exists: bool) -> (Written, String) {
             Written::Failed,
             "The secret changed after preview. Review it again before importing.".into(),
         ),
-        Err(AzureError::Status { status: 409, .. }) => (
-            Written::BlockedDeleted,
-            "A deleted secret with this name can still be recovered, or is being recovered."
-                .into(),
-        ),
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let why = NotFree::of(e);
+            let written = match why {
+                NotFree::Deleted => Written::BlockedDeleted,
+                _ => Written::Failed,
+            };
+            (written, why.says(Kind::Secret, name))
+        }
         Err(AzureError::Status {
             status: 401 | 403, ..
         }) => (
@@ -740,9 +747,10 @@ pub(crate) async fn confirm(
                 if is_managed(&current) || head_stamp(&current) != row.expected {
                     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
                     if current.is_empty() && api.soft_delete().get(&row.name).await.is_ok() {
+                        // What Key Vault would have said to the write.
                         return Err(AzureError::Status {
                             status: 409,
-                            code: None,
+                            code: Some("ObjectIsDeletedButRecoverable".into()),
                             message: None,
                         }
                         .into());
@@ -954,40 +962,97 @@ mod tests {
         );
     }
 
+    /// Each way that one secret can go has its own result and its own words,
+    /// and none of them are Azure's.
     #[test]
     fn outcomes() {
-        let st = |status| {
-            Err(Failure::NotDone(AzureError::Status {
-                status,
-                code: None,
-                message: Some("private detail".into()),
-            }))
+        let azure = |status, code: &str| AzureError::Status {
+            status,
+            code: Some(code.into()),
+            message: Some("private detail".into()),
         };
-        assert_eq!(outcome_of(&Ok(()), false).0, Written::Created);
-        assert_eq!(outcome_of(&Ok(()), true).0, Written::NewVersion);
-        assert_eq!(outcome_of(&st(409), false).0, Written::BlockedDeleted);
-        assert_eq!(outcome_of(&st(403), false).0, Written::Denied);
-        let (r, why) = outcome_of(&st(500), false);
-        assert_eq!(r, Written::Failed);
-        assert!(!why.contains("private detail"), "never Azure's message");
-        // The same 500 from the write itself may have been done.
-        let (r, why) = outcome_of(
-            &Err(Failure::of_write(AzureError::Status {
-                status: 500,
-                code: None,
-                message: Some("private detail".into()),
-            })),
-            false,
-        );
-        assert_eq!(r, Written::Unknown);
+        let token = AzureError::Token(crate::azure::token::TokenError::SignInAgain);
+        for (error, written, says) in [
+            (
+                azure(409, "ObjectIsDeletedButRecoverable"),
+                Written::BlockedDeleted,
+                "called db is still being kept",
+            ),
+            (
+                azure(409, "ObjectIsBeingRecovered"),
+                Written::Failed,
+                "called db is being recovered",
+            ),
+            (
+                azure(409, "Conflict"),
+                Written::Failed,
+                "busy with a secret called db",
+            ),
+            (
+                azure(412, "ChangedSincePreview"),
+                Written::Failed,
+                "changed after preview",
+            ),
+            (
+                azure(422, "TagLimit"),
+                Written::Failed,
+                "Key Vault's 15 tags",
+            ),
+            (
+                azure(422, "DatesClash"),
+                Written::Failed,
+                crate::routes::secrets::form::DATES_CLASH,
+            ),
+            (
+                azure(401, "Unauthorized"),
+                Written::Denied,
+                "Key Vault Secrets Officer",
+            ),
+            (
+                azure(403, "Forbidden"),
+                Written::Denied,
+                "Key Vault Secrets Officer",
+            ),
+            (
+                azure(429, "Throttled"),
+                Written::Failed,
+                "Key Vault was too busy",
+            ),
+            (
+                azure(400, "BadParameter"),
+                Written::Failed,
+                "Key Vault answered 400",
+            ),
+            // Clear for a read, or a write that never left.
+            (
+                azure(500, "InternalError"),
+                Written::Failed,
+                "Key Vault answered 500",
+            ),
+            (token, Written::Denied, "Sign in again"),
+            (
+                AzureError::Network("refused".into()),
+                Written::Failed,
+                "couldn't reach Key Vault",
+            ),
+        ] {
+            let what = format!("{error:?}");
+            let (result, why) = outcome_of("db", &Err(Failure::NotDone(error)), false);
+            assert_eq!(result, written, "{what}: {why}");
+            assert!(why.contains(says), "{what}: {why}");
+            assert!(!why.contains("private detail"), "{what}: {why}");
+        }
+        for (exists, written) in [(false, Written::Created), (true, Written::NewVersion)] {
+            assert_eq!(outcome_of("db", &Ok(()), exists), (written, String::new()));
+        }
+        // A 500 from the write itself may have been done.
+        let of_write = Err(Failure::of_write(azure(500, "InternalError")));
+        let (result, why) = outcome_of("db", &of_write, false);
+        assert_eq!(result, Written::Unknown);
         assert!(why.contains("before you try again"), "{why}");
         assert!(!why.contains("private detail"), "never Azure's message");
         // A write Azure refused is a plain failure.
-        let refused = Failure::of_write(AzureError::Status {
-            status: 400,
-            code: None,
-            message: None,
-        });
-        assert_eq!(outcome_of(&Err(refused), true).0, Written::Failed);
+        let refused = Err(Failure::of_write(azure(400, "BadParameter")));
+        assert_eq!(outcome_of("db", &refused, true).0, Written::Failed);
     }
 }

@@ -116,6 +116,39 @@ async fn create_with_defaults_in_one_step() {
     assert_eq!(body["key_ops"].as_array().unwrap().len(), 6);
 }
 
+/// Every key type on the form makes the key that it names, in software and
+/// in an HSM.
+#[tokio::test]
+async fn every_key_type_offered_makes_that_key() {
+    let w = support::world().await;
+    *w.kv.state.premium.lock().unwrap() = true;
+    let new = "/v/kv-test/keys/-/new";
+    let (_, html) = w.page(new).await;
+    let offered = support::browser::options(&html, "key_type");
+    assert_eq!(offered.len(), 7);
+    for (n, (value, words)) in offered.iter().enumerate() {
+        for hsm in [false, true] {
+            let name = format!("k{n}-{hsm}");
+            let mut form = vec![("name", name.as_str()), ("key_type", value)];
+            form.extend(hsm.then_some(("hsm", "on")));
+            let res = w.post(new, &form).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{value} {hsm}");
+            let made = w.kv.state.key_creates.lock().unwrap().pop().unwrap();
+            let (family, which) = value.split_once('-').unwrap();
+            let kty = format!("{family}{}", if hsm { "-HSM" } else { "" });
+            assert_eq!(made["kty"], kty, "{value}");
+            let (size, crv) = (&made["key_size"], &made["crv"]);
+            if family == "RSA" {
+                assert_eq!(size.to_string(), which);
+                assert!(crv.is_null() && words.contains(which), "{words}");
+            } else {
+                assert_eq!(crv, which);
+                assert!(size.is_null() && words.contains(which), "{words}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn create_options_and_errors() {
     let w = support::world().await;

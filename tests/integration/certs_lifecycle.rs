@@ -84,6 +84,47 @@ async fn ca_issued_shows_pending_status() {
     );
     assert!(html.contains("Waiting for the CA to approve the request."));
     assert!(html.contains("no issued certificate in this version yet"));
+    // Nothing to download yet, so it isn't offered, and an old link says so.
+    assert!(!html.contains("Download .cer"), "{html}");
+    let (status, html) = w.page("/v/kv-test/certificates/public-tls/cer").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains("No certificate yet"), "{html}");
+}
+
+/// Every key type on the form makes a certificate with the key that it
+/// names, and the certificate's page says so.
+#[tokio::test]
+async fn every_key_type_offered_makes_that_certificate() {
+    let w = support::world().await;
+    let new = "/v/kv-test/certificates/-/new";
+    let (_, html) = w.page(new).await;
+    let offered = support::browser::options(&html, "key");
+    assert_eq!(offered.len(), 5);
+    for (value, words) in &offered {
+        let name = format!("tls-{value}");
+        let mut form = create_fields(&name, "Self");
+        form.retain(|(k, _)| *k != "key");
+        form.push(("key", value));
+        let res = w.post(new, &form).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{value}");
+        let made = w.kv.state.creates.lock().unwrap().pop().unwrap();
+        let key = &made.body["policy"]["key_props"];
+        let (family, which) = value.split_once('-').unwrap();
+        let which = which.trim_start_matches("EC-");
+        assert_eq!(key["kty"], family);
+        let (field, other) = match family {
+            "RSA" => ("key_size", "crv"),
+            _ => ("crv", "key_size"),
+        };
+        let given = key[field].to_string();
+        assert_eq!(given.trim_matches('"'), which, "{value}");
+        assert!(key[other].is_null() && words.contains(which), "{words}");
+        let (_, html) = w.page(&format!("/v/kv-test/certificates/{name}")).await;
+        assert!(
+            html.contains(&format!("{family} {which}")),
+            "{value}: {html}"
+        );
+    }
 }
 
 #[tokio::test]
