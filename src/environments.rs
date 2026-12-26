@@ -39,7 +39,7 @@ const GROUP_TAGS: [&str; 6] = [
 
 /// Common vault name suffixes mapped to their normalised environment label.
 /// The first that fits counts, so what only ends in `-prod` comes before it.
-const NAME_SUFFIXES: [(&str, &str); 30] = [
+const NAME_SUFFIXES: [(&str, &str); 27] = [
     ("-non-production", "nonprod"),
     ("-nonproduction", "nonprod"),
     ("-non-prod", "nonprod"),
@@ -66,9 +66,6 @@ const NAME_SUFFIXES: [(&str, &str); 30] = [
     ("-production", "prod"),
     ("-prod", "prod"),
     ("-prd", "prod"),
-    ("-production-dr", "prod dr"),
-    ("-prod-dr", "prod dr"),
-    ("-prd-dr", "prod dr"),
     ("-dr", "dr"),
 ];
 
@@ -206,15 +203,26 @@ fn first_tag(tags: &BTreeMap<String, String>, candidates: &[&str]) -> Option<Str
     None
 }
 
-/// Split `<prefix>-<env>` on a known environment suffix, ignoring case.
+/// Split `<prefix>-<env>` on a known environment suffix, ignoring case. The
+/// recovery vault of an environment that is named too is that environment's:
+/// `kv-pay-prod-dr` holds production's secrets, and `kv-pay-non-prod-dr`
+/// doesn't.
 fn split_name_suffix(name: &str) -> Option<(&str, &'static str)> {
-    let lower = name.to_ascii_lowercase();
-    for (suffix, env) in NAME_SUFFIXES {
-        if lower.ends_with(suffix) && name.len() > suffix.len() {
-            return Some((&name[..name.len() - suffix.len()], env));
-        }
+    fn last(name: &str) -> Option<(&str, &'static str)> {
+        let lower = name.to_ascii_lowercase();
+        NAME_SUFFIXES
+            .iter()
+            .find(|(suffix, _)| lower.ends_with(suffix) && name.len() > suffix.len())
+            .map(|(suffix, env)| (&name[..name.len() - suffix.len()], *env))
     }
-    None
+    let (rest, env) = last(name)?;
+    let of = if env == "dr" { last(rest) } else { None };
+    match of {
+        Some((prefix, "prod")) => Some((prefix, "prod dr")),
+        Some((prefix, "preprod")) => Some((prefix, "preprod dr")),
+        Some((prefix, "nonprod")) => Some((prefix, "nonprod dr")),
+        _ => Some((rest, env)),
+    }
 }
 
 /// Group key for a vault: explicit group tag first, otherwise the prefix
@@ -908,6 +916,16 @@ mod tests {
             ("kv-payments-dr", Some(("kv-payments", "dr"))),
             ("kv-payments-prod-dr", Some(("kv-payments", "prod dr"))),
             ("kv-payments-prd-dr", Some(("kv-payments", "prod dr"))),
+            (
+                "kv-payments-non-prod-dr",
+                Some(("kv-payments", "nonprod dr")),
+            ),
+            (
+                "kv-payments-pre-prod-dr",
+                Some(("kv-payments", "preprod dr")),
+            ),
+            ("kv-payments-dev-dr", Some(("kv-payments-dev", "dr"))),
+            ("-prod-dr", Some(("-prod", "dr"))),
             ("a-dr", Some(("a", "dr"))),
             ("-dr", None),
             ("-prod", None),

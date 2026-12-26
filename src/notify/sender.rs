@@ -361,9 +361,9 @@ impl Notifier {
     }
 
     /// The same, for a caller that has to know what became of the email. When
-    /// it is queued, the receiver gives `false` once it certainly wasn't sent,
-    /// and `true` once ACS took it or may have. An error is Keyring shutting
-    /// down before that.
+    /// it is queued, the receiver gives `true` once ACS took it, and `false`
+    /// once Keyring gave up on it, even if ACS may have it all the same. An
+    /// error is Keyring shutting down before either.
     pub fn enqueue_and_tell<B: EmailBody>(
         &self,
         n: Notification<B>,
@@ -629,7 +629,7 @@ impl Notifier {
                         self.rate.give_back(job.kind, a);
                     }
                 }
-                let _ = tell.send(!not_sent);
+                let _ = tell.send(sent.is_ok());
             }
             let (poll_url, wait) = match sent {
                 Err(ending) => {

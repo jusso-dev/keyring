@@ -239,8 +239,8 @@ pub(crate) struct Access {
     pub notes: Vec<String>,
     /// Eligible assignments on single items weren't read.
     pub eligible_on_items_unread: bool,
-    /// On the vault's page: how many active assignments made on a single item
-    /// were left out of the list.
+    /// On the vault's page: how many made on a single item were left out of
+    /// the list.
     pub on_items: usize,
 }
 
@@ -456,7 +456,7 @@ async fn assignments(
     let url = &state.config.management_url;
     // The list at the vault leaves out what was given on single items.
     let on_items = async {
-        if below {
+        if below && !only_can_grant {
             Some(authz::eligible_assignments_below(&state.azure, session, url, scope).await)
         } else {
             None
@@ -500,7 +500,8 @@ async fn assignments(
             return;
         }
     };
-    access.eligible_on_items_unread = matches!(on_items, Some(Err(_)));
+    access.eligible_on_items_unread =
+        matches!(&on_items, Some(Err(e)) if !crate::azure::share::no_licence(e));
     let eligible = match eligible {
         Ok(e) => e,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -523,12 +524,6 @@ async fn assignments(
         applies_at(&a.scope, scope)
             || (below && !only_can_grant && Origin::of(&a.scope, vault_id) == Origin::Item)
     };
-    if access.item.is_none() && !below && !only_can_grant {
-        access.on_items = active
-            .iter()
-            .filter(|a| Origin::of(&a.scope, vault_id) == Origin::Item)
-            .count();
-    }
     let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
     let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
     match on_items {
@@ -809,7 +804,12 @@ pub(super) async fn page(
     Path(vault): Path<String>,
 ) -> crate::routes::error::PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
-    let access = read_within(&state, &session, &vault, None, PAGE_TIMEOUT).await;
+    let mut access = with_items_within(&state, &session, &vault, PAGE_TIMEOUT).await;
+    // Who can reach the vault is the page's subject. The rest are counted, and
+    // are in the CSV.
+    let all = access.entries.len();
+    access.entries.retain(|e| e.origin != Origin::Item);
+    access.on_items = all - access.entries.len();
     Ok(render(&AccessPage {
         csv_url: vault_ctx::vault_path(&vault, "/access.csv"),
         review_url: vault_ctx::vault_path(&vault, "/access/review"),

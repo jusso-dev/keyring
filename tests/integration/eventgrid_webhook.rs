@@ -491,6 +491,29 @@ async fn an_event_is_taken_only_when_its_email_is() {
     assert_eq!(r.acs.state.attempts().len(), tried + 1);
 }
 
+/// In an outage nobody can tell what became of an email. One that comes twice
+/// is better than one that never does.
+#[tokio::test]
+async fn an_event_outlives_an_outage_of_the_email_service() {
+    let r = rig_with(&[], |c| {
+        let n = c.notify.as_mut().unwrap();
+        n.tuning.give_up_after = Duration::from_millis(60);
+    })
+    .await;
+    let token = good_token(&r);
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    let outage = (0..200).map(|_| Answer::Status(500, None));
+    r.acs.state.script.lock().unwrap().extend(outage);
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    r.acs.state.script.lock().unwrap().clear();
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r.w.state.notifier.as_ref().unwrap().health().unknown >= 2);
+}
+
 /// One whose email is still being tried isn't taken yet, nor sent twice.
 #[tokio::test]
 async fn an_event_whose_email_is_on_its_way_is_not_taken_yet() {

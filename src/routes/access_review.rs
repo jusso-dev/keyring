@@ -674,7 +674,8 @@ async fn read_usage(
     }
     if u.answered == 0 {
         if let Some(e) = failure {
-            return usage_failed(u, &e);
+            let (why, hint) = crate::routes::used_by::workspace_failure_reason(&e, "these items");
+            return u.unavailable(why, hint);
         }
         return u.unavailable(
             "Log Analytics didn't answer in time, so Keyring can't tell who used these items. Refresh the page to try again.",

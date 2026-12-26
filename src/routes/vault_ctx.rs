@@ -248,22 +248,20 @@ pub(crate) async fn item_guard(
         let page = (claim == NoClaim::Requested).then(|| kind.item_url(vault, name));
         busy(shell.clone(), claim, page.as_deref().unwrap_or(check))
     };
-    if kind == Kind::Certificate {
+    let who = session.0.who();
+    let claimed = if kind == Kind::Certificate {
         let certs = crate::azure::certs::CertsApi {
             azure: &state.azure,
             session: &session.0,
             vault_url: vault_url.clone(),
         };
         writes
-            .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
+            .acquire_certificate(&who, &vault_url, name, || certs.pending(name))
             .await
-            .map_err(|e| refused(&e))?;
-    }
-    let who = session.0.who();
-    writes
-        .acquire(&who, &vault_url, name)
-        .await
-        .map_err(|e| refused(&e))
+    } else {
+        writes.acquire(&who, &vault_url, name).await
+    };
+    claimed.map_err(|e| refused(&e))
 }
 
 /// [`item_guard`] for a change that its own page shows.

@@ -584,13 +584,11 @@ impl DefenderSummary {
     pub(crate) fn headline(&self) -> String {
         let partly = self.vaults_alerts_unread > 0;
         let here = match self.open.total() {
-            _ if self.nothing_read() => {
-                return "Keyring couldn't read Defender's alerts.".to_owned();
-            }
+            _ if self.nothing_read() => "Keyring couldn't read Defender's alerts.".to_owned(),
+            0 if partly => "No open alerts, where Keyring could read them.".to_owned(),
             0 if self.open_elsewhere > 0 => {
                 "No open alerts on the vaults you can see now.".to_owned()
             }
-            0 if partly => "No open alerts, where Keyring could read them.".to_owned(),
             0 => "No open alerts.".to_owned(),
             n => {
                 let least = if partly { "At least " } else { "" };
@@ -2408,6 +2406,17 @@ mod tests {
             open_elsewhere: 0,
             top: Vec::new(),
         };
+        // What is elsewhere never hides that some, or all, weren't read.
+        for (unread, says) in [
+            (0, "No open alerts on the vaults you can see now. One"),
+            (1, "No open alerts, where Keyring could read them. One"),
+            (3, "Keyring couldn't read Defender's alerts. One"),
+        ] {
+            let mut d = of(unread);
+            d.open_elsewhere = 1;
+            let said = d.headline();
+            assert!(said.starts_with(says), "{said}");
+        }
         assert!(of(3).nothing_read());
         assert!(!of(1).nothing_read() && !of(2).nothing_read());
     }

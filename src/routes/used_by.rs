@@ -277,18 +277,26 @@ pub(crate) fn failure_reason(e: &AzureError, subject: &str) -> (String, &'static
             ),
             HINT_WORKSPACE,
         ),
-        AzureError::Status { status: 404, .. } => (
-            format!(
-                "The Log Analytics workspace that this vault logs to wasn't found, so Keyring can't tell who used {subject}. It may have been deleted, or be in another tenant."
-            ),
-            "",
-        ),
         _ => (
             format!(
                 "Azure didn't answer or returned an error, so Keyring can't tell who used {subject}. Refresh the page to try again."
             ),
             "",
         ),
+    }
+}
+
+/// [`failure_reason`] for an error that came from the workspace itself, and not
+/// from looking for it.
+pub(crate) fn workspace_failure_reason(e: &AzureError, subject: &str) -> (String, &'static str) {
+    match e {
+        AzureError::Status { status: 404, .. } => (
+            format!(
+                "The Log Analytics workspace that this vault logs to wasn't found, so Keyring can't tell who used {subject}. It may have been deleted, or be in another tenant."
+            ),
+            "",
+        ),
+        _ => failure_reason(e, subject),
     }
 }
 
@@ -397,7 +405,8 @@ async fn read(
         && missing == 0
         && let Some(e) = failure
     {
-        return failed(panel, &e);
+        let (why, hint) = workspace_failure_reason(&e, "this");
+        return panel.unavailable(why, hint);
     }
     panel.newest = answers
         .iter()

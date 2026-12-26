@@ -45,6 +45,9 @@ pub struct Eligibility {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Active {
     pub scope: String,
+    /// Who it was given to: the person, or a group they are in. Lower case,
+    /// and empty when ARM didn't say.
+    pub principal: String,
     pub role: String,
     pub role_definition_id: String,
     /// Turned on through PIM (`Activated`), so it can be turned off.
@@ -148,6 +151,8 @@ use crate::azure::authz::Wrapped;
 struct InstanceProps {
     #[serde(default)]
     scope: String,
+    #[serde(default)]
+    principal_id: String,
     #[serde(default)]
     role_definition_id: String,
     #[serde(default)]
@@ -253,6 +258,7 @@ pub async fn my_active(
             let role = role_guid(&p.role_definition_id)?.to_ascii_lowercase();
             Some(Active {
                 scope: p.scope,
+                principal: p.principal_id.to_ascii_lowercase(),
                 role,
                 role_definition_id: p.role_definition_id,
                 activated: p

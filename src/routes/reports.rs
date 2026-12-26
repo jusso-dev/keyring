@@ -167,6 +167,8 @@ impl ReportQuery {
 #[template(path = "reports/executive.html")]
 struct ExecutiveBuilderPage {
     shell: Shell,
+    /// The period of a report that names none.
+    this_month: String,
     opts: ReportOptions,
     snap: OrgSnapshot,
     continuous_url: String,
@@ -222,6 +224,7 @@ pub(super) async fn page(
     Ok(no_store(
         render(&ExecutiveBuilderPage {
             shell,
+            this_month: default_period(now),
             opts,
             snap,
             continuous_url,

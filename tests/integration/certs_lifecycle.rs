@@ -595,6 +595,20 @@ async fn a_change_during_a_request_says_what_it_waits_for() {
         "{said}"
     );
     assert!(!said.contains("5 minutes"), "{said}");
+    // Ticked on the list, it is there to change, and says the same.
+    let all = "/v/kv-test/certificates/-/bulk";
+    let fields = [
+        ("item", "pub-tls"),
+        ("op", "tag_set"),
+        ("tag_name", "a"),
+        ("tag_value", "b"),
+    ];
+    let res = w.post(all, &fields).await;
+    let review = body_text(res).await;
+    assert!(
+        !review.contains("no certificate with this name"),
+        "{review}"
+    );
     let set = |status: &str| {
         let mut certs = w.kv.state.certs.lock().unwrap();
         certs.get_mut("pub-tls").unwrap().pending.as_mut().unwrap()["status"] = status.into();

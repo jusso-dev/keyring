@@ -12,8 +12,6 @@ use crate::config::DEFAULT_STALE_AFTER_DAYS;
 use crate::dates;
 use crate::expiry::Item;
 
-const DAY: i64 = 86_400;
-
 /// Time since the value last changed, in four bands, plus one for an item
 /// Key Vault gave no `created` date for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,21 +33,17 @@ impl Band {
     ];
 
     /// The band for a value made at `created`. A date in the future (clock
-    /// skew) counts as new. Under 90 days means less than 90 whole days;
-    /// "over a year" means more than 365 days.
+    /// skew) counts as new. By the days that [`days_since`] says, so that a row
+    /// agrees with itself: "over a year" is more than 365.
     pub(crate) fn of(created: Option<i64>, now: i64) -> Self {
         let Some(c) = created else {
             return Self::Unknown;
         };
-        let age = now.saturating_sub(c);
-        if age < 90 * DAY {
-            Self::Under90
-        } else if age < 180 * DAY {
-            Self::Days90To180
-        } else if age <= 365 * DAY {
-            Self::Days180To365
-        } else {
-            Self::OverYear
+        match days_since(c, now) {
+            ..90 => Self::Under90,
+            90..180 => Self::Days90To180,
+            180..=365 => Self::Days180To365,
+            _ => Self::OverYear,
         }
     }
 
@@ -81,9 +75,10 @@ impl Band {
     }
 }
 
-/// True when a value made at `created` is more than `after_days` old.
+/// True when a value made at `created` is more than `after_days` old, by the
+/// days that [`days_since`] says.
 pub(crate) fn is_stale(created: Option<i64>, after_days: u32, now: i64) -> bool {
-    created.is_some_and(|c| now.saturating_sub(c) > i64::from(after_days) * DAY)
+    created.is_some_and(|c| days_since(c, now) > i64::from(after_days))
 }
 
 /// "over a year", or "over N days", for a threshold of `after_days`.
@@ -187,6 +182,8 @@ pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
     use crate::expiry::ItemType;
 
     const NOW: i64 = 1_800_000_000;
@@ -211,13 +208,40 @@ mod tests {
         assert_eq!(Band::of(None, NOW), Band::Unknown);
         assert_eq!(Band::of(Some(NOW + DAY), NOW), Band::Under90, "future");
         assert_eq!(Band::of(Some(NOW), NOW), Band::Under90);
-        assert_eq!(Band::of(Some(NOW - 90 * DAY + 1), NOW), Band::Under90);
+        assert_eq!(Band::of(Some(NOW - 89 * DAY), NOW), Band::Under90);
         assert_eq!(Band::of(Some(NOW - 90 * DAY), NOW), Band::Days90To180);
-        assert_eq!(Band::of(Some(NOW - 180 * DAY + 1), NOW), Band::Days90To180);
+        assert_eq!(Band::of(Some(NOW - 179 * DAY), NOW), Band::Days90To180);
         assert_eq!(Band::of(Some(NOW - 180 * DAY), NOW), Band::Days180To365);
         assert_eq!(Band::of(Some(NOW - 365 * DAY), NOW), Band::Days180To365);
-        assert_eq!(Band::of(Some(NOW - 365 * DAY - 1), NOW), Band::OverYear);
+        assert_eq!(Band::of(Some(NOW - 366 * DAY), NOW), Band::OverYear);
         assert_eq!(Band::of(Some(NOW - 3000 * DAY), NOW), Band::OverYear);
+    }
+
+    /// The CSV has the days, the band and the badge in one row. At any hour,
+    /// for a value made at any other, they say the same.
+    #[test]
+    fn days_bands_and_badges_agree_at_any_hour() {
+        let midnight = NOW.div_euclid(DAY) * DAY;
+        for made in [0, 1, 20 * 3600, DAY - 1] {
+            for hour in [0, 8 * 3600, DAY - 1] {
+                for d in [0, 1, 89, 90, 91, 179, 180, 181, 364, 365, 366, 4000] {
+                    let (now, created) = (midnight + hour, midnight - d * DAY + made);
+                    let days = days_since(created, now);
+                    assert_eq!(days, d, "{made} {hour}");
+                    let band = Band::of(Some(created), now);
+                    let within = match band {
+                        Band::Under90 => days < 90,
+                        Band::Days90To180 => (90..180).contains(&days),
+                        Band::Days180To365 => (180..=365).contains(&days),
+                        Band::OverYear => days > 365,
+                        Band::Unknown => false,
+                    };
+                    assert!(within, "{days} is {band:?}");
+                    let stale = is_stale(Some(created), 365, now);
+                    assert_eq!(stale, band == Band::OverYear, "{days}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -225,7 +249,7 @@ mod tests {
         // Default: more than 365 days, the same edge as "Over a year".
         let d = DEFAULT_STALE_AFTER_DAYS;
         assert!(!is_stale(Some(NOW - 365 * DAY), d, NOW));
-        assert!(is_stale(Some(NOW - 365 * DAY - 1), d, NOW));
+        assert!(is_stale(Some(NOW - 366 * DAY), d, NOW));
         assert!(!is_stale(None, d, NOW));
         assert_eq!(
             stale_badge(Some(NOW - 400 * DAY), false, d, NOW),
@@ -235,7 +259,7 @@ mod tests {
         assert_eq!(stale_badge(Some(NOW - 400 * DAY), true, d, NOW), "");
         // Another threshold changes both the edge and the words.
         assert!(!is_stale(Some(NOW - 30 * DAY), 30, NOW));
-        assert!(is_stale(Some(NOW - 30 * DAY - 1), 30, NOW));
+        assert!(is_stale(Some(NOW - 31 * DAY), 30, NOW));
         assert_eq!(
             stale_badge(Some(NOW - 31 * DAY), false, 30, NOW),
             "Not changed in over 30 days"

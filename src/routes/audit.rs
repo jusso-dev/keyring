@@ -121,6 +121,7 @@ impl EventRow {
 pub(super) enum Unavailable {
     Logging,
     WorkspaceAccess,
+    WorkspaceGone,
     SettingsAccess,
 }
 
@@ -128,7 +129,7 @@ impl Unavailable {
     /// Status for a CSV export that has nothing to export.
     fn status(&self) -> StatusCode {
         match self {
-            Self::Logging => StatusCode::NOT_FOUND,
+            Self::Logging | Self::WorkspaceGone => StatusCode::NOT_FOUND,
             Self::WorkspaceAccess | Self::SettingsAccess => StatusCode::FORBIDDEN,
         }
     }
@@ -257,6 +258,9 @@ impl AuditPage {
     }
     fn is_no_workspace_access(&self) -> bool {
         matches!(self.unavailable, Some(Unavailable::WorkspaceAccess))
+    }
+    fn is_no_workspace(&self) -> bool {
+        matches!(self.unavailable, Some(Unavailable::WorkspaceGone))
     }
     fn is_no_settings_access(&self) -> bool {
         matches!(self.unavailable, Some(Unavailable::SettingsAccess))
@@ -387,6 +391,9 @@ pub(super) async fn load(
     }
     if denied == ws_count {
         return Ok(Err(Unavailable::WorkspaceAccess));
+    }
+    if gone == ws_count {
+        return Ok(Err(Unavailable::WorkspaceGone));
     }
     if denied + failed + gone == ws_count
         && let Some(e) = failure

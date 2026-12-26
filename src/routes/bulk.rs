@@ -579,7 +579,8 @@ impl Vault {
                     .collect()
             }
             Kind::Certificate => {
-                let all = self.certs().list().await?;
+                // As the list that they were ticked on.
+                let all = self.certs().list_with_pending().await?;
                 all.iter()
                     .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()))
                     .collect()
@@ -1000,18 +1001,15 @@ pub(crate) async fn apply<K: Which>(
             async move {
                 // A secret with no versions comes back as a 404 that no
                 // call sent, so say so in the item's event.
-                if kind == Kind::Certificate {
+                let (writes, who) = (&api.azure.writes, api.session.who());
+                let guard = if kind == Kind::Certificate {
                     let certs = api.certs();
-                    api.azure
-                        .writes
-                        .reconcile_certificate_if_pending(&api.url, &name, || certs.pending(&name))
-                        .await?;
-                }
-                let guard = api
-                    .azure
-                    .writes
-                    .acquire(&api.session.who(), &api.url, &name)
-                    .await?;
+                    writes
+                        .acquire_certificate(&who, &api.url, &name, || certs.pending(&name))
+                        .await?
+                } else {
+                    writes.acquire(&who, &api.url, &name).await?
+                };
                 let cur = api
                     .read(kind, &name)
                     .await

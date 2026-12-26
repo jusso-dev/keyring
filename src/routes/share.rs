@@ -67,8 +67,11 @@ pub(crate) const PICKER_WINDOW: Duration = Duration::from_secs(60);
 /// Most sessions the picker's rate limit tracks at once.
 pub(crate) const PICKER_MAX_SESSIONS: usize = 10_000;
 
-/// The roles that can make a share, named on a 403.
-const WHO_CAN_SHARE: &str = "You need a role that can create role assignments on this secret or its vault: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User). Ask your admin for one of them.";
+/// The roles that can make a share, named on a 403. Keyring asks PIM first, and
+/// Key Vault Data Access Administrator has no
+/// `roleAssignmentScheduleRequests/write` for that:
+/// <https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-data-access-administrator>
+const WHO_CAN_SHARE: &str = "You need a role that can create role assignments on this secret or its vault: Owner or User Access Administrator. Key Vault Data Access Administrator is enough only where your organisation has no PIM, as it can't ask PIM for a share. Ask your admin for one of them.";
 
 /// Why a secret whose current version has no reveal limit can't be shared.
 /// Keyring writes tags to the current version only, so the way out is not in
@@ -1425,6 +1428,8 @@ pub(crate) struct MineRow {
 /// A secret that is shared with me, as far as Azure's lists say.
 struct WithMe {
     secret: String,
+    /// Me, or a group I'm in.
+    principal: String,
     /// Who shared it, when Keyring made the share.
     by: Option<String>,
     until: Option<i64>,
@@ -1540,6 +1545,7 @@ async fn read_mine(
                         until,
                         via_pim: false,
                         through_group: a.principal_id != me,
+                        principal: a.principal_id,
                     });
                 }
             }
@@ -1557,8 +1563,12 @@ async fn read_mine(
                     let ends = a.span.ends.map(|e| e.div_euclid(86_400) * 86_400);
                     // Azure lists a PIM assignment among the role assignments
                     // too, there without its end date. And one made without
-                    // PIM is here as well, with none.
-                    let same = |r: &&mut WithMe| r.secret.eq_ignore_ascii_case(&secret);
+                    // PIM is here as well, with none. A secret can be shared
+                    // with me and with my group, until different days.
+                    let same = |r: &&mut WithMe| {
+                        r.secret.eq_ignore_ascii_case(&secret)
+                            && (a.principal.is_empty() || r.principal == a.principal)
+                    };
                     match with_me.iter_mut().filter(same).min_by_key(|r| r.until.is_some()) {
                         Some(row) if row.until.is_none() => {
                             row.until = ends;
@@ -1570,7 +1580,8 @@ async fn read_mine(
                             by: None,
                             until: ends,
                             via_pim: ends.is_some(),
-                            through_group: false,
+                            through_group: !a.principal.is_empty() && a.principal != me,
+                            principal: a.principal.clone(),
                         }),
                     }
                 }

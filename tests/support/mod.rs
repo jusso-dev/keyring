@@ -845,6 +845,8 @@ pub(crate) struct PimMock {
     pub eligible_start: Option<String>,
     /// Answer this status to the eligibility list.
     pub eligible_status: Option<u16>,
+    /// Who each active one was given to, when not the person themselves.
+    pub active_for: Option<String>,
     /// Answer the list of active assignments with this status and code.
     pub active_fails: Option<(u16, &'static str)>,
     /// Answer this status to the request list (`asRequestor()`).
@@ -1162,7 +1164,7 @@ async fn pim_answer(
         }
         let value: Vec<_> = m.pim.active.iter().enumerate().map(|(i, (scope, g, kind, end))| {
             let mut v = json!({"properties": {
-            "scope": scope, "roleDefinitionId": role_id(g), "principalId": USER_OID, "assignmentType": kind,
+            "scope": scope, "roleDefinitionId": role_id(g), "principalId": m.pim.active_for.as_deref().unwrap_or(USER_OID), "assignmentType": kind,
             "status": "Provisioned", "endDateTime": end}});
             if let Some(Some(start)) = m.pim.active_starts.get(i) {
                 v["properties"]["startDateTime"] = json!(start);

@@ -310,7 +310,7 @@ Like the password policy, it is a Keyring rule: Key Vault doesn't know about it,
 
 Off by default. With `KEYRING_SHARING=true`, a secret's page has **Share**: pick a person or security group by name and an end date (at most `KEYRING_SHARE_MAX_DAYS`, default 30), and Keyring gives them **Key Vault Secrets User** on that one secret. Plainly:
 
-- **A share is a real Azure role assignment, made as you**, with your own token. Only someone Azure already lets assign roles on the secret (Owner, User Access Administrator or Key Vault Data Access Administrator) can share. Keyring's managed identity takes no part, and Keyring keeps no list of shares: the **Shared with** section, **My shares** and **Revoke** read Azure each time.
+- **A share is a real Azure role assignment, made as you**, with your own token. Only someone Azure already lets assign roles on the secret (Owner or User Access Administrator, or Key Vault Data Access Administrator where there is no PIM) can share. Keyring's managed identity takes no part, and Keyring keeps no list of shares: the **Shared with** section, **My shares** and **Revoke** read Azure each time.
 - **With PIM** (Entra ID P2), the share is a PIM assignment with an end date, and Azure removes it at the end of that day.
 - **Without PIM licensing**, it is a plain role assignment, and **Azure doesn't remove it on the end date**. Keyring marks it **Overdue** on the secret's page and in the access review, with Revoke, but doesn't remove it itself.
 - **A PIM setting that refuses the request refuses the share.** Keyring doesn't fall back to a plain assignment, which would have no end date and step round the setting.

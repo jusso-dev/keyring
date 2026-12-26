@@ -196,12 +196,12 @@ Keyring remembers each item, version and event type it has sent for 24 hours, in
 
 | Answer | When | Event Grid |
 | --- | --- | --- |
-| 200 | Every event queued, already sent, or with no allowed recipient | Done |
+| 200 | The email of every event was accepted for sending, or was before, or has no allowed recipient | Done |
 | 400 | Anything malformed, an event whose `topic` isn't its Key Vault, or a vault in a subscription not in `KEYRING_EVENTGRID_SUBSCRIPTIONS` | Dead-letters it, if a container is set |
 | 401 | A token check failed | Not retried for a webhook: dead-letters it if a container is set, otherwise drops it. So a wrong audience or a missing role loses events until it is fixed |
 | 404 | Email off, or `expiry` not in `KEYRING_NOTIFY_TYPES` | Retries, then dead-letters |
 | 429 | Over the 120 a minute for good tokens, or over the 60 a minute for bad ones | Retries later |
-| 503 | Keyring's email queue (1,000) or the repeat map is full, every recipient is over `KEYRING_NOTIFY_RATE_PER_HOUR`, or Entra's signing keys couldn't be fetched to check the token (`keys_unavailable`) | Retries later. Events already queued are remembered, so the retry sends only the rest |
+| 503 | An email was refused or given up on (`email_failed`), or wasn't accepted within 20 seconds (`email_pending`), Keyring's email queue (1,000) or the repeat map is full, every recipient is over `KEYRING_NOTIFY_RATE_PER_HOUR`, or Entra's signing keys couldn't be fetched to check the token (`keys_unavailable`) | Retries later. Events already queued are remembered, so the retry sends only the rest |
 
 Each request that reaches the token check writes one `notify.webhook` audit event with the outcome, a reason code and, once the events could be read, `notify_event_count`, with no address, except requests over the 60 a minute for bad tokens, which write none. Each email then gets its own `notify.sent` or `notify.failed`.
 

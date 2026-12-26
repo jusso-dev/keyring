@@ -14,5 +14,5 @@
 <nav aria-label="Access views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/access" aria-current="page">Who has access</a> <a href="{{ review_url }}">Access review</a></p></nav>
 {% let prefix = "" %}
 {% include "_access.html" %}
-{% if access.on_items > 0 %}<p>{{ access.on_items }} more role assignment{% if access.on_items != 1 %}s are{% else %} is{% endif %} on a single secret, certificate or key, and not in this list. <a href="{{ review_url }}">Access review</a> has {% if access.on_items != 1 %}them, each{% else %}it{% endif %} beside the item, and the CSV has {% if access.on_items != 1 %}them{% else %}it{% endif %} too.</p>{% endif %}
+{% if access.on_items > 0 %}<p>{{ access.on_items }} more role assignment{% if access.on_items != 1 %}s are{% else %} is{% endif %} on a single secret, certificate or key, and not in this list. The CSV has {% if access.on_items != 1 %}them{% else %}it{% endif %}, and <a href="{{ review_url }}">Access review</a> shows such roles beside each item that you can list.</p>{% endif %}
 {% endblock %}

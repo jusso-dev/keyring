@@ -263,6 +263,16 @@ async fn workspaces_that_cannot_be_read_are_reported() {
     assert!(html.contains("It may have been deleted"), "{html}");
     assert!(!html.contains("Try again in a minute"), "{html}");
 
+    // With no other, the page says what is missing, and not the vault.
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+        ("/workspaces/logs-a".into(), 404),
+        ("/workspaces/logs-b".into(), 404),
+    ];
+    let (_, html) = w.page("/v/kv-test/audit").await;
+    assert!(html.contains("workspace that wasn't found"), "{html}");
+    let res = w.get("/v/kv-test/audit.csv").await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
     // Every workspace failing is still an error page.
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
         ("/workspaces/logs-a".into(), 503),

@@ -22,7 +22,7 @@ Keyring has no roles of its own. You use it with your own Azure roles, the same 
 | Secrets officer | Key Vault Secrets Officer on the vault. Key Vault Secrets User reads values but can't change them | Application teams who look after their own secrets | 01 to 03, 06, 07, 08, 10, 13 |
 | Certificates officer | Key Vault Certificates Officer. Key Vault Certificate User to download a private key | Platform and web teams who look after TLS certificates | 01, 03, 04, 07, 08 |
 | Crypto officer | Key Vault Crypto Officer | Teams whose apps sign, encrypt or wrap with keys | 01, 03, 05, 07, 08 |
-| Vault administrator | Key Vault Administrator, or the three officer roles together. To share a secret, also Owner, User Access Administrator or Key Vault Data Access Administrator | The people who own a vault | All of 01 to 13, and 16 |
+| Vault administrator | Key Vault Administrator, or the three officer roles together. To share a secret, also Owner or User Access Administrator (or Key Vault Data Access Administrator, where there is no PIM) | The people who own a vault | All of 01 to 13, and 16 |
 | Auditor | Reader on the vaults, Log Analytics Reader on the workspaces they send their logs to, and Security Reader on the subscriptions for Defender alerts | Security, risk and audit staff | 11, 14, 15, 18 |
 
 The README's role table lists the role for every action, one row at a time. Ask whoever looks after your vaults for a role; Keyring can't grant one.

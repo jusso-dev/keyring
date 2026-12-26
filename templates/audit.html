@@ -57,6 +57,12 @@
   <p><strong>You can't see where this vault sends its logs.</strong></p>
   <p class="hint"><strong>What to ask for:</strong> the Reader role on the vault (or its resource group), so Keyring can find its diagnostic settings.</p>
 </div>
+{% elif is_no_workspace() %}
+<div class="empty-state">
+  <p><strong>This vault's logs go to a Log Analytics workspace that wasn't found.</strong></p>
+  <p>It may have been deleted, or be in another tenant. Until the vault's diagnostic setting names one that is there, nothing records who does what in the vault.</p>
+  <p class="hint"><strong>What to ask for:</strong> ask your admin to point the diagnostic setting on {{ vault }} at a workspace that exists.</p>
+</div>
 {% elif is_no_workspace_access() %}
 <div class="empty-state">
   <p><strong>This vault's logs go to a Log Analytics workspace you can't read.</strong></p>

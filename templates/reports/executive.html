@@ -36,8 +36,9 @@
       <label for="prepared_by">Prepared by <span class="muted">(optional)</span></label>
       <input id="prepared_by" name="prepared_by" type="text" maxlength="100" value="{{ opts.prepared_by }}"{% call ui::ident() %}{% endcall %}>
 
-      <label for="period">Period</label>
-      <input id="period" name="period" type="text" maxlength="60" value="{{ opts.period }}"{% call ui::ident() %}{% endcall %}>
+      <label for="period">Period <span class="muted">(optional)</span></label>
+      <p class="field-help" id="period-help">Left blank, it is the month the report is made in: {{ this_month }}.</p>
+      <input id="period" name="period" type="text" maxlength="60" aria-describedby="period-help" value="{% if !opts.this_month %}{{ opts.period }}{% endif %}"{% call ui::ident() %}{% endcall %}>
 
       <label for="scope">Vaults</label>
       <select id="scope" name="scope">

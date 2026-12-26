@@ -78,6 +78,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **My access** offered to activate and to request roles on a vault that uses access policies, where no role opens anything, and owners were emailed to grant one. The page says so, and offers neither.
 - Turning a PIM role on again just after turning it off said that it was already on. Azure may still be ending it, and the page says that too. When PIM's settings couldn't be read, the pages no longer say what they are.
 - Sharing with an address that two accounts have, such as a person's own and their admin account, said that nobody has it.
+- Sharing named Key Vault Data Access Administrator as a role that can share. Where an organisation has PIM it can't, by its definition: Keyring asks PIM for the share, and the role may not. The page and the guides say so.
 - A share, a revoke or a PIM role that Keyring's time limit cut off was logged as a plain failure, though Azure may have gone through with it, and the Sentinel rule on shares never counted it. It is logged as in doubt, and the page says to check. A share that was made is logged as made, however long the emails take.
 - When Azure took a batch of audit events and its answer was lost, the batch was sent again, and **Keyring activity** and the Sentinel rules counted each event in it twice. They count it once. Deploy the Sentinel rules again.
 - A vault whose log goes to a workspace that was deleted was told to try again in a minute. The page says that the workspace wasn't found.
@@ -103,11 +104,13 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **Cancel this request**, on a certificate's page that had been open for a while, could cancel a newer request that somebody else had made. It cancels the request that the page shows, or nothing.
 - The page before a certificate upload didn't say what the upload takes from the certificate it follows: automatic renewal, which Key Vault can't do for one that came from a file, and whether its private key can be read.
 - **Start again**, on a check page left open after its upload or import, said that nothing was uploaded or imported.
+- A bulk change to a certificate that isn't issued yet said that there was none of that name.
 - A change to a certificate whose request hadn't finished was told that another change was going through, and to wait up to 5 minutes. It says that the request hasn't finished, and leads to it.
 - A certificate that was requested and never issued wasn't in the vault's list, as Key Vault leaves those out unless asked. It is there now, as **Not issued yet**, so its request can be found and cancelled.
 - A certificate request to be signed outside Key Vault was shown as waiting for an issuer. The page says what somebody has to do, as nobody was asked to sign it.
 - A certificate that Keyring can't read was said to be not issued yet, and a damaged one in a `.pem` file not to be there.
 - A key's rotation policy set in months was counted as 30 days for each, so 18 months was shown as 540 days, and a policy that Key Vault had taken could be refused when something else on the form was changed. The key's page has each time in its own words, and the form says what its number of days stands for.
+- The number of days since a value was changed and its age band could disagree by a day in one row of the CSV. Both go by the calendar.
 - A certificate's page waited for as long as the storage that holds write locks took to answer. It waits a second and a half at most.
 - A certificate set to renew by itself said so even when the day had gone by and it hadn't. Its page says which day that was, and to check the issuer.
 - When Azure had an error while Keyring read somebody's eligible roles, the page said that there was nothing to activate and to ask for an assignment. It says that the roles couldn't be read, and to try again.

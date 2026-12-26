@@ -607,7 +607,7 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 - Decide the longest a share may last, from 1 to 365 days. The default is 30.
 - Turn on step-up and the reason gate first (SOP 9), so a share needs the same confirmation and reason as a reveal.
 
-**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about shares.
+**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Where your organisation has PIM (Entra ID P2), Key Vault Data Access Administrator isn't enough: Keyring asks PIM for the share, which that role can't. Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about shares.
 
 - **With PIM licensing**, a share is a PIM assignment with an end date, and Azure removes the access at the end of that day.
 - **Without PIM licensing**, Keyring makes a plain role assignment. Azure does NOT remove it on the end date. Keyring shows it as **Overdue** on the secret's **Shared with** section and in the access review until someone revokes it.

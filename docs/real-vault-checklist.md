@@ -202,7 +202,7 @@ These need a tenant with Entra ID P2 or Governance, PIM for Azure resources, and
 
 ## Sharing a secret
 
-With `KEYRING_SHARING=true`, on a throwaway RBAC vault, signed in as someone with User Access Administrator (or Key Vault Data Access Administrator) and Key Vault Reader on it, and a second test user to share with.
+With `KEYRING_SHARING=true`, on a throwaway RBAC vault, signed in as someone with User Access Administrator and Key Vault Reader on it, and a second test user to share with.
 
 | Check | Do this | Expected | Code | Result |
 | --- | --- | --- | --- | --- |
@@ -212,7 +212,8 @@ With `KEYRING_SHARING=true`, on a throwaway RBAC vault, signed in as someone wit
 | The plain fallback | In a tenant without P2, share a secret | PIM answers `AadPremiumLicenseRequired`. Keyring makes a plain assignment and says Azure won't remove it. Its description in the portal is `Shared by Keyring by <your object ID> until <DD-MM-YYYY>`. Note the exact code PIM sent | `src/azure/share.rs` (`falls_back`), `src/routes/share.rs` (`grant`) | |
 | Sharing again with the same person | Share a secret with the second user twice, once through PIM and once in a tenant without P2. Then revoke the PIM share, and share it again straight away and after five minutes | The second share says "Already shared" both times. Note the status and code PIM answers (expected: 400 `RoleAssignmentExists`), and how long after the revoke it still does | `src/azure/pim.rs` (`already_there`), `src/routes/share.rs` (`azure_refused`) | |
 | Revoke | Revoke both kinds from the Shared with section | The plain one is deleted; the PIM one gets an `AdminRemove` that PIM accepts. Both are gone in the portal within a few minutes | `src/routes/share.rs` (`revoke`) | |
-| A 403 names who can share | As someone with only Key Vault Secrets Officer, try to share | Azure refuses, and the page names Owner, User Access Administrator and Key Vault Data Access Administrator. No Azure message is shown | `src/routes/share.rs` (`azure_refused`) | |
+| The narrower role and PIM | In a tenant with Entra ID P2, share as someone with only Key Vault Data Access Administrator. Then the same in one without | With PIM: 403 `AuthorizationFailed`, as the role has no `roleAssignmentScheduleRequests/write`, and the page says so. Without: a plain share is made. If PIM takes it, put the role back in `WHO_CAN_SHARE` and the guides | `src/routes/share.rs` (`WHO_CAN_SHARE`) | |
+| A 403 names who can share | As someone with only Key Vault Secrets Officer, try to share | Azure refuses, and the page names Owner and User Access Administrator, and says when Key Vault Data Access Administrator is enough. No Azure message is shown | `src/routes/share.rs` (`azure_refused`) | |
 | Graph search with consent | With `User.ReadBasic.All` and `GroupMember.Read.All` consented, type two letters of a colleague's name and of a security group's | Both are listed, with name, address and type. A Microsoft 365 group isn't | `src/azure/graph.rs` (`search`) | |
 | Graph search without consent | Remove consent for `GroupMember.Read.All`, then for both | First: people are listed and the picker says groups need `GroupMember.Read.All`. Then: the picker says the permissions are missing, and sharing by exact email or object ID still works. Note the AADSTS number or Graph code | `src/azure/graph.rs` (`GraphProblem`) | |
 | `$search` escaping | Search for `a"b`, `a\b` and `R&D` | Graph answers 200 (no syntax error), with nothing odd listed | `src/azure/graph.rs` (`escape_search`) | |

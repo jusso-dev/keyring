@@ -751,7 +751,8 @@ async fn a_403_names_who_can_share_and_hides_azures_message() {
     let html = body_text(res).await;
     assert!(html.contains("What to ask for"));
     assert!(html.contains("User Access Administrator"));
-    assert!(html.contains("Key Vault Data Access Administrator"));
+    // Which can't ask PIM, so where there is PIM it is no help.
+    assert!(html.contains("Key Vault Data Access Administrator is enough only where"));
     assert!(!html.contains(LEAK));
     // The plain path's 403 too.
     {
@@ -1834,6 +1835,50 @@ async fn my_shares_has_what_my_groups_were_given() {
         "{mine}"
     );
     assert!(!html.contains("for-others"), "{html}");
+}
+
+/// One secret, shared with me for good and with my group until a day, or the
+/// other way round. Each has its own date, in whichever order Azure lists
+/// them.
+#[tokio::test]
+async fn a_date_of_my_groups_share_is_not_put_on_mine() {
+    let scope = format!("{VAULT_ID}/secrets/api-key");
+    let given = |n: u32, who: &str| support::share::Assigned {
+        name: format!("dddddddd-0000-0000-0000-00000000000{n}"),
+        scope: scope.clone(),
+        role: SECRETS_USER.into(),
+        principal_id: who.into(),
+        principal_type: String::new(),
+        description: None,
+    };
+    for order in [[USER_OID, TEAM], [TEAM, USER_OID]] {
+        for dated in [USER_OID, TEAM] {
+            let World { w, .. } = world().await;
+            {
+                let mut s = w.arm.state.share.lock().unwrap();
+                s.my_groups = vec![TEAM.into()];
+                s.assignments = vec![given(1, order[0]), given(2, order[1])];
+                let mut m = w.arm.state.authz.lock().unwrap();
+                let end = support::rfc3339_utc(support::now_unix() + 5 * 86_400);
+                let ends = Some(end);
+                m.pim.active = vec![(scope.clone(), SECRETS_USER.into(), "Assigned".into(), ends)];
+                m.pim.active_for = Some(dated.into());
+            }
+            let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+            let mine = html.split_once("Shared by me").unwrap().0;
+            let rows: Vec<&str> = mine
+                .split("<tr>")
+                .filter(|r| r.contains(">api-key</a>"))
+                .collect();
+            assert_eq!(rows.len(), 2, "{mine}");
+            for row in rows {
+                let group = row.contains("a group you're in");
+                let is_dated = group == (dated == TEAM);
+                assert_eq!(row.contains(&dmy(5)), is_dated, "{order:?} {dated}: {row}");
+                assert_eq!(row.contains("No end date"), !is_dated, "{row}");
+            }
+        }
+    }
 }
 
 /// PIM gives a person their own requests and no others, so a share that an

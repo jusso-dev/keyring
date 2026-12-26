@@ -436,32 +436,57 @@ impl WriteLocks {
         Ok(result)
     }
 
+    /// [`Self::acquire`] for a certificate. One that Keyring asked for keeps its
+    /// claim until its request has ended, so Key Vault is asked about that
+    /// first, and a claim that is still held says that it is the request's.
+    pub(crate) async fn acquire_certificate<F>(
+        self: &Arc<Self>,
+        who: &str,
+        vault_url: &str,
+        name: &str,
+        operation: impl FnOnce() -> F,
+    ) -> Result<WriteGuard, AzureError>
+    where
+        F: Future<Output = Result<Option<Operation>, AzureError>>,
+    {
+        let under_way = self
+            .reconcile_certificate_if_pending(vault_url, name, operation)
+            .await;
+        self.acquire(who, vault_url, name).await.map_err(|e| {
+            if under_way && NoClaim::of(&e) == Some(NoClaim::Held) {
+                requested()
+            } else {
+                e
+            }
+        })
+    }
+
     /// If a pending certificate claim exists for `(vault_url, name)`, check Key
     /// Vault once and release that exact generation if the operation is now
     /// terminal (`completed` or `cancelled`). Makes no Azure call when no
     /// pending claim exists, and keeps the claim if `None` (404) or
-    /// unreadable. One still `inProgress` is an error, for the change that was
-    /// to be made next.
-    pub(crate) async fn reconcile_certificate_if_pending<F>(
+    /// unreadable. True when it is still `inProgress`: the claim stays for as
+    /// long as it lives.
+    async fn reconcile_certificate_if_pending<F>(
         &self,
         vault_url: &str,
         name: &str,
         operation: impl FnOnce() -> F,
-    ) -> Result<(), AzureError>
+    ) -> bool
     where
         F: Future<Output = Result<Option<Operation>, AzureError>>,
     {
         let key = item_key(vault_url, name);
         let Some(claim) = self.pending_claim(&key).await else {
-            return Ok(());
+            return false;
         };
-        if let Ok(Some(op)) = operation().await {
-            if !op.terminal() {
-                return Err(requested());
-            }
+        let Ok(Some(op)) = operation().await else {
+            return false;
+        };
+        if op.terminal() {
             self.release_pending(&key, claim).await;
         }
-        Ok(())
+        !op.terminal()
     }
 
     pub(crate) async fn cancel_certificate(
@@ -1085,6 +1110,42 @@ mod tests {
             assert!(held().await, "{which}: not an hour yet");
             clock.fetch_add(1, Ordering::AcqRel);
             claimed_soon(&locks, "issuing", "an hour").await;
+        }
+        server.abort();
+    }
+
+    /// A request under way says why its certificate is held, and holds it no
+    /// longer than the claim lives: an issuer can take days.
+    #[tokio::test]
+    async fn a_request_under_way_holds_its_certificate_for_an_hour() {
+        let (base, server) = start_blob_server(Claims::default()).await;
+        let in_progress = || async {
+            Ok(Some(Operation {
+                status: Some("inProgress".into()),
+                ..Operation::default()
+            }))
+        };
+        for shared in [false, true] {
+            let clock = Arc::new(AtomicU64::new(1_000));
+            let locks = if shared {
+                test_replica(&base, clock.clone())
+            } else {
+                let now = clock.clone();
+                Arc::new(WriteLocks {
+                    now: Arc::new(move || now.load(Ordering::Acquire)),
+                    ..WriteLocks::default()
+                })
+            };
+            let asked = locks.acquire("ann", VAULT, "slow").await.unwrap();
+            asked
+                .write_until(async { Ok::<_, AzureError>(()) }, |()| false)
+                .await
+                .unwrap();
+            let change = || locks.acquire_certificate("bob", VAULT, "slow", in_progress);
+            let why = change().await.err().expect("held");
+            assert_eq!(NoClaim::of(&why), Some(NoClaim::Requested), "{shared}");
+            clock.fetch_add(PENDING_CERT_TTL_SECS + 1, Ordering::AcqRel);
+            assert!(change().await.is_ok(), "{shared}: the claim's hour is over");
         }
         server.abort();
     }

@@ -8,7 +8,7 @@ A share is a real Azure role assignment: Keyring gives the person or group the K
 
 | To do this | Azure role | Where |
 | --- | --- | --- |
-| Share a secret, and revoke a share | Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User) | The secret or its vault |
+| Share a secret, and revoke a share | Owner or User Access Administrator. Where your organisation has no PIM, Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User) is enough | The secret or its vault |
 | See the secret and who it is shared with | Key Vault Secrets User or Officer, and Reader to read the role assignments | The vault |
 | Read a secret shared with you | Nothing more: the share gives you Key Vault Secrets User on that secret | The secret |
 
@@ -102,7 +102,7 @@ Azure then decides:
 
 | Azure says | What you see |
 | --- | --- |
-| You can't create role assignments here | "Not shared", naming the roles that can: Owner, User Access Administrator, or Key Vault Data Access Administrator |
+| You can't create role assignments here | "Not shared", naming the roles that can: Owner or User Access Administrator, or Key Vault Data Access Administrator where there is no PIM |
 | They already have the role on this secret | "Already shared". To change the end date of a share made in Keyring, revoke it and make it again. A role given outside Keyring has to be removed in Azure first. Azure can take a few minutes to finish a revoke |
 | A PIM setting refuses it | "Not shared", naming the setting, such as "PIM won't allow this role for that long". When it wants multifactor authentication, **Sign in again** asks for it. Nothing else is tried |
 | PIM refuses the request | "PIM refused the request", and nothing was shared |

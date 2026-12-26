@@ -102,6 +102,8 @@ pub(super) async fn read_within(
     wanted: Vec<String>,
     limits: Limits,
 ) -> Fanned<Arc<Vec<Item>>> {
+    // Past the longest that any page waits.
+    let gives_up = state.fanout.vault_timeout * 2;
     fanout::read_each_within(
         wanted,
         |vault| {
@@ -112,20 +114,28 @@ pub(super) async fn read_within(
                 if let Some(items) = sess.cached_list(&vault) {
                     return (items, None);
                 }
-                let generation = sess.list_generation();
-                let (items, why) = read_vault(&azure, &sess, url, &vault).await;
-                let items = Arc::new(items);
-                // Only a vault read in full is kept, so one that failed is
-                // asked again next time.
-                if why.is_none() {
-                    sess.keep_list_arc(
-                        &vault,
-                        items.clone(),
-                        std::time::Instant::now(),
-                        generation,
-                    );
+                // A task of its own, so that a slow vault goes on being read
+                // when the page stops waiting, and the next page has it.
+                let read = tokio::spawn(tokio::time::timeout(gives_up, async move {
+                    let generation = sess.list_generation();
+                    let (items, why) = read_vault(&azure, &sess, url, &vault).await;
+                    let items = Arc::new(items);
+                    // Only a vault read in full is kept, so one that failed is
+                    // asked again next time.
+                    if why.is_none() {
+                        sess.keep_list_arc(
+                            &vault,
+                            items.clone(),
+                            std::time::Instant::now(),
+                            generation,
+                        );
+                    }
+                    (items, why)
+                }));
+                match read.await {
+                    Ok(Ok(read)) => read,
+                    _ => (Arc::default(), Some(reason(&AzureError::Unreadable))),
                 }
-                (items, why)
             }
         },
         limits,
