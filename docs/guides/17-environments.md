@@ -84,6 +84,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 | Problem | What to do |
 | --- | --- |
+| **This form was sent already** | You reloaded the page of results, or went back to it, and the browser sent the form again. Keyring did nothing the second time. Select the link to see how things are, and start again if there is more to change |
 | Vaults aren't grouped automatically | Tag each vault in Azure with `app=<workload>` (or `keyring-group=<workload>`) and `env=<dev\|test\|prod>`, or use **Choose vaults to compare** |
 | A column shows **Not read** | Ask for Key Vault Reader on that vault (or check its firewall in **Vault health**) |
 | One environment shows **Refused** after **Save across environments** | Select **Check my access** on that row to activate an eligible PIM role or request access from the vault's owners, or share the **Environments** link with a colleague who owns that environment |

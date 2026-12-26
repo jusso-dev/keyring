@@ -31,7 +31,7 @@ The README's role table lists the role for every action, one row at a time. Ask 
 
 Key Vault decides. Every read and change goes to Azure as you, with your own token. If Azure says no, Keyring shows "You don't have access" with the role to ask for. Keyring has no access of its own to any vault, and it stores no secrets, values or lists. Restarting it forgets everything except what is in Azure.
 
-Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes. A button your roles don't allow stays on the page but is disabled, with "Needs" and the role beside it. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
+Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. A button your roles don't allow stays on the page but is disabled, with "Needs" and the role beside it. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
 
 Keyring adds a few checks of its own. These depend on how your Keyring is set up, and the walkthroughs say where each applies:
 

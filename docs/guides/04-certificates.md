@@ -89,7 +89,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 17. Select **Edit details** to change the description, owner, notify, reveal limit and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
 
-18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it.
+18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it. **Deleted secrets** and **Deleted keys** show them as **Managed by a certificate**, with no **Recover**: recover the certificate, and both come back.
 
 ## What Keyring checks
 

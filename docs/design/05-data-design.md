@@ -10,7 +10,7 @@ Keyring has no database and writes nothing to disk. This chapter lists everythin
 | The person's access token for Keyring's API, refresh token, ID token claims (`oid`, `tid`, UPN, `acrs`, `auth_time`) | Server memory, in the session | The session | `AccessToken` and `Secret` wrappers print `[redacted]` and are zeroised when dropped |
 | Exchanged OBO tokens (Key Vault, ARM, Log Analytics, and Microsoft Graph with sharing on) | Server memory, per session, per resource | Until five minutes before expiry, or the session ends | Never shared between sessions |
 | Each vault's item list (names and properties) | Server memory, per session | 60 seconds; dropped by a form post to that vault | The `Item` type has no field for a value. A partly read vault isn't kept |
-| Permission hints per scope | Server memory, per session | 5 minutes; dropped after a PIM change | Only a hint |
+| Permission hints per scope | Server memory, per session | 5 minutes; dropped after a PIM change, and when My access is opened | Only a hint |
 | Pending certificate upload or secrets import | Server memory, per session | 10 minutes, or until used, cancelled or the session ends | Held as `Secret`, zeroised when dropped |
 | Last vault used | Server memory, per session | The session | Only for navigation links and old addresses; handlers never act on it |
 | Sign-in state (state, nonce, PKCE verifier, return path) | Sealed cookie | 10 minutes, checked on the server | AES-256-GCM, key from `SESSION_SECRET` |

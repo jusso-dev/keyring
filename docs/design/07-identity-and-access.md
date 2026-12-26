@@ -75,7 +75,7 @@ Keyring has no access of its own. Each person needs Azure roles, the same as in 
 
 **Key Vault Certificate User and Key Vault Secrets User can both read secret values.** Where that matters, assign Certificate User on the one certificate rather than the vault. Key Vault serves a certificate's private key from the secret with the same name, and whether a role on the certificate alone reaches it isn't confirmed on a real vault ([checklist](../real-vault-checklist.md)). If it doesn't, assign the role on that secret too.
 
-**Permission hints** read the person's permissions at the vault or item scope (I-17) and grey out buttons their roles don't allow, with the role named beside them. They are kept five minutes, fail open, and are never read by a handler: Key Vault still decides.
+**Permission hints** read the person's permissions at the vault or item scope (I-17) and grey out buttons their roles don't allow, with the role named beside them. They are kept five minutes, or until the person opens My access or changes a role in Keyring, fail open, and are never read by a handler: Key Vault still decides.
 
 ## PIM activation
 
