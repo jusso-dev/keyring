@@ -34,7 +34,7 @@ Keyring still calls each vault as the signed-in person. The network only decides
 
 1. **Keyring in the VNet.**
    - App Service: set `vnetIntegrationSubnetId` in `infra/app-service/main.bicep` to a subnet delegated to `Microsoft.Web/serverFarms`. The template turns on "route all", so vault traffic goes through the VNet. Needs a Basic (`B1`) plan or above; the default `P0v3` works too.
-   - Container Apps: set `infrastructureSubnetId` in `infra/container-apps/main.bicep` to a subnet of at least /27 delegated to `Microsoft.App/environments`.
+   - Container Apps: set `infrastructureSubnetId` in `infra/container-apps/main.bicep` to a subnet of at least /27 delegated to `Microsoft.App/environments`. An environment that was made without one can't get one later: see [Internal Container Apps](deploy.md#internal-container-apps) for what to delete first.
 2. **A private endpoint for each vault**, in a subnet the Keyring subnet can route to. Vault owners usually have these already.
 3. **Private DNS.** A private DNS zone `privatelink.vaultcore.azure.net` linked to Keyring's VNet, with a record for each vault's private endpoint. The private endpoint's DNS zone group adds the records. If your organisation runs DNS centrally (a hub VNet with forwarders), link the zone there instead, and skip this step if the zone already exists. Otherwise create and link it with `infra/modules/private-dns.bicep`, which the main templates don't call:
 

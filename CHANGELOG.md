@@ -10,7 +10,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 
 ### In short
 - **Never open to the whole internet.** The App Service and Container Apps templates stop unless Keyring is private or limited to your own ranges. This breaks deployments that are neither.
-- **Rules that hold.** A required reason could be skipped, one person could keep an item from everyone else, and a flood of requests could push events out of the audit queue. None of them can now.
+- **Rules that hold.** A required reason could be skipped, one person could keep an item from everyone else, and a flood of requests from somebody not signed in could push events out of the audit queue. None of them can now.
 - **Pages that don't guess.** What couldn't be read is never shown as "none" or "0", and a change that Azure never answered is said to be in doubt, with its owners told.
 - **Monitoring that sees more.** The Sentinel rules and the alerts were run for the first time on a query engine, with events over time, and several missed what they were for. Deploy both again.
 - **Calmer pages**, with less to read and one place for each fact.
@@ -19,8 +19,9 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ### Upgrading from 1.0.0
 Do these as you deploy the new image. Each is explained under the headings below.
 
-- **App Service and Container Apps: say who can reach Keyring**, or the templates stop. Make it private, or list your own ranges in `allowedIpRanges`.
-- **App Service and Container Apps: take `expiry` out of `notifyTypes`** if it is there, or the templates stop. `infra/alerts` sends that email instead.
+- **App Service and Container Apps: say who can reach Keyring**, or the templates stop. Make it private, or list your own ranges in `allowedIpRanges`. An existing Container Apps environment can't be moved into a subnet or made internal, so making that one private means a new environment and a new address: docs/deploy.md, "Internal Container Apps".
+- **Remove a diagnostic setting that you made on the config vault by hand** (`az monitor diagnostic-settings list --resource <config vault ID>`) if it sends the audit log to the workspace that you give the templates. They now make one, `keyring-config-audit`, and Azure refuses two for the same log and workspace.
+- **App Service and Container Apps: take `expiry` out of `notifyTypes`** if it is there, or the templates stop. `infra/alerts` sends that email instead. For each vault that emailed through Keyring, set `notifyVia = 'actionGroup'` and `emails` in its parameters file, deploy it, and then delete the vault's old `expiry-to-keyring` subscription: docs/alerts.md, "Expiry emails from Keyring".
 - **Container Apps: more than one copy (`replicas`) needs `writeLockAccount`**, or the template stops: a storage account where the copies agree who is changing an item. See docs/deploy.md, "Concurrent writes".
 - **Container Apps: list your own domains in `customDomains`**, or the deployment takes them off the app, as it did before.
 - **`KEYRING_STEP_UP_MAX_AGE`: add the optional claim `auth_time`** to the app registration's ID token (README, "Token configuration"). Without it nobody can meet the step-up.
@@ -32,7 +33,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 
 - **VM:** `allowedProxySourcePrefix` (Bicep) or `allowed_proxy_source_prefix` (Terraform) is now required, and is your reverse proxy's own range. What the VM is told at its first boot has changed too, which Azure can't change on a running one: replace the VM as in `infra/vm/README.md`.
 - **Terraform, Container Apps with a subnet:** the environment is replaced, and its address changes. It needs a new, empty subnet of /27 or larger, delegated to `Microsoft.App/environments`, before you apply: `infra/terraform/README.md`.
-- **Terraform with `audit_workspace_id`:** the audit data collection rule moves to the workspace's own resource group and region, and until the app has the new one, events wait in Keyring's queue. To leave it where it is, set `audit_workspace_resource_group_id` and `audit_workspace_location` to where it is now.
+- **Terraform with `audit_workspace_id`:** the audit data collection rule moves to the workspace's own resource group and region. Until the app has the new one, Keyring's events reach only the container's own log, and not the table. To leave the rule where it is, which loses none, set `audit_workspace_resource_group_id` and `audit_workspace_location` to where it is now.
 
 ### Security
 - With `KEYRING_AUDIT_REQUIRED`, only a copy's read had a place kept in the audit queue. The event of its write, the only one that says where the secret went, could be pushed out of a full queue. Both have a place before anything is read.

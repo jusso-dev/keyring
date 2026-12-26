@@ -41,7 +41,7 @@
 | R10 | Sharing is turned on without step-up or the reason gate, and a stolen session shares secrets | Low | High | Turn step-up and `KEYRING_REQUIRE_REASON` on with sharing; Sentinel shares rule (T29) |
 | R11 | Plain shares (no PIM licence) are never revoked and keep access past their date | Medium without P2 | Medium | Overdue on the secret's page and the access review; use PIM where it is licensed (T30) |
 | R12 | `watched-reads` is turned on without `KEYRING_NOTIFY_ALLOWED_DOMAINS`, so tag writers choose who hears about reads | Medium | Low | Documented before the setting; the reader's IP address is left out without the allow-list (T26) |
-| R13 | `KEYRING_EVENTGRID_SUBSCRIPTIONS` left unset on a deployment not made from the templates | Low | Low | A warning at every start; the templates set it (T11) |
+| R13 | `KEYRING_EVENTGRID_SUBSCRIPTIONS` left unset where Event Grid delivers to Keyring | Low | Low | A warning at every start. The templates don't set it, as they refuse `expiry` (T11) |
 :::
 
 ## Decisions
@@ -55,7 +55,7 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 | D15 | Recover sends `Content-Length: 0` | A real vault answers 411 without it |
 | D16 | Pins in `localStorage`, not on the server | Keeps "store nothing" true |
 | D17 | The webhook checks `topic` | The token proves only that Event Grid delivered the event |
-| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice |
+| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice. Expiry email is the exception: Event Grid sends an event again when Keyring never heard that its email was accepted, and a second email is better than none |
 | D19 | The description is counted in UTF-16 code units | Key Vault is a .NET service; browsers count the same units |
 | D20 | Request access emails the vault's owners and grants nothing | Keyring has no right to assign roles and must not gain one; the owners decide in Azure |
 | D21 | Watched-read emails go to `notify`, and to `owner` only with `KEYRING_NOTIFY_OWNER_ON_READ` | An owner may not want an email on every read; `notify` is the explicit opt-in |

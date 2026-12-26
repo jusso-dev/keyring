@@ -14,7 +14,7 @@ Nothing in the repository deploys anything by itself. A deployer runs each step 
 |---|---|---|
 | Template | `infra/app-service/main.bicep` | `infra/container-apps/main.bicep` |
 | Runs on | App Service plan `<name>-plan` (default `P0v3`) and web app `<name>` | Log Analytics workspace `<name>-logs`, environment `<name>-env`, container app `<name>` |
-| Ingress | Public, HTTPS only; or a private endpoint (`inboundPrivateEndpointSubnetId`) | `external` or `internal` (private address in the VNet), with optional private DNS for the default domain |
+| Ingress, HTTPS only | A private endpoint (`inboundPrivateEndpointSubnetId`), or only the ranges in `allowedIpRanges` | `internal` (private address in the VNet), with optional private DNS for the default domain, or `external` with only the ranges in `allowedIpRanges` |
 | Outbound to private vaults | VNet integration with "route all" (`vnetIntegrationSubnetId`) | Environment in a VNet subnet (`infrastructureSubnetId`) |
 | Logs | `logAnalyticsWorkspaceId`, or 7 days on the app's own storage | Always to the workspace it creates |
 | Deploy runs | One; the app reports unhealthy until the secrets are set | Two: `configOnly=true`, set the secrets, then the app |

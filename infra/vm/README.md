@@ -27,7 +27,7 @@ Keyring then calls `http://169.254.169.254/metadata/identity/oauth2/token` (`api
 
 ## Building an Azure Compute Gallery Image with Packer
 
-1. Extract the static `linux/amd64` `keyring` binary from a verified release image into `packer/`. Use a release later than 1.0.0: that one can't use a VM's managed identity. Until there is one, compile it from `main` with `cargo build --release --target x86_64-unknown-linux-musl`, and set `keyring_binary_path` to where it is in step 3.
+1. Extract the static `linux/amd64` `keyring` binary from a verified release image into `packer/`. Use a release later than 1.0.0: that one can't use a VM's managed identity. Until there is one, build the image from `main` (`docker buildx build --platform linux/amd64 -t keyring:main --load .` in the repository) and use `keyring:main` for the image below. The Dockerfile has the compiler for it.
 
    ```sh
    cid=$(docker create --platform linux/amd64 ghcr.io/jusso-dev/keyring@sha256:<digest>)
@@ -95,7 +95,7 @@ Not checked: `packer build` itself, a real gallery image, Trusted Launch, `waage
 
 ## Changing a setting or the image
 
-Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. The VM holds nothing worth keeping (sessions are in memory, secrets are in the config vault), so replace it:
+Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. Sessions are in memory and secrets are in the config vault, so the VM can be replaced. One thing goes with its disk: Keyring's log, audit events included. Set `auditWorkspaceId` to have those in Log Analytics, or save the journal first (`journalctl -u keyring`). Then replace it:
 
 - **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>-vm`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
 - **Terraform:** `terraform apply` replaces the VM itself.

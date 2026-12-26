@@ -229,6 +229,8 @@ Event Grid sends the validation handshake when the subscription is made, so Keyr
 
 To switch a vault from the action group to Keyring, deploy with `notifyVia = 'keyring'`, then delete the old `expiry-to-action-group` subscription and the `<vault>-expiry` action group. To turn it off, delete the `expiry-to-keyring` subscription.
 
+To switch a vault from Keyring to the action group, which a template deployment of Keyring needs, set `notifyVia = 'actionGroup'` and `emails` in its parameters file and deploy that, then delete the old `expiry-to-keyring` subscription. It gets nothing but refusals once Keyring's `expiry` is off.
+
 ## Access alerts
 
 Keyring's audit page shows who read what when you look. To hear about it without looking, `infra/alerts/access.bicep` sets up Azure Monitor log search alert rules on the Log Analytics workspace the vault sends its audit logs to. Each rule is optional:
