@@ -82,12 +82,16 @@ pub const MAX_VALUE_FORM_BYTES: usize = 256 * 1024;
 ///
 /// It also runs the reason gate (`KEYRING_REQUIRE_REASON`), so every
 /// audited action asks for a reason the same way.
+///
+/// `route_layer`, not `layer`: only the POST is the action. A visit to the
+/// address is sent to the page above ([`rejection`]), and must not leave an
+/// event that says a secret was read.
 fn audited<H, T>(action: Action, handler: H) -> MethodRouter<AppState>
 where
     H: Handler<T, AppState>,
     T: 'static,
 {
-    post(handler).layer(middleware::from_fn(
+    post(handler).route_layer(middleware::from_fn(
         move |req: Request, next: Next| async move {
             crate::audit::set_action(action);
             reason::gate(action, req, next).await

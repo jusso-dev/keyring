@@ -655,3 +655,42 @@ async fn a_sign_out_with_no_session_is_logged_as_that() {
         assert_eq!(rows[0]["Outcome"], outcome, "{rows:#?}");
     }
 }
+
+/// A visit does nothing, whatever address it is to, so it leaves no event:
+/// least of all one that says that a value was shown. Another site can send
+/// somebody to any address with a link.
+#[tokio::test]
+async fn a_visit_to_a_forms_address_leaves_no_event() {
+    for strict in [false, true] {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let on: &[(&str, &str)] = if strict {
+            &crate::hardening::STRICT
+        } else {
+            &[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]
+        };
+        let w = audited_with(&ingest, &identity, on).await;
+        if strict {
+            crate::hardening::just_signed_in(&w);
+        }
+        let w = crate::hardening::seed(w).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        // Setting up deleted a certificate and a key.
+        let before = events(&w, &ingest, 0, 2).await.len();
+        let mut seen = 0;
+        for (pattern, get, _) in routes() {
+            if get {
+                continue;
+            }
+            seen += 1;
+            let path = fill(&mut Rng::from_env(1), &pattern, true);
+            let status = w.get(&path).await.status();
+            let nowhere = pattern == "/auth/sign-out";
+            let want = if nowhere { 405 } else { 303 };
+            assert_eq!(status.as_u16(), want, "{path}, strict: {strict}");
+        }
+        assert!(seen > 15, "only {seen}");
+        let after = events(&w, &ingest, before, 0).await;
+        assert!(after.is_empty(), "strict: {strict}: {after:#?}");
+    }
+}
