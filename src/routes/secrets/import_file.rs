@@ -1028,6 +1028,91 @@ mod tests {
         );
     }
 
+    /// Each thing that Key Vault or Keyring won't take is said of its row, at
+    /// the first length that is too long and not before.
+    #[test]
+    fn each_row_problem_is_named_at_its_limit() {
+        let one = |column: &str, value: &str| -> Option<String> {
+            let cell = value.replace('"', "\"\"");
+            let rows = csv(&format!("name,value,{column}\na,v,\"{cell}\"\n"));
+            assert_eq!(rows.len(), 1);
+            rows[0].problem.clone()
+        };
+        let x = |n: usize| "x".repeat(n);
+        let tags = |n: usize| (0..n).map(|i| format!("t{i}=v;")).collect::<String>();
+        for (column, fine, refused, says) in [
+            ("content_type", x(255), x(256), "over 255 characters"),
+            ("tags", tags(15), tags(16), "allows up to 15 tags"),
+            ("tags", x(512), x(513), "A tag is too long"),
+            (
+                "tags",
+                format!("t={}", x(256)),
+                format!("t={}", x(257)),
+                "A tag is too long",
+            ),
+            (
+                "tags",
+                "Owner=a".into(),
+                "owner=a@example.com".into(),
+                "in the owner and notify columns",
+            ),
+            (
+                "tags",
+                "Owner=a".into(),
+                "notify=a@example.com".into(),
+                "in the owner and notify columns",
+            ),
+            (
+                "tags",
+                "Description=a".into(),
+                "description=a".into(),
+                "in the description column",
+            ),
+            (
+                "tags",
+                "reveal=a".into(),
+                "keyring-reveal=none".into(),
+                "can't set the keyring-reveal tag",
+            ),
+            ("description", x(256), x(257), "256 characters"),
+            (
+                "owner",
+                "a@example.com".into(),
+                "nobody".into(),
+                "email address",
+            ),
+            (
+                "notify",
+                "a@example.com, b@example.com".into(),
+                "nobody".into(),
+                "email address",
+            ),
+        ] {
+            assert_eq!(one(column, &fine), None, "{column}: {fine:.20}");
+            let problem = one(column, &refused).expect(&refused);
+            assert!(problem.contains(says), "{column}: {problem}");
+        }
+    }
+
+    /// Only the first five clashes are listed, and the rest counted.
+    #[test]
+    fn many_clashes_are_counted() {
+        let clashing = |n: usize| -> String {
+            let text: String = (0..n).map(|i| format!("S_{i}=1\ns-{i}=2\n")).collect();
+            let rules = crate::owner::Rules::OFF;
+            parse(text.as_bytes(), Format::Env, NOW, rules)
+                .err()
+                .unwrap()
+        };
+        assert!(!clashing(5).contains("more"), "{}", clashing(5));
+        let seven = clashing(7);
+        assert!(
+            seven.contains("both become S-4; and 2 more. Rename"),
+            "{seven}"
+        );
+        assert!(!seven.contains("S-5"), "{seven}");
+    }
+
     #[test]
     fn limits_and_encoding() {
         let refused = |text: &str, format| {
