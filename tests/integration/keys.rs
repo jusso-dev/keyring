@@ -114,6 +114,22 @@ async fn create_with_defaults_in_one_step() {
     assert_eq!(body["kty"], "RSA");
     assert_eq!(body["key_size"], 3072);
     assert_eq!(body["key_ops"].as_array().unwrap().len(), 6);
+    // It works until the last second of the day that is picked.
+    let day = [("name", "to-2099"), ("expires", "2099-01-02")];
+    let res = w.post("/v/kv-test/keys/-/new", &day).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let body = w.kv.state.key_creates.lock().unwrap()[1].clone();
+    assert_eq!(body["attributes"]["exp"], 4_071_081_599_i64, "{body}");
+    // Not one of the boxes on the form.
+    let odd = [("name", "odd"), ("ops", "sign"), ("ops", "import")];
+    let res = w.post("/v/kv-test/keys/-/new", &odd).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_text(res)
+            .await
+            .contains("Pick operations from the list.")
+    );
+    assert_eq!(w.kv.state.key_creates.lock().unwrap().len(), 2);
 }
 
 /// Every key type on the form makes the key that it names, in software and

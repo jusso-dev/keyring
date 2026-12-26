@@ -1023,3 +1023,28 @@ async fn a_write_in_doubt_says_so_and_links_to_the_item() {
         assert!(!html.contains("private detail"), "{path}");
     }
 }
+
+/// Key Vault keeps a start date once a version has one, so taking it off the
+/// form is refused with what to do instead, and nothing is sent.
+#[tokio::test]
+async fn a_start_date_cant_be_taken_off_a_version() {
+    let w = support::world().await;
+    w.kv.state
+        .put_with("db-password", "x", |v| v.nbf = Some(1_700_000_000));
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    let form = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("not_before", ""),
+        ("enabled", "1"),
+    ];
+    let res = w.post("/v/kv-test/secrets/db-password/edit", &form).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await.replace("&#39;", "'");
+    assert!(
+        html.contains("Key Vault can't remove the start date from a version."),
+        "{html}"
+    );
+    let now = w.kv.state.current("db-password").unwrap();
+    assert_eq!(now.nbf, Some(1_700_000_000));
+}

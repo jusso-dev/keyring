@@ -536,6 +536,8 @@ mod tests {
             assert_eq!(check("common", v).as_deref(), Some(msg), "{v}");
         }
         assert_eq!(check("common", "password "), None, "compared whole");
+        // \u{170} ends in the same byte as `p`, and is another letter.
+        assert_eq!(check("common", "\u{170}assword"), None);
         assert_eq!(check("common", "correct horse battery staple"), None);
         // Every rule is reported, the list last.
         assert_eq!(

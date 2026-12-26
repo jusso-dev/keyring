@@ -514,6 +514,7 @@ mod tests {
             json!({"alg": "RS256"}),
             json!({"alg": "RS256", "kid": ""}),
             json!({"alg": "RS256", "kid": "k1", "typ": "at+jwt"}),
+            json!({"alg": "RS256", "kid": "k1", "typ": 5}),
             json!({"alg": "RS256", "kid": "k1", "crit": ["exp"]}),
             json!({"alg": "RS256", "kid": "k1", "cty": "JWT"}),
         ] {

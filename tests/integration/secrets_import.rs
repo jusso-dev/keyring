@@ -446,3 +446,13 @@ async fn the_preview_says_when_a_typed_secret_becomes_a_plain_one() {
     let now = w.kv.state.current("SITE").unwrap();
     assert_eq!((now.content_type, now.enabled), (None, false));
 }
+
+/// A row with nothing for a name isn't told that its characters are wrong.
+#[tokio::test]
+async fn a_row_with_no_name_is_told_apart_from_one_with_a_bad_name() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"name,value\n,x\n", "a.csv").await;
+    assert!(html.contains("It has no name."), "{html}");
+    let (_, html) = preview(&w, b"name,value\n***,x\n", "a.csv").await;
+    assert!(!html.contains("It has no name."), "{html}");
+}

@@ -1569,3 +1569,24 @@ async fn shares_come_and_go_and_both_pages_say_so() {
     }
     assert!(did.iter().all(|n| *n > 5), "{did:?}");
 }
+
+/// Two people have the secret through PIM, and revoking one leaves the other.
+#[tokio::test]
+async fn revoking_one_persons_share_asks_pim_about_them_alone() {
+    let World { w, .. } = world().await;
+    for who in [GUEST, BLAIR] {
+        let res = share_with(&w, who, "", &in_days(5)).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{who}");
+    }
+    let path = "/v/kv-test/secrets/db-password/share/revoke";
+    for (who, name) in [(BLAIR, "Blair Example"), (GUEST, "Guest")] {
+        let (status, html) = w.page(&format!("{path}?principal={who}")).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains(name), "{who}: {html}");
+        let form = [("principal", who), ("confirm_name", "db-password")];
+        assert_eq!(w.post(path, &form).await.status(), StatusCode::SEE_OTHER);
+        let last = bodies(&w).last().unwrap().1.clone();
+        assert_eq!(last["properties"]["requestType"], "AdminRemove");
+        assert_eq!(last["properties"]["principalId"], who);
+    }
+}

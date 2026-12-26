@@ -55,6 +55,8 @@ async fn self_signed_creates_and_shows_in_list() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&res), "/v/kv-test/certificates/web-tls");
     let body = w.kv.state.creates.lock().unwrap()[0].body.clone();
+    // Each renewal has a key of its own.
+    assert_eq!(body["policy"]["key_props"]["reuse_key"], false, "{body}");
     assert_eq!(body["policy"]["issuer"]["name"], "Self");
     assert_eq!(
         body["policy"]["x509_props"]["subject"],

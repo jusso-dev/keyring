@@ -170,6 +170,11 @@ async fn a_tag_added_between_the_list_and_the_read_still_refuses() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(html.contains(REFUSED));
     assert!(!html.contains(VALUE));
+    // Key Vault's log has a read, so the page doesn't deny it.
+    assert!(
+        html.contains("Keyring read it from Key Vault") && !html.contains("Nothing was read."),
+        "{html}"
+    );
     // And copy-only on the read turns the page copy only.
     *w.kv.state.tags_on_value_read.lock().unwrap() = Some(limit("copy-only"));
     let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
@@ -203,6 +208,16 @@ async fn the_limit_comes_before_step_up_and_the_reason() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(html.contains(REFUSED), "{html}");
+    // So does the limit of the version that is asked for.
+    let old =
+        w.kv.state
+            .put_with("db-password", OLD, |v| v.tags = limit("none"));
+    w.kv.state.put("db-password", VALUE);
+    let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[("version", &old)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(html.contains(REFUSED), "{html}");
+    let (_, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
+    assert!(!html.contains(REFUSED), "the current one has none: {html}");
     // A bad form token still comes first.
     let res = {
         use tower::ServiceExt;

@@ -97,6 +97,10 @@ async fn security_headers_on_every_response() {
         assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
         assert_eq!(h.get("referrer-policy").unwrap(), "same-origin");
+        let opener = h.get("cross-origin-opener-policy").unwrap();
+        assert_eq!(opener, "same-origin");
+        let permissions = h.get("permissions-policy").unwrap().to_str().unwrap();
+        assert!(permissions.contains("camera=()"), "{permissions}");
     }
     // HTML isn't cached; static files are.
     let res = get(&app, "/", Some(&cookie)).await;

@@ -913,3 +913,18 @@ async fn the_review_says_when_the_copy_turns_a_secret_back_on() {
     let (_, html) = t.w.page(&REVIEW.replace("&enabled=on", "")).await;
     assert!(!html.contains(says), "{html}");
 }
+
+/// Search and Expiry keep what they read of a vault. A copy changes a vault
+/// that isn't the one in the address.
+#[tokio::test]
+async fn a_copy_shows_in_search_at_once() {
+    let t = two(&[]).await;
+    let found = async || {
+        let html = body_text(t.w.get("/search?q=db-copy").await).await;
+        html.contains("/v/kv-prod/secrets/db-copy")
+    };
+    assert!(!found().await);
+    let (status, html) = post(&t, COPY, &all_fields("db-copy")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
+    assert!(found().await);
+}

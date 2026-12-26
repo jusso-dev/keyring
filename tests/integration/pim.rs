@@ -1572,3 +1572,40 @@ async fn a_waiting_request_is_shown_when_eligibility_cannot_be_read() {
     assert_eq!(waiting.matches("<tr>").count(), 2, "header and one row");
     assert!(html.contains("portal.azure.com"));
 }
+
+/// What My access says when there is nothing odd about the roles, when one
+/// has yet to start, and when Azure won't list the active ones.
+#[tokio::test]
+async fn my_access_says_only_what_is_so() {
+    let w = world().await;
+    let (_, html) = w.page("/v/kv-test/my-access").await;
+    assert!(!html.contains("roles aren&#39;t shown"), "{html}");
+    let later = support::rfc3339_utc(support::now_unix() + 3 * 86_400);
+    let end = support::rfc3339_utc(support::now_unix() + 9 * 86_400);
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.active = vec![(
+            VAULT.into(),
+            SECRETS_USER.into(),
+            "Activated".into(),
+            Some(end),
+        )];
+        m.pim.active_starts = vec![Some(later)];
+        // The same request twice, as when somebody asks again.
+        let ask = |scope: &str| {
+            let waiting = "PendingApproval";
+            (
+                scope.to_owned(),
+                support::CERT_OFFICER.into(),
+                waiting.into(),
+            )
+        };
+        m.pim.pending = vec![ask(VAULT), ask(&VAULT.to_uppercase()), ask(RG)];
+    }
+    let (_, html) = w.page("/v/kv-test/my-access").await;
+    assert!(html.contains("Starting later"), "{html}");
+    assert!(!html.contains(">Deactivate</button>"), "{html}");
+    let waiting = html.split("Waiting for approval</h2>").nth(1).unwrap();
+    let rows = waiting.split("</table>").next().unwrap();
+    assert_eq!(rows.matches("<tr").count(), 1 + 2, "a head and two: {rows}");
+}

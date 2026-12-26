@@ -1662,6 +1662,18 @@ pub(crate) mod tests {
         assert_eq!(s.verify_csrf_for_vault("kv-a.forged", "kv-b"), Err(None));
     }
 
+    /// Azure and the address bar spell a vault's name as they like.
+    #[test]
+    fn a_list_is_forgotten_however_the_vault_is_spelled() {
+        let store = SessionStore::default();
+        let s = store.get(&store.create(user(), tokens())).unwrap();
+        let now = Instant::now();
+        s.keep_list_at("kv-test", Vec::new(), now);
+        assert!(s.cached_list_at("KV-Test", now).is_some());
+        s.forget_list("KV-Test");
+        assert!(s.cached_list_at("kv-test", now).is_none());
+    }
+
     #[test]
     fn csrf_is_checked_against_the_vault_the_handler_holds() {
         let store = SessionStore::default();
