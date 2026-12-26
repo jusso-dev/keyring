@@ -1166,6 +1166,72 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::token::TokenError;
+
+    /// Each way that one item can go has its own result and its own words,
+    /// and none of them are Azure's.
+    #[test]
+    fn each_answer_for_an_item_is_said_as_what_it_is() {
+        let azure = |status, code: Option<&str>| {
+            Failure::NotDone(AzureError::Status {
+                status,
+                code: code.map(Into::into),
+                message: Some("private detail".into()),
+            })
+        };
+        let token = || Failure::NotDone(AzureError::Token(TokenError::SignInAgain));
+        let network = || Failure::NotDone(AzureError::Network("refused".into()));
+        for (failure, done, says) in [
+            (
+                azure(404, Some("SecretNotFound")),
+                Done::NotFound,
+                "There's no key with this name now.",
+            ),
+            (
+                azure(401, None),
+                Done::Denied,
+                "That needs the Key Vault Crypto Officer role.",
+            ),
+            (
+                azure(403, Some("Forbidden")),
+                Done::Denied,
+                "That needs the Key Vault Crypto Officer role.",
+            ),
+            (
+                azure(429, Some("Throttled")),
+                Done::Failed,
+                "Key Vault was too busy.",
+            ),
+            (
+                azure(400, Some("BadParameter")),
+                Done::Failed,
+                "Key Vault answered 400 (BadParameter).",
+            ),
+            (azure(409, None), Done::Failed, "Key Vault answered 409."),
+            (
+                azure(400, Some("a code\nwith <b>")),
+                Done::Failed,
+                "Key Vault answered 400 (unrecognised).",
+            ),
+            (token(), Done::Denied, "Sign in again."),
+            (network(), Done::Failed, "couldn't reach Key Vault"),
+            (
+                Failure::InDoubt,
+                Done::Unknown,
+                "Open the key to see whether it changed",
+            ),
+        ] {
+            let what = format!("{failure:?}");
+            let (result, words) = outcome(Kind::Key, Ran::Done(Err(failure)));
+            assert_eq!(result, done, "{what}: {words}");
+            assert!(words.contains(says), "{what}: {words}");
+            assert!(!words.contains("private detail"), "{what}: {words}");
+        }
+        let (result, words) = outcome(Kind::Key, Ran::NotStarted);
+        assert!(result == Done::NotStarted && words.starts_with("Not sent"));
+        let (result, words) = outcome(Kind::Key, Ran::Unknown);
+        assert!(result == Done::Unknown && words.contains("stopped waiting"));
+    }
 
     fn cur(tags: &[(&str, &str)]) -> Current {
         Current {

@@ -771,6 +771,28 @@ async fn a_date_that_does_not_fit_the_targets_is_refused() {
 
 /// A server error on the write leaves it in doubt: never "nothing was
 /// written", and the button goes to where the answer is.
+/// The name was free when Keyring looked, and wasn't by the time of the
+/// write. Each conflict is said as what it is.
+#[tokio::test]
+async fn a_name_taken_since_the_check_is_said_as_what_it_is() {
+    let t = two(&[]).await;
+    for (code, says) in [
+        ("ObjectIsDeletedButRecoverable", "is still being kept"),
+        ("ObjectIsBeingRecovered", "is being recovered"),
+        ("ObjectIsBeingDeleted", "is being deleted"),
+        ("Conflict", "Key Vault is busy with a secret"),
+    ] {
+        let fault = (Method::PUT, "/secrets/db-copy$".into(), 409, code);
+        *t.target.fail_each.lock().unwrap() = vec![fault];
+        let (status, html) = post(&t, COPY, &all_fields("db-copy")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{code}");
+        assert!(html.contains("copied to kv-prod. Nothing was written there"));
+        assert!(html.contains(says), "{code}: {html}");
+        assert!(!html.contains("private detail"), "{code}");
+        assert!(t.target.current("db-copy").is_none());
+    }
+}
+
 #[tokio::test]
 async fn a_target_write_with_no_clear_answer_is_not_called_a_failure() {
     let t = two(&[]).await;

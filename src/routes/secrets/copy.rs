@@ -38,7 +38,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
-use crate::routes::lifecycle::Kind;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::reveal::{managed_problem, no_store};
 use crate::routes::secrets::{api, azure_problem, checked_name, current_vault};
 use crate::routes::shell::Shell;
@@ -389,9 +389,7 @@ fn check_target(
             "That vault isn't one you can see. Pick a vault from the list.",
         ),
     }
-    if let Some(msg) =
-        crate::routes::forms::name_problem(crate::routes::lifecycle::Kind::Secret, to_name)
-    {
+    if let Some(msg) = crate::routes::forms::name_problem(Kind::Secret, to_name) {
         errors.push("to_name", msg);
     }
     if let Some(v) = listed
@@ -690,21 +688,9 @@ fn not_copied(shell: Shell, err: &AzureError, name: &str, t: &Target, back: &str
                 t.name
             ))
         }
-        AzureError::Status {
-            status: 409, code, ..
-        } if code.as_deref().is_some_and(|c| {
-            c.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
-                || c.eq_ignore_ascii_case("Conflict")
-        }) =>
-        {
-            Problem::new(
-                StatusCode::CONFLICT,
-                "Not copied",
-                format!(
-                    "{lead} {} in {} is deleted or changing. If it's deleted, recover it first, then copy again.",
-                    t.name, t.vault
-                ),
-            )
+        AzureError::Status { status: 409, .. } => {
+            let why = NotFree::of(err).says(Kind::Secret, &t.name);
+            Problem::new(StatusCode::CONFLICT, "Not copied", format!("{lead} {why}"))
         }
         AzureError::Status { status, code, .. } => {
             let code = code
