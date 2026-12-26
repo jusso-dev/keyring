@@ -831,6 +831,52 @@ mod tests {
         assert!(f.iter().all(|f| f.status == Status::Pass), "{f:?}");
     }
 
+    /// Vault health gives advice once for many vaults, so a warning has to
+    /// come apart into what is wrong and what to do.
+    #[test]
+    fn every_warning_says_what_is_wrong_then_what_to_do() {
+        let mut v = vault();
+        v.tags.clear();
+        (v.rbac, v.purge_protection) = (false, false);
+        v.health = HealthProps {
+            soft_delete: Some(false),
+            private_endpoints: vec!["Pending".into()],
+            ..Default::default()
+        };
+        let some = || Count::Read {
+            failing: 2,
+            unread: 1,
+            unread_why: "You don't have a role: ask for one".into(),
+        };
+        let mut r = reads();
+        r.audit = Ok(NO_SINKS);
+        r.secrets_without_expiry = some();
+        r.certs_not_renewing = some();
+        r.keys_without_rotation = some();
+        r.lifecycle = Ok(Lifecycle {
+            expired: 1,
+            expiring: 2,
+            stale: 3,
+            thresholds: Thresholds::default(),
+            partly: Some("Its keys: not listed".into()),
+        });
+        r.defender.plan = PlanState::Off;
+        let all = assess(&v, &r);
+        assert_eq!(all.len(), Kind::ALL.len());
+        for f in &all {
+            assert_eq!(f.status, Status::Warn, "{f:?}");
+            let (wrong, what) = f.halves();
+            assert!(wrong.starts_with(|c: char| !c.is_lowercase()), "{wrong}");
+            assert!(what.starts_with(char::is_lowercase), "{what}");
+            assert!(!what.contains("ask for one"), "{what}");
+            assert_eq!(f.detail, format!("{wrong}: {what}"));
+        }
+        // One that couldn't be checked has a reason and no advice.
+        r.audit = Err("You need Reader on it: ask".into());
+        let f = get(&v, &r, Kind::AuditLogs);
+        assert_eq!(f.halves(), (f.detail.as_str(), ""));
+    }
+
     #[test]
     fn audit_logs() {
         let mut r = reads();

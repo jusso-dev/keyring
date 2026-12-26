@@ -8,6 +8,14 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 
 ## [Unreleased]
 
+### In short
+- **Never open to the whole internet.** The App Service and Container Apps templates stop unless Keyring is private or limited to your own ranges. This breaks deployments that are neither.
+- **Rules that hold.** A required reason could be skipped, one person could keep an item from everyone else, and a flood of requests could push events out of the audit queue. None of them can now.
+- **Pages that don't guess.** What couldn't be read is never shown as "none" or "0", and a change that Azure never answered is said to be in doubt, with its owners told.
+- **Monitoring that sees more.** The Sentinel rules and the alerts were run for the first time on a query engine, with events over time, and several missed what they were for. Deploy both again.
+- **Calmer pages**, with less to read and one place for each fact.
+- **New:** virtual machine and confidential VM templates, Terraform for each way to host Keyring, **Defender alerts**, and three more **Vault health** checks.
+
 ### Upgrading from 1.0.0
 Do these as you deploy the new image. Each is explained under the headings below.
 
