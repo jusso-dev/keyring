@@ -31,6 +31,7 @@
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
+  {% if !no_access && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
   {% let field_name = "until" %}{% include "_field_error.html" %}
   {% let field_name = "item" %}{% include "_field_error.html" %}
   {% let field_name = "action" %}{% include "_field_error.html" %}

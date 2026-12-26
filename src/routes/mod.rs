@@ -378,6 +378,7 @@ fn vault_routes() -> Router<AppState> {
         .route("/audit", get(audit::page))
         .route("/audit.csv", get(audit::csv))
         .route("/audit/keyring", get(audit_keyring::page))
+        .route("/audit/keyring.csv", get(audit_keyring::csv))
         .route("/access", get(access::page))
         .route("/access.csv", get(access::csv))
         .route("/access/review", get(access_review::page))

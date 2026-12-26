@@ -98,6 +98,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **No owner** on the lists of secrets, certificates and keys shows the ones that nobody is named for.
 - After a bulk change there was no way back but to the whole list, and **Cancel** on its review led there too. Both lead back to the list as it was filtered.
 - A large import or bulk change could go over what Key Vault takes in ten seconds, and gave each item a second and a half to get through. It waits up to seventeen, as Key Vault asks.
+- **Keyring activity** has a CSV, with the reason and the ticket that a person gave in columns of their own.
 - After a mistake on **Set across environments**, **Activate**, **Revoke** or **Request access**, a sign-in led back to the form without what it was for: Set opened on the vaults of another application, and the others said that there was no such role or share. Each keeps it in its address.
 - **Revoke** asked for a stronger sign-in only after the name was typed, and then lost it. It asks first, as Share does.
 - An email that the email service was too busy for was tried again under the same request ID, which it answers with the same refusal, so it was given up after five minutes. The next try has a new ID.

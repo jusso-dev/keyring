@@ -600,19 +600,20 @@ pub(super) async fn page(
 
 /// What the file is of, so that it says so without its name or the page: with
 /// no events in it as well.
-fn covers(vault: &str, q: &AuditQuery) -> String {
-    let end = q.period.end_or(crate::azure::secrets::now_ts());
+pub(super) fn covers(
+    log: &str,
+    vault: &str,
+    period: Period,
+    filters: [(&str, &Option<String>); 3],
+) -> String {
+    let end = period.end_or(crate::azure::secrets::now_ts());
     let at = crate::dates::format_datetime;
     let mut said = format!(
-        "Key Vault's log of {vault} from {} to {}",
-        at(end - q.period.range.seconds()),
+        "{log} of {vault} from {} to {}",
+        at(end - period.range.seconds()),
         at(end)
     );
-    for (what, value) in [
-        ("item", &q.item),
-        ("operation", &q.operation),
-        ("person", &q.person),
-    ] {
+    for (what, value) in filters {
         if let Some(v) = value {
             said.push_str(&format!(", {what} {v}"));
         }
@@ -695,7 +696,19 @@ pub(super) async fn csv(
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
         ("FIRST EVENT", loaded.since_notice()),
-        ("PERIOD", Some(covers(&vault, &q))),
+        (
+            "PERIOD",
+            Some(covers(
+                "Key Vault's log",
+                &vault,
+                q.period,
+                [
+                    ("item", &q.item),
+                    ("operation", &q.operation),
+                    ("person", &q.person),
+                ],
+            )),
+        ),
     ] {
         let Some(note) = notice else { continue };
         w.raw(status);

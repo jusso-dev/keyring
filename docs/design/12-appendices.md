@@ -202,7 +202,7 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Not shown in Keyring | Any reveal, copy or private key download | The fixed 403 page for a reveal limit |
 | Share a secret, revoke a share | `/v/{vault}/secrets/{name}/share`, `/v/{vault}/secrets/{name}/share/revoke` | With `KEYRING_SHARING=true`. The picker, the end date and the reason; Revoke after a typed name, for Keyring's own shares only. A Shared with section on the secret's page |
 | My shares | `/v/{vault}/my-access/shares` | With `KEYRING_SHARING=true`. Secrets shared with the person and shares they made |
-| Audit | `/v/{vault}/audit`, `/v/{vault}/audit/keyring` | Key Vault's log, Keyring activity |
+| Audit | `/v/{vault}/audit`, `/v/{vault}/audit/keyring` (each with a CSV) | Key Vault's log, Keyring activity |
 | Audit across vaults | `/audit` | Five fixed reports |
 | Expiry, age | `/expiry`, `/expiry/age` | With CSV |
 | Vault health | `/vault-health` | With CSV |

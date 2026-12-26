@@ -90,6 +90,79 @@ async fn shows_keyring_events_read_as_the_person() {
     assert!(q.contains("\nKeyringAudit_CL\n") && q.ends_with("| take 500"));
 }
 
+/// The file has what the page shows, with the reason and the ticket in columns
+/// of their own, and says what it covers.
+#[tokio::test]
+async fn the_csv_has_each_event_and_says_what_it_covers() {
+    let w = world().await;
+    let mut refused = event("kv-test", "secret.purge", "refused");
+    refused.push(("ReasonCode", json!("purge_disabled")));
+    let mut asked = event("kv-test", "role.activate", "success");
+    asked.push(("ReasonCode", json!("PendingApproval")));
+    asked.push(("Reason", json!("=HYPERLINK(\"x\"), for INC-4")));
+    asked.push(("Ticket", json!("INC-4")));
+    *w.arm.state.keyring_rows.lock().unwrap() = vec![refused, asked];
+    let page = "/v/kv-test/audit/keyring?range=7d&person=alex&until=2026-11-30";
+    let (_, html) = w.page(page).await;
+    let link = html
+        .split("/audit/keyring.csv?")
+        .nth(1)
+        .expect("a CSV link");
+    let link = link.split('"').next().unwrap().replace("&#38;", "&");
+    let res = w.get(&format!("/v/kv-test/audit/keyring.csv?{link}")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let file = res.headers()["content-disposition"].to_str().unwrap();
+    assert!(file.contains("keyring-activity-kv-test.csv"), "{file}");
+    let csv = support::body_text(res).await;
+    let lines: Vec<&str> = csv.lines().collect();
+    let oid = "11111111-1111-1111-1111-111111111111";
+    let start = format!("2026-11-17T01:02:03.456Z,alex@example.com,{oid}");
+    assert_eq!(
+        lines[1],
+        format!(
+            "{start},Purge secret,secret.purge,db-password,Refused by Keyring,purge_disabled,,,203.0.113.5"
+        )
+    );
+    // What a person typed can't be a formula.
+    assert!(
+        lines[2].starts_with(&format!("{start},Turn on role,role.activate,")),
+        "{csv}"
+    );
+    assert!(
+        lines[2].contains(",Needs approval,PendingApproval,\"'=HYPERLINK("),
+        "{csv}"
+    );
+    assert!(lines[2].ends_with(",INC-4,203.0.113.5"), "{csv}");
+    assert_eq!(
+        lines[3],
+        "PERIOD,\"Keyring's own log of kv-test from 24 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, person alex\",,,,,,,,,"
+    );
+    // Each row has as many cells as the header.
+    let cells = |l: &str| {
+        let mut quoted = false;
+        1 + l
+            .chars()
+            .filter(|c| {
+                quoted ^= *c == '"';
+                *c == ',' && !quoted
+            })
+            .count()
+    };
+    assert!(lines.iter().all(|l| cells(l) == cells(lines[0])), "{csv}");
+    for (path, status) in [("until=x", 422), ("action=nothing", 422)] {
+        let res = w.get(&format!("/v/kv-test/audit/keyring.csv?{path}")).await;
+        assert_eq!(res.status().as_u16(), status, "{path}");
+    }
+    *w.arm.state.audit_forbidden.lock().unwrap() = true;
+    let res = w.get("/v/kv-test/audit/keyring.csv").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Log Analytics Reader role")
+    );
+}
+
 /// "Failed" is only for what certainly wasn't done. A change Azure gave no
 /// clear answer to is recorded as failed with a reason code that says so.
 /// "Done" isn't for what still waits for an approval.
@@ -227,6 +300,12 @@ async fn caps_at_500_rows() {
     let (_, html) = w.page(&older).await;
     assert_eq!(html.matches("<th scope=\"row\">").count(), 101);
     // The other log keeps the filters that it has as well.
+    let csv = support::body_text(w.get("/v/kv-test/audit/keyring.csv").await).await;
+    assert_eq!(csv.lines().count(), 503, "{csv}");
+    assert!(
+        csv.contains("NOT READ,\"Only the newest 500 events"),
+        "{csv}"
+    );
     let (_, html) = w
         .page("/v/kv-test/audit/keyring?item=db&range=7d&until=2026-11-30&action=secret.reveal")
         .await;

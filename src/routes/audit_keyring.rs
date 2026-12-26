@@ -16,9 +16,10 @@ use crate::azure::AzureError;
 use crate::azure::audit::{MAX_ROWS, Range};
 use crate::azure::audit_keyring::{self, KeyringEvent, KeyringQuery};
 use crate::azure::pim;
+use crate::csv::CsvWriter;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::forms::{FieldError, FieldErrors};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, vault_path};
 
@@ -82,6 +83,18 @@ pub(super) struct Row {
 }
 
 impl Row {
+    /// How it ended, in the words of the page's badge.
+    fn result(&self) -> &'static str {
+        match self.outcome.as_str() {
+            _ if self.waiting => "Needs approval",
+            "success" => "Done",
+            "denied" => "Denied by Azure",
+            "refused" => "Refused by Keyring",
+            "failed" if !self.unknown => "Failed",
+            _ => "Unknown",
+        }
+    }
+
     fn from(e: &KeyringEvent) -> Self {
         Self {
             when: crate::dates::log_time(&e.time),
@@ -130,9 +143,89 @@ struct KeyringPage {
     before: Option<(String, String)>,
     /// Key Vault's log, with the filters that it has as well.
     vault_log_url: String,
+    csv_url: String,
     /// Log Analytics said some rows may be missing.
     partial: bool,
     errors: FieldErrors,
+}
+
+/// The checked query, or the field at fault.
+fn build_query(vault: &str, f: &KeyringFilter) -> Result<KeyringQuery, FieldError> {
+    let period = super::audit::period(Range::parse(&f.range), &f.until, &f.before)?;
+    KeyringQuery::new(vault, period, &f.item, &f.action, &f.person).map_err(|e| {
+        let (field, message) = match e.0 {
+            "item" => ("item", "Item names use letters, numbers and hyphens."),
+            "person" => (
+                "person",
+                "Search for a person by part of their sign-in name, email or ID: letters, numbers, @, dots, _ and - only.",
+            ),
+            "operation" => ("action", "Pick an action from the list."),
+            _ => ("", "Pick a vault first."),
+        };
+        FieldError {
+            field,
+            message: message.into(),
+        }
+    })
+}
+
+/// The page's address with these filters, and `more` after them.
+fn here(vault: &str, filter: &KeyringFilter, more: &str) -> String {
+    let same = filter.query_string();
+    vault_path(vault, &format!("/audit/keyring?{same}{more}"))
+}
+
+fn empty_page(shell: Shell, vault: &str, filter: &KeyringFilter) -> KeyringPage {
+    let before = filter.before.parse::<i64>().ok();
+    let more = before.map_or_else(String::new, |t| format!("&before={t}"));
+    KeyringPage {
+        older_url: None,
+        before: before.map(|t| (crate::dates::format_datetime(t), here(vault, filter, ""))),
+        vault_log_url: super::audit::other_log(
+            &vault_path(vault, "/audit"),
+            [&filter.range, &filter.item, &filter.person, &filter.until],
+        ),
+        csv_url: vault_path(
+            vault,
+            &format!("/audit/keyring.csv?{}{more}", filter.query_string()),
+        ),
+        shell,
+        vault: vault.to_owned(),
+        filter: filter.clone(),
+        ranges: Range::ALL,
+        range: Range::parse(&filter.range),
+        actions: Action::ALL
+            .iter()
+            .map(|a| (a.as_str(), a.label()))
+            .collect(),
+        rows: Vec::new(),
+        no_access: false,
+        capped: false,
+        partial: false,
+        errors: FieldErrors::new(),
+    }
+}
+
+/// Read the events, as the person. `Ok(None)` when they can't read the
+/// workspace.
+async fn load(
+    state: &AppState,
+    session: &CurrentSession,
+    workspace: &str,
+    q: &KeyringQuery,
+) -> Result<Option<crate::azure::audit::QueryRows<Vec<KeyringEvent>>>, AzureError> {
+    let url = &state.config.loganalytics_url;
+    match audit_keyring::query(&state.azure, &session.0, url, workspace, q).await {
+        Ok(read) => Ok(Some(read)),
+        Err(AzureError::Status { status: 403, .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The page for a failed [`load`], with the way back to the same filters.
+fn load_problem(shell: Shell, e: &AzureError, vault: &str, filter: &KeyringFilter) -> Halt {
+    let problem = Problem::from_azure(e, Need::ReadAuditLogs);
+    PageError::new(shell, problem.returning_to(&here(vault, filter, ""))).into()
 }
 
 pub(super) async fn page(
@@ -147,82 +240,121 @@ pub(super) async fn page(
     let Some(workspace) = state.config.audit_workspace_id.clone() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
-    let range = Range::parse(&filter.range);
-    let here = |more: &str| {
-        let same = filter.query_string();
-        vault_path(&vault, &format!("/audit/keyring?{same}{more}"))
-    };
-    let mut page = KeyringPage {
-        older_url: None,
-        before: (filter.before.parse::<i64>().ok())
-            .map(|t| (crate::dates::format_datetime(t), here(""))),
-        vault_log_url: super::audit::other_log(
-            &vault_path(&vault, "/audit"),
-            [&filter.range, &filter.item, &filter.person, &filter.until],
-        ),
-        shell,
-        vault: vault.clone(),
-        filter: filter.clone(),
-        ranges: Range::ALL,
-        range,
-        actions: Action::ALL
-            .iter()
-            .map(|a| (a.as_str(), a.label()))
-            .collect(),
-        rows: Vec::new(),
-        no_access: false,
-        capped: false,
-        partial: false,
-        errors: FieldErrors::new(),
-    };
-    let period = match super::audit::period(range, &filter.until, &filter.before) {
-        Ok(p) => p,
+    let mut page = empty_page(shell, &vault, &filter);
+    let q = match build_query(&vault, &filter) {
+        Ok(q) => q,
         Err(e) => {
             page.errors.push(e.field, e.message);
             return Ok((StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response());
         }
     };
-    let q = match KeyringQuery::new(&vault, period, &filter.item, &filter.action, &filter.person) {
-        Ok(q) => q,
-        Err(e) => {
-            let (field, message) = match e.0 {
-                "item" => ("item", "Item names use letters, numbers and hyphens."),
-                "person" => (
-                    "person",
-                    "Search for a person by part of their sign-in name, email or ID: letters, numbers, @, dots, _ and - only.",
-                ),
-                "operation" => ("action", "Pick an action from the list."),
-                _ => ("", "Pick a vault first."),
-            };
-            page.errors.push(field, message);
-            return Ok((StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response());
+    match load(&state, &session, &workspace, &q).await {
+        Ok(Some(read)) => {
+            page.capped = read.rows.len() >= MAX_ROWS as usize;
+            page.older_url = (read.rows.last().filter(|_| page.capped))
+                .and_then(|e| super::audit::older_than(&e.time, q.period))
+                .map(|t| here(&vault, &filter, &format!("&before={t}")));
+            page.partial = read.partial;
+            page.rows = read.rows.iter().map(Row::from).collect();
         }
-    };
-    match audit_keyring::query(
-        &state.azure,
-        &session.0,
-        &state.config.loganalytics_url,
-        &workspace,
-        &q,
-    )
-    .await
-    {
-        Ok(result) => {
-            page.capped = result.rows.len() >= MAX_ROWS as usize;
-            page.older_url = (result.rows.last().filter(|_| page.capped))
-                .and_then(|e| super::audit::older_than(&e.time, period))
-                .map(|t| here(&format!("&before={t}")));
-            page.partial = result.partial;
-            page.rows = result.rows.iter().map(Row::from).collect();
-        }
-        Err(AzureError::Status { status: 403, .. }) => page.no_access = true,
-        Err(e) => {
-            return Err(PageError::new(
-                page.shell,
-                Problem::from_azure(&e, Need::ReadAuditLogs).returning_to(&here("")),
-            )
-            .into());
-        }
+        Ok(None) => page.no_access = true,
+        Err(e) => return Err(load_problem(page.shell, &e, &vault, &filter)),
     }
     Ok(render(&page).into_response())
+}
+
+/// CSV of the events that the page shows for these filters.
+pub(super) async fn csv(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    shell: Shell,
+    Path(vault): Path<String>,
+    Query(filter): Query<KeyringFilter>,
+) -> PageResult {
+    const COLUMNS: usize = 11;
+    let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Audit, &vault)?;
+    let Some(workspace) = state.config.audit_workspace_id.clone() else {
+        return Err(PageError::new(shell, Problem::not_found()).into());
+    };
+    let q = match build_query(&vault, &filter) {
+        Ok(q) => q,
+        Err(e) => {
+            let problem = Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Those filters aren't valid",
+                e.message,
+            );
+            return Err(PageError::new(shell, problem).into());
+        }
+    };
+    let read = match load(&state, &session, &workspace, &q).await {
+        Ok(Some(read)) => read,
+        // The page says why there is nothing to save.
+        Ok(None) => {
+            let mut page = empty_page(shell, &vault, &filter);
+            page.no_access = true;
+            return Ok((StatusCode::FORBIDDEN, render(&page)).into_response());
+        }
+        Err(e) => return Err(load_problem(shell, &e, &vault, &filter)),
+    };
+    let mut w = CsvWriter::with_header(
+        "Time (UTC),Who,Object ID,Action,Code,Item,Result,Reason code,Reason,Ticket,Client IP\r\n",
+        read.rows.len() * 160 + 256,
+    );
+    for e in &read.rows {
+        let r = Row::from(e);
+        w.field(&e.time);
+        w.field(&r.who);
+        w.field(&e.actor_oid);
+        w.field(&r.label);
+        w.field(&r.action);
+        w.field(&r.item);
+        w.raw(r.result());
+        w.field(&e.reason_code);
+        w.field(&e.reason);
+        w.field(&r.ticket);
+        w.field(&r.client_ip);
+        w.end_row();
+    }
+    // As in the CSV of Key Vault's log: the first column says what a row is.
+    let mut note = |what: &str, says: &str| {
+        w.raw(what);
+        w.field(says);
+        for _ in 2..COLUMNS {
+            w.raw("");
+        }
+        w.end_row();
+    };
+    if let Some(last) = read
+        .rows
+        .last()
+        .filter(|_| read.rows.len() >= MAX_ROWS as usize)
+    {
+        note(
+            "NOT READ",
+            &format!(
+                "Only the newest {MAX_ROWS} events of this time are here, back to {}. For older ones, set Up to to an earlier day, or select Older events on the page and download again",
+                last.time
+            ),
+        );
+    }
+    if read.partial {
+        note(
+            "PARTIAL",
+            "Log Analytics returned only part of the result, so some events may be missing",
+        );
+    }
+    let filters = [
+        ("item", &q.item),
+        ("action", &q.action),
+        ("person", &q.person),
+    ];
+    note(
+        "PERIOD",
+        &super::audit::covers("Keyring's own log", &vault, q.period, filters),
+    );
+    Ok(crate::routes::forms::csv_response(
+        &format!("keyring-activity-{vault}.csv"),
+        w.into_string(),
+    ))
 }
