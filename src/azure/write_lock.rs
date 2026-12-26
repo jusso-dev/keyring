@@ -1000,6 +1000,89 @@ mod tests {
 
     const VAULT: &str = "https://example.vault.azure.net";
 
+    /// A certificate being issued is held until Key Vault says that it is
+    /// over, or for an hour, whether or not the claims are shared. Not being
+    /// able to say, or having no operation to show, isn't over.
+    #[tokio::test]
+    async fn a_pending_certificate_is_held_until_it_is_over() {
+        let (base, server) = start_blob_server(Claims::default()).await;
+        let clock = Arc::new(AtomicU64::new(1_700_000_000));
+        let shared = test_replica(&base, clock.clone());
+        let now_clock = clock.clone();
+        let alone = Arc::new(WriteLocks {
+            active: Mutex::new(HashMap::new()),
+            shared: None,
+            now: Arc::new(move || now_clock.load(Ordering::Acquire)),
+            fruitless: Mutex::default(),
+        });
+        for (locks, which) in [(alone, "alone"), (shared, "shared")] {
+            let status = |s: &str| {
+                Ok(Some(Operation {
+                    status: Some(s.into()),
+                    ..Operation::default()
+                }))
+            };
+            let held = async || locks.acquire("ann", VAULT, "issuing").await.is_err();
+            let start = async || {
+                for _ in 0..100 {
+                    if let Ok(guard) = locks.acquire("ann", VAULT, "issuing").await {
+                        let made = guard.write_until(async { Ok(()) }, |()| false);
+                        return made.await.unwrap();
+                    }
+                    // What was let go of last is still on its way out.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("{which}: still held");
+            };
+            for over in ["completed", "cancelled"] {
+                start().await;
+                // Longer than an ordinary write is held for.
+                clock.fetch_add(CLAIM_TTL_SECS + 60, Ordering::AcqRel);
+                assert!(held().await, "{which}: still being issued");
+                for (answer, says) in [
+                    (status("inProgress"), "in progress"),
+                    (Ok(None), "no operation"),
+                    (Err(AzureError::Network("down".into())), "no answer"),
+                ] {
+                    let asked = answer.is_ok();
+                    let seen = locks.observe_certificate(VAULT, "issuing", async { answer });
+                    assert_eq!(seen.await.is_ok(), asked);
+                    assert!(held().await, "{which}: {says}");
+                }
+                locks
+                    .observe_certificate(VAULT, "issuing", async { status(over) })
+                    .await
+                    .unwrap();
+                claimed_soon(&locks, "issuing", over).await;
+            }
+            start().await;
+            clock.fetch_add(PENDING_CERT_TTL_SECS - 1, Ordering::AcqRel);
+            assert!(held().await, "{which}: not an hour yet");
+            clock.fetch_add(1, Ordering::AcqRel);
+            claimed_soon(&locks, "issuing", "an hour").await;
+        }
+        server.abort();
+    }
+
+    /// With shared claims, only the one in storage holds an item after a write
+    /// in doubt. Taking it away there frees the item on the copy of Keyring
+    /// that made the write too.
+    #[tokio::test]
+    async fn a_shared_claim_taken_away_in_storage_frees_the_item() {
+        let claimed = Claims::default();
+        let (base, server) = start_blob_server(claimed.clone()).await;
+        let locks = test_replica(&base, Arc::new(AtomicU64::new(1_700_000_000)));
+        let guard = locks.acquire("ann", VAULT, "one").await.unwrap();
+        let in_doubt: Result<(), _> = guard
+            .write(async { Err(AzureError::Network("timed out".into())) })
+            .await;
+        assert!(in_doubt.is_err());
+        assert!(locks.acquire("ann", VAULT, "one").await.is_err());
+        claimed.lock().unwrap().clear();
+        assert!(locks.acquire("ann", VAULT, "one").await.is_ok());
+        server.abort();
+    }
+
     /// Claim `item` once whatever is still letting go of it has: a release
     /// being tried again may land in the middle of a claim, which then says
     /// "busy".
