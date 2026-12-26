@@ -1208,6 +1208,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// With room for no more, a sign-in ends whichever session was idle the
+    /// longest, whoever has it, and only that one.
+    #[test]
+    fn a_full_store_makes_room_for_one_more() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let at = |n: usize| t0 + Duration::from_millis(n as u64);
+        let ids: Vec<String> = (0..MAX_SESSIONS)
+            .map(|n| store.create_at(person(n), tokens(), at(n)))
+            .collect();
+        assert_eq!(store.len(), MAX_SESSIONS);
+        // The first is used again, so the second is now idle the longest.
+        let later = at(MAX_SESSIONS);
+        assert!(store.get_at(&ids[0], later).is_some());
+        let newest = store.create_at(person(MAX_SESSIONS), tokens(), later);
+        assert_eq!(store.len(), MAX_SESSIONS);
+        assert!(store.get_at(&ids[1], later).is_none());
+        for id in [&ids[0], &ids[2], &ids[MAX_SESSIONS - 1], &newest] {
+            assert!(store.get_at(id, later).is_some());
+        }
+    }
+
     #[test]
     fn idle_timeout_ends_session() {
         let store = SessionStore::default();

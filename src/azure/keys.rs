@@ -72,18 +72,17 @@ impl PublicJwk {
         let der = if self.kty.starts_with("RSA") {
             spki_rsa(&Self::decode(&self.n)?, &Self::decode(&self.e)?)
         } else if self.kty.starts_with("EC") {
-            let curve = match self.crv.as_deref()? {
-                "P-256" => OID_P256,
-                "P-384" => OID_P384,
-                "P-521" => OID_P521,
-                "P-256K" => OID_SECP256K1,
+            let (curve, size) = match self.crv.as_deref()? {
+                "P-256" => (OID_P256, 32),
+                "P-384" => (OID_P384, 48),
+                "P-521" => (OID_P521, 66),
+                "P-256K" => (OID_SECP256K1, 32),
                 _ => return None,
             };
-            let x = Self::decode(&self.x)?;
-            let y = Self::decode(&self.y)?;
             let mut point = vec![0x04];
-            point.extend_from_slice(&x);
-            point.extend_from_slice(&y);
+            for part in [&self.x, &self.y] {
+                point.extend(fixed_size(&Self::decode(part)?, size)?);
+            }
             spki_ec(curve, &point)
         } else {
             return None;
@@ -119,6 +118,16 @@ fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     out.extend(der_len(value.len()));
     out.extend_from_slice(value);
     out
+}
+
+/// A coordinate at its curve's full size, which a point in a file needs. A
+/// service may leave out the zeros in front, as one in 256 has. `None` if it
+/// is too long for the curve.
+fn fixed_size(bytes: &[u8], size: usize) -> Option<Vec<u8>> {
+    let zeros = bytes.iter().take_while(|b| **b == 0).count();
+    let mut out = vec![0; size.checked_sub(bytes.len() - zeros)?];
+    out.extend_from_slice(&bytes[zeros..]);
+    Some(out)
 }
 
 /// Positive INTEGER from unsigned big-endian bytes.
@@ -590,6 +599,64 @@ pub(crate) mod tests {
         };
         assert_eq!(jwk.to_pem().unwrap(), EC_PEM);
         assert_eq!(jwk.describe(), "EC P-256");
+    }
+
+    /// The public halves of throwaway keys that OpenSSL made and wrote out,
+    /// one on each curve. The last one's `y` starts with a zero.
+    #[test]
+    fn every_curve_matches_openssl() {
+        let made = [
+            (
+                "P-384",
+                "x9PzAq2X-90McXRsEaVSQJpGLDwNtl9KyW6WuzCOGVGuftawMD2vzl5e8n4HPB78",
+                "fMp-xlAvTscZg7xbdKGTwV3hwMJKDM9XO4QlOWNa0ZDwmrUCyk8Jinc-J5F9URIm",
+                "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEx9PzAq2X+90McXRsEaVSQJpGLDwNtl9KyW6WuzCOGVGuftawMD2vzl5e8n4HPB78fMp+xlAvTscZg7xbdKGTwV3hwMJKDM9XO4QlOWNa0ZDwmrUCyk8Jinc+J5F9URIm",
+            ),
+            (
+                "P-521",
+                "AObiputHpjMVaIEvOcvApJai1vZzoRs8YcLgKbSKmfpgS_IihUmVoAkzWWg7b7yiPMdH4Qq2XmqQ3gyAvPObsEb_",
+                "AapWCA7pf4ovpFx9TJzdhQcGTrhKiLzwxCaEYvYwz3ZhxYqLVhW-l4BjAPRWtlG5wU--pwGCUnU8gGe3CQmP-ja5",
+                "MIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQA5uKm60emMxVogS85y8CklqLW9nOhGzxhwuAptIqZ+mBL8iKFSZWgCTNZaDtvvKI8x0fhCrZeapDeDIC885uwRv8BqlYIDul/ii+kXH1MnN2FBwZOuEqIvPDEJoRi9jDPdmHFiotWFb6XgGMA9Fa2UbnBT76nAYJSdTyAZ7cJCY/6Nrk=",
+            ),
+            (
+                "P-256K",
+                "7IOIqzVdJ_nP7mb_mGdcHbsSKtlXbx38c0XahuPjSD4",
+                "t3hA476QQk8drdpkr8ZBx2I3CzzPtmj2KBIAnwIU3vo",
+                "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAE7IOIqzVdJ/nP7mb/mGdcHbsSKtlXbx38c0XahuPjSD63eEDjvpBCTx2t2mSvxkHHYjcLPM+2aPYoEgCfAhTe+g==",
+            ),
+            (
+                "P-256",
+                "8ay6uZOn93dCnt1QdzVHDSXcj-ZJcyNVilzfvM7ost0",
+                "AMiJX2S7YV_qK2Iwr46zI9IcSVzanK-2GcSIvOmy_jo",
+                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8ay6uZOn93dCnt1QdzVHDSXcj+ZJcyNVilzfvM7ost0AyIlfZLthX+orYjCvjrMj0hxJXNqcr7YZxIi86bL+Og==",
+            ),
+        ];
+        let pem = |crv: &str, x: &str, y: &str| {
+            let jwk = PublicJwk {
+                kty: "EC-HSM".into(),
+                crv: Some(crv.into()),
+                x: Some(x.into()),
+                y: Some(y.into()),
+                ..PublicJwk::default()
+            };
+            assert_eq!(jwk.describe(), format!("EC-HSM {crv}"));
+            let pem = jwk.to_pem()?;
+            Some(
+                pem.lines()
+                    .filter(|l| !l.contains("---"))
+                    .collect::<String>(),
+            )
+        };
+        for (crv, x, y, file) in made {
+            assert_eq!(pem(crv, x, y).as_deref(), Some(file), "{crv}");
+        }
+        // Without its zero, which is the same number.
+        let (crv, x, _, file) = made[3];
+        let short = "yIlfZLthX-orYjCvjrMj0hxJXNqcr7YZxIi86bL-Og";
+        assert_eq!(pem(crv, x, short).as_deref(), Some(file));
+        // Not a point on the curve at all, so no file.
+        assert_eq!(pem("P-256", made[0].1, made[0].2), None);
+        assert_eq!(pem("P-9", x, short), None);
     }
 
     #[test]

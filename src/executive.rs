@@ -2025,6 +2025,39 @@ mod tests {
         );
     }
 
+    /// Where each band of the score starts. One control's percentage is the
+    /// score.
+    #[test]
+    fn the_posture_bands_start_where_they_say() {
+        let of = |pct, vaults| {
+            let bar = ControlBar {
+                label: String::new(),
+                passed: 0,
+                total: 1,
+                pct,
+                bar_width: 0,
+                css_class: "",
+                hex: "",
+                unread: false,
+                partly: false,
+            };
+            let p = Posture::of(&[bar], vaults);
+            assert_eq!(p.score, pct);
+            p.label
+        };
+        for (pct, label) in [
+            (0, "Needs attention"),
+            (54, "Needs attention"),
+            (55, "Moderate"),
+            (79, "Moderate"),
+            (80, "Strong"),
+            (100, "Strong"),
+        ] {
+            assert_eq!(of(pct, 1), label, "{pct}");
+        }
+        assert_eq!(of(100, 0), "No vaults");
+    }
+
     /// The tallest bar is the full height, the others are to its scale, and
     /// one with nothing in it is only a line.
     #[test]
