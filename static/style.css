@@ -788,8 +788,6 @@ button:active { background: var(--color-accent-strong); box-shadow: none; }
    .table-wrap, rather than the column shrinking to a few letters. */
 td .mono, th .mono, td .item-name, th .item-name, td .tag, td.mono, th.mono, td.item-name, th.item-name { overflow-wrap: break-word; }
 tbody th { min-width: 10rem; }
-/* Names in a row header stay whole where they can: hyphens aren't break points. */
-tbody th a.item-name, tbody th.item-name { word-break: keep-all; }
 
 /* Home console module grid & audit report cards */
 .card-list {
@@ -1874,6 +1872,22 @@ a.kpi-card:hover { border-color: var(--color-accent); box-shadow: var(--shadow-m
 .action-list { list-style: none; margin: 0 0 var(--space-sm); padding: 0; display: flex; flex-direction: column; gap: var(--space-2xs); }
 .action-list li { padding: var(--space-2xs) var(--space-xs); border: 1px solid var(--color-rule); border-left: 3px solid var(--color-accent); border-radius: var(--radius); background: var(--color-paper); }
 .action-list p { margin: 2px 0 0; }
+
+/* Safari draws a drop-down itself, 22 pixels tall whatever the rules above
+   say, unless the page does. So it is drawn here, with a caret, to be as tall
+   as the fields beside it. Only Safari knows this font. */
+@supports (font: -apple-system-body) {
+  select, .fpill select {
+    appearance: none;
+    padding-right: 1.625rem;
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--color-ink-2) 50%),
+      linear-gradient(-45deg, transparent 50%, var(--color-ink-2) 50%);
+    background-position: right 0.8125rem center, right 0.5rem center;
+    background-size: 0.3125rem 0.3125rem;
+    background-repeat: no-repeat;
+  }
+}
 
 /* Small screens. Last, so it overrides the rules above. */
 @media (max-width: 48rem) {

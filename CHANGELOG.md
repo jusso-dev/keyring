@@ -55,6 +55,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- In Safari, drop-downs were 22 pixels tall beside fields of 35, and long names on **Environments** pushed the last vault and **Set values** out of sight.
 - **Set across environments** wrote every value again when its page of results was reloaded, or gone back to in Safari, over anything set since. A form is taken once.
 - **Back** to a page that had shown a secret's value sent its form again: Safari showed the value again, with another read in the audit log, and Chrome an error page. Back goes to the secret's page.
 - A watched read told nobody when the item's `notify` tag named the reader and somebody outside `KEYRING_NOTIFY_ALLOWED_DOMAINS`, and used up one of the item's four emails an hour. Addresses that Keyring may not write to don't count for either.
