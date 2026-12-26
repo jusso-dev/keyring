@@ -456,3 +456,29 @@ async fn downloads_are_offered_when_there_is_something_to_download() {
     assert!(html.contains("/certificates/web-tls/cer\""));
     assert!(html.contains("/download-key"));
 }
+
+/// "Renews automatically 30 days before it expires" reads as all being well.
+/// With fewer days left than that, it didn't, and the page says so.
+#[tokio::test]
+async fn a_certificate_that_should_have_renewed_says_that_it_hasnt() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let day = 86_400;
+    for (left, missed) in [(60, false), (11, true)] {
+        let ends = support::now_unix() + left * day;
+        {
+            let mut certs = w.kv.state.certs.lock().unwrap();
+            let c = certs.get_mut("web-tls").unwrap();
+            c.policy["lifetime_actions"] = serde_json::json!([{
+                "trigger": {"days_before_expiry": 30},
+                "action": {"action_type": "AutoRenew"},
+            }]);
+            c.versions[0].exp = Some(ends);
+        }
+        let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+        assert!(html.contains("Renews automatically 30 days before it expires"));
+        let due = keyring::dates::format_date(ends - 30 * day);
+        let says = format!("That was {due}, and this version is still the current one.");
+        assert_eq!(html.contains(&says), missed, "{left}: {html}");
+    }
+}

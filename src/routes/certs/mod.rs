@@ -15,7 +15,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::certs::{CertBundle, CertItem, CertsApi, Operation, Policy};
-use crate::azure::secrets::now_ts;
+use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageResult};
@@ -345,12 +345,14 @@ pub(super) struct PolicyView {
     pub key: String,
     pub exportable: bool,
     pub renewal: String,
+    /// The day it was to renew by itself, when that has gone by.
+    pub renewal_missed: String,
     pub content_type: String,
     pub validity: String,
 }
 
 impl PolicyView {
-    pub(super) fn from_policy(p: &Policy) -> Self {
+    pub(super) fn from_policy(p: &Policy, of: &Attributes) -> Self {
         let key = p
             .key_props
             .as_ref()
@@ -372,6 +374,10 @@ impl PolicyView {
             key,
             exportable: p.exportable(),
             renewal: p.renewal(),
+            renewal_missed: p
+                .renewal_missed(of, now_ts())
+                .map(dates::format_date)
+                .unwrap_or_default(),
             content_type: if p.content_type() == "application/x-pem-file" {
                 "PEM".into()
             } else {
@@ -511,7 +517,10 @@ pub(super) async fn detail(
         row: CertRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now),
         issued: bundle.der().is_some(),
         cert: CertView::from_bundle(&bundle, now),
-        policy: bundle.policy.as_ref().map(PolicyView::from_policy),
+        policy: bundle
+            .policy
+            .as_ref()
+            .map(|p| PolicyView::from_policy(p, &bundle.attributes)),
         pending,
         pending_note,
         versions,

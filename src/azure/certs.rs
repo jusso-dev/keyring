@@ -181,6 +181,27 @@ impl Policy {
             other => format!("{other} {when}"),
         }
     }
+
+    /// The day a version with these attributes was to renew by itself, when it
+    /// has gone by. Given a day's grace, as Key Vault doesn't say at what hour
+    /// it looks. `None` for one that doesn't renew by itself, or is disabled.
+    pub fn renewal_missed(&self, of: &Attributes, now: i64) -> Option<i64> {
+        const DAY: i64 = 86_400;
+        let a = self.lifetime_actions.first()?;
+        if a.action.action_type != "AutoRenew" || !of.is_enabled() {
+            return None;
+        }
+        let ends = of.expires?;
+        let due = match (a.trigger.days_before_expiry, a.trigger.lifetime_percentage) {
+            (Some(d), _) => ends - i64::from(d) * DAY,
+            (_, Some(p)) => {
+                let starts = of.not_before?;
+                starts + (ends - starts) / 100 * i64::from(p)
+            }
+            _ => return None,
+        };
+        (due + DAY <= now).then_some(due)
+    }
 }
 
 /// A full certificate version: properties, the public certificate and the
@@ -594,6 +615,49 @@ mod tests {
         assert_eq!(p.content_type(), "application/x-pkcs12");
         assert_eq!(Policy::default().renewal(), "Nothing happens automatically");
         assert!(!Policy::default().exportable());
+    }
+
+    #[test]
+    fn a_renewal_that_didnt_happen_is_noticed_a_day_late() {
+        const DAY: i64 = 86_400;
+        let now = 1_800_000_000;
+        // Valid for 100 days, with `left` of them to go.
+        let of = |left: i64| Attributes {
+            enabled: Some(true),
+            not_before: Some(now - (100 - left) * DAY),
+            expires: Some(now + left * DAY),
+            ..Attributes::default()
+        };
+        let policy = |action: &str, days: Option<u32>, percentage: Option<u32>| Policy {
+            lifetime_actions: vec![LifetimeAction {
+                trigger: LifetimeTrigger {
+                    days_before_expiry: days,
+                    lifetime_percentage: percentage,
+                },
+                action: LifetimeActionType {
+                    action_type: action.into(),
+                },
+            }],
+            ..Policy::default()
+        };
+        let by_days = policy("AutoRenew", Some(30), None);
+        assert_eq!(by_days.renewal_missed(&of(31), now), None);
+        assert_eq!(by_days.renewal_missed(&of(30), now), None, "due today");
+        assert_eq!(by_days.renewal_missed(&of(29), now), Some(now - DAY));
+        assert_eq!(by_days.renewal_missed(&of(-5), now), Some(now - 35 * DAY));
+        // At 80 of its 100 days there are 20 left.
+        let by_share = policy("AutoRenew", None, Some(80));
+        assert_eq!(by_share.renewal_missed(&of(20), now), None);
+        assert_eq!(by_share.renewal_missed(&of(19), now), Some(now - DAY));
+        // Nothing was to renew it, or nothing says when.
+        let emails = policy("EmailContacts", Some(30), None);
+        assert_eq!(emails.renewal_missed(&of(1), now), None);
+        assert_eq!(Policy::default().renewal_missed(&of(1), now), None);
+        let mut off = of(1);
+        off.enabled = Some(false);
+        assert_eq!(by_days.renewal_missed(&off, now), None);
+        let dateless = Attributes::default();
+        assert_eq!(by_days.renewal_missed(&dateless, now), None);
     }
 
     #[test]
