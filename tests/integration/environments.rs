@@ -946,6 +946,154 @@ async fn set_across_environments_enforces_password_policy_owner_reveal_carry_and
     assert!(w.prod.current("db-pass").is_none());
 }
 
+/// Two vaults with the same secrets but for one thing each. What differs is
+/// said, by itself, on the page and in the CSV, and what may differ without
+/// mattering isn't.
+#[tokio::test]
+async fn each_thing_that_differs_is_named_by_itself() {
+    type Edit = fn(&mut support::keyvault::Version);
+    let w = multi_world(&[]).await;
+    let now = support::now_unix();
+    let usual: Edit = |v| {
+        v.content_type = Some("text/plain".into());
+        v.tags.insert("owner".into(), "ann@example.com".into());
+        v.exp = Some(support::now_unix() + 200 * DAY);
+    };
+    let cases: [(&str, Edit, &str, &str, &str); 12] = [
+        ("same", |_| {}, "In sync", "", "Active"),
+        (
+            "type",
+            |v| v.content_type = Some("json".into()),
+            "Metadata differs",
+            "Content type differs",
+            "Active",
+        ),
+        (
+            "type-case",
+            |v| v.content_type = Some("TEXT/Plain".into()),
+            "In sync",
+            "",
+            "Active",
+        ),
+        (
+            "owner",
+            |v| {
+                v.tags.insert("owner".into(), "bo@example.com".into());
+            },
+            "Metadata differs",
+            "Owner differs",
+            "Active",
+        ),
+        (
+            "owner-case",
+            |v| {
+                v.tags.insert("owner".into(), "Ann@Example.com".into());
+            },
+            "In sync",
+            "",
+            "Active",
+        ),
+        (
+            "limit",
+            |v| {
+                v.tags.insert("keyring-reveal".into(), "none".into());
+            },
+            "Metadata differs",
+            "Reveal limit differs",
+            "Active",
+        ),
+        (
+            "off",
+            |v| v.enabled = false,
+            "Needs attention",
+            "Enabled state differs",
+            "Disabled",
+        ),
+        (
+            "expired",
+            |v| v.exp = Some(support::now_unix() - DAY),
+            "Needs attention",
+            "",
+            "Expired",
+        ),
+        (
+            "soon",
+            |v| v.exp = Some(support::now_unix() + 5 * DAY),
+            "Needs attention",
+            "",
+            "Expires within 30 days",
+        ),
+        (
+            "later",
+            |v| v.nbf = Some(support::now_unix() + 5 * DAY),
+            "In sync",
+            "",
+            "Not active yet",
+        ),
+        (
+            "old",
+            |v| v.created = support::now_unix() - 400 * DAY,
+            "Needs attention",
+            "",
+            "Stale",
+        ),
+        (
+            "tags",
+            |v| {
+                v.tags.insert("env".into(), "x".into());
+                v.exp = Some(support::now_unix() + 300 * DAY);
+            },
+            "In sync",
+            "",
+            "Active",
+        ),
+    ];
+    for (name, edit, ..) in &cases {
+        for (vault, change) in [(&w.dev, None), (&w.test, Some(edit))] {
+            vault.put_with(name, "x", |v| {
+                (v.created, v.updated) = (now - DAY, now - DAY);
+                usual(v);
+                if let Some(change) = change {
+                    change(v);
+                }
+            });
+        }
+    }
+    let both = "vaults=kv-payments-dev,kv-payments-test";
+    let (_, html) = w.get(&format!("/environments?{both}")).await;
+    let (_, csv) = w.get(&format!("/environments.csv?{both}")).await;
+    for (name, _, parity, note, status) in &cases {
+        let line = csv.lines().find(|l| l.starts_with(&format!("{name},")));
+        let line: Vec<&str> = line.expect(name).split(',').collect();
+        assert_eq!(&line[1..4], [*parity, *note, "Active"], "{name}");
+        assert_eq!(&line[7], status, "{name}");
+        let at = html.find(&format!("<th scope=\"row\" class=\"item-name\">{name}<"));
+        let row = &html[at.expect(name)..];
+        let row = &row[..row.find("</tr>").unwrap()];
+        assert!(row.contains(parity), "{name}: {row}");
+        for other in cases.iter().map(|c| c.3).filter(|n| !n.is_empty()) {
+            assert_eq!(row.contains(other), other == *note, "{name}: {row}");
+        }
+    }
+    // The CSV is of the rows that the page is showing.
+    for filter in [
+        "q=owner-case",
+        "tag=owner%3Dbo@example.com",
+        "parity=drift",
+        "parity=attention",
+    ] {
+        let (_, html) = w.get(&format!("/environments?{both}&{filter}")).await;
+        let (_, csv) = w.get(&format!("/environments.csv?{both}&{filter}")).await;
+        for (name, ..) in &cases {
+            let on = html.contains(&format!("class=\"item-name\">{name}<"));
+            let listed = csv.lines().any(|l| l.starts_with(&format!("{name},")));
+            assert_eq!(on, listed, "{filter}: {name}");
+        }
+        let rows = csv.lines().count() - 1;
+        assert!((1..cases.len()).contains(&rows), "{filter} left {rows}");
+    }
+}
+
 /// The password policy holds for each environment's own value. One that
 /// doesn't meet it is marked as that environment's, and none are written.
 #[tokio::test]

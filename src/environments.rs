@@ -39,7 +39,7 @@ const GROUP_TAGS: [&str; 6] = [
 
 /// Common vault name suffixes mapped to their normalised environment label.
 /// The first that fits counts, so what only ends in `-prod` comes before it.
-const NAME_SUFFIXES: [(&str, &str); 26] = [
+const NAME_SUFFIXES: [(&str, &str); 27] = [
     ("-non-production", "nonprod"),
     ("-nonproduction", "nonprod"),
     ("-non-prod", "nonprod"),
@@ -66,6 +66,7 @@ const NAME_SUFFIXES: [(&str, &str); 26] = [
     ("-production", "prod"),
     ("-prod", "prod"),
     ("-prd", "prod"),
+    ("-dr", "dr"),
 ];
 
 /// [`EnvLabel::rank`] of production.
@@ -207,15 +208,8 @@ fn split_name_suffix(name: &str) -> Option<(&str, &'static str)> {
     let lower = name.to_ascii_lowercase();
     for (suffix, env) in NAME_SUFFIXES {
         if lower.ends_with(suffix) && name.len() > suffix.len() {
-            let prefix = &name[..name.len() - suffix.len()];
-            if !prefix.is_empty() {
-                return Some((prefix, env));
-            }
+            return Some((&name[..name.len() - suffix.len()], env));
         }
-    }
-    // Also recognise `-dr` when it follows a non-empty prefix.
-    if lower.ends_with("-dr") && name.len() > 3 {
-        return Some((&name[..name.len() - 3], "dr"));
     }
     None
 }
@@ -897,6 +891,26 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
+        }
+    }
+
+    /// The last part of a vault's name says its environment, when something
+    /// comes before it.
+    #[test]
+    fn a_name_ends_in_its_environment() {
+        for (name, parts) in [
+            ("kv-payments-prod", Some(("kv-payments", "prod"))),
+            ("KV-Payments-PROD", Some(("KV-Payments", "prod"))),
+            ("kv-payments-non-prod", Some(("kv-payments", "nonprod"))),
+            ("kv-payments-dr", Some(("kv-payments", "dr"))),
+            ("a-dr", Some(("a", "dr"))),
+            ("-dr", None),
+            ("-prod", None),
+            ("dr", None),
+            ("kv-dr-east", None),
+            ("kv-payments", None),
+        ] {
+            assert_eq!(split_name_suffix(name), parts, "{name}");
         }
     }
 
