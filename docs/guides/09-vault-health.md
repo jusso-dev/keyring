@@ -7,7 +7,7 @@ This walkthrough shows how to check how each vault you can see is set up: whethe
 | To do this | Azure role | Where |
 | --- | --- | --- |
 | The settings checks | Reader | The vault or its resource group |
-| Secret expiry, certificate renewal, key rotation, expiring soon and not cycled checks | Key Vault Reader | The vault |
+| Secret expiry, certificate renewal, key rotation, expiring soon and old values checks | Key Vault Reader | The vault |
 | The Defender for Key Vault check | Security Reader (or Reader) | The vault's subscription |
 
 ## Before you start
@@ -35,7 +35,7 @@ Nothing. Only settings, names and dates are read, never values.
    | **Key rotation** | Keys have a rotation policy that will rotate them. One that goes by the expiry date does nothing for a key with none |
    | **Owners** | The vault has a `keyring-owners` tag with at least one address |
    | **Expiring soon** | No enabled secret, certificate or key has expired or expires within 30 days (whoever runs Keyring can change the number of days) |
-   | **Not cycled** | Every enabled secret, certificate and key has had a new value within the last year (whoever runs Keyring can change this too) |
+   | **Old values** | Every enabled secret, certificate and key has had a new value within the last year (whoever runs Keyring can change this too) |
    | **Defender for Key Vault** | Defender for Key Vault is on for the vault's subscription, and has no open alerts on the vault |
 
 2. Pick one vault in **Vault** and select **Check** to run the certificate renewal and key rotation checks too, which need a call per item. Until then they have no column.
@@ -51,8 +51,8 @@ Nothing. Only settings, names and dates are read, never values.
 | Check | What you see |
 | --- | --- |
 | You can't see any vaults | "You can't see any vaults yet." You'll need at least Reader on a vault, its resource group or its subscription |
-| You have Reader but no Key Vault role | The settings checks pass or warn; **Secret expiry**, **Expiring soon** and **Not cycled** show Unknown |
-| Keyring can read some of a vault's lists but not all, for example its secrets but not its keys | **Expiring soon** and **Not cycled** count what could be read and say which list is missing. With nothing to warn about they show Unknown, not Pass |
+| You have Reader but no Key Vault role | The settings checks pass or warn; **Secret expiry**, **Expiring soon** and **Old values** show Unknown |
+| Keyring can read some of a vault's lists but not all, for example its secrets but not its keys | **Expiring soon** and **Old values** count what could be read and say which list is missing. With nothing to warn about they show Unknown, not Pass |
 | You don't have Security Reader or Reader on the subscription | **Defender for Key Vault** shows Unknown with the reason, never Pass |
 | You can see more vaults than it reads at once | It shows the first ones by name and says so |
 
@@ -68,7 +68,7 @@ Nothing. Vault health writes no audit event.
 | A check says Unknown | Keyring couldn't read it as you. You may need Key Vault Reader on that vault |
 | **Defender for Key Vault** warns that it is off | Ask whoever looks after Microsoft Defender for Cloud to turn on the Key Vault plan for that subscription |
 | **Defender for Key Vault** warns about open alerts | Open **Defender alerts** to see them, then look into them in Defender for Cloud |
-| **Not cycled** warns about an item that never changes on purpose | Set a new value, or move whatever uses it to a managed identity. Keyring counts from when the current value was set |
+| **Old values** warns about an item that never changes on purpose | Set a new value, or move whatever uses it to a managed identity. Keyring counts from when the current value was set |
 
 ## Related walkthroughs
 

@@ -212,6 +212,7 @@ struct ListPage {
     expired: usize,
     expiring: usize,
     disabled: usize,
+    managed: usize,
     filter: KeyFilter,
     show_options: Vec<ShowOption>,
     pager: Pager,
@@ -260,6 +261,7 @@ pub(super) async fn list(
     let expired = all.iter().filter(|r| r.is_expired()).count();
     let expiring = all.iter().filter(|r| r.is_expiring()).count();
     let disabled = all.iter().filter(|r| !r.enabled).count();
+    let managed = all.iter().filter(|r| r.managed).count();
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
@@ -291,6 +293,7 @@ pub(super) async fn list(
         expired,
         expiring,
         disabled,
+        managed,
         filter,
         show_options,
         tag_options,

@@ -684,8 +684,8 @@ Read as "make a new version". The primary button is the accent, never danger.
 - The secrets, certificates and keys lists have a first column of plain
   checkboxes, each with a visually hidden "Select {name}" label. Above the
   table, a second toolbar (the `.filters` box, after the filter form, never
-  inside it) holds "With selected": the change, tag name and value, expiry
-  date where it applies, and a primary **Review changes** button, disabled
+  inside it) holds "With selected": the change, the fields that change has
+  and no others, and a primary **Review changes** button, disabled
   with the role as text when the hint says so.
 - The review page is a framed table of names with a badge each (Will
   change, No change, Can't change, Not found) and a muted sentence saying

@@ -489,7 +489,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **Weekly steps.**
 
-1. Open **Vault health** and work through **What to look at**. **Expiring soon** and **Not cycled** follow `KEYRING_EXPIRY_WARN_DAYS` (default 30) and `KEYRING_STALE_AFTER_DAYS` (default 365): set them, or `expiryWarnDays` and `staleAfterDays` in the Bicep parameters, to match your rotation policy.
+1. Open **Vault health** and work through **What to look at**. **Expiring soon** and **Old values** follow `KEYRING_EXPIRY_WARN_DAYS` (default 30) and `KEYRING_STALE_AFTER_DAYS` (default 365): set them, or `expiryWarnDays` and `staleAfterDays` in the Bicep parameters, to match your rotation policy.
 2. Open **Defender alerts**. Any subscription showing **Off** has no threat detection on its vaults: ask whoever looks after Defender for Cloud to turn on the Key Vault plan. Triage open High and Medium alerts in Defender for Cloud.
 3. Run **Refused requests** across vaults for the last 7 days, and look at anyone unexpected.
 4. Check Keyring's own config vault on **Expiry**: `entra-client-secret` (if used) shouldn't be close to expiry.

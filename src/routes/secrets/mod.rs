@@ -206,6 +206,7 @@ struct ListPage {
     expired_count: usize,
     expiring_count: usize,
     disabled_count: usize,
+    managed_count: usize,
     /// Values unchanged past `KEYRING_STALE_AFTER_DAYS`.
     stale_count: usize,
     stale_after_days: u32,
@@ -318,6 +319,7 @@ pub(super) async fn list(
     let expired_count = all.iter().filter(|r| r.is_expired()).count();
     let expiring_count = all.iter().filter(|r| r.is_expiring()).count();
     let disabled_count = all.iter().filter(|r| !r.enabled).count();
+    let managed_count = all.iter().filter(|r| r.managed).count();
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
@@ -367,6 +369,7 @@ pub(super) async fn list(
         expired_count,
         expiring_count,
         disabled_count,
+        managed_count,
         stale_count,
         stale_after_days: after,
         stale_phrase: age::stale_phrase(after),

@@ -602,7 +602,6 @@ details.menu[open] > summary { background: var(--color-accent-tint); border-colo
   border: 1px solid var(--color-rule);
   background: var(--color-surface);
   color: var(--color-ink);
-  max-width: 72rem;
 }
 .notice::before {
   content: "";
@@ -717,7 +716,6 @@ tbody th { min-width: 10rem; }
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr));
   gap: var(--space-xs);
-  max-width: 72rem;
 }
 .card-list a {
   display: block;
@@ -750,7 +748,6 @@ tbody th { min-width: 10rem; }
   padding: var(--space-sm);
   margin: 0 0 var(--space-sm);
   background: var(--color-surface);
-  max-width: 48rem;
 }
 .empty-state > :last-child { margin-bottom: 0; }
 
@@ -969,6 +966,13 @@ details.bulk > summary { list-style: none; }
 details.bulk > summary::-webkit-details-marker { display: none; }
 details.bulk[open] > summary::after { margin-top: 0.125rem; transform: rotate(225deg); }
 details.bulk > .filters:last-child { margin: 0; border-width: 1px 0 0; border-radius: 0; background: var(--color-paper); }
+/* Only the fields of the change that is chosen. Without :has, all of them. */
+#bulk-form:not(:has(option[value^="tag_"]:checked)) .bulk-tag,
+#bulk-form:not(:has(option[value="tag_set"]:checked)) .bulk-tag-value,
+#bulk-form:not(:has(option[value="description_set"]:checked)) .bulk-description,
+#bulk-form:not(:has(option[value="owner_set"]:checked)) .bulk-owner,
+#bulk-form:not(:has(option[value="notify_set"]:checked)) .bulk-notify,
+#bulk-form:not(:has(option[value="expiry"]:checked)) .bulk-expiry { display: none; }
 details.bulk:not([open]) + .table-wrap table, details.bulk + .table-wrap table { border-top-left-radius: 0; border-top-right-radius: 0; }
 
 /* There is more of the table past the edge (static/behaviors.js says so). */
@@ -1262,6 +1266,7 @@ section.panel h2 { margin-top: 0; }
   padding: var(--space-xs);
 }
 .reveal { margin-bottom: var(--space-md); max-width: 54rem; }
+.reveal ~ .props { max-width: 54rem; }
 .reveal .actions { margin-bottom: var(--space-2xs); }
 [data-copy-status]:not(:empty),
 [data-copy-plain-status]:not(:empty) {
@@ -1307,7 +1312,7 @@ section.panel h2 { margin-top: 0; }
 .stacked > fieldset:has(> .form-heading) { margin-top: var(--space-lg); }
 .stacked fieldset > .form-heading { margin-top: 0; }
 .stacked .field-row > div > label { margin-top: var(--space-sm); }
-.stacked textarea + p, .stacked textarea + .field-error + p { margin-top: var(--space-2xs); }
+.stacked :is(input, textarea) + p:not(.field-error), .stacked :is(input, textarea) + .field-error + p { margin-top: var(--space-2xs); }
 .stacked > .checkbox { margin-top: var(--space-sm); }
 .stacked .checkbox label { margin: 0; }
 .stacked .tag-rows .tag-row label { margin-top: var(--space-xs); }
@@ -1578,6 +1583,7 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 .home-cards > div { display: grid; gap: var(--space-sm); }
 /* The expiry bars: each is a link to its group. */
 .horizon { display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr)); gap: var(--space-xs) var(--space-3xs); margin: 0; padding: 0; list-style: none; }
+.horizon div { padding: var(--space-3xs); text-align: center; }
 .horizon a { display: block; padding: var(--space-3xs); border-radius: var(--radius); color: var(--color-ink); text-align: center; text-decoration: none; }
 .horizon a:hover { background: var(--color-paper); }
 .horizon svg { display: block; width: 100%; height: 7rem; }
@@ -1591,10 +1597,11 @@ form:has(#kind-api:checked) .gen-password { display: none; }
 .hbar-meta { display: flex; justify-content: space-between; gap: var(--space-2xs); margin-bottom: 2px; font-size: var(--text-caption); line-height: var(--lh-caption); font-variant-numeric: tabular-nums; }
 .hbar-svg { display: block; width: 100%; height: 6px; }
 .bar-track { fill: var(--color-paper-2); }
-.bar-ok { fill: var(--color-ok); }
+/* What is fine is quiet. */
+.bar-ok,
+.bar-muted { fill: var(--color-rule-strong); }
 .bar-warn { fill: var(--color-warn); }
 .bar-danger { fill: var(--color-danger); }
-.bar-muted { fill: var(--color-rule-strong); }
 
 /* Executive reports: the settings, and the report beside them */
 .report-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); align-items: start; }
@@ -1603,22 +1610,22 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   .report-layout { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); }
 }
 .report-preview { min-width: 0; }
-.report-cover { padding: var(--space-md); border-radius: var(--radius); color: var(--color-accent-ink); background: var(--color-chrome); }
+.report-cover { padding: var(--space-md); border-radius: var(--radius); color: var(--color-accent-ink); background: var(--report); }
 .report-cover p { margin: 0; }
 .report-cover-title { margin: var(--space-2xs) 0; font-size: var(--text-title); line-height: var(--lh-title); font-weight: 600; }
 /* As the downloaded report has them: tests/integration/design.rs compares. */
-.report-theme-cobalt { background: oklch(51.94% 0.2217 261.71); }
-.report-theme-navy { background: oklch(30.5% 0.084 261.9); }
-.report-theme-emerald { background: oklch(50% 0.112 158.1); }
-.report-theme-slate { background: oklch(37.2% 0.039 257.3); }
-.report-theme-burgundy { background: oklch(41% 0.15 10.3); }
-.report-theme-teal { background: oklch(49.53% 0.0826 211.8); }
+.report-theme-cobalt { --report: oklch(51.94% 0.2217 261.71); }
+.report-theme-navy { --report: oklch(30.5% 0.084 261.9); }
+.report-theme-emerald { --report: oklch(50% 0.112 158.1); }
+.report-theme-slate { --report: oklch(37.2% 0.039 257.3); }
+.report-theme-burgundy { --report: oklch(41% 0.15 10.3); }
+.report-theme-teal { --report: oklch(49.53% 0.0826 211.8); }
 .report-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-sm); margin: var(--space-sm) 0; }
-.report-figures > div { display: flex; flex-direction: column; }
 .report-figures dt { color: var(--color-ink-2); }
 .report-figures dd { margin: 0; }
 .report-figures strong { font-size: var(--text-large); line-height: var(--lh-large); font-variant-numeric: tabular-nums; }
-.report-figures .badge { align-self: flex-start; }
+.report-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 0 var(--space-md); }
+.bar-report { fill: var(--report); }
 .action-list { list-style: none; margin: 0 0 var(--space-sm); padding: 0; display: grid; gap: var(--space-xs); }
 .action-list p { margin: 0; }
 

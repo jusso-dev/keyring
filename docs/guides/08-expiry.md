@@ -35,7 +35,7 @@ Nothing. Both pages read names and dates only, never values.
 
 6. On **Expiry**, select **By time since the value changed**.
 
-   The **Age** page groups items by how long since their value last changed: **Under 90 days**, **90 to 180 days**, **180 to 365 days** and **Over a year**. "Secrets and keys that belong to a certificate change with it, so only the certificate is listed, by its own current version."
+   This view groups items by how long since their value last changed: **Under 90 days**, **90 to 180 days**, **180 to 365 days** and **Over a year**. "Secrets and keys that belong to a certificate change with it, so only the certificate is listed, by its own current version."
 
    ![The age view.](../images/screenshots/credential-age.png)
 

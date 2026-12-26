@@ -14,7 +14,7 @@ use crate::config::Thresholds;
 use crate::dates;
 use crate::defender::{self, Defender, PlanState, SeverityCounts, VaultDefender};
 use crate::environments::{self, EnvLabel};
-use crate::expiry::{Item, ItemType};
+use crate::expiry::{Group, Item, ItemType};
 use crate::owner;
 use crate::text::{count, days};
 
@@ -420,7 +420,7 @@ pub struct HorizonBar {
     pub count_y: u32,
     pub css_class: &'static str,
     pub hex: &'static str,
-    pub href: &'static str,
+    pub href: String,
 }
 
 /// Distribution across environments (dev, test, staging, prod, unlabelled).
@@ -702,6 +702,8 @@ struct ItemCounts {
     within_90: usize,
     within_180: usize,
     later: usize,
+    /// Of `within_30`.
+    within_7: usize,
 }
 
 impl ItemCounts {
@@ -724,6 +726,7 @@ impl ItemCounts {
                 .is_some_and(|e| e > now && dates::within_days(e, now, days.into()))
         };
         self.expiring_warn += usize::from(within(t.expiry_warn_days));
+        self.within_7 += usize::from(within(7));
         *match item.expires {
             None => &mut self.no_expiry,
             Some(e) if e <= now => &mut self.expired,
@@ -808,7 +811,7 @@ fn control_bar(label: &str, shown_as: &str, passed: usize, total: usize) -> Cont
     let (css_class, hex) = if total == 0 {
         ("bar-muted", "#94a3b8")
     } else if p >= 85 {
-        ("bar-ok", "#117a49")
+        ("bar-ok", "#64748b")
     } else if p >= 55 {
         ("bar-warn", "#b45309")
     } else {
@@ -1115,87 +1118,45 @@ fn health_donut(n: &ItemCounts) -> Vec<DonutSlice> {
     slices
 }
 
-/// The expiry horizon: six upright bars in a viewBox of 0 0 420 176.
+/// The Expiry page's groups as upright bars, in a viewBox of 0 0 420 176.
 fn horizon(n: &ItemCounts) -> Vec<HorizonBar> {
-    let horizon_raw: [(&str, &str, usize, &'static str, &'static str, &'static str); 6] = [
-        (
-            "Expired",
-            "Expired",
-            n.expired,
-            "bar-danger",
-            "#c81e32",
-            "/expiry?group=expired",
-        ),
-        (
-            "Next 30 days",
-            "0-30d",
-            n.within_30,
-            "bar-danger",
-            "#c81e32",
-            // Two of the dashboard's groups: 7 days, and 8 to 30.
-            "/expiry",
-        ),
-        (
-            "31 to 90 days",
-            "31-90d",
-            n.within_90,
-            "bar-warn",
-            "#d97706",
-            "/expiry?group=90",
-        ),
-        (
-            "91 to 180 days",
-            "91-180d",
-            n.within_180,
-            "bar-ok",
-            "#117a49",
-            "/expiry?group=later",
-        ),
-        (
-            "Over 180 days",
-            "180d+",
-            n.later,
-            "bar-ok",
-            "#117a49",
-            "/expiry?group=later",
-        ),
-        (
-            "No expiry",
-            "None",
-            n.no_expiry,
-            "bar-muted",
-            "#64748b",
-            "/expiry?group=none",
-        ),
-    ];
-    let max_h = horizon_raw.iter().map(|x| x.2).max().unwrap_or(1).max(1);
-    let max_bar_px = 112.0_f64;
-    let baseline_y = 144_u32;
-    horizon_raw
-        .into_iter()
-        .enumerate()
-        .map(|(i, (label, short_label, count, css_class, hex, href))| {
-            let h = if count == 0 {
-                3
-            } else {
-                ((count as f64 / max_h as f64) * max_bar_px)
-                    .round()
-                    .max(8.0) as u32
+    const FULL: f64 = 112.0;
+    const BASELINE: u32 = 144;
+    let bars = Group::ALL.map(|g| match g {
+        Group::Expired => (g, "Expired", n.expired),
+        Group::Within7 => (g, "0-7d", n.within_7),
+        Group::Within30 => (g, "8-30d", n.within_30 - n.within_7),
+        Group::Within90 => (g, "31-90d", n.within_90),
+        Group::Later => (g, "90d+", n.healthy()),
+        Group::NoExpiry => (g, "None", n.no_expiry),
+    });
+    let most = bars.iter().map(|b| b.2).max().unwrap_or(1).max(1);
+    (0u32..)
+        .zip(bars)
+        .map(|(i, (group, short_label, count))| {
+            // Nothing is a line, and a little is never drawn as nothing.
+            let height = match count {
+                0 => 3,
+                _ => (count as f64 / most as f64 * FULL).round().max(8.0) as u32,
             };
-            let x = 18 + (i as u32) * 66;
-            let y = baseline_y.saturating_sub(h);
+            let (css_class, hex) = match group.css() {
+                "badge-error" => ("bar-danger", "#c81e32"),
+                "badge-warn" => ("bar-warn", "#d97706"),
+                _ => ("bar-muted", "#64748b"),
+            };
+            let (x, y) = (18 + i * 66, BASELINE.saturating_sub(height));
             HorizonBar {
-                label,
+                label: group.label(),
                 short_label,
                 count,
                 x,
                 y,
-                height: h,
+                height,
                 label_x: x + 21,
                 count_y: y.saturating_sub(6),
                 css_class,
                 hex,
-                href,
+                href: format!("/expiry?group={}", group.slug()),
             }
         })
         .collect()
@@ -2137,7 +2098,7 @@ mod tests {
         let v = make_vault("kv-a", "prod", true, true, true);
         let snap = snapshot(&[v], &items, &[], &all_read());
         let bars: Vec<_> = snap.horizon.iter().map(|b| (b.count, b.height)).collect();
-        assert_eq!(bars, [(0, 3), (40, 112), (20, 56), (1, 8), (0, 3), (0, 3)]);
+        assert_eq!(bars, [(0, 3), (0, 3), (40, 112), (20, 56), (1, 8), (0, 3)]);
     }
 
     /// Whatever is in the estate, the report's parts add up to each other

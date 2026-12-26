@@ -40,6 +40,17 @@
 {% if production %}<span class="badge badge-warn">{{ name }}</span>{% else %}{{ name }}{% endif %}
 {%- endmacro -%}
 
+{#- When things expire, as upright bars in the Expiry page's groups. Each is
+    a link to its group on a page, but not in a file. -#}
+{%- macro expiry_bars(s, linked) -%}
+<ul class="horizon">
+  {% for b in s.horizon %}
+  <li>{% if linked %}<a href="{{ b.href }}">{% else %}<div>{% endif %}<svg viewBox="{{ b.x }} 28 42 116" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="{{ b.css_class }}" x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}"/></svg><strong>{{ s.tally(b.count) }}</strong> <span>{{ b.label }}</span>{% if linked %}</a>{% else %}</div>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% if s.disabled > 0 %}<p class="muted small">{{ crate::text::count(s.disabled, "disabled item") }} left out.</p>{% endif %}
+{%- endmacro -%}
+
 {#- How many pass each security control, as Home and the report show it. -#}
 {%- macro control_bars(controls) -%}
 <ul class="hbar-list">

@@ -2,7 +2,8 @@
     in the table and join this form through their form attribute, so it
     isn't nested in the filter form and works without the script. Set
     bulk_needs (the role hint) and bulk_expiry before including. The tag
-    name and value suggest from tag_suggest, the list the page read. -#}
+    name and value suggest from tag_suggest, the list the page read. The
+    stylesheet shows only the fields that the chosen change has. -#}
 <details class="bulk"><summary>With selected: change many {{ bulk_plural }} at once</summary>
 <form id="bulk-form" class="filters" method="post" action="{{ shell.vault_prefix() }}{{ bulk_base }}/-/bulk" data-tag-row>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
@@ -20,14 +21,14 @@
       <option value="enable">Enable</option>
       <option value="disable">Disable</option>
     </select></div>
-  <div class="fpill"><label for="bulk-tag-name">Tag name</label><input id="bulk-tag-name" name="tag_name" type="text" maxlength="512" list="tag-names" data-tag-name{% call ui::ident() %}{% endcall %}></div>
-  <div class="fpill"><label for="bulk-tag-value">Tag value (optional)</label><input id="bulk-tag-value" name="tag_value" type="text" maxlength="256" list="{{ crate::routes::tag_rows::ANY_VALUES }}" data-tag-value{% call ui::ident() %}{% endcall %}></div>
-  <div class="fpill"><label for="bulk-description">Description</label><input id="bulk-description" name="description" type="text" class="fpill-wide" maxlength="256"{% call ui::ident() %}{% endcall %}></div>
-  <div class="fpill"><label for="bulk-owner">Owner</label><input id="bulk-owner" name="owner" type="text" class="fpill-wide" inputmode="email" maxlength="256" list="owner-options"{% call ui::ident() %}{% endcall %}><datalist id="owner-options">{% for o in tag_suggest.owners %}<option value="{{ o }}">{% endfor %}</datalist></div>
-  <div class="fpill"><label for="bulk-notify">Notify</label><input id="bulk-notify" name="notify" type="text" class="fpill-wide" inputmode="email" maxlength="256" aria-describedby="bulk-notify-help"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="bulk-notify-help">up to {{ crate::owner::MAX_NOTIFY }}, commas between</span></div>
+  <div class="fpill bulk-tag"><label for="bulk-tag-name">Tag name</label><input id="bulk-tag-name" name="tag_name" type="text" maxlength="512" list="tag-names" data-tag-name{% call ui::ident() %}{% endcall %}></div>
+  <div class="fpill bulk-tag-value"><label for="bulk-tag-value">Tag value (optional)</label><input id="bulk-tag-value" name="tag_value" type="text" maxlength="256" list="{{ crate::routes::tag_rows::ANY_VALUES }}" data-tag-value{% call ui::ident() %}{% endcall %}></div>
+  <div class="fpill bulk-description"><label for="bulk-description">Description</label><input id="bulk-description" name="description" type="text" class="fpill-wide" maxlength="256"{% call ui::ident() %}{% endcall %}></div>
+  <div class="fpill bulk-owner"><label for="bulk-owner">Owner</label><input id="bulk-owner" name="owner" type="text" class="fpill-wide" inputmode="email" maxlength="256" list="owner-options"{% call ui::ident() %}{% endcall %}><datalist id="owner-options">{% for o in tag_suggest.owners %}<option value="{{ o }}">{% endfor %}</datalist></div>
+  <div class="fpill bulk-notify"><label for="bulk-notify">Notify</label><input id="bulk-notify" name="notify" type="text" class="fpill-wide" inputmode="email" maxlength="256" aria-describedby="bulk-notify-help"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="bulk-notify-help">up to {{ crate::owner::MAX_NOTIFY }}, commas between</span></div>
   {% if bulk_expiry %}
-  <div class="fpill"><label for="bulk-expires">Expiry date</label><input id="bulk-expires" name="expires" type="date" aria-describedby="bulk-expires-help"></div>
-  <p class="toolbar-note" id="bulk-expires-help">Expiry date sets or changes the date, in UTC: each one works until the end of that day. Key Vault can't remove one.</p>
+  <div class="fpill bulk-expiry"><label for="bulk-expires">Expiry date</label><input id="bulk-expires" name="expires" type="date" aria-describedby="bulk-expires-help"></div>
+  <p class="toolbar-note bulk-expiry" id="bulk-expires-help">A date in UTC: each one works until the end of that day. Key Vault can't remove an expiry date.</p>
   {% endif %}
   {% call ui::tag_lists(tag_suggest) %}{% endcall %}
   <div class="filters-submit">

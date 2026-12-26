@@ -3,7 +3,7 @@
 {% block title %}{% if let Some(r) = report %}{{ r.title() }} across vaults{% else %}Audit across vaults{% endif %} - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Audit across vaults") }}</ol></nav>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Audit across vaults") }}</ol></nav>
 <div class="title-row"><h1>Audit <span class="muted">across vaults</span></h1></div>
 <p class="page-desc">Reports over every vault you can see, from their diagnostic logs. Times are in UTC.</p>
 {% call ui::about() %}

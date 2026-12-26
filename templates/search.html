@@ -4,7 +4,7 @@
 {% block search_current %} aria-current="page"{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Search") }}</ol></nav>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Search") }}</ol></nav>
 <div class="title-row"><h1>Search</h1></div>
 <p class="page-desc">Find a secret, certificate or key in any vault you can see, by its name, description, a tag or its content type.</p>
 {% call ui::about() %}

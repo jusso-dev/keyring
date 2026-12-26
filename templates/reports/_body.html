@@ -1,0 +1,135 @@
+{#- What a report says. The preview (executive.html) and the downloaded file
+    (export.html) both show this, so what is seen is what is sent. Import
+    ui, and set `h` to the element its headings use. The file has styles of
+    its own for these classes. -#}
+{% if snap.capped %}<p class="notice notice-warn">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest were not read, so every count here leaves them out.</p>{% endif %}
+{% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the list below.{% endif %}</p>{% endif %}
+{% if let Some(note) = snap.label_note() %}<p class="notice">{{ note }}</p>{% endif %}
+
+<dl class="report-figures">
+  <div>
+    <dt>Security posture</dt>
+    <dd><strong>{{ snap.posture_score }}%</strong> <span class="badge {{ snap.posture_badge }}">{{ snap.posture_label }}</span></dd>
+    <dd class="muted">{{ snap.score_basis() }}</dd>
+  </div>
+  <div>
+    <dt>{% match opts.scope %}{% when crate::executive::ReportScope::All %}Vaults{% else %}{{ opts.scope.label() }}{% endmatch %}</dt>
+    <dd><strong>{{ snap.total_vaults }}</strong></dd>
+    <dd class="muted">{{ snap.vault_mix() }}, in {{ crate::text::count(snap.subscriptions, "subscription") }}</dd>
+  </div>
+  <div>
+    <dt>Credentials</dt>
+    <dd><strong>{{ snap.tally(snap.total_items) }}</strong></dd>
+    <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }}, {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</dd>
+  </div>
+  <div>
+    <dt>Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</dt>
+    <dd><strong>{{ snap.tally(snap.expired + snap.expiring_warn) }}</strong></dd>
+    <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired{% endif %}</dd>
+  </div>
+  <div>
+    <dt>Open Defender alerts</dt>
+    {% if snap.defender.nothing_read() %}
+    <dd><strong>Not read</strong></dd>
+    {% if snap.defender.vaults_off > 0 %}<dd class="muted">Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}</dd>{% endif %}
+    {% else %}
+    <dd><strong>{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</strong></dd>
+    <dd class="muted">{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}</dd>
+    {% endif %}
+  </div>
+  <div>
+    <dt>Old, or with no expiry date</dt>
+    <dd><strong>{{ snap.tally(snap.neglected) }}</strong></dd>
+    <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} not changed in over {{ crate::text::days(snap.stale_after_days) }}, {{ snap.least() }}{{ snap.no_expiry }} with no expiry date{% endif %}</dd>
+  </div>
+</dl>
+
+{% if opts.include_charts %}
+<div class="report-charts">
+  <div>
+    <{{ h }}>When they expire</{{ h }}>
+    {% if snap.items_unread() %}<p>No expiry dates could be read.</p>{% else %}{{ ui::expiry_bars(snap, false) }}{% endif %}
+    <{{ h }}>Credentials by environment</{{ h }}>
+    <ul class="hbar-list">
+      {% for e in snap.env_distribution %}
+      <li>
+        <div class="hbar-meta"><span>{{ e.label }} ({{ crate::text::count(e.vaults, "vault") }})</span> <span>{{ e.shown() }}</span></div>
+        <svg class="hbar-svg" viewBox="0 0 220 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-report" x="0" y="0" width="{{ e.bar_width }}" height="8"/></svg>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <{{ h }}>Security controls</{{ h }}>
+    {{ ui::control_bars(snap.controls) }}
+  </div>
+</div>
+{% endif %}
+
+{% if opts.include_actions && !snap.actions.is_empty() %}
+<{{ h }}>What to do first</{{ h }}>
+<ul class="action-list">
+  {% for act in snap.actions %}
+  <li><span class="badge {{ act.badge_class }}">{{ act.priority }}</span> <strong>{{ act.title }}</strong>
+    <p class="muted">{{ act.detail }}</p></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if opts.include_environments && !snap.env_groups.is_empty() %}
+<{{ h }}>Environments</{{ h }}>
+{% call ui::table_wrap("groups-caption") %}
+<table class="one-line">
+  <caption class="visually-hidden" id="groups-caption">Environments</caption>
+  <thead>
+    <tr>
+      <th scope="col">Application</th>
+      <th scope="col">Vaults, in the order things are promoted</th>
+      <th scope="col">Credentials</th>
+      <th scope="col">Expired or within 30 days</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for g in snap.env_groups %}
+    <tr>
+      <th scope="row">{{ g.name }}</th>
+      <td class="cell-wrap">{{ g.vaults.join(", ") }}</td>
+      <td>{{ g.items() }}</td>
+      <td>{{ g.expiring() }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endcall %}
+{% endif %}
+
+{% if opts.include_vaults && !snap.vault_rows.is_empty() %}
+{%- let shared = crate::executive::shared_gaps(snap.vault_rows) %}
+<{{ h }}>Each vault and its gaps</{{ h }}>
+{% if !shared.is_empty() %}<p>In every vault here: {{ shared.join(", ") }}.</p>{% endif %}
+{% call ui::table_wrap("vaults-caption") %}
+<table class="one-line">
+  <caption class="visually-hidden" id="vaults-caption">Each vault and its gaps</caption>
+  <thead>
+    <tr>
+      <th scope="col">Vault</th>
+      <th scope="col">Environment</th>
+      <th scope="col">Risk</th>
+      <th scope="col">Credentials</th>
+      <th scope="col">{% if shared.is_empty() %}Gaps{% else %}Other gaps{% endif %}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for v in snap.vault_rows %}
+    <tr>
+      <th scope="row">{{ v.name }}</th>
+      <td>{{ ui::env(v.env_label, v.is_prod) }}</td>
+      <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
+      <td>{{ v.items() }}</td>
+      <td class="cell-wrap">{{ v.gaps_beyond(shared) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endcall %}
+{% endif %}

@@ -273,19 +273,19 @@ async fn every_count_is_what_its_link_shows() {
                 .collect();
         for (label, want) in [
             ("Expired", of(&["expired"])),
-            ("Next 30 days", of(&["7", "30"])),
+            ("Next 7 days", of(&["7"])),
+            ("8 to 30 days", of(&["30"])),
             ("31 to 90 days", of(&["90"])),
-            ("No expiry", of(&["none"])),
+            ("More than 90 days", of(&["later"])),
+            ("No expiry set", of(&["none"])),
         ] {
             assert_eq!(bars[label], want, "seed {seed} Home: {label}");
         }
-        let later = bars["91 to 180 days"] + bars["Over 180 days"];
-        assert_eq!(later, of(&["later"]), "seed {seed} Home");
-        // The report's headline figure is the first two of them.
+        // The report's headline figure is the first three of them.
         let report = words(&w.page("/reports/executive").await.1);
         let says = format!(
             "Expired or within 30 days {} {} expired",
-            bars["Expired"] + bars["Next 30 days"],
+            bars["Expired"] + bars["Next 7 days"] + bars["8 to 30 days"],
             bars["Expired"]
         );
         assert!(

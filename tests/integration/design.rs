@@ -257,7 +257,8 @@ fn a_reports_preview_has_its_colour() {
     let all = declarations(&css);
     for theme in keyring::executive::ReportTheme::ALL {
         let class = format!(".report-theme-{}", theme.slug());
-        let (_, _, value) = all.iter().find(|(s, ..)| *s == class).unwrap();
+        let is_it = |(s, p, _): &&(String, String, String)| *s == class && p == "--report";
+        let (_, _, value) = all.iter().find(is_it).unwrap();
         let colour = oklch(value).unwrap();
         let [r, g, b] = srgb(colour);
         assert_eq!(

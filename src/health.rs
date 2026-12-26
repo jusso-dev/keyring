@@ -92,7 +92,7 @@ impl Kind {
             Self::KeyRotation => "Key rotation",
             Self::Owners => "Owners",
             Self::ExpiringSoon => "Expiring soon",
-            Self::NotCycled => "Not cycled",
+            Self::NotCycled => "Old values",
             Self::Defender => "Defender for Key Vault",
         }
     }

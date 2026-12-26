@@ -240,7 +240,7 @@ async fn every_check_warns_on_a_badly_set_vault() {
         ),
         ("Expiring soon", "1 item has expired", "event-grid-overview"),
         (
-            "Not cycled",
+            "Old values",
             "1 item hasn't had a new value in over a year",
             "tutorial-rotation",
         ),
@@ -292,7 +292,7 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
         "Certificate renewal: Couldn't list its certificates",
         "Key rotation: Couldn't list its keys",
         "Expiring soon: Couldn't list what's in it: you don't have a Key Vault role on it",
-        "Not cycled: Couldn't list what's in it: you don't have a Key Vault role on it",
+        "Old values: Couldn't list what's in it: you don't have a Key Vault role on it",
         "Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on: Resource Graph returned no Defender plan",
     ] {
         assert!(html.contains(words), "{words}");
@@ -546,7 +546,7 @@ async fn expiry_warning_window_follows_the_setting() {
     // The healthy secret expires in 60 days: inside a 90-day window.
     assert_eq!(row_statuses(&html, "kv-test")[10], "Warn");
     assert!(html.contains("Expiring soon: 1 item expires within 90 days"));
-    assert!(html.contains("within 90 days. Not cycled"));
+    assert!(html.contains("within 90 days. Old values"));
 }
 
 /// The page works from the lists Expiry has just read, or reads them itself.

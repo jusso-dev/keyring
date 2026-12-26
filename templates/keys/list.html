@@ -33,6 +33,7 @@
   {% if expired > 0 %}<a href="{{ shell.vault_prefix() }}/keys?show=expired">{{ expired }} expired</a>{% endif %}
   {% if expiring > 0 %}<a href="{{ shell.vault_prefix() }}/keys?show=expiring">{{ expiring }} expiring within 30 days</a>{% endif %}
   {% if disabled > 0 %}<a href="{{ shell.vault_prefix() }}/keys?show=disabled">{{ disabled }} disabled</a>{% endif %}
+  {% if managed > 0 %}<span>{{ managed }} managed by a certificate</span>{% endif %}
 </p>
 {% if rows.is_empty() %}
 <div class="empty-state"><p>No keys match. Try a shorter search or clear the filters.</p></div>

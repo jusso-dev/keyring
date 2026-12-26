@@ -176,7 +176,12 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
         "{html}"
     );
     let (_, report) = w.page("/reports/executive/export").await;
-    assert!(report.contains("alerts could not be read for this report"));
+    let shown = |html: &str| {
+        let after = html.split("<dt>Open Defender alerts</dt>").nth(1).unwrap();
+        let figure = after.split("<strong>").nth(1).unwrap();
+        figure.split('<').next().unwrap().to_owned()
+    };
+    assert_eq!(shown(&report), "Not read");
     assert!(
         !report.contains("open alert") && !report.contains("0 high"),
         "{report}"
@@ -201,7 +206,7 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
         "{html}"
     );
     let (_, report) = w.page("/reports/executive/export").await;
-    assert!(report.contains("reports at least <strong>0</strong> open alerts"));
+    assert_eq!(shown(&report), "&ge;0");
     *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     let res = w.get("/reports/executive/export?format=csv").await;
     let csv = support::body_text(res).await;

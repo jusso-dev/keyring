@@ -38,11 +38,7 @@
     <p>No expiry dates could be read.</p>
     {% else %}
     {% if s.expiry_warn_days != 30 %}<p>{{ s.tally(s.expired + s.expiring_warn) }} expired or within {{ crate::text::days(s.expiry_warn_days) }}.</p>{% endif %}
-    <ul class="horizon">
-      {% for b in s.horizon %}
-      <li><a href="{{ b.href }}"><svg viewBox="{{ b.x }} 28 42 116" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="{{ b.css_class }}" x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}"/></svg><strong>{{ s.tally(b.count) }}</strong> <span>{{ b.label }}</span></a></li>
-      {% endfor %}
-    </ul>
+    {{ ui::expiry_bars(s, true) }}
     {% endif %}
   </section>
 
@@ -101,7 +97,7 @@
         <th scope="col">Vault</th>
         <th scope="col">Environment</th>
         <th scope="col">Risk</th>
-        <th scope="col">Credentials</th>
+        <th scope="col">Items</th>
         <th scope="col">{% if shared.is_empty() %}Gaps{% else %}Other gaps{% endif %}</th>
       </tr>
     </thead>

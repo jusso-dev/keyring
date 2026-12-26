@@ -58,8 +58,8 @@ impl Group {
 
     pub(crate) fn css(self) -> &'static str {
         match self {
-            Self::Expired | Self::Within7 => "badge-error",
-            Self::Within30 => "badge-warn",
+            Self::Expired | Self::Within7 | Self::Within30 => "badge-error",
+            Self::Within90 => "badge-warn",
             _ => "badge-muted",
         }
     }

@@ -1,3 +1,4 @@
+{%- import "_ui.html" as ui -%}
 <!doctype html>
 <html lang="en-AU">
 <head>
@@ -41,26 +42,30 @@
   .body { padding: 32px 40px 40px; }
   h2 { margin: 32px 0 8px; font-size: 16px; line-height: 22px; }
   h2:first-child { margin-top: 0; }
-  .figures {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 20px 24px;
-    margin: 24px 0;
-  }
-  .figures > div { display: flex; flex-direction: column; }
-  .figures dt { color: var(--ink-2); }
-  .figures dd { margin: 0; font-size: 12px; line-height: 16px; color: var(--ink-2); }
-  .figures dd:first-of-type { font-size: 24px; line-height: 32px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
-  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin: 16px 0 24px; }
-  .charts > div { break-inside: avoid; }
-  .charts h3 { margin: 0 0 12px; font-size: 14px; line-height: 20px; }
-  .charts * + h3 { margin-top: 24px; }
-  .note { margin: 0; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .muted { color: var(--ink-2); }
+  .small { font-size: 12px; line-height: 16px; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-  .bar-list { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
-  .bar-list li { margin-bottom: 8px; }
-  .bar-list svg { display: block; }
-  .bar-meta { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 2px; font-size: 12px; line-height: 16px; }
+  .report-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 24px; margin: 0 0 32px; }
+  .report-figures dt { color: var(--ink-2); }
+  .report-figures dd { margin: 0; }
+  .report-figures dd.muted { font-size: 12px; line-height: 16px; }
+  .report-figures strong { font-size: 24px; line-height: 32px; font-variant-numeric: tabular-nums; }
+  .report-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+  .report-charts > div { break-inside: avoid; }
+  .report-charts h2:first-child { margin-top: 0; }
+  .horizon { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; text-align: center; }
+  .horizon svg { display: block; width: 100%; height: 96px; }
+  .horizon strong { display: block; font-variant-numeric: tabular-nums; }
+  .horizon span { display: block; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .hbar-list { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+  .hbar-list li { margin-bottom: 8px; }
+  .hbar-svg { display: block; width: 100%; height: 6px; }
+  .hbar-meta { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 2px; font-size: 12px; line-height: 16px; }
+  .bar-track { fill: #e4eaf3; }
+  .bar-ok, .bar-muted { fill: #64748b; }
+  .bar-warn { fill: var(--warn); }
+  .bar-danger { fill: var(--danger); }
+  .bar-report { fill: var(--brand); }
   .badge {
     display: inline-block;
     padding: 1px 6px;
@@ -86,17 +91,18 @@
   th, td { padding: 8px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
   thead th { color: var(--ink-2); }
   /* On a narrow screen a table scrolls by itself, not off the page. */
-  .scroll { overflow-x: auto; }
-  .register tbody th { white-space: nowrap; }
-  .register th:last-child, .register td:last-child { width: 50%; min-width: 180px; }
-  .actions-list { list-style: none; margin: 0; padding: 0; }
-  .actions-list li { margin-bottom: 12px; break-inside: avoid; }
-  .actions-list p { margin: 0; color: var(--ink-2); }
+  .table-wrap { overflow-x: auto; }
+  tbody th { white-space: nowrap; }
+  td.cell-wrap { width: 50%; min-width: 180px; }
+  .action-list { list-style: none; margin: 0; padding: 0; }
+  .action-list li { margin-bottom: 12px; break-inside: avoid; }
+  .action-list p { margin: 0; }
   .notice { padding: 8px 12px; border-radius: 4px; background: var(--warn-tint); margin-bottom: 16px; }
   .footer { padding: 16px 40px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 24px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
   @media (max-width: 780px) {
-    .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .charts { grid-template-columns: 1fr; }
+    .report-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .report-charts { grid-template-columns: 1fr; }
+    .horizon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     body { padding: 10px; }
     .cover, .body, .footer { padding-left: 20px; padding-right: 20px; }
   }
@@ -108,7 +114,7 @@
     .cover { padding: 28px 28px 24px; }
     .body { padding: 24px 0 0; }
     .footer { padding: 12px 0 0; break-inside: avoid; break-before: avoid; }
-    .scroll { overflow: visible; }
+    .table-wrap { overflow: visible; }
     h2 { break-after: avoid; }
     tr, .notice { break-inside: avoid; }
     .cover { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -134,188 +140,13 @@
     <h1>{{ opts.report_title }}</h1>
     {% if !opts.display_client().is_empty() %}<p class="client">{{ opts.display_client() }}</p>{% endif %}
     <p class="cover-meta">
-      <span>{{ opts.scope.label() }}: {{ snap.total_vaults }} ({{ snap.read_vaults }} read in full)</span>
+      <span>{{ crate::text::count(snap.total_vaults, "vault") }}, {% if snap.read_vaults == snap.total_vaults %}read in full{% else %}{{ snap.read_vaults }} read in full{% endif %}</span>
       <span>Made {{ generated_utc }}</span>
     </p>
   </header>
 
   <main class="body">
-    {% if snap.capped %}
-    <div class="notice">Only the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</div>
-    {% endif %}
-    {% if snap.skipped_vaults > 0 %}
-    <div class="notice">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the list below.{% endif %}</div>
-    {% endif %}
-
-    {% if let Some(note) = snap.label_note() %}
-    <div class="notice">{{ note }}</div>
-    {% endif %}
-
-    <h2>Executive summary</h2>
-    <p>Across <strong>{{ snap.total_vaults }}</strong> Azure Key Vault{{ crate::text::s(snap.total_vaults) }} in <strong>{{ snap.subscriptions }}</strong> subscription{{ crate::text::s(snap.subscriptions) }}, {% if snap.items_unread() %}what they hold could not be read in full for this report.{% else %}there {% if snap.total_items == 1 %}is{% else %}are{% endif %} {% if snap.skipped_vaults > 0 %}at least {% endif %}<strong>{{ snap.total_items }}</strong> credential{{ crate::text::s(snap.total_items) }} ({{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }} and {{ snap.least() }}{{ crate::text::count(snap.keys_count, "cryptographic key") }}).{% endif %} Security posture is <strong>{{ snap.posture_label|lower }}, at {{ snap.posture_score }}%</strong>, {{ snap.score_basis()|lower }}.{% if !snap.defender.nothing_read() %} Microsoft Defender for Key Vault reports {% if snap.defender.vaults_alerts_unread > 0 %}at least {% endif %}<strong>{{ snap.defender.open.total() }}</strong> open alert{{ crate::text::s(snap.defender.open.total()) }} on these vaults ({{ snap.defender.open.high }} high){% if snap.defender.vaults_off > 0 %}, and is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}.{% else %} Defender for Key Vault alerts could not be read for this report.{% endif %}</p>
-
-    <dl class="figures">
-      <div>
-        <dt>Security posture</dt>
-        <dd>{{ snap.posture_score }}%</dd>
-        <dd>{{ snap.posture_label }}. {{ snap.score_basis() }}</dd>
-      </div>
-      <div>
-        <dt>Vaults</dt>
-        <dd>{{ snap.total_vaults }}</dd>
-        <dd>{{ snap.vault_mix() }}</dd>
-      </div>
-      <div>
-        <dt>Credentials</dt>
-        <dd>{{ snap.tally(snap.total_items) }}</dd>
-        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }}, {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</dd>
-      </div>
-      <div>
-        <dt>Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</dt>
-        <dd>{{ snap.tally(snap.expired + snap.expiring_warn) }}</dd>
-        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired{% endif %}</dd>
-      </div>
-      <div>
-        <dt>Open Defender alerts</dt>
-        {% if snap.defender.nothing_read() %}
-        <dd>Not read</dd>
-        <dd>{% if snap.defender.vaults_off > 0 %}Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}</dd>
-        {% else %}
-        <dd>{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</dd>
-        <dd>{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}</dd>
-        {% endif %}
-      </div>
-      <div>
-        <dt>Old, or with no expiry date</dt>
-        <dd>{{ snap.tally(snap.neglected) }}</dd>
-        <dd>{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} not changed in over {{ crate::text::days(snap.stale_after_days) }}, {{ snap.least() }}{{ snap.no_expiry }} with no expiry date{% endif %}</dd>
-      </div>
-    </dl>
-
-    {% if opts.include_charts %}
-    <h2>Charts</h2>
-    <div class="charts">
-      <div>
-        <h3>When they expire</h3>
-        <svg viewBox="0 0 420 172" width="100%" height="172" aria-hidden="true">
-          <line x1="12" y1="144" x2="408" y2="144" stroke="#cbd5e1" stroke-width="1"/>
-          {% for b in snap.horizon %}
-          <text x="{{ b.label_x }}" y="{{ b.count_y }}" text-anchor="middle" font-size="11" font-weight="600" fill="#162133">{{ snap.least() }}{{ b.count }}</text>
-          <rect x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}" fill="{{ b.hex }}"/>
-          <text x="{{ b.label_x }}" y="162" text-anchor="middle" font-size="10.5" fill="#4b5a72">{{ b.short_label }}</text>
-          {% endfor %}
-        </svg>
-        <ul class="visually-hidden">
-          {% for b in snap.horizon %}
-          <li>{{ b.label }}: {{ snap.least() }}{{ b.count }}</li>
-          {% endfor %}
-        </ul>
-        {% if snap.disabled > 0 %}<p class="note">{{ crate::text::count(snap.disabled, "disabled credential") }} left out.</p>{% endif %}
-
-        <h3>Credentials by environment</h3>
-        <ul class="bar-list">
-          {% for e in snap.env_distribution %}
-          <li>
-            <div class="bar-meta">
-              <span><strong>{{ e.label }}</strong> ({{ crate::text::count(e.vaults, "vault") }})</span>
-              <span>{{ e.shown() }}</span>
-            </div>
-            <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
-              <rect x="0" y="0" width="220" height="8" fill="#e4eaf3"/>
-              <rect x="0" y="0" width="{{ e.bar_width }}" height="8" fill="{% if e.is_prod %}#b45309{% else %}{{ opts.theme.primary_hex() }}{% endif %}"/>
-            </svg>
-          </li>
-          {% endfor %}
-        </ul>
-      </div>
-
-      <div>
-        <h3>Security controls</h3>
-        <ul class="bar-list">
-          {% for c in snap.controls %}
-          <li>
-            <div class="bar-meta"><span>{{ c.shown_as }}</span><span>{{ c.of() }}</span></div>
-            <svg viewBox="0 0 220 8" width="100%" height="8" preserveAspectRatio="none" aria-hidden="true">
-              <rect x="0" y="0" width="220" height="8" fill="#e4eaf3"/>
-              <rect x="0" y="0" width="{{ c.bar_width }}" height="8" fill="{{ c.hex }}"/>
-            </svg>
-          </li>
-          {% endfor %}
-        </ul>
-      </div>
-    </div>
-    {% endif %}
-
-    {% if opts.include_actions && !snap.actions.is_empty() %}
-    <h2>What to do first</h2>
-    <ul class="actions-list">
-      {% for act in snap.actions %}
-      <li>
-        <span class="badge {{ act.badge_class }}">{{ act.priority }}</span>
-        <strong>{{ act.title }}</strong>
-        <p>{{ act.detail }}</p>
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-
-    {% if opts.include_environments && !snap.env_groups.is_empty() %}
-    <h2>Environments</h2>
-    <div class="scroll" role="region" aria-labelledby="groups-caption" tabindex="0">
-    <table>
-      <caption class="visually-hidden" id="groups-caption">Environments</caption>
-      <thead>
-        <tr>
-          <th scope="col">Application</th>
-          <th scope="col">Vaults, in the order things are promoted</th>
-          <th scope="col">Credentials</th>
-          <th scope="col">Expired or within 30 days</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for g in snap.env_groups %}
-        <tr>
-          <th scope="row">{{ g.name }}</th>
-          <td>{% for vn in g.vaults %}{% if !loop.first %}, {% endif %}{{ vn }}{% endfor %}</td>
-          <td>{{ g.items() }}</td>
-          <td>{{ g.expiring() }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% endif %}
-
-    {% if opts.include_vaults && !snap.vault_rows.is_empty() %}
-    {%- let shared = crate::executive::shared_gaps(snap.vault_rows) %}
-    <h2>Each vault and its gaps</h2>
-    {% if !shared.is_empty() %}<p>In every vault here: {{ shared.join(", ") }}.</p>{% endif %}
-    <div class="scroll" role="region" aria-labelledby="register-caption" tabindex="0">
-    <table class="register">
-      <caption class="visually-hidden" id="register-caption">Each vault and its gaps</caption>
-      <thead>
-        <tr>
-          <th scope="col">Vault</th>
-          <th scope="col">Environment</th>
-          <th scope="col">Risk</th>
-          <th scope="col">Credentials</th>
-          <th scope="col">{% if shared.is_empty() %}Gaps{% else %}Other gaps{% endif %}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for v in snap.vault_rows %}
-        <tr>
-          <th scope="row">{{ v.name }}</th>
-          <td>{% if v.is_prod %}<span class="badge badge-warn">{{ v.env_label }}</span>{% else %}{{ v.env_label }}{% endif %}</td>
-          <td><span class="badge {{ v.risk_badge }}">{{ v.risk_label }}</span></td>
-          <td>{{ v.items() }}</td>
-          <td>{{ v.gaps_beyond(shared) }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% endif %}
+    {% let h = "h2" %}{% include "reports/_body.html" %}
   </main>
 
   <footer class="footer">
