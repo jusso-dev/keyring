@@ -2,7 +2,7 @@
 # Tries what the page scripts do in Chromium, WebKit (Safari's engine) and
 # Firefox. Start the demo first, in another terminal:
 #
-#   cargo test --test screenshots -- --ignored --nocapture
+#   KEYRING_DEMO_SHARING=1 cargo test --test screenshots -- --ignored --nocapture
 #
 # then pass the cookie line it prints:
 #

@@ -154,7 +154,7 @@ After a change to a page script or the stylesheet, try the demo in the browser e
 KEYRING_DEMO_COOKIE=keyring_session=<id> scripts/browsers.sh
 ```
 
-It filters a list, shows, copies and hides a value, goes Back by every way, pins, adds and removes tags, uses the generator and the menus, and then opens every kind of page at a phone's width and a desktop's, looking for script errors, blocked files, sideways scrolling and controls too small to touch. CI doesn't run it.
+It filters a list, shows, copies and hides a value, goes Back by every way, pins, adds and removes tags, uses the generator and the menus, waits for the idle notice, and then opens every kind of page at a phone's width and a desktop's, looking for script errors, blocked files, sideways scrolling and controls too small to touch. CI doesn't run it. Start the demo with `KEYRING_DEMO_SHARING=1` to try the share picker as well.
 
 ---
 

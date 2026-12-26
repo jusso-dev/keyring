@@ -9,7 +9,8 @@
 //!
 //! It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a
 //! line `KEYRING_DEMO_COOKIE=keyring_session=...` once it is ready. Nothing
-//! here talks to Azure. Every value is fake.
+//! here talks to Azure. Every value is fake. With `KEYRING_DEMO_SHARING` set,
+//! sharing is on, which the screenshots go without.
 
 mod support;
 
@@ -632,7 +633,7 @@ async fn serve_demo_for_screenshots() {
 
     *arm.state.keyring_rows.lock().unwrap() = keyring_rows();
 
-    let env: std::collections::HashMap<&str, String> = std::collections::HashMap::from([
+    let mut env: std::collections::HashMap<&str, String> = std::collections::HashMap::from([
         ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE.to_owned()),
         ("ENTRA_TENANT_ID", support::TENANT.to_owned()),
         ("ENTRA_CLIENT_ID", support::CLIENT_ID.to_owned()),
@@ -647,6 +648,26 @@ async fn serve_demo_for_screenshots() {
             "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
         ),
     ]);
+    let graph = support::share::start_graph().await;
+    if std::env::var_os("KEYRING_DEMO_SHARING").is_some() {
+        env.insert("KEYRING_SHARING", "true".to_owned());
+        env.insert("KEYRING_TEST_GRAPH_URL", graph.url());
+        for (n, name, group) in [
+            (1, "Jordan Lee", false),
+            (2, "Joanna Marsh", false),
+            (3, "Payments on call", true),
+        ] {
+            let at = name.to_lowercase().replace(' ', ".");
+            graph.add(support::share::Person {
+                id: format!("00000000-0000-4000-8000-00000000000{n}"),
+                name: name.to_owned(),
+                mail: Some(format!("{at}@demo.example")),
+                upn: format!("{at}@demo.example"),
+                group,
+                security: group,
+            });
+        }
+    }
     let lookup = |k: &str| env.get(k).cloned().or_else(|| support::nowhere(k));
     let config = keyring::config::Config::from_lookup(lookup).expect("demo config");
 

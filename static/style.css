@@ -1497,6 +1497,9 @@ section[aria-labelledby^="group-"] h2 { font-variant-numeric: tabular-nums; }
   .badge::before, .notice::before, .field-error::before { forced-color-adjust: none; background: CanvasText; }
   .badge-muted::before { background: Canvas; border-color: CanvasText; }
   .group-summary .badge { border: 0; }
+  /* A border that is there but not seen would be drawn on all of them. */
+  .side-nav a:not([aria-current="page"]), .view-switch a:not([aria-current="page"]) { border-color: Canvas; }
+  .tabs a:not([aria-current="page"]) { border-color: CanvasText; }
   .side-nav a[aria-current="page"] { border-color: Highlight; text-decoration: underline; }
   .tabs [aria-current="page"], .view-switch a[aria-current="page"] { border-bottom-color: Highlight; text-decoration: underline; }
   .card-list a[aria-current="page"] { border-color: Highlight; }

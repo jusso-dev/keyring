@@ -138,6 +138,50 @@ const checks = {
     await page.waitForFunction(() => document.getElementById("value").value.length > 8);
   },
 
+  async "somebody idle is warned, can stay, and is told when they are signed out"(page) {
+    await page.clock.install();
+    await page.goto(`${base}${vault}/secrets`);
+    const limit = Number(await page.evaluate(() => document.body.getAttribute("data-idle-seconds")));
+    const notice = page.locator(".idle-notice");
+    assert.ok(!(await notice.isVisible()));
+    await page.clock.fastForward((limit - 120) * 1000);
+    await notice.getByRole("button", { name: "Stay signed in" }).click();
+    await notice.waitFor({ state: "hidden" });
+    assert.equal(await focused(page), "You're still signed in.");
+    await page.clock.fastForward((limit + 1) * 1000);
+    await notice.getByText("You have been signed out").waitFor();
+    assert.ok(!(await notice.getByRole("button").isVisible()));
+  },
+
+  // Only on a demo that can share: KEYRING_DEMO_SHARING=1.
+  async "somebody to share with is picked by keyboard and by mouse"(page) {
+    await page.goto(base + secret);
+    const share = page.getByRole("link", { name: "Share", exact: true });
+    if (!(await share.count())) return "sharing is off";
+    await share.click();
+    const [who, id, list] = ["input[data-share-query]", "input[data-share-principal]", "[data-share-results]"].map((s) => page.locator(s));
+    const picked = (name) => page.locator("[data-share-status]").getByText(`Picked ${name}`).waitFor();
+    await who.pressSequentially("jo");
+    await list.getByRole("option").nth(1).waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    const second = (await list.locator('[aria-selected="true"]').innerText()).split(" (")[0];
+    await page.keyboard.press("Enter");
+    await picked(second);
+    assert.ok((await id.inputValue()).length === 36 && !(await list.isVisible()));
+    await who.press("Backspace");
+    assert.equal(await id.inputValue(), "", "an edited name is nobody yet");
+    await who.fill("payments");
+    await list.getByRole("option").first().click();
+    await picked("Payments on call");
+    assert.equal(await who.evaluate((e) => document.activeElement === e), true);
+    await who.fill("jordan");
+    await list.getByRole("option").first().waitFor();
+    await page.keyboard.press("Escape");
+    assert.ok(!(await list.isVisible()));
+    assert.equal(await id.inputValue(), "");
+  },
+
   // Shown by the stylesheet alone, from the option that is chosen.
   async "a bulk change shows only the fields it has"(page) {
     await page.goto(`${base}${vault}/secrets`);
@@ -215,8 +259,8 @@ async function tryAll(engine) {
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     try {
-      await check(page);
-      console.log(`ok      ${engine}: ${name}`);
+      const not = await check(page);
+      console.log(`${not ? "not run" : "ok     "} ${engine}: ${name}${not ? `, as ${not}` : ""}`);
     } catch (e) {
       failed += 1;
       console.log(`FAILED  ${engine}: ${name}\n${e.message.split("\n").slice(0, 12).join("\n")}`);

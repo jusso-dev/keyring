@@ -134,6 +134,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - For somebody with a role on a secret, certificate or key and none on its vault, as a share gives, each item's page asked Azure for their list of vaults up to five times at once. That is most of what Azure answers one person in five seconds, so their next page waited. It asks once.
 - **Audit** for one day that has gone by, the day that the vault's diagnostic setting changed tables, had only the events from after the change and didn't say so. It reads the other table for the rest of the day.
 - An executive report's **What to do first** gave exact counts ("Replace or disable 3 expired credentials") when some vaults couldn't be read. It says "at least".
+- In high contrast mode every menu item and tab had the mark of the current one, in another colour. Only the current one has it.
 - A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
 - With seven or more vaults that never answer, Home showed no summary at all, however often it was reloaded. It shows what it could read.
 - The vault list said that audit logs were off when they only go somewhere other than Log Analytics.
