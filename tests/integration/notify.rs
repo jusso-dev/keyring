@@ -481,19 +481,21 @@ async fn shutdown_before_a_token_came_is_not_maybe_sent() {
         s.tuning.shutdown_grace = Duration::from_millis(100);
     })
     .await;
+    // A token too short-lived to keep, so each try asks for one.
+    *r.identity.state.expires_in.lock().unwrap() = 1;
     // The first is given up on after a server error, which says nothing.
     let busy = std::iter::repeat_n(Answer::Status(500, None), 100);
     r.acs.state.script.lock().unwrap().extend(busy);
     assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
     until("the first to end", || r.n.health().unknown == 1).await;
-    // The next is refused, so Keyring asks for a new token, slowly.
-    r.acs.state.script.lock().unwrap().clear();
-    let refused = Answer::Status(401, None);
-    r.acs.state.script.lock().unwrap().push_back(refused);
+    // The next one's token is slow to come.
+    let asked = *r.identity.state.calls.lock().unwrap();
     *r.identity.state.delay.lock().unwrap() = Duration::from_secs(30);
-    let tries = r.acs.state.attempts().len();
     assert!(r.n.enqueue(notice(&["bo@example.com"])).is_queued());
-    until("the refusal", || r.acs.state.attempts().len() == tries + 1).await;
+    until("it to ask", || {
+        *r.identity.state.calls.lock().unwrap() > asked
+    })
+    .await;
     r.n.shutdown().await;
     let h = r.n.health();
     assert_eq!((h.unknown, h.dropped_at_shutdown), (1, 1), "{h:?}");
