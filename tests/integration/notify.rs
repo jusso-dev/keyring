@@ -1174,6 +1174,83 @@ mod health {
         assert!(m[1].0.contains("Reason codes: csrf\n"), "{}", m[1].0);
     }
 
+    /// Refusals by several people over random hours, against a plain count: more
+    /// than so many within 15 minutes is one email, and no more are sent about
+    /// that person until 15 minutes with none. The email has what was counted
+    /// since the incident began, and no more than so many go in an hour.
+    #[tokio::test]
+    async fn bursts_agree_with_a_plain_count() {
+        const OVER: usize = 3;
+        const AN_HOUR: usize = 4;
+        #[derive(Default)]
+        struct Incident {
+            times: Vec<SystemTime>,
+            codes: std::collections::BTreeSet<&'static str>,
+            told: bool,
+        }
+        let codes = ["csrf", "step_up_required", "ForbiddenByRbac"];
+        let mut told = 0;
+        for seed in 0..12 {
+            let r = rig_with(|s| s.per_hour = 10_000).await;
+            let clock = Arc::new(ManualClock::new(t0()));
+            let w = watch(&r, &clock, None, |s| {
+                s.burst_threshold = OVER as u32;
+                s.tuning.max_burst_emails_per_hour = AN_HOUR;
+            });
+            let rng = &mut crate::bug_history_props::Rng::from_env(0x5eed_0b00 + seed);
+            let mut known: std::collections::BTreeMap<&str, Incident> = Default::default();
+            let mut sent: Vec<SystemTime> = Vec::new();
+            let mut want: Vec<(&str, String)> = Vec::new();
+            for _ in 0..250 {
+                if rng.usize(3) == 0 {
+                    clock.advance(Duration::from_secs(
+                        *rng.pick(&[5, 60, 200, 420, 899, 900, 1_300, 4_000]),
+                    ));
+                }
+                if rng.usize(8) == 0 {
+                    w.tick();
+                }
+                let who = *rng.pick(&["alex@example.com", "blair@example.com", "203.0.113.9"]);
+                let code = *rng.pick(&codes);
+                let person = who.contains('@').then_some(who);
+                w.observe(&refused(person, "203.0.113.9", code));
+                let now = clock.now();
+                let within = |t: &SystemTime, d: Duration| now.duration_since(*t).unwrap() < d;
+                let i = known.entry(who).or_default();
+                if i.times.last().is_some_and(|t| !within(t, min(15))) {
+                    *i = Incident::default();
+                }
+                i.times.push(now);
+                i.codes.insert(code);
+                let lately = i.times.iter().filter(|t| within(t, min(15))).count();
+                if i.told || lately <= OVER {
+                    continue;
+                }
+                i.told = true;
+                if sent.iter().filter(|t| within(t, min(60))).count() < AN_HOUR {
+                    sent.push(now);
+                    let codes: Vec<_> = i.codes.iter().copied().collect();
+                    let says = format!(
+                        "Refused or denied: {}\nReason codes: {}\n",
+                        i.times.len(),
+                        codes.join(", ")
+                    );
+                    want.push((who, says));
+                }
+            }
+            let got = mails(&r, want.len()).await;
+            for ((who, says), (text, _, _)) in want.iter().zip(&got) {
+                assert!(
+                    text.contains(&format!(": {who}\n")),
+                    "seed {seed}: {who}: {text}"
+                );
+                assert!(text.contains(says.as_str()), "seed {seed}: {says}: {text}");
+            }
+            told += want.len();
+        }
+        assert!(told > 60, "only {told} emails");
+    }
+
     #[tokio::test]
     async fn refusals_spread_out_are_not_a_burst() {
         let r = rig().await;
