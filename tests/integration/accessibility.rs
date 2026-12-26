@@ -857,7 +857,7 @@ async fn access_review_states_keep_the_table_rules() {
     assert!(html.contains(
         "<th scope=\"row\" class=\"item-name\"><a href=\"/v/kv-test/secrets/db-password\">"
     ));
-    assert_eq!(html.matches("<th scope=\"col\"").count(), 9);
+    assert_eq!(html.matches("<th scope=\"col\"").count(), 8);
     // Callers and item access shown.
     *w.arm.state.diagnostics.lock().unwrap() = Some(support::settings_to("logs", true));
     *w.arm.state.workspace_events.lock().unwrap() = vec![(

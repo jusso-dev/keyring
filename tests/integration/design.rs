@@ -270,6 +270,28 @@ fn a_reports_preview_has_its_colour() {
     }
 }
 
+/// The documentation site has its own stylesheet, and the app's colours.
+#[test]
+fn the_documentation_site_has_the_apps_colours() {
+    let site = include_str!("../../website/src/css/custom.css");
+    let tokens = tokens();
+    let mut seen = 0;
+    for line in site
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--color-"))
+    {
+        let (name, hex) = line.trim_end_matches(';').split_once(": ").unwrap();
+        let (_, colour) = tokens
+            .get(name)
+            .unwrap_or_else(|| panic!("--color-{name} isn't one of the app's"));
+        let [r, g, b] = srgb(*colour);
+        assert_eq!(hex, format!("#{r:02x}{g:02x}{b:02x}"), "--color-{name}");
+        seen += 1;
+    }
+    assert!(seen > 20, "only {seen} colours read");
+    assert!(!site.contains("text-transform") && !site.contains("letter-spacing"));
+}
+
 /// Emails can't use the stylesheet, so they spell the same tokens out.
 #[test]
 fn emails_have_the_designs_colours_and_sizes() {

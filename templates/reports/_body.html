@@ -79,7 +79,7 @@
 {% if opts.include_environments && !snap.env_groups.is_empty() %}
 <{{ h }}>Environments</{{ h }}>
 {% call ui::table_wrap("groups-caption") %}
-<table class="one-line">
+<table class="one-line wrap-heads">
   <caption class="visually-hidden" id="groups-caption">Environments</caption>
   <thead>
     <tr>

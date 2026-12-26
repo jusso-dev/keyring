@@ -1,38 +1,39 @@
 /*
  * Keyring's cool console palette and type, from design.md. Light only, as in
  * the app. The system font stack: no font files are loaded.
+ * tests/integration/design.rs compares the colours with the app's.
  */
 
 :root {
-  --color-paper: #f5f7fa;
-  --color-paper-2: #ebeff2;
+  --color-paper: #ecf1f7;
+  --color-paper-2: #e1e7ef;
   --color-surface: #ffffff;
-  --color-rule: #dadee3;
-  --color-rule-strong: #737b84;
-  --color-ink: #1c222a;
-  --color-ink-2: #515963;
-  --color-accent: #186575;
-  --color-accent-strong: #02515f;
-  --color-accent-tint: #e3f4f8;
-  --color-accent-rule: #9ac7d2;
-  --color-focus: #02515f;
-  --color-chrome: #1d252d;
-  --color-chrome-ink: #f3f5f8;
-  --color-chrome-muted: #b0b8c1;
-  --color-chrome-link: #9dd6e0;
-  --color-chrome-focus: #7be3f5;
-  --color-warn: #804d0c;
-  --color-warn-tint: #fdf2dd;
-  --color-warn-rule: #dcb783;
-  --color-danger: #b02a2d;
-  --color-danger-tint: #fcf1ef;
-  --color-danger-rule: #e8ada7;
-  --color-ok: #17653c;
+  --color-rule: #d3dae2;
+  --color-rule-strong: #737b86;
+  --color-ink: #111923;
+  --color-ink-2: #4a5361;
+  --color-accent: #0056c5;
+  --color-accent-strong: #0041a9;
+  --color-accent-tint: #e5f1ff;
+  --color-accent-rule: #91baf1;
+  --color-focus: #0056c5;
+  --color-chrome: #050e1e;
+  --color-chrome-ink: #f2f5f9;
+  --color-chrome-muted: #a2acb9;
+  --color-chrome-link: #89c6ff;
+  --color-chrome-focus: #79caff;
+  --color-warn: #8c4500;
+  --color-warn-tint: #fff2d9;
+  --color-warn-rule: #e5b87a;
+  --color-danger: #b71727;
+  --color-danger-tint: #ffefed;
+  --color-danger-rule: #f6aaa5;
+  --color-ok: #00632f;
   --color-ok-tint: #e3f8e9;
-  --color-ok-rule: #9accaa;
+  --color-ok-rule: #93cea8;
 
-  --font-body: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, monospace;
 
   --ifm-font-family-base: var(--font-body);
   --ifm-heading-font-family: var(--font-body);
@@ -43,17 +44,17 @@
   --ifm-background-color: var(--color-paper);
   --ifm-background-surface-color: var(--color-surface);
 
-  --ifm-color-primary: #186575;
-  --ifm-color-primary-dark: #155b69;
-  --ifm-color-primary-darker: #145663;
-  --ifm-color-primary-darkest: #02515f;
-  --ifm-color-primary-light: #1b6f81;
-  --ifm-color-primary-lighter: #1c7487;
-  --ifm-color-primary-lightest: #2183a3;
+  --ifm-color-primary: #0056c5;
+  --ifm-color-primary-dark: #004eba;
+  --ifm-color-primary-darker: #0047b1;
+  --ifm-color-primary-darkest: #0041a9;
+  --ifm-color-primary-light: #1464ca;
+  --ifm-color-primary-lighter: #246ecd;
+  --ifm-color-primary-lightest: #4080d4;
   --ifm-link-color: var(--color-accent);
   --ifm-link-hover-color: var(--color-accent-strong);
 
-  --ifm-global-radius: 6px;
+  --ifm-global-radius: 4px;
   --ifm-code-border-radius: 4px;
   --ifm-code-font-size: 90%;
   --ifm-code-background: var(--color-paper-2);
@@ -81,8 +82,8 @@
   --ifm-footer-link-hover-color: var(--color-chrome-ink);
   --ifm-footer-title-color: var(--color-chrome-ink);
 
-  --ifm-alert-border-radius: 6px;
-  --docusaurus-highlighted-code-line-bg: rgba(24, 101, 117, 0.12);
+  --ifm-alert-border-radius: 4px;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 86, 197, 0.1);
 }
 
 .navbar {
@@ -143,8 +144,6 @@ summary:focus-visible {
 
 .markdown table th {
   font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   font-weight: 600;
   color: var(--color-ink-2);
   text-align: left;

@@ -350,12 +350,14 @@ they are names to open.
   Thumbprint; keys show Name, Status, Description, Owner, Created and
   Expires. Tags are on each item's page and found with the Tag filter.
   The stale badge sits in the Status cell. As the table narrows the
-  lower-priority columns hide with CSS: below 1100px (`68.75rem`) content
+  lower-priority columns hide with CSS: below 71rem of table width content
   type and the "(12 days ago)" beside a date (`col-p3`), below 66rem
   description (`col-p2`), below 50rem Value changed (`col-p1`). Below 76rem
-  (`col-p4`) Search, which also has Type, hides Tags, the vault list hides
-  Resource group and Location, and the access review hides Description. No
-  column picker and no script.
+  (`col-p4`) Search, which also has Type, hides Tags, and the vault list
+  hides Resource group and Location. The access review has the description
+  under the name. No column picker and no script.
+- Where a table has more columns than it has room for headings, the headings
+  wrap (`table.wrap-heads`), and the cells still don't.
 - **A name keeps at least 10rem**, so it can be told from its neighbours, and
   is the link to its item, so a list needs no Open button. Vaults keeps
   one as well, for a page whose one job is to open something.
@@ -534,7 +536,7 @@ padding above and below each row. It stacks below 30rem.
   "Key Vault's log" and "Keyring activity", the open one with
   `aria-current="page"`, as on the expiry views. Keyring activity is the
   same ledger with When (UTC), Who, What, Item, Result, Why, Ticket,
-  From (From gives way below 1100px, `col-p3`). What is the action's plain label ("Bulk change secrets", "Send
+  From (From gives way in a narrow table, `col-p3`). What is the action's plain label ("Bulk change secrets", "Send
   email", "Revoke share") from `Action::label` in `src/audit/mod.rs`, the
   one place labels live; a test fails if an action has none. Labels name
   what was asked for, never how it ended ("Share secret", not "Secret
@@ -635,8 +637,8 @@ padding above and below each row. It stacks below 30rem.
   limits line), Who has access to the whole vault (the Access page's own
   tables, once), then Items: one ledger table. Name (row header, linked to
   the item), Type, Expires (the date, with an Expired badge when it has
-  passed), Owner, Description, Value changed, Used by (90 days), Access on
-  this item, Rotation.
+  passed), Owner, Value changed, Used by (90 days), Access on this item,
+  Rotation.
 - A cell Keyring couldn't fill says muted "Not known", never blank and
   never "None". "None found" is muted, and only when the whole log was
   read. Item access is muted "As the vault", or "As the vault, and:" with

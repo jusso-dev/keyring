@@ -1133,6 +1133,7 @@ table.ledger th.mono,
 .clip-md { max-width: 12rem; }
 .clip-lg { max-width: 16rem; }
 .review-items .owner-cell .clip-lg { max-width: 9rem; }
+.review-items th .small { max-width: 22rem; font-weight: 400; }
 td.note-cell, td.owner-cell, td.owner-cell .mono, td.tech, td.tag-cell { white-space: nowrap; overflow-wrap: normal; }
 td.note-cell .clip { font-size: var(--text-caption); line-height: var(--lh-caption); }
 td .badge + .mono.small { font-size: var(--text-caption); }
@@ -1177,15 +1178,17 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
   .age-cols th:nth-child(4) { width: 20%; }
   .age-cols th:nth-child(5) { width: 17%; }
   .age-cols th:nth-child(6) { width: 13%; }
-  .search-cols th:nth-child(1) { width: 20%; }
-  .search-cols th:nth-child(2) { width: 9%; }
-  .search-cols th:nth-child(3) { width: 18%; }
-  .search-cols th:nth-child(4) { width: 14%; }
-  .search-cols th:nth-child(5) { width: 13%; }
+  .search-cols th:nth-child(1) { width: 17%; }
+  .search-cols th:nth-child(2) { width: 8%; }
+  .search-cols th:nth-child(3) { width: 16%; }
+  .search-cols th:nth-child(4) { width: 13%; }
+  .search-cols th:nth-child(5) { width: 12%; }
   .search-cols th:nth-child(6) { width: 9%; }
-  .search-cols th:nth-child(7) { width: 17%; }
+  .search-cols th:nth-child(7) { width: 15%; }
+  .search-cols th:nth-child(8) { width: 10%; }
 }
-table.check-grid thead th { white-space: normal; min-width: 0; vertical-align: bottom; }
+table.check-grid thead th { min-width: 0; }
+table.check-grid thead th, table.wrap-heads thead th { white-space: normal; vertical-align: bottom; }
 table.check-grid th, table.check-grid td { padding-left: 0.375rem; padding-right: 0.375rem; }
 table.check-grid td.cell-fluid { min-width: 5rem; }
 table.check-grid tbody th { min-width: 7.5rem; }
@@ -1224,7 +1227,10 @@ tbody th .clip, tbody th.clip { font-weight: 600; }
 td.nowrap .muted { font-size: var(--text-caption); line-height: var(--lh-caption); }
 .table-wrap { container-type: inline-size; }
 @container (max-width: 76rem) { .col-p4 { display: none; } }
-@container (max-width: 68.75rem) { .col-p3 { display: none; } }
+@container (max-width: 71rem) {
+  .col-p3 { display: none; }
+  table.check-grid th, table.check-grid td { padding-left: var(--space-3xs); padding-right: var(--space-3xs); }
+}
 @container (max-width: 66rem) { .col-p2 { display: none; } }
 @container (max-width: 50rem) { .col-p1 { display: none; } }
 dd.note { white-space: pre-line; }
