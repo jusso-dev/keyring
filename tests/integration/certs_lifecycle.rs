@@ -406,9 +406,12 @@ async fn issuer_is_a_list_from_the_vault() {
         .issuers
         .lock()
         .unwrap()
-        .push("DigiCert-OV".into());
+        // The two names that mean something else to Key Vault aren't choices.
+        .extend(["DigiCert-OV", "Unknown", "self", "GlobalSign"].map(String::from));
     let (_, html) = w.page("/v/kv-test/certificates/-/new").await;
     assert!(html.contains("<select id=\"issuer\" name=\"issuer\""));
+    assert!(html.contains("<option value=\"GlobalSign\">GlobalSign</option>"));
+    assert!(!html.contains("value=\"Unknown\"") && !html.contains("value=\"self\""));
     assert!(html.contains("<option value=\"Self\" selected>"));
     assert!(html.contains("<option value=\"DigiCert-OV\">DigiCert-OV</option>"));
     // Unknown, or a name not on the vault, is refused before Key Vault.
@@ -424,6 +427,12 @@ async fn issuer_is_a_list_from_the_vault() {
         assert!(html.contains("Pick an issuer from the list"), "{issuer}");
     }
     assert!(w.kv.state.creates.lock().unwrap().is_empty());
+    // Any of the vault's own is taken.
+    let form = create_fields("pub-tls", "GlobalSign");
+    let res = w.post("/v/kv-test/certificates/-/new", &form).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let made = w.kv.state.creates.lock().unwrap();
+    assert_eq!(made.len(), 1);
 }
 
 #[tokio::test]

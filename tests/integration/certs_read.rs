@@ -259,10 +259,23 @@ async fn bad_names_and_versions() {
     let (status, _) = w.page("/v/kv-test/certificates/bad_name").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     w.kv.state.add_cert("web-tls", false, "x");
-    let (status, _) = w
-        .page("/v/kv-test/certificates/web-tls/cer?version=..%2F..")
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    w.kv.state.put("db", "x");
+    w.kv.state.log.lock().unwrap().clear();
+    // What isn't a version never becomes part of an address in Key Vault.
+    for bad in ["..%2F..", "..", "a%20b", "zz", "0123?api-version=1"] {
+        for page in ["certificates/web-tls/cer", "secrets/db/rollback"] {
+            let (status, _) = w.page(&format!("/v/kv-test/{page}?version={bad}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page} {bad}");
+        }
+        let decoded = bad.replace("%2F", "/").replace("%20", " ");
+        let form = [("version", decoded.as_str())];
+        let res = w.post("/v/kv-test/secrets/db/reveal", &form).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "reveal {bad}");
+    }
+    // The rollback page lists the versions, to find the one asked for.
+    for line in w.kv.state.log.lock().unwrap().iter() {
+        assert!(line.ends_with("/secrets/db/versions"), "{line}");
+    }
     let (status, _) = w.page("/v/kv-test/certificates/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -386,6 +399,8 @@ async fn a_pem_certificate_downloads_as_pem() {
             v.content_type = Some("application/x-pem-file".into());
         }
     }
+    let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+    assert!(html.contains("<dt>Stored as</dt><dd>PEM</dd>"), "{html}");
     let path = "/v/kv-test/certificates/web-tls/download-key";
     let (_, html) = w.page(path).await;
     assert!(html.contains("a PEM file"));
