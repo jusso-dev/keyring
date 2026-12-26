@@ -76,6 +76,9 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **Hide** on the generator lost its way back to the secret form.
 - **Disable** turned off whichever version of a secret, certificate or key was the newest when it was confirmed, which could be a new one that somebody had set meanwhile, and the page didn't say that older versions stay on. It is of the version that the page showed, and says so. The audit event has the version.
 - Importing a `.env` file saved a value with no quotes only up to a ` #`, without a word. The preview marks such a row, and the page and the guide give the rules for quotes and escapes.
+- When a vault logs to two workspaces, one deleted and one that you can't read, **Audit** and "Used by" said that the workspace is gone. They say which role you need.
+- **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that it isn't.
+- Somebody who had signed in with MFA, and then met a service that asks for an authentication context of its own, was told that signing in again won't help, though Entra had never been asked for it. It is passed on, and only one that comes straight back is a dead end.
 - The audit event for a request that a Conditional Access policy or a wrong app registration stopped had `unrecognised` for its reason. It has Entra's number, such as `AADSTS53003`.
 - Saving a certificate's or key's details unchanged was logged as an update. It is logged as `no_change`.
 - Vault health told people with a role for secrets that they had no Key Vault role on the vault, and this and other pages sent people on a vault with access policies after a role, which does nothing there. A certificate that Key Vault can't renew passed the renewal check if its policy said to.
@@ -98,7 +101,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - Home and the executive report said "No open alerts" when Defender had one on a vault that was deleted since, or that it doesn't name. They count those apart.
 - **Defender alerts** said that it shows alerts closed in the last 90 days. It shows closed ones that were raised in the last 90.
 - The executive report's CSV had 0 for the items, expired and old ones of vaults that couldn't be read. It has no number, or "at least" one.
-- The address of an executive report had the month in it that it was made in, so a bookmark opened in January made January's report with "Dec 2026" on its cover. The month is there only when somebody typed one.
+- The address of an executive report had the month in it that it was made in, so a bookmark opened in January made January's report with "Dec 2026" on its cover. The month is there only when somebody typed another.
 - A report with Keyring's name left off, and no other given, ended with "Prepared by Security report".
 - A vault with a name like `kv-pay-prod-dr` wasn't counted as production, and was in a group of its own on **Environments**.
 - A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
@@ -111,7 +114,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The email that Keyring's client secret has expired went out as the day began, while the secret still worked. That day's email says that it expires today, and the next day's that it has.
 - An expiry event from Event Grid was acknowledged before its email was accepted, so when the email service was down or refused Keyring, that notice was lost for good. It is acknowledged once the email is accepted, and Event Grid tries again for a day until then.
 - The guides said that an email about a role or a share goes out once PIM approves it. None does, as the approval happens in Azure.
-- The last expiry email of an hour said that anything more would only be in the audit log. Those emails come later.
+- The last expiry email of an hour said that anything more would only be in the audit log. Those emails can still come later.
 - **Cancel this request**, on a certificate's page that had been open for a while, could cancel a newer request that somebody else had made. It cancels the request that the page shows, or nothing.
 - The page before a certificate upload didn't say what the upload takes from the certificate it follows: automatic renewal, which Key Vault can't do for one that came from a file, and whether its private key can be read.
 - **Start again**, on a check page left open after its upload or import, said that nothing was uploaded or imported.

@@ -8,7 +8,7 @@
   <h1>Disable <span class="item-name">{{ name }}</span> in {{ vault }}?</h1>
   {% call ui::about_item(about) %}{% endcall %}
   <p>{{ effect }}</p>
-  <p>Older versions stay as they are: an app that asks for one by its version still gets it. To turn those off as well, use the Azure portal or CLI.</p>
+  <p>Older versions stay as they are: an app that asks for one by its version still gets it, unless that one is disabled too. To turn those off as well, use the Azure portal or CLI.</p>
   <p>Nothing is deleted. Enable it again from its page to undo this.</p>
   <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/{{ name }}/enabled">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">

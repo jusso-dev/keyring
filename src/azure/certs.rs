@@ -186,6 +186,9 @@ impl Policy {
             _ => "near expiry".into(),
         };
         match a.action.action_type.as_str() {
+            "AutoRenew" if self.issuer_name() == "Unknown" => {
+                "Set to renew automatically, which Key Vault can't do for a certificate that it didn't request".into()
+            }
             "AutoRenew" => format!("Renews automatically {when}"),
             "EmailContacts" => format!("Emails the vault's contacts {when}"),
             other => format!("{other} {when}"),
@@ -207,7 +210,7 @@ impl Policy {
     pub fn renewal_missed(&self, of: &Attributes, now: i64) -> Option<i64> {
         const DAY: i64 = 86_400;
         let a = self.lifetime_actions.first()?;
-        if a.action.action_type != "AutoRenew" || !of.is_enabled() {
+        if !self.renews_itself() || !of.is_enabled() {
             return None;
         }
         let ends = of.expires?;
@@ -247,6 +250,11 @@ pub struct CertBundle {
 }
 
 impl CertBundle {
+    /// As [`CertItem::unissued`].
+    pub fn unissued(&self) -> bool {
+        !self.attributes.is_enabled() && self.attributes.expires.is_none() && self.cer.is_none()
+    }
+
     pub fn der(&self) -> Option<Vec<u8>> {
         self.cer.as_deref().and_then(|c| STANDARD.decode(c).ok())
     }
@@ -685,6 +693,9 @@ mod tests {
             ..Attributes::default()
         };
         let policy = |action: &str, days: Option<u32>, percentage: Option<u32>| Policy {
+            issuer: Some(IssuerProps {
+                name: Some("Self".into()),
+            }),
             lifetime_actions: vec![LifetimeAction {
                 trigger: LifetimeTrigger {
                     days_before_expiry: days,
@@ -714,6 +725,11 @@ mod tests {
         assert_eq!(by_days.renewal_missed(&off, now), None);
         let dateless = Attributes::default();
         assert_eq!(by_days.renewal_missed(&dateless, now), None);
+        // Key Vault didn't request it, so it can't have missed renewing it.
+        let mut by_hand = by_days.clone();
+        by_hand.issuer.as_mut().unwrap().name = Some("Unknown".into());
+        assert_eq!(by_hand.renewal_missed(&of(1), now), None);
+        assert!(by_hand.renewal().contains("which Key Vault can't do"));
         // Turned on after that day: it has a day from then.
         let mut late = by_days.clone();
         for (hours, want) in [(1, None), (23, None), (24, Some(now - DAY))] {
@@ -752,6 +768,7 @@ mod tests {
             ),
         ] {
             let p: Policy = serde_json::from_value(serde_json::json!({
+                "issuer": {"name": "Self"},
                 "lifetime_actions": [{"trigger": trigger, "action": {"action_type": action}}]
             }))
             .unwrap();

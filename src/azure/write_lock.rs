@@ -67,7 +67,7 @@ impl NoClaim {
                 "Not sent: your last few tries at it came to nothing. Wait half a minute, then try again."
             }
             Self::Requested => {
-                "Not sent: a request for this certificate hasn't finished. Wait for it, or cancel it on the certificate's page."
+                "Not sent: a request for this certificate hasn't finished, which holds it for up to an hour. Try again then, or cancel the request on the certificate's page if you don't need it."
             }
             Self::Unreachable => {
                 "Not sent: Keyring couldn't reach the storage where it keeps track of changes in progress. Try again. If it keeps happening, tell whoever runs Keyring."

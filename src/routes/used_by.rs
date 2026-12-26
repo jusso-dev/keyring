@@ -300,6 +300,19 @@ pub(crate) fn workspace_failure_reason(e: &AzureError, subject: &str) -> (String
     }
 }
 
+/// Of the errors from several workspaces, the one to go by: not one that says
+/// that a workspace is gone, when another may answer the next time.
+pub(crate) fn keep_worse(kept: &mut Option<AzureError>, next: AzureError) {
+    if kept.as_ref().is_none_or(is_gone) {
+        *kept = Some(next);
+    }
+}
+
+/// The workspace, or the like, isn't there.
+pub(crate) fn is_gone(e: &AzureError) -> bool {
+    matches!(e, AzureError::Status { status: 404, .. })
+}
+
 /// Plain words for an error that stopped the whole read.
 fn failed(panel: UsedBy, e: &AzureError) -> UsedBy {
     let (why, hint) = failure_reason(e, "this");
@@ -362,7 +375,7 @@ async fn read(
         );
     }
     let mut answers: Vec<Answer> = Vec::new();
-    let (mut denied, mut failed_count, mut missing) = (0, 0, 0);
+    let (mut denied, mut failed_count, mut missing, mut gone) = (0, 0, 0, 0);
     let mut failure = None;
     let m = workspaces.len();
     let mut set = tokio::task::JoinSet::new();
@@ -383,7 +396,8 @@ async fn read(
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "used-by workspace query failed");
                 failed_count += 1;
-                failure.get_or_insert(e);
+                gone += usize::from(is_gone(&e));
+                keep_worse(&mut failure, e);
             }
             Err(_) => {
                 tracing::warn!("used-by workspace task panicked");
@@ -395,7 +409,8 @@ async fn read(
     let mut panel = panel;
     panel.workspaces = m;
     panel.answered = answers.len() + missing;
-    if denied == m {
+    // A role on one would do, when the others are gone.
+    if denied > 0 && denied + gone == m {
         return panel.unavailable(
             "You don't have access to the Log Analytics workspace this vault logs to, so Keyring can't tell who used it.",
             HINT_WORKSPACE,

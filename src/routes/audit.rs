@@ -378,9 +378,9 @@ pub(super) async fn load(
                 unread_workspaces.push(ws_id);
                 if matches!(e, AzureError::Status { status: 404, .. }) {
                     gone += 1;
-                } else {
-                    failed += 1;
+                    continue;
                 }
+                failed += 1;
                 failure.get_or_insert(e);
             }
             Err(_) => {
@@ -389,11 +389,12 @@ pub(super) async fn load(
             }
         }
     }
-    if denied == ws_count {
-        return Ok(Err(Unavailable::WorkspaceAccess));
-    }
     if gone == ws_count {
         return Ok(Err(Unavailable::WorkspaceGone));
+    }
+    // A role on one would do, whatever became of the others.
+    if denied + gone == ws_count {
+        return Ok(Err(Unavailable::WorkspaceAccess));
     }
     if denied + failed + gone == ws_count
         && let Some(e) = failure

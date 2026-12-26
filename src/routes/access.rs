@@ -441,6 +441,14 @@ pub(crate) async fn definitions(
     out
 }
 
+/// What to do with roles given on a single item, when reading a vault's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnItems {
+    LeaveOut,
+    Count,
+    List,
+}
+
 /// The role assignments that reach `scope`, with role names, filtered to
 /// the roles that matter for a vault. For a certificate, roles given on the
 /// secret and the key that hold its private key are added.
@@ -450,13 +458,13 @@ async fn assignments(
     vault_id: &str,
     scope: &str,
     only_can_grant: bool,
-    below: bool,
+    on_items: OnItems,
     access: &mut Access,
 ) {
     let url = &state.config.management_url;
     // The list at the vault leaves out what was given on single items.
-    let on_items = async {
-        if below && !only_can_grant {
+    let eligible_on_items = async {
+        if on_items != OnItems::LeaveOut && !only_can_grant {
             Some(authz::eligible_assignments_below(&state.azure, session, url, scope).await)
         } else {
             None
@@ -477,8 +485,12 @@ async fn assignments(
             .then(|| authz::item_scope(vault_id, collection, name))
     });
     let [secret, key] = behind.each_ref().map(Option::as_deref);
-    let ((active, eligible), on_items, on_secret, on_key) =
-        tokio::join!(read(Some(scope)), on_items, read(secret), read(key));
+    let ((active, eligible), eligible_on_items, on_secret, on_key) = tokio::join!(
+        read(Some(scope)),
+        eligible_on_items,
+        read(secret),
+        read(key)
+    );
     let active = match active {
         Ok(a) => a,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -501,7 +513,7 @@ async fn assignments(
         }
     };
     access.eligible_on_items_unread =
-        matches!(&on_items, Some(Err(e)) if !crate::azure::share::no_licence(e));
+        matches!(&eligible_on_items, Some(Err(e)) if !crate::azure::share::no_licence(e));
     let eligible = match eligible {
         Ok(e) => e,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -518,15 +530,17 @@ async fn assignments(
             Vec::new()
         }
     };
-    // With `below`, assignments made on one item in the vault are kept
+    // Unless left out, assignments made on one item in the vault are kept
     // too, for the access review's per-item column.
     let keep = |a: &RoleAssignment| {
         applies_at(&a.scope, scope)
-            || (below && !only_can_grant && Origin::of(&a.scope, vault_id) == Origin::Item)
+            || (on_items != OnItems::LeaveOut
+                && !only_can_grant
+                && Origin::of(&a.scope, vault_id) == Origin::Item)
     };
     let mut active: Vec<RoleAssignment> = active.into_iter().filter(keep).collect();
     let mut eligible: Vec<RoleAssignment> = eligible.into_iter().filter(keep).collect();
-    match on_items {
+    match eligible_on_items {
         None => {}
         Some(Ok(list)) => {
             let on_item = |a: &RoleAssignment| Origin::of(&a.scope, vault_id) == Origin::Item;
@@ -562,13 +576,25 @@ async fn assignments(
     }
     let now = crate::azure::secrets::now_ts();
     eligible.retain(|a| a.span.when(now) != When::Over);
-    let mut guids = distinct_roles(active.iter().chain(eligible.iter()));
+    // Those only to be counted come after the rest, and have no word in the
+    // notes: the page doesn't show them.
+    let only_counted = |a: &RoleAssignment| {
+        on_items == OnItems::Count && Origin::of(&a.scope, vault_id) == Origin::Item
+    };
+    let all = || active.iter().chain(eligible.iter());
+    let mut guids = distinct_roles(all().filter(|a| !only_counted(a)));
+    let others = distinct_roles(all().filter(|a| only_counted(a)));
     if guids.len() > MAX_ROLES {
         access.notes.push(format!(
             "More than {MAX_ROLES} different roles are used here. Keyring looked up the first {MAX_ROLES}; assignments of the others are listed as \"Role not read\"."
         ));
         guids.truncate(MAX_ROLES);
     }
+    let room = MAX_ROLES - guids.len();
+    let more: Vec<String> = (others.into_iter().filter(|g| !guids.contains(g)))
+        .take(room)
+        .collect();
+    guids.extend(more);
     let defs = definitions(&state.azure, session, url, vault_id, guids).await;
     let mut unread_roles = 0;
     let mut entries = Vec::new();
@@ -588,10 +614,14 @@ async fn assignments(
             }
             Some(_) => continue,
             None => {
-                unread_roles += 1;
+                unread_roles += usize::from(!only_counted(a));
                 ("Role not read".to_owned(), false, Reach::ALL)
             }
         };
+        if only_counted(a) {
+            access.on_items += 1;
+            continue;
+        }
         let (principal_type, is_group, portal_url) = principal(&a.principal_type, &a.principal_id);
         entries.push(Entry {
             principal_id: a.principal_id.clone(),
@@ -662,7 +692,7 @@ async fn read(
     session: &CurrentSession,
     vault: &str,
     item: Option<(Kind, &str)>,
-    below: bool,
+    on_items: OnItems,
 ) -> Access {
     let vault_id = match super::audit::vault_id(state, session, vault).await {
         Ok(Some(id)) => id,
@@ -724,7 +754,7 @@ async fn read(
         &vault_id,
         &scope,
         !auth.rbac,
-        below,
+        on_items,
         &mut access,
     )
     .await;
@@ -739,7 +769,7 @@ pub(crate) async fn read_within(
     item: Option<(Kind, &str)>,
     limit: Duration,
 ) -> Access {
-    read_limited(state, session, vault, item, false, limit).await
+    read_limited(state, session, vault, item, OnItems::LeaveOut, limit).await
 }
 
 /// The vault's access with the assignments made on single items in it
@@ -750,7 +780,7 @@ pub(crate) async fn with_items_within(
     vault: &str,
     limit: Duration,
 ) -> Access {
-    read_limited(state, session, vault, None, true, limit).await
+    read_limited(state, session, vault, None, OnItems::List, limit).await
 }
 
 async fn read_limited(
@@ -758,10 +788,10 @@ async fn read_limited(
     session: &CurrentSession,
     vault: &str,
     item: Option<(Kind, &str)>,
-    below: bool,
+    on_items: OnItems,
     limit: Duration,
 ) -> Access {
-    match tokio::time::timeout(limit, read(state, session, vault, item, below)).await {
+    match tokio::time::timeout(limit, read(state, session, vault, item, on_items)).await {
         Ok(a) => a,
         Err(_) => Access {
             item: item.map(|(k, _)| k),
@@ -804,12 +834,9 @@ pub(super) async fn page(
     Path(vault): Path<String>,
 ) -> crate::routes::error::PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
-    let mut access = with_items_within(&state, &session, &vault, PAGE_TIMEOUT).await;
     // Who can reach the vault is the page's subject. The rest are counted, and
     // are in the CSV.
-    let all = access.entries.len();
-    access.entries.retain(|e| e.origin != Origin::Item);
-    access.on_items = all - access.entries.len();
+    let access = read_limited(&state, &session, &vault, None, OnItems::Count, PAGE_TIMEOUT).await;
     Ok(render(&AccessPage {
         csv_url: vault_ctx::vault_path(&vault, "/access.csv"),
         review_url: vault_ctx::vault_path(&vault, "/access/review"),

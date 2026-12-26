@@ -252,6 +252,20 @@ pub(crate) struct ShareForm {
     until: String,
 }
 
+impl ShareForm {
+    /// The object ID that the picker chose. Empty once another name was typed
+    /// over theirs, on a form that was shown again with no script there to drop
+    /// the pick: the name that can be seen counts.
+    fn picked(&self) -> &str {
+        let kept = self.picked_as.trim();
+        if kept.is_empty() || kept == self.who.trim() {
+            self.principal.trim()
+        } else {
+            ""
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "secrets/share.html")]
 struct SharePage {
@@ -286,11 +300,11 @@ fn page_for(
             .map(|f| crate::azure::pim::clean_line(&f.who, 254).unwrap_or_default())
             .unwrap_or_default(),
         picked_as: f
-            .filter(|f| is_guid(f.principal.trim()))
+            .filter(|f| is_guid(f.picked()))
             .map(|f| crate::azure::pim::clean_line(&f.who, 254).unwrap_or_default())
             .unwrap_or_default(),
         principal: f
-            .map(|f| f.principal.trim())
+            .map(ShareForm::picked)
             .filter(|p| is_guid(p))
             .map(str::to_ascii_lowercase)
             .unwrap_or_default(),
@@ -343,10 +357,7 @@ async fn recipient(
 ) -> Result<Principal, (FieldErrors, Refusal)> {
     let url = &state.config.graph_url;
     let typed = f.who.trim();
-    // The form was shown again with somebody picked, and another name was typed
-    // over theirs with no script there to drop the pick. The name counts.
-    let typed_over = !f.picked_as.is_empty() && f.picked_as.trim() != typed;
-    let picked = if typed_over { "" } else { f.principal.trim() };
+    let picked = f.picked();
     let bad = |msg: &str| (FieldErrors::one("who", msg), Refusal::SharePrincipal);
     let lookup = if !picked.is_empty() {
         if !is_guid(picked) {

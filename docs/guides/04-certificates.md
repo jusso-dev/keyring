@@ -130,7 +130,7 @@ Downloading the public certificate writes no event. A private key download shows
 | A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Remove this request** and try again |
 | A request is "Waiting to be signed" | Its issuer is `Unknown`, so Key Vault asks nobody to sign it. Take its signing request to a certificate authority and merge the signed certificate with the Azure portal or CLI. Keyring can't do either |
 | "That request has ended" | The certificate has a newer request than the one your page showed. Nothing was cancelled |
-| "This certificate's request hasn't finished" | Keyring doesn't change a certificate while a request for it is under way. Wait for it, or cancel it on the certificate's page |
+| "This certificate's request hasn't finished" | Keyring holds a certificate for a request that it made, until the request finishes or an hour has passed. Try the change again then, or cancel the request on the certificate's page if you don't need it |
 | Upload refused: password probably wrong | Start again and type the password. Key Vault's own message shows after "Key Vault said:" |
 | A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`) |
 

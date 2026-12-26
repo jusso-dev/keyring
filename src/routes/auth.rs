@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::entra::EntraAdvice;
 use crate::auth::oidc::{PendingLogin, SignInError, StepUpAsk};
-use crate::auth::session::{ABSOLUTE_TIMEOUT, IDLE_TIMEOUT};
+use crate::auth::session::{ABSOLUTE_TIMEOUT, IDLE_TIMEOUT, challenge_tag};
 use crate::auth::{CurrentSession, LOGIN_COOKIE, SESSION_COOKIE, cookies, crypto, return_to};
 use crate::routes::assets::render;
 use crate::routes::error::{PageError, Problem};
@@ -121,6 +121,7 @@ pub(super) async fn start(
         .and_then(|s| s.recovery())
         .unwrap_or_default();
     let (challenge, mfa_needed) = (recovery.claims, recovery.mfa);
+    let asked = challenge.as_deref().map(challenge_tag);
     let unsaved = q.reason.as_deref() == Some(REASON_UNSAVED);
     // A step-up sign-in before a sensitive action. What it asks for comes
     // from Keyring's settings, never from the request.
@@ -161,7 +162,8 @@ pub(super) async fn start(
         .begin_with(return_to.clone(), unsaved, claims, step_up, mfa)
         .await
     {
-        Ok((url, pending)) => {
+        Ok((url, mut pending)) => {
+            pending.asked = asked;
             let name = state.cookies.name(LOGIN_COOKIE);
             let json = serde_json::to_vec(&pending).expect("pending login serialises");
             let sealed = state.sealer.seal(&name, &json);
@@ -272,6 +274,7 @@ pub(super) async fn callback(
             if p.mfa {
                 s.set_mfa_asked();
             }
+            s.set_challenge_asked(p.asked);
             crate::audit::note_session(&s);
             crate::audit::set_action(crate::audit::Action::SessionSignIn);
             let mut res = Redirect::to(&p.return_to).into_response();

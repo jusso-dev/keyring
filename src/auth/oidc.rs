@@ -54,6 +54,11 @@ pub struct PendingLogin {
     /// that, so a second refusal shows a page instead of looping.
     #[serde(default)]
     pub mfa: bool,
+    /// Which service's challenge it asks Entra to meet, if one's: see
+    /// [`super::session::challenge_tag`]. One that comes back after that would
+    /// only come back again.
+    #[serde(default)]
+    pub asked: Option<String>,
 }
 
 /// Written by hand so state, nonce and the PKCE verifier never print.
@@ -461,6 +466,7 @@ impl Oidc {
                 unsaved,
                 step_up: step_up.is_some(),
                 mfa,
+                asked: None,
             },
         ))
     }
@@ -751,6 +757,7 @@ mod tests {
             unsaved: false,
             step_up: false,
             mfa: false,
+            asked: None,
         };
         let out = format!("{p:?}");
         for hidden in ["state-value", "nonce-value", "verifier-value"] {

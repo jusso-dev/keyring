@@ -499,6 +499,42 @@ async fn one_workspace_of_two_failing_still_shows_the_rest() {
     assert_coverage(p, 2, 2);
 }
 
+/// With neither answering, the panel goes by the one that somebody can do
+/// something about, whichever answers first.
+#[tokio::test]
+async fn two_workspaces_failing_in_their_own_ways() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "one");
+    *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+    let mut both = settings_to("logs-a", true);
+    both["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(settings_to("logs-b", false)["value"][0].clone());
+    *w.arm.state.diagnostics.lock().unwrap() = Some(both);
+    let access = "You don&#39;t have access to the Log Analytics workspace";
+    let gone = "wasn&#39;t found";
+    for (a, b, says) in [
+        (403, 403, access),
+        (403, 404, access),
+        (404, 403, access),
+        (404, 404, gone),
+        (404, 500, "error"),
+        (500, 404, "error"),
+        (403, 500, "error"),
+    ] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/logs-a".into(), a),
+            ("/workspaces/logs-b".into(), b),
+        ];
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        let p = panel(&html);
+        assert!(p.contains(says), "{a}, {b}: {p}");
+        assert_eq!(p.contains(gone), says == gone, "{a}, {b}: {p}");
+        assert_eq!(p.contains(access), says == access, "{a}, {b}: {p}");
+    }
+}
+
 #[tokio::test]
 async fn a_slow_workspace_never_holds_up_the_form() {
     let w = support::world().await;

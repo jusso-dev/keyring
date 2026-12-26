@@ -209,7 +209,8 @@ fn changed_problem(shell: Shell, vault: &str, kind: Kind, name: &str) -> Halt {
             StatusCode::CONFLICT,
             match kind {
                 Kind::Certificate => "This certificate changed since you opened it",
-                _ => "This key changed since you opened it",
+                Kind::Secret => "This secret changed since you opened it",
+                Kind::Key => "This key changed since you opened it",
             },
             format!(
                 "Someone saved a change to {name} after you opened the form, so nothing was saved. Open the form again to see the latest details, then make your change."

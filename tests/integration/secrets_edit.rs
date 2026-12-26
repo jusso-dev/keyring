@@ -1066,6 +1066,11 @@ async fn a_disable_is_of_the_version_that_was_on_the_page() {
     let off = [("state", "off"), ("version", seen.as_str())];
     let res = w.post(path, &off).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
+    let said = body_text(res).await;
+    assert!(
+        said.contains("This secret changed since you opened it"),
+        "{said}"
+    );
     assert!(kv.current("db-password").unwrap().enabled);
     // The page as it is now turns off the one it shows.
     let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;

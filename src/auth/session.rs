@@ -105,6 +105,14 @@ pub struct PendingImport {
     pub created: Instant,
 }
 
+/// A short name for a claims challenge, to know it again by. The challenge
+/// itself can be 4 KB, too much to carry round in a cookie.
+pub fn challenge_tag(claims: &str) -> String {
+    use base64::Engine;
+    let hash = ring::digest::digest(&ring::digest::SHA256, claims.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash.as_ref()[..12])
+}
+
 /// A row of an import that won't be written. Never holds the value.
 #[derive(Debug, Clone)]
 pub struct SkippedSecret {
@@ -294,6 +302,9 @@ pub struct Session {
     /// Azure Resource Manager wants is known only once it is asked, after the
     /// exchange for its token has worked.
     signed_in_for_mfa: AtomicBool,
+    /// The tag ([`challenge_tag`]) of the service's own challenge that this
+    /// session's sign-in passed on to Entra, if any.
+    challenge_asked: Mutex<Option<String>>,
     /// `acrs` and `auth_time` from the verified ID token, for step-up. See
     /// [`crate::auth::step_up`].
     sign_in: Mutex<SignInFacts>,
@@ -401,6 +412,18 @@ impl Session {
     pub fn signed_in_for_mfa(&self) -> bool {
         self.signed_in_for_mfa
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The challenge that the sign-in asked Entra to meet, from the sealed
+    /// sign-in cookie. Called by the sign-in callback only.
+    pub fn set_challenge_asked(&self, tag: Option<String>) {
+        *lock(&self.challenge_asked) = tag;
+    }
+
+    /// This session's sign-in asked Entra to meet these very `claims`. One
+    /// before it may have, but its tokens are gone.
+    pub fn was_challenged_with(&self, claims: &str) -> bool {
+        lock(&self.challenge_asked).as_ref() == Some(&challenge_tag(claims))
     }
 
     /// An exchange for this service worked: the MFA sign-in did its job there,
@@ -1144,6 +1167,7 @@ impl SessionStore {
             sign_in_wanted: Mutex::new(None),
             mfa_asked: AtomicU8::new(0),
             signed_in_for_mfa: AtomicBool::new(false),
+            challenge_asked: Mutex::default(),
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),

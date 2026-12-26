@@ -273,6 +273,28 @@ async fn workspaces_that_cannot_be_read_are_reported() {
     let res = w.get("/v/kv-test/audit.csv").await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
+    // One gone and one that a role would open: the role is what to ask for,
+    // whichever answers first.
+    for (a, b) in [(404, 403), (403, 404)] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/logs-a".into(), a),
+            ("/workspaces/logs-b".into(), b),
+        ];
+        let (_, html) = w.page("/v/kv-test/audit").await;
+        assert!(html.contains("Log Analytics Reader"), "{a}, {b}: {html}");
+        let res = w.get("/v/kv-test/audit.csv").await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{a}, {b}");
+    }
+    // One gone and one that is down: that one may be back in a minute.
+    for (a, b) in [(404, 503), (503, 404)] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/logs-a".into(), a),
+            ("/workspaces/logs-b".into(), b),
+        ];
+        let (status, html) = w.page("/v/kv-test/audit").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{a}, {b}: {html}");
+    }
+
     // Every workspace failing is still an error page.
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
         ("/workspaces/logs-a".into(), 503),

@@ -209,7 +209,7 @@ fn busy(shell: Shell, claim: NoClaim, check: &str) -> Halt {
         NoClaim::Requested => Problem::new(
             StatusCode::CONFLICT,
             "This certificate's request hasn't finished",
-            "Keyring doesn't change a certificate while a request for it is under way, so this wasn't sent. Wait for the request to finish, or cancel it on the certificate's page, then try again.",
+            "Keyring holds a certificate for a request that it made, until the request finishes or an hour has passed, so this wasn't sent. Try again then, or cancel the request on the certificate's page if you don't need it.",
         ),
         NoClaim::Tired => Problem::new(
             StatusCode::TOO_MANY_REQUESTS,

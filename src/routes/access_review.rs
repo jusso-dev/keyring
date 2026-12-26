@@ -649,7 +649,7 @@ async fn read_usage(
     let mut u = u;
     let m = workspaces.len();
     u.workspaces = m;
-    let (mut denied, mut failed, mut missing) = (0, 0, 0);
+    let (mut denied, mut failed, mut missing, mut gone) = (0, 0, 0, 0);
     let mut failure = None;
     for (_, r) in fanned.read {
         match r {
@@ -659,14 +659,15 @@ async fn read_usage(
             Err(e) => {
                 tracing::warn!(error = %e, "access review workspace query failed");
                 failed += 1;
-                failure.get_or_insert(e);
+                gone += usize::from(crate::routes::used_by::is_gone(&e));
+                crate::routes::used_by::keep_worse(&mut failure, e);
             }
         }
     }
     // Workspaces not reached in time.
     failed += fanned.skipped.len();
     u.answered = u.answers.len() + missing;
-    if denied == m {
+    if denied > 0 && denied + gone == m {
         return u.unavailable(
             "You don't have access to the Log Analytics workspace this vault logs to, so Keyring can't tell who used its items.",
             HINT_WORKSPACE,

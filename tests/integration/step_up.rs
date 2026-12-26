@@ -374,6 +374,33 @@ async fn a_new_sign_in_keeps_what_the_old_one_had() {
     assert!(w.state.sessions.get(id).unwrap().signed_in_for_mfa());
 }
 
+/// The sign-in remembers which service's challenge it passed on to Entra. The
+/// next one has its own tokens, so what one before it asked for says nothing.
+#[tokio::test]
+async fn a_sign_in_remembers_the_challenge_it_passed_on() {
+    let (mut w, _, _) = seeded(&[CONTEXT]).await;
+    let wants =
+        |n: u32| format!(r#"{{"access_token":{{"acrs":{{"essential":true,"value":"c{n}"}}}}}}"#);
+    for n in 1..=3 {
+        session(&w).set_recovery(Some(&wants(n)), true);
+        let res = step_up_round_trip(&w, Some(vec!["c1".into()]), None).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let cookies = res.headers().get_all("set-cookie");
+        let id = cookies
+            .iter()
+            .find_map(|v| v.to_str().unwrap().strip_prefix("keyring_session="))
+            .and_then(|v| v.split(';').next())
+            .unwrap();
+        w.cookie = format!("keyring_session={id}");
+        let new = session(&w);
+        assert!(new.signed_in_for_mfa());
+        for asked in 1..=4 {
+            let known = new.was_challenged_with(&wants(asked));
+            assert_eq!(known, asked == n, "{asked} after {n}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_ordinary_sign_in_is_not_held_to_the_step_up_rules() {
     let (w, _, _) = seeded(&[CONTEXT]).await;

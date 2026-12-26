@@ -642,6 +642,33 @@ async fn one_of_two_workspaces_failing() {
 }
 
 #[tokio::test]
+async fn two_workspaces_failing_in_their_own_ways() {
+    let w = world(true).await;
+    *w.arm.state.diagnostics.lock().unwrap() = Some(json!({"value": [
+        settings_to("logs-a", true)["value"][0].clone(),
+        settings_to("logs-b", false)["value"][0].clone(),
+    ]}));
+    let access = "You don't have access to the Log Analytics workspace";
+    let gone = "wasn't found";
+    for (a, b, denied, missing) in [
+        (403, 404, true, false),
+        (404, 403, true, false),
+        (404, 404, false, true),
+        (404, 500, false, false),
+        (500, 404, false, false),
+        (403, 500, false, false),
+    ] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/logs-a".into(), a),
+            ("/workspaces/logs-b".into(), b),
+        ];
+        let html = page(&w).await;
+        assert_eq!(html.contains(access), denied, "{a}, {b}: {html}");
+        assert_eq!(html.contains(gone), missing, "{a}, {b}: {html}");
+    }
+}
+
+#[tokio::test]
 async fn a_slow_workspace_still_returns_the_page() {
     let w = support::world_within(keyring::azure::fanout::Limits {
         concurrency: 2,

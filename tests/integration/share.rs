@@ -713,9 +713,16 @@ async fn azures_own_demand_for_mfa_leads_to_that_sign_in() {
         assert_eq!(asks("claims").as_deref(), Some(MFA_WANTED));
         assert_eq!(asks("prompt").as_deref(), Some("login"));
 
-        // Signed in so, and Azure still isn't content.
+        // Signed in with MFA for another service's sake: Entra has yet to hear
+        // of this one's challenge.
         let id = w.cookie.split('=').nth(1).unwrap();
-        w.state.sessions.get(id).unwrap().set_mfa_asked();
+        let session = w.state.sessions.get(id).unwrap();
+        session.set_mfa_asked();
+        let html = body_text(share_with(&w, BLAIR, "", &in_days(7)).await).await;
+        assert!(html.contains(">Sign in again</a>"), "{html}");
+
+        // Signed in for this one, and Azure still isn't content.
+        session.set_challenge_asked(Some(keyring::auth::session::challenge_tag(MFA_WANTED)));
         let res = share_with(&w, BLAIR, "", &in_days(7)).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{status}");
         let html = body_text(res).await;
@@ -1970,6 +1977,20 @@ async fn a_name_typed_over_an_earlier_pick_counts() {
             .clone()
     };
     assert_eq!(to(0), GUEST);
+    // Typed over and sent with a wrong date once more: the pick is gone, and
+    // doesn't come back with the form.
+    let fields = [
+        ("principal", principal.as_str()),
+        ("picked_as", picked_as.as_str()),
+        ("who", "gale@partner.example"),
+        ("until", ""),
+    ];
+    let again = body_text(w.post(FORM, &fields).await).await;
+    let kept = |f: &str| support::hidden_value(&again, f).unwrap();
+    assert_eq!(
+        (kept("principal"), kept("picked_as")),
+        (String::new(), String::new())
+    );
     // Left alone, the pick stands.
     assert_eq!(send("Blair Example").await, StatusCode::SEE_OTHER);
     assert_eq!(to(1), BLAIR);

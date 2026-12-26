@@ -320,6 +320,9 @@ pub(crate) struct Current {
     pub tags: BTreeMap<String, String>,
     /// A certificate's backing secret or key.
     pub managed: bool,
+    /// A certificate that hasn't been issued yet, which Key Vault has as
+    /// disabled.
+    pub unissued: bool,
 }
 
 impl Current {
@@ -332,6 +335,7 @@ impl Current {
             not_before: a.not_before,
             tags: tags.clone(),
             managed: false,
+            unissued: false,
         }
     }
 
@@ -347,6 +351,7 @@ pub(crate) enum Blocked {
     Managed,
     TooManyTags,
     StartsAfter,
+    Unissued,
 }
 
 /// What will happen to one item.
@@ -494,6 +499,12 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
         },
         Op::Enable | Op::Disable => {
             let on = *op == Op::Enable;
+            if cur.unissued {
+                return Plan::Blocked(
+                    Blocked::Unissued,
+                    "It isn't issued yet, so there is nothing to turn on or off. It is on once it is issued. Wait for that, or cancel its request on its page.".into(),
+                );
+            }
             if cur.enabled == on {
                 return Plan::NoChange(if on {
                     "Already enabled.".into()
@@ -582,7 +593,10 @@ impl Vault {
                 // As the list that they were ticked on.
                 let all = self.certs().list_with_pending().await?;
                 all.iter()
-                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()))
+                    .map(|i| Current {
+                        unissued: i.unissued(),
+                        ..of(i.name(), i.version(), &i.attributes, i.tags())
+                    })
                     .collect()
             }
             Kind::Key => {
@@ -607,7 +621,10 @@ impl Vault {
             Kind::Certificate => {
                 let b = self.certs().get_cert(name, None).await?;
                 let tags = b.tags.as_ref().unwrap_or(&none);
-                Current::of(name, b.version(), &b.attributes, tags)
+                Current {
+                    unissued: b.unissued(),
+                    ..Current::of(name, b.version(), &b.attributes, tags)
+                }
             }
             Kind::Key => {
                 let b = self.keys().get(name, None).await?;
@@ -1030,7 +1047,7 @@ pub(crate) async fn apply<K: Which>(
                         audit::refuse(match why {
                             Blocked::Managed => Refusal::ManagedItem,
                             Blocked::TooManyTags => Refusal::TagLimit,
-                            Blocked::StartsAfter => Refusal::InvalidRequest,
+                            Blocked::StartsAfter | Blocked::Unissued => Refusal::InvalidRequest,
                         });
                         Ok(Worked::Blocked(words))
                     }

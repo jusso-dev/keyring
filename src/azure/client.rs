@@ -375,13 +375,14 @@ fn claims_challenge(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-/// Have the next sign-in ask for `claims`. When they are an authentication
-/// context, which is how Azure asks for MFA, and this session's sign-in had
-/// already asked for that, another one would only lead back here.
+/// Have the next sign-in ask for `claims`. When a sign-in with MFA has asked
+/// Entra to meet that very challenge already, another one would only lead back
+/// here. One that Entra was never given is passed on, whatever else this
+/// session's sign-in asked for.
 fn stronger_sign_in(session: &Session, claims: &str, code: Option<String>) -> TokenError {
     let mfa = claims.contains("\"acrs\"");
     let code = crate::audit::safe_code(code.as_deref().unwrap_or("insufficient_claims"));
-    if mfa && session.signed_in_for_mfa() {
+    if mfa && session.signed_in_for_mfa() && session.was_challenged_with(claims) {
         return TokenError::MfaStillNeeded { code };
     }
     session.set_recovery(Some(claims), mfa);

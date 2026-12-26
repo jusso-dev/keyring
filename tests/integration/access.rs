@@ -610,6 +610,46 @@ async fn more_roles_than_keyring_looks_up_are_listed_unread() {
     }
 }
 
+/// Roles on single items are only counted on this page, so they don't use up
+/// the 50 or bring a note about roles that nobody can find on it.
+#[tokio::test]
+async fn roles_on_items_dont_crowd_out_those_on_the_vault() {
+    let w = world(true).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments.clear();
+        m.eligible.clear();
+        // Those on items come first in Azure's answer.
+        for n in 0..60 {
+            let guid = format!("eeeeeeee-0000-0000-0000-{n:012}");
+            let read = vec!["Microsoft.KeyVault/vaults/secrets/getSecret/action".to_owned()];
+            m.roles
+                .insert(guid.clone(), (format!("Custom {n:02}"), read));
+            let who = format!("cccccccc-0000-0000-0000-{n:012}");
+            let at = if n < 55 {
+                format!("{VAULT}/secrets/s{n}")
+            } else {
+                VAULT.to_owned()
+            };
+            m.assignments.push((at, guid, who, "User".into()));
+        }
+    }
+    let (_, html) = page(&w, "/v/kv-test/access").await;
+    for n in 55..60 {
+        assert!(html.contains(&format!("Custom {n}")), "{n}: {html}");
+    }
+    assert!(!html.contains("Role not read"), "{html}");
+    assert!(!html.contains("different roles are used here"), "{html}");
+    assert!(html.contains("5 assignments"), "{html}");
+    assert!(
+        html.contains("55 more role assignments are on a single secret, certificate or key"),
+        "{html}"
+    );
+    // The CSV has them all, so there it is said.
+    let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+    assert!(csv.contains("Role not read"), "{csv}");
+}
+
 /// The file is what an auditor sorts and keeps, so every cell of it is held to
 /// what each person can do, for both kinds of vault.
 #[tokio::test]

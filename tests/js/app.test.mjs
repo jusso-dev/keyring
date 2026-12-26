@@ -183,8 +183,21 @@ test("key presses do not reset the idle timer", () => {
 // The server renewed the session, and no page was loaded to say so.
 test("a download keeps the page from saying the session ended", () => {
   // What `closest` finds for the script's selector, on a link and in the text.
-  const link = (href) => ({ closest: (s) => (s === "a[href]:not([href^='#'])" && !href.startsWith("#") ? {} : null) });
-  for (const [target, kept] of [[link("/expiry.csv"), true], [link("#main"), false], [{}, false]]) {
+  const link = (href) => ({
+    closest(s) {
+      assert.equal(s, "a[href^='/']:not([href*='#'])");
+      return href.startsWith("/") && !href.includes("#") ? {} : null;
+    },
+  });
+  const cases = [
+    [link("/expiry.csv"), true],
+    [link("#main"), false],
+    [link("/v/kv-test/secrets/a#versions-heading"), false],
+    [link("mailto:kim@example.com"), false],
+    [link("https://portal.azure.com/"), false],
+    [{}, false],
+  ];
+  for (const [target, kept] of cases) {
     const p = idle();
     p.clock.advance(50 * 60_000);
     p.doc.dispatch("click", { target });

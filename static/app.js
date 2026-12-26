@@ -362,8 +362,8 @@
     };
     // A download leaves its page open, and keeps the session going all the same.
     function asked(e) {
-      var link = e.type === "submit" || (e.target.closest && e.target.closest("a[href]:not([href^='#'])"));
-      if (link && state !== "out") setTimeout(used, 2000);
+      var ours = e.type === "submit" || (e.target.closest && e.target.closest("a[href^='/']:not([href*='#'])"));
+      if (ours && state !== "out") setTimeout(used, 2000);
     }
     document.addEventListener("click", asked);
     document.addEventListener("submit", asked);
