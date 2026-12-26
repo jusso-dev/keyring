@@ -730,11 +730,36 @@ async fn a_full_target_says_which_side_has_the_tag_too_many() {
                 v.tags.insert("keyring-reveal".into(), "copy-only".into());
             }
         });
-        let html = body_text(t.w.get(REVIEW).await).await;
+        let (status, html) = t.w.page(REVIEW).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(html.contains(advice), "{own}: {html}");
+        assert!(!html.contains("<button type=\"submit\">Copy"), "{html}");
+        // One tag was put on the source after the review.
+        let (tag, value) = t
+            .source
+            .current("db-password")
+            .unwrap()
+            .tags
+            .pop_last()
+            .unwrap();
+        let on_source = |f: &dyn Fn(&mut std::collections::BTreeMap<String, String>)| {
+            let mut all = t.source.secrets.lock().unwrap();
+            f(&mut all
+                .get_mut("db-password")
+                .unwrap()
+                .versions
+                .last_mut()
+                .unwrap()
+                .tags);
+        };
+        on_source(&|tags| drop(tags.remove(&tag)));
+        let html = t.w.page(REVIEW).await.1;
+        on_source(&|tags| drop(tags.insert(tag.clone(), value.clone())));
         let (status, html) = confirm_reviewed(&t, &html).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(html.contains(advice), "{own}: {html}");
         assert_eq!(t.target.version_count("db-password"), 1);
+        assert_eq!(t.value_reads(), 0, "refused before the value is read");
     }
 }
 
@@ -957,6 +982,92 @@ async fn the_review_says_when_the_copy_turns_a_secret_back_on() {
     assert!(html.contains(says), "{html}");
     let (_, html) = t.w.page(&REVIEW.replace("&enabled=on", "")).await;
     assert!(!html.contains(says), "{html}");
+}
+
+/// And when it turns off one that is in use, instead of saying that whatever
+/// reads it gets the new value.
+#[tokio::test]
+async fn the_review_says_when_the_copy_turns_a_live_secret_off() {
+    let t = two(&[]).await;
+    let off = "is enabled now, and this copy turns it off.";
+    let gets_it = "anything that reads it gets the new value";
+    let unticked = REVIEW.replace("&enabled=on", "");
+    let (_, html) = t.w.page(&unticked).await;
+    assert!(!html.contains(off), "a new secret: {html}");
+    t.target.put("db-password", "old");
+    let (_, html) = t.w.page(&unticked).await;
+    assert!(html.contains(off) && !html.contains(gets_it), "{html}");
+    let (_, html) = t.w.page(REVIEW).await;
+    assert!(!html.contains(off) && html.contains(gets_it), "{html}");
+}
+
+/// Back from the review, the form is as it was filled in.
+#[tokio::test]
+async fn the_form_comes_back_as_it_was() {
+    let t = two(&[]).await;
+    let ticked = |html: &str| -> Vec<String> {
+        let boxes = html
+            .split("type=\"checkbox\" value=\"on\"")
+            .collect::<Vec<_>>();
+        boxes
+            .windows(2)
+            .filter(|w| w[1].starts_with(" checked"))
+            .map(|w| {
+                let name = w[0].rsplit("name=\"").next().unwrap();
+                name.split('"').next().unwrap().to_owned()
+            })
+            .collect()
+    };
+    for picked in [
+        &["content_type", "tags", "dates", "enabled"][..],
+        &["tags", "enabled"],
+        &["dates"],
+        &[],
+    ] {
+        let boxes: String = picked.iter().map(|b| format!("&{b}=on")).collect();
+        let (_, review) =
+            t.w.page(&format!(
+                "{COPY}/review?to_vault=kv-prod&to_name=db-2{boxes}"
+            ))
+            .await;
+        let link = review.split("\">Back to the form</a>").next().unwrap();
+        let link = link.rsplit("href=\"").next().unwrap().replace("&#38;", "&");
+        let (status, form) = t.w.page(&link).await;
+        assert_eq!(status, StatusCode::OK, "{link}");
+        assert_eq!(ticked(&form), picked, "{link}");
+        assert!(
+            form.contains("value=\"kv-prod\" selected"),
+            "{link}: {form}"
+        );
+        assert!(form.contains("name=\"to_name\" type=\"text\" value=\"db-2\""));
+    }
+}
+
+/// What to do about a missing owner is something that can be done.
+#[tokio::test]
+async fn a_copy_with_no_owner_says_whose_it_lacks() {
+    let t = two(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    let untagged = REVIEW.replace("&tags=on", "");
+    let (_, html) = t.w.page(REVIEW).await;
+    assert!(
+        html.contains("has no owner. Give it one with Edit details first. Nothing"),
+        "{html}"
+    );
+    let (_, html) = t.w.page(&untagged).await;
+    assert!(
+        html.contains("first, then tick Tags to bring it. Nothing"),
+        "{html}"
+    );
+    t.source.put_with("db-password", VALUE, |v| {
+        v.tags.insert("owner".into(), "ops@example.com".into());
+    });
+    let (_, html) = t.w.page(&untagged).await;
+    assert!(
+        html.contains("tick Tags to bring the owner with the copy. Nothing"),
+        "{html}"
+    );
+    let (status, _) = t.w.page(REVIEW).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 /// Search and Expiry keep what they read of a vault. A copy changes a vault

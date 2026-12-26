@@ -497,7 +497,7 @@ fn azure_refused(
             "Not revoked yet",
             "PIM doesn't end access in the first five minutes after it's given, so the person can still read this secret. Nothing was changed.",
         )
-        .with_hint("Revoke it again in a few minutes. To stop them reading it before then, disable the secret: nobody can read it while it's disabled.")
+        .with_hint("Revoke it again in a few minutes. To stop them reading it before then, disable the secret, which turns off its current version, and with the Azure portal or CLI any older version that is still enabled: a share is of them all.")
         .leading_to(item, "Back to the secret"),
         AzureError::Status { code: Some(c), .. } if c == crate::azure::pim::POLICY_FAILED => {
             use crate::azure::pim::BrokenRule as B;

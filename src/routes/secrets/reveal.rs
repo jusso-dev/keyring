@@ -176,6 +176,13 @@ impl RevealedPage {
     fn is_malformed(&self) -> bool {
         matches!(self.shown, Shown::Malformed)
     }
+
+    /// The content type looks like one of Keyring's own, but isn't one that
+    /// this version knows, so its form is that of a plain value.
+    fn is_unknown_type(&self) -> bool {
+        crate::secret_types::classify(Some(&self.row.content_type))
+            == crate::secret_types::ContentKind::Unknown
+    }
 }
 
 /// The page shown when someone tries to read or change a certificate's

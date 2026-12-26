@@ -402,7 +402,7 @@ pub(crate) async fn create_again(
         && let Ok(v) = api(state, session, vault).versions(name).await
         && !v.is_empty()
     {
-        errors.push("name", taken(name));
+        errors.push("name", taken(name, &v));
     }
     errors.extend(asked.errors);
     let suggest = tag_rows::for_vault(state, session, vault).await;
@@ -456,8 +456,13 @@ pub(crate) async fn value_again(
     ))
 }
 
-/// What's wrong with a new secret's name that is in use.
-fn taken(name: &str) -> String {
+/// What's wrong with a new secret's name that `versions` have already.
+fn taken(name: &str, versions: &[SecretItem]) -> String {
+    if is_managed(versions) {
+        return format!(
+            "The certificate {name} keeps its private key in a secret with this name. Pick another name."
+        );
+    }
     format!(
         "There's already a secret called {name}. Pick another name, or open it and set a new value."
     )
@@ -526,8 +531,8 @@ pub(crate) async fn create(
     // list, and Keyring also takes a 404 to mean the name is free.
     match api.versions(&name).await {
         Ok(v) if v.is_empty() => {}
-        Ok(_) => {
-            let errors = FieldErrors::one("name", taken(&name));
+        Ok(v) => {
+            let errors = FieldErrors::one("name", taken(&name, &v));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             return Ok(form_page(
                 shell,

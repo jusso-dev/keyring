@@ -629,14 +629,16 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
 
     // Source has 15 ordinary tags; target already has `keyring-reveal=copy-only`.
     // Copying with `tags=on` would create 16 tags -> must refuse with 422 before writing!
-    w.kv.state.put("full-tags", "val");
-    {
+    // The last of them comes after the review, which would refuse it itself.
+    let tag_source = |from: usize, to: usize| {
         let mut secrets = w.kv.state.secrets.lock().unwrap();
         let tags = &mut secrets.get_mut("full-tags").unwrap().versions[0].tags;
-        for i in 0..15 {
+        for i in from..to {
             tags.insert(format!("t{i}"), "x".into());
         }
-    }
+    };
+    w.kv.state.put("full-tags", "val");
+    tag_source(0, 14);
     dst.put("full-tags", "existing");
     dst.secrets
         .lock()
@@ -651,6 +653,7 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
         .page("/v/kv-test/secrets/full-tags/copy/review?to_vault=kv-dst&to_name=full-tags&tags=on&enabled=on")
         .await;
     let seen = support::hidden_value(&html, "seen").unwrap();
+    tag_source(14, 15);
     let res = w
         .post(
             "/v/kv-test/secrets/full-tags/copy",

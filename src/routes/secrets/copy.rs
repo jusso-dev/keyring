@@ -93,6 +93,30 @@ impl Bring {
             enabled: f.enabled.is_some(),
         }
     }
+
+    /// As a form's address has it: the boxes that are ticked, by name.
+    fn param(self) -> String {
+        let ticked = [
+            (self.content_type, "content_type"),
+            (self.tags, "tags"),
+            (self.dates, "dates"),
+            (self.enabled, "enabled"),
+        ];
+        let names: Vec<&str> = (ticked.iter().filter(|(on, _)| *on))
+            .map(|(_, name)| *name)
+            .collect();
+        names.join(".")
+    }
+
+    fn of_param(param: &str) -> Self {
+        let has = |name| param.split('.').any(|p| p == name);
+        Self {
+            content_type: has("content_type"),
+            tags: has("tags"),
+            dates: has("dates"),
+            enabled: has("enabled"),
+        }
+    }
 }
 
 /// A target that passed every check: a vault the person can see (its
@@ -138,6 +162,11 @@ impl AtTarget {
         }
     }
 
+    /// It exists, and is enabled now.
+    fn is_enabled(&self) -> bool {
+        matches!(self, Self::Exists(v) if v[0].attributes.is_enabled())
+    }
+
     /// It exists, and is disabled now.
     fn is_disabled(&self) -> bool {
         matches!(self, Self::Exists(v) if !v[0].attributes.is_enabled())
@@ -175,6 +204,12 @@ struct ReviewPage {
     expiry_dropped: bool,
     /// `KEYRING_REQUIRE_OWNER` is on and the copy would have no owner.
     owner_missing: bool,
+    /// The source has an owner to bring.
+    has_owner: bool,
+    /// [`tag_limit`], when the copy would have too many tags.
+    tag_limit: Option<String>,
+    /// The form again, with what was picked on it.
+    form_url: String,
     /// [`DATES_CLASH`], when a date brought doesn't fit one kept there.
     dates_clash: Option<&'static str>,
     /// The source's reveal limit. `none` refuses the copy.
@@ -191,6 +226,7 @@ impl ReviewPage {
             AtTarget::Deleted | AtTarget::Managed | AtTarget::Unknown
         ) && !self.owner_missing
             && self.dates_clash.is_none()
+            && self.tag_limit.is_none()
             && !self.limit.refuses_reveal()
     }
 
@@ -242,6 +278,23 @@ const DATES_CLASH: &str = "The start date would be on or after the expiry date, 
 
 fn form_path(vault: &str, name: &str) -> String {
     vault_path(vault, &format!("/secrets/{name}/copy"))
+}
+
+/// The form's address with what was picked on it, so far as that could be a
+/// target. Nothing else from the request is in it.
+fn picked_path(vault: &str, name: &str, to: (&str, &str), bring: Bring) -> String {
+    let mut path = form_path(vault, name);
+    let (to_vault, to_name) = (to.0.trim(), to.1.trim());
+    if is_valid_vault_name(to_vault) {
+        path = format!("{path}?to_vault={to_vault}");
+        if is_valid_object_name(to_name) {
+            path = format!("{path}&to_name={to_name}");
+        }
+        if bring != Bring::ALL {
+            path = format!("{path}&bring={}", bring.param());
+        }
+    }
+    path
 }
 
 /// Read the source secret's versions once and check its reveal limit before
@@ -314,24 +367,17 @@ fn check_copyable_source(
 }
 
 /// Step-up before the form, the review and the copy. Comes back to the form,
-/// with the target that was picked if it could be one. Nothing else from the
-/// request is in its address.
+/// at [`picked_path`].
 fn copy_step_up(
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
     vault: &str,
     name: &str,
-    (to_vault, to_name): (&str, &str),
+    to: (&str, &str),
+    bring: Bring,
 ) -> Result<Shell, Halt> {
-    let mut back = form_path(vault, name);
-    let (to_vault, to_name) = (to_vault.trim(), to_name.trim());
-    if is_valid_vault_name(to_vault) {
-        back = format!("{back}?to_vault={to_vault}");
-        if is_valid_object_name(to_name) {
-            back = format!("{back}&to_name={to_name}");
-        }
-    }
+    let back = picked_path(vault, name, to, bring);
     crate::routes::step_up::require(
         state,
         &session.0,
@@ -413,6 +459,8 @@ pub(crate) struct PageQuery {
     to_vault: String,
     #[serde(default)]
     to_name: String,
+    /// See [`Bring::param`]. Everything is ticked without it.
+    bring: Option<String>,
 }
 
 async fn page_inner(
@@ -428,7 +476,8 @@ async fn page_inner(
     let (shell, _) = check_copyable_source(shell, &vault, &name, item)?;
     // Before the form is filled in: a new sign-in would lose what was picked.
     let target = (q.to_vault.as_str(), q.to_name.as_str());
-    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
+    let bring = q.bring.as_deref().map_or(Bring::ALL, Bring::of_param);
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target, bring)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
     let prefill_vault = vaults
@@ -452,7 +501,7 @@ async fn page_inner(
             vault,
             name,
             vaults,
-            bring: Bring::ALL,
+            bring,
             errors: FieldErrors::new(),
         })
         .into_response(),
@@ -515,7 +564,8 @@ async fn review_inner(
     let (name, shell) = checked_name(&name, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let target = (f.to_vault.as_str(), f.to_name.as_str());
-    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
+    let bring = Bring::from_form(&f);
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target, bring)?;
     let (shell, item) = check_copyable_source(shell, &vault, &name, item)?;
     let back = form_path(&vault, &name);
     let (shell, vaults) = visible_vaults(&state, &session, shell, &back).await?;
@@ -530,14 +580,17 @@ async fn review_inner(
     let page = ReviewPage {
         limit,
         carried,
-        bring: Bring::from_form(&f),
+        bring,
         content_type: item.content_type.clone().unwrap_or_default(),
         tag_count: tags_to_bring(&item),
         has_start: a.not_before.is_some(),
         has_expiry: a.expires.is_some(),
         expiry_dropped: a.expires.is_some_and(|e| e <= now_ts()),
-        owner_missing: owner_missing(&item, Bring::from_form(&f), state.config.require_owner),
-        dates_clash: dates_clash(&item, Bring::from_form(&f), &at_target).then_some(DATES_CLASH),
+        owner_missing: owner_missing(&item, bring, state.config.require_owner),
+        has_owner: crate::owner::owner_of(item.tags()).is_some(),
+        tag_limit: tag_limit(&item, bring, &at_target, &target),
+        form_url: picked_path(&vault, &name, (&target.vault, &target.name), bring),
+        dates_clash: dates_clash(&item, bring, &at_target).then_some(DATES_CLASH),
         at_target,
         to_vault: target.vault,
         to_name: target.name,
@@ -642,6 +695,40 @@ fn dates_clash(item: &SecretItem, bring: Bring, at_target: &AtTarget) -> bool {
     crate::routes::secrets::form::dates_clash(&body.attributes, versions)
 }
 
+/// Why the copy would have more tags than Key Vault takes, if it would. The
+/// reveal limit goes along with whichever side's tags the copy has.
+fn tag_limit(item: &SecretItem, bring: Bring, at_target: &AtTarget, t: &Target) -> Option<String> {
+    let nothing = crate::secret::Secret::new(String::new());
+    let body = body_for(item, nothing, bring, &at_target.tags());
+    let max = crate::routes::secrets::form::MAX_TAGS;
+    body.tags.filter(|tags| tags.len() > max)?;
+    // With none of the source's own tags in it, the target is what's full.
+    let what_to_do = if bring.tags && tags_to_bring(item) > 0 {
+        "Untick Tags or remove a tag first."
+    } else {
+        "Remove a tag from it there first."
+    };
+    Some(format!(
+        "Carrying the reveal limit onto {} in {} would pass Key Vault's {max} tags. {what_to_do}",
+        t.name, t.vault
+    ))
+}
+
+/// The page for [`tag_limit`], in answer to the post.
+fn too_many_tags(shell: Shell, why: &str, back: &str) -> Halt {
+    crate::audit::refuse(Refusal::TagLimit);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Not copied",
+            format!("{why} Nothing was copied."),
+        )
+        .returning_to(back),
+    )
+    .into()
+}
+
 /// "Not copied", with the role to ask for on a 403, or Key Vault's error
 /// code. Never Key Vault's message.
 fn not_copied(shell: Shell, err: &AzureError, name: &str, t: &Target, back: &str) -> Halt {
@@ -722,8 +809,9 @@ async fn apply_inner(
     let (place, shell) = crate::routes::audit_gate::reserve_another(&state, shell)?;
     let (shell, item) = load_source_before_step_up(&state, &session, shell, &vault, &name).await?;
     let target = (f.to_vault.as_str(), f.to_name.as_str());
-    let shell = copy_step_up(&state, &session, shell, &vault, &name, target)?;
-    let back = form_path(&vault, &name);
+    let bring = Bring::from_form(&f);
+    let shell = copy_step_up(&state, &session, shell, &vault, &name, target, bring)?;
+    let back = picked_path(&vault, &name, target, bring);
     let source_path = vault_path(&vault, &format!("/secrets/{name}"));
 
     // The target, from the form: well-formed, and a vault the person can
@@ -762,7 +850,7 @@ async fn apply_inner(
     // KEYRING_REQUIRE_OWNER on, it must bring an owner: refused before the
     // value is read.
     let (shell, item) = check_copyable_source(shell, &vault, &name, item)?;
-    if owner_missing(&item, Bring::from_form(&f), state.config.require_owner) {
+    if owner_missing(&item, bring, state.config.require_owner) {
         crate::audit::refuse(Refusal::OwnerRequired);
         return Err(no_store(
             PageError::new(
@@ -853,6 +941,10 @@ async fn apply_inner(
         ));
     }
 
+    if let Some(why) = tag_limit(&item, bring, &at_target, &target) {
+        return Err(too_many_tags(shell, &why, &back));
+    }
+
     // The read, as the person. On failure nothing is written.
     let bundle = match api(&state, &session, &vault).get_value(&name, None).await {
         Ok(b) => b,
@@ -875,11 +967,7 @@ async fn apply_inner(
             &source_path,
         ));
     }
-    if owner_missing(
-        &bundle.item,
-        Bring::from_form(&f),
-        state.config.require_owner,
-    ) {
+    if owner_missing(&bundle.item, bring, state.config.require_owner) {
         crate::audit::refuse(Refusal::OwnerRequired);
         return Err(PageError::new(
             shell,
@@ -897,7 +985,12 @@ async fn apply_inner(
     let source_tags = crate::reveal_limit::carry(bundle.item.tags(), item.tags());
     let mut source = bundle.item.clone();
     source.tags = Some(source_tags);
-    let mut body = body_for(&source, bundle.value, Bring::from_form(&f), &target_tags);
+    // The review and the check above refuse this too, before the read.
+    if let Some(why) = tag_limit(&source, bring, &at_target, &target) {
+        drop(bundle);
+        return Err(too_many_tags(shell, &why, &back));
+    }
+    let mut body = body_for(&source, bundle.value, bring, &target_tags);
     if let AtTarget::Exists(v) = &at_target {
         keep_targets(&mut body, &v[0]);
         // The review refuses this too; the source may have changed since.
@@ -912,35 +1005,9 @@ async fn apply_inner(
             ));
         }
     }
-    // With none of the source's own tags in it, the target is what's full.
-    let what_to_do = if Bring::from_form(&f).tags && tags_to_bring(&source) > 0 {
-        "Untick Tags or remove a tag first."
-    } else {
-        "Remove a tag from it there first."
-    };
-    if body
-        .tags
-        .as_ref()
-        .is_some_and(|t| t.len() > crate::routes::secrets::form::MAX_TAGS)
-    {
-        drop(body);
-        crate::audit::refuse(Refusal::TagLimit);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Not copied",
-                format!(
-                    "Carrying the reveal limit onto {} in {} would pass Key Vault's {} tags. {what_to_do} Nothing was copied.",
-                    target.name,
-                    target.vault,
-                    crate::routes::secrets::form::MAX_TAGS
-                ),
-            )
-            .returning_to(&back),
-        )
-        .into());
-    }
+    // The value was read and is about to be used: that is this request's own
+    // event, however the write goes, or if the time runs out during it.
+    crate::audit::succeed();
 
     // The write, as the person, with its own audit event on the target.
     // The target's kept list is dropped, as `forget_on_change` does for
@@ -975,9 +1042,7 @@ async fn apply_inner(
             Ok(res)
         }
         Err(err) => {
-            // The read went through, so the request's own event (the
-            // read) is a success. The write's event says how it failed.
-            crate::audit::succeed();
+            // The write's own event says how it failed.
             Err(not_copied(shell, &err, &name, &target, &back))
         }
     }

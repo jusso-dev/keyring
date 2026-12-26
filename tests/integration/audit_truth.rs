@@ -646,8 +646,16 @@ async fn a_refusal_is_logged_with_the_rule_it_broke() {
             found.map(|v| v.version.clone()).unwrap_or_default()
         };
         let mut form = c.form.to_vec();
+        // The review would refuse this itself, so the limit goes on after it.
+        let put_tags = |tags| {
+            let mut all = w.kv.state.secrets.lock().unwrap();
+            let versions = &mut all.get_mut("db-password").unwrap().versions;
+            std::mem::replace(&mut versions.last_mut().unwrap().tags, tags)
+        };
+        let tags = put_tags(Default::default());
         let review = format!("{COPY}/review?to_vault=kv-test&to_name=other");
         let (_, review) = w.page(&review).await;
+        put_tags(tags);
         let seen = support::hidden_value(&review, "seen").unwrap_or_default();
         for (name, value) in &mut form {
             match *name {
@@ -947,7 +955,18 @@ async fn too_many_tags_to_keep_is_what_the_event_says() {
             }
             "copy" => {
                 let to = "to_vault=kv-test&to_name=full";
+                // The limit is put on after the review, which would say so.
+                let limit = |on: bool| {
+                    let mut all = s.secrets.lock().unwrap();
+                    let v = &mut all.get_mut("source").unwrap().versions[0];
+                    v.tags.clear();
+                    if on {
+                        limited(v);
+                    }
+                };
+                limit(false);
                 let (_, html) = w.page(&format!("{here}/source/copy/review?{to}")).await;
+                limit(true);
                 form.push((
                     "seen",
                     support::hidden_value(&html, "seen").unwrap_or_default(),

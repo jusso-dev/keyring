@@ -70,7 +70,7 @@
 
 </div>
 
-{% if rotation.is_some() || rotation_note.is_some() %}
+{% if !row.managed && (rotation.is_some() || rotation_note.is_some()) %}
 <section aria-labelledby="rotation-heading">
   <h2 id="rotation-heading">Rotation policy</h2>
   {% if let Some(note) = rotation_note %}

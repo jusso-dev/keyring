@@ -241,6 +241,70 @@ async fn rotate_now_makes_a_new_version() {
     assert_eq!(w.kv.state.key_versions("app-key"), 2);
 }
 
+/// The version that a disabled key has stays disabled, whatever Key Vault
+/// makes of the new one.
+#[tokio::test]
+async fn rotating_a_disabled_key_says_what_stays_off() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.add_key_with("on", "RSA", |_| {});
+    kv.add_key_with("off", "RSA", |k| k.enabled = false);
+    let can = "can still be decrypted or verified";
+    for (name, off) in [("on", false), ("off", true)] {
+        let path = format!("/v/kv-test/keys/{name}/rotate");
+        let (_, html) = w.page(&path).await;
+        assert_eq!(html.contains(can), !off, "{html}");
+        assert_eq!(html.contains("This key is disabled now."), off, "{html}");
+        let seen = support::hidden_value(&html, "seen").unwrap();
+        let res = w.post(&path, &[("seen", &seen)]).await;
+        let html = w.landed(res).await;
+        assert!(html.contains("is now current"), "{html}");
+        let said = html.contains("The version before it is still disabled.");
+        assert_eq!(said, off, "{html}");
+        let works = html.contains("Older versions still work for decrypting");
+        assert_eq!(works, !off, "{html}");
+    }
+}
+
+/// A certificate's key and secret aren't anybody's to rotate or set, so
+/// nothing says to.
+#[tokio::test]
+async fn what_a_certificate_holds_gets_advice_that_fits() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let (_, html) = w.page("/v/kv-test/keys/web-tls").await;
+    assert!(
+        html.contains("This key belongs to the certificate"),
+        "{html}"
+    );
+    assert!(!html.contains("Rotation policy"), "{html}");
+    assert!(!html.contains("when someone rotates it"), "{html}");
+    let (_, html) = w.page("/v/kv-test/keys/web-tls/rotate").await;
+    let link = "href=\"/v/kv-test/certificates/web-tls\">Open the certificate</a>";
+    assert!(html.contains(link), "{html}");
+    for (path, fields) in [
+        (
+            "keys/-/new",
+            vec![
+                ("name", "web-tls"),
+                ("kty", "RSA"),
+                ("key_size", "2048"),
+                ("op-sign", "on"),
+                ("enabled", "on"),
+            ],
+        ),
+        (
+            "secrets/-/new",
+            vec![("name", "web-tls"), ("value", "x"), ("enabled", "on")],
+        ),
+    ] {
+        let res = w.post(&format!("/v/kv-test/{path}"), &fields).await;
+        let html = body_text(res).await;
+        assert!(html.contains("The certificate web-tls "), "{path}: {html}");
+        assert!(!html.contains("or open it"), "{path}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn rotation_policy_read_and_save() {
     let w = support::world().await;

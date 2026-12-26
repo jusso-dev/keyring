@@ -99,6 +99,43 @@ async fn rollback_confirms_then_makes_a_new_version_with_the_old_value() {
     );
 }
 
+/// A rollback that can't be written is refused before the old value is read,
+/// and before anybody is asked to confirm it.
+#[tokio::test]
+async fn a_rollback_with_a_tag_too_many_reads_nothing() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    let old = kv.put_with("db-password", "a", |v| {
+        v.tags.insert("keyring-reveal".into(), "copy-only".into());
+    });
+    kv.put_with("db-password", "b", |v| {
+        v.tags = (0..15).map(|i| (format!("t{i}"), "x".into())).collect();
+    });
+    let path = "/v/kv-test/secrets/db-password/rollback";
+    let _guard = kv.no_value_reads();
+    let (status, html) = w.page(&format!("{path}?version={old}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Too many tags"), "{html}");
+    let res = w.post(path, &[("version", &old)]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(kv.version_count("db-password"), 2);
+}
+
+#[tokio::test]
+async fn a_rollback_of_a_disabled_secret_promises_no_reads() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    let old = kv.put("db-password", "a");
+    let picks_up = "Anything using this secret picks up the old value";
+    let page = format!("/v/kv-test/secrets/db-password/rollback?version={old}");
+    kv.put("db-password", "b");
+    assert!(w.page(&page).await.1.contains(picks_up));
+    kv.put_with("db-password", "c", |v| v.enabled = false);
+    let (_, html) = w.page(&page).await;
+    assert!(html.contains("The new version is disabled"), "{html}");
+    assert!(!html.contains(picks_up), "{html}");
+}
+
 #[tokio::test]
 async fn rollback_refuses_current_unknown_and_forged() {
     let mut w = support::world().await;

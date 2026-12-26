@@ -67,11 +67,11 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 11. On the key's page, select **Rotate now**.
 
-    "Key Vault will make a new version of the key, and it becomes current." "Older versions stay, so data encrypted or signed with them can still be decrypted or verified." **Used by in the last 30 days** below lists what used the key lately.
+    "Key Vault will make a new version of the key, and it becomes current." "Older versions stay, so data encrypted or signed with them can still be decrypted or verified." For a key that is disabled the page says instead that the version it has stays disabled, and that the new one may be enabled. **Used by in the last 30 days** below lists what used the key lately.
 
 12. Select **Make a new version**.
 
-    Keyring says "Rotated" and the name, the new version, and "Older versions still work for decrypting and verifying."
+    Keyring says "Rotated" and the name, the new version, and "Older versions still work for decrypting and verifying.", or for a key that was disabled, "The version before it is still disabled."
 
 ### Edit details, disable, delete
 

@@ -75,7 +75,7 @@ Not yet confirmed on a real tenant: every sharing step but the recipient's email
 
    Keyring says "Revoked the share of" the secret. "Azure can take a few minutes to apply it."
 
-   Shared by mistake a moment ago? PIM doesn't end access in its first five minutes, and Keyring says "Not revoked yet". The person can still read the secret until you revoke it again a few minutes later, so disable the secret if they mustn't.
+   Shared by mistake a moment ago? PIM doesn't end access in its first five minutes, and Keyring says "Not revoked yet". The person can still read the secret until you revoke it again a few minutes later, so if they mustn't, disable the secret, and any older version that is still enabled with the Azure portal or CLI. A share is of every version, and **Disable** turns off only the current one.
 
 ### Read My shares
 

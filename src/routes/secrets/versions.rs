@@ -219,6 +219,7 @@ pub(crate) async fn confirm(
         ));
     }
     let (shell, target) = pick(&items, &q.version, shell, &vault, &name)?;
+    let shell = tags_fit(shell, &rolled_back_tags(&items, target), &vault, &name)?;
     Ok(render(&RollbackPage {
         used_by,
         target: VersionRow::from_item(target, Limit::Open, false),
@@ -238,6 +239,43 @@ pub(crate) async fn confirm(
         name,
     })
     .into_response())
+}
+
+/// The tags that `target`, rolled back to, would have: the current version's,
+/// with the stricter `keyring-reveal` of the two. A rollback is never a way to
+/// drop the limit.
+fn rolled_back_tags(
+    items: &[SecretItem],
+    target: &SecretItem,
+) -> std::collections::BTreeMap<String, String> {
+    let tags = crate::reveal_limit::carry(items[0].tags(), target.tags());
+    crate::routes::reveal_limit::carry_current(tags, items)
+}
+
+/// Refuse a rollback that would take the secret past Key Vault's tags.
+fn tags_fit(
+    shell: Shell,
+    tags: &std::collections::BTreeMap<String, String>,
+    vault: &str,
+    name: &str,
+) -> Result<Shell, Halt> {
+    let max = crate::routes::secrets::form::MAX_TAGS;
+    if tags.len() <= max {
+        return Ok(shell);
+    }
+    crate::audit::refuse(crate::audit::Refusal::TagLimit);
+    Err(PageError::new(
+        shell,
+        Problem::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Too many tags",
+            format!(
+                "Keeping the reveal limit would take this secret past Key Vault's {max} tags. Remove one tag before rolling back."
+            ),
+        )
+        .leading_to(&vault_path(vault, &format!("/secrets/{name}/edit")), "Edit its tags"),
+    )
+    .into())
 }
 
 /// Step-up before a rollback. Comes back to the rollback's confirmation
@@ -315,6 +353,9 @@ pub(crate) async fn rollback(
         )
         .into());
     }
+    let tags = rolled_back_tags(&items, target);
+    // Before the value is read, for nothing.
+    let shell = tags_fit(shell, &tags, &vault, &name)?;
     let secrets = api(&state, &session, &vault);
     let old = match secrets.get_value(&name, Some(target.version())).await {
         Ok(b) => b,
@@ -327,35 +368,12 @@ pub(crate) async fn rollback(
         ));
     }
     // The value isn't shown, so a rollback is allowed whatever the reveal
-    // limit. The new version takes the current version's tags, with the
-    // stricter `keyring-reveal` of the current version, the version
-    // restored from and what was just read, so a rollback is never a way
-    // to drop the limit.
-    let tags = crate::reveal_limit::carry(
-        &crate::reveal_limit::carry(items[0].tags(), target.tags()),
-        old.item.tags(),
-    );
-    // The new version takes the old value and content type. Enabled,
-    // dates and tags come from the current version, so rolling back a
-    // value doesn't also turn a disabled secret back on or bring back an
-    // old expiry date. The confirm page says so.
-    let tags = crate::routes::reveal_limit::carry_current(tags, &items);
-    if tags.len() > crate::routes::secrets::form::MAX_TAGS {
-        crate::audit::refuse(crate::audit::Refusal::TagLimit);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                "Too many tags",
-                format!(
-                    "Keeping the reveal limit would take this secret past Key Vault's {} tags. Remove one tag before rolling back.",
-                    crate::routes::secrets::form::MAX_TAGS
-                ),
-            )
-            .leading_to(&vault_path(&vault, &format!("/secrets/{name}/edit")), "Edit its tags"),
-        )
-        .into());
-    }
+    // limit, and what was just read may have a stricter one. The new version
+    // takes the old value and content type. Enabled, dates and tags come from
+    // the current version, so rolling back a value doesn't also turn a disabled
+    // secret back on or bring back an old expiry date. The confirm page says so.
+    let tags = crate::reveal_limit::carry(&tags, old.item.tags());
+    let shell = tags_fit(shell, &tags, &vault, &name)?;
     let current = &items[0].attributes;
     let body = SetSecret {
         value: old.value,

@@ -78,6 +78,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - Importing a `.env` file saved a value with no quotes only up to a ` #`, without a word. The preview marks such a row, and the page and the guide give the rules for quotes and escapes.
 - **Set across environments** wrote over a value that somebody else had set, or a secret that they had made, after the form was opened, without a word. That vault is left as it is and marked **Changed since**.
 - A bulk change replaced an owner, tag, description or date that somebody set after the review said "Adds the owner", and **Disable** turned off a version newer than the one reviewed. Such an item is left as it is.
+- The page before a copy said that whatever reads the target "gets the new value" when the copy would turn that secret off. It says that it turns it off. Back from it, the form had everything ticked again.
+- A copy or rollback that would have a tag too many read the value from Key Vault before it was refused. It is refused before that, and the page before it says so. A copy whose write ran out of time was logged as a read that failed, though the value had been read.
+- **Rotate now** on a disabled key promised that older versions still decrypt and verify. They don't while they are disabled.
+- "Not revoked yet" said to disable a secret to stop the person it was shared with, which leaves its older versions for them to read.
 - When a vault logs to two workspaces, one deleted and one that you can't read, **Audit** and "Used by" said that the workspace is gone. They say which role you need.
 - **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that none was issued.
 - Somebody who had signed in with MFA, and then met a service that asks for an authentication context of its own, was told that signing in again won't help, though Entra had never been asked for it. It is passed on, and only one that comes straight back is a dead end.

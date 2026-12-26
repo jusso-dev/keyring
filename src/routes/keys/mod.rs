@@ -36,10 +36,10 @@ pub(super) fn managed_problem(shell: Shell, vault: &str, name: &str) -> Halt {
             "This key belongs to a certificate",
             format!("This key belongs to the certificate {name}. Change it from the certificate."),
         )
-        .with_next(NextStep::Retry(vault_path(
-            vault,
-            &format!("/certificates/{name}"),
-        ))),
+        .with_next(NextStep::Go {
+            url: vault_path(vault, &format!("/certificates/{name}")),
+            label: "Open the certificate",
+        }),
     )
     .into()
 }

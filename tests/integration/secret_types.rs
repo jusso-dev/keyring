@@ -381,9 +381,26 @@ async fn malformed_typed_values_show_as_plain_with_a_warning() {
             .await;
         assert_eq!(res.status(), StatusCode::OK, "case {i}");
         let html = body_text(res).await;
-        assert!(html.contains("isn't in that type's format"), "case {i}");
+        // A type that this Keyring doesn't know has no format to be out of,
+        // and a new value alone would leave it as it is.
+        let unknown = ct.contains("wifi") || !ct.ends_with("v=1");
+        let format = html.contains("isn't in that type's format");
+        let version = html.contains("this version of Keyring doesn't know");
+        assert_eq!((format, version), (!unknown, unknown), "case {i}: {html}");
         assert!(html.contains("id=\"secret-value\""), "case {i}: plain box");
         assert!(html.contains("MALFORMED"), "case {i}: value shown");
+        if unknown {
+            let path = format!("/v/kv-test/secrets/{name}/value");
+            let fields = [("value", "MALFORMED no more"), ("content_type", "")];
+            let mut fields: Vec<(&str, &str)> = fields.to_vec();
+            fields.push(("enabled", "on"));
+            let res = w.post(&path, &fields).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "case {i}");
+            let read = format!("/v/kv-test/secrets/{name}/reveal");
+            let html = body_text(w.post(&read, &[]).await).await;
+            assert!(html.contains("MALFORMED no more"), "case {i}: {html}");
+            assert!(!html.contains("doesn't know"), "case {i}: {html}");
+        }
     }
 }
 

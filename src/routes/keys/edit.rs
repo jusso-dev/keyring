@@ -332,11 +332,16 @@ pub(crate) async fn create(
     // may answer an unknown name with 404 or with an empty list.
     match keys.versions(&name).await {
         Ok(v) if !v.is_empty() => {
+            let of_a_certificate = v.iter().any(|k| k.managed.unwrap_or(false));
             let errors = FieldErrors::one(
                 "name",
-                format!(
-                    "There's already a key called {name}. Pick another name, or open it and rotate it."
-                ),
+                if of_a_certificate {
+                    format!("The certificate {name} has a key with this name. Pick another name.")
+                } else {
+                    format!(
+                        "There's already a key called {name}. Pick another name, or open it and rotate it."
+                    )
+                },
             );
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             return Ok(create_page(shell, vault, (f, suggest), errors));
@@ -400,6 +405,8 @@ struct RotatePage {
     name: String,
     /// The version that is current now, posted back.
     seen: String,
+    /// Whether that version is enabled.
+    enabled: bool,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -427,6 +434,7 @@ pub(crate) async fn rotate_form(
         vault,
         name,
         seen: key.version().to_owned(),
+        enabled: key.attributes.is_enabled(),
         used_by,
     })
     .into_response())
@@ -476,12 +484,20 @@ pub(crate) async fn rotate(
     {
         Ok(b) => {
             let short: String = b.version().chars().take(8).collect();
+            let old = if key.attributes.is_enabled() {
+                "Older versions still work for decrypting and verifying."
+            } else {
+                "The version before it is still disabled."
+            };
+            let new = if b.attributes.is_enabled() {
+                "is now current"
+            } else {
+                "is now current, and disabled"
+            };
             Ok(redirect_with(
                 &state,
                 &vault_path(&vault, &format!("/keys/{name}")),
-                format!(
-                    "Rotated {name}. Version {short} is now current. Older versions still work for decrypting and verifying."
-                ),
+                format!("Rotated {name}. Version {short} {new}. {old}"),
             ))
         }
         Err(e) => {
