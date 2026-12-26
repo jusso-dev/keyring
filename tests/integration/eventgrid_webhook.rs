@@ -1229,3 +1229,49 @@ async fn a_delivery_turned_away_leaves_an_event_with_the_reason() {
         assert_eq!(rows[0]["ReasonCode"], code, "{rows:#?}");
     }
 }
+
+/// So does one that Keyring couldn't take just then, and one that it took.
+/// Event Grid sends the first kind again, so only the log says that it is
+/// happening.
+#[tokio::test]
+async fn a_delivery_leaves_an_event_with_what_became_of_it() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for (what, status, outcome, code, count) in [
+        ("keys down", 503, "failed", "keys_unavailable", None),
+        ("busy route", 429, "refused", "rate_limited", None),
+        ("full queue", 503, "failed", "queue_full", Some(1)),
+        ("taken", 200, "success", "queued", Some(1)),
+        ("again", 200, "success", "repeat", Some(1)),
+    ] {
+        let r = rig_with(&sink, |c| {
+            c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+            let n = c.notify.as_mut().unwrap();
+            match what {
+                "busy route" => n.hook_tuning.per_minute = 0,
+                "full queue" => n.tuning.queue_capacity = 0,
+                _ => {}
+            }
+        })
+        .await;
+        *r.w.idp.state.discovery_down.lock().unwrap() = what == "keys down";
+        let (token, event) = (good_token(&r), one("SecretNearExpiry", "Secret", "a"));
+        if what == "again" {
+            send(&r, Some(&token), &event, &[]).await;
+        }
+        let (got, _) = send(&r, Some(&token), &event, &[]).await;
+        assert_eq!(got.as_u16(), status, "{what}");
+        r.w.state.audit_sink.as_ref().unwrap().shutdown().await;
+        let rows = ingest.state.rows();
+        let mine: Vec<_> = rows
+            .iter()
+            .filter(|r| r["Action"] == "notify.webhook")
+            .collect();
+        let last = mine.last().expect("an event");
+        assert_eq!(last["Outcome"], outcome, "{what}: {last}");
+        assert_eq!(last["ReasonCode"], code, "{what}: {last}");
+        assert_eq!(last["NotifyEventCount"].as_u64(), count, "{what}: {last}");
+    }
+}

@@ -816,6 +816,18 @@ async fn the_event_for_a_refusal_says_which_rule_it_was() {
             assert_eq!(rows[0]["Outcome"], "refused", "{what}");
             assert_eq!(rows[0]["ReasonCode"], rule.code(), "{what}");
             assert_eq!(rows[0]["Vault"], "kv-test", "{what}");
+            let name = if pattern.contains("{name}") {
+                let after = ["/secrets/", "/keys/", "/certificates/"]
+                    .iter()
+                    .find_map(|k| at.split_once(k))
+                    .unwrap()
+                    .1;
+                let after = after.strip_prefix("-/deleted/").unwrap_or(after);
+                Some(after.split('/').next().unwrap())
+            } else {
+                None
+            };
+            assert_eq!(rows[0]["ItemName"].as_str(), name, "{what}");
             *tried.entry(rule.code()).or_insert(0) += 1;
         }
     }
@@ -862,5 +874,120 @@ fn limit_reveals(w: &support::World, on: bool) {
         .versions
     {
         set(&mut v.tags);
+    }
+}
+
+/// Key Vault takes 15 tags. Where Keyring adds the ones already there, or the
+/// reveal limit, and that passes it, nothing is written and the event says so,
+/// after every look at Key Vault that went well.
+#[tokio::test]
+async fn too_many_tags_to_keep_is_what_the_event_says() {
+    let full = || -> std::collections::BTreeMap<String, String> {
+        (0..15).map(|i| (format!("t{i}"), "x".into())).collect()
+    };
+    let limited = |v: &mut support::keyvault::Version| {
+        v.tags.insert("keyring-reveal".into(), "copy-only".into());
+    };
+    for way in ["rollback", "copy", "import", "upload"] {
+        let ingest = ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = audited_with(&ingest, &identity, &[]).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+        let s = &w.kv.state;
+        let v1 = s.put_with("source", "good", limited);
+        s.put_with("full", "old", |v| v.tags = full());
+        s.add_cert("web-tls", true, "x");
+        s.certs.lock().unwrap().get_mut("web-tls").unwrap().versions[0].tags = full();
+        let here = "/v/kv-test/secrets";
+        let mut form: Vec<(&str, String)> = Vec::new();
+        let path = match way {
+            "rollback" => {
+                s.put_with("source", "oops", |v| v.tags = full());
+                form.push(("version", v1));
+                format!("{here}/source/rollback")
+            }
+            "copy" => {
+                let to = "to_vault=kv-test&to_name=full";
+                let (_, html) = w.page(&format!("{here}/source/copy/review?{to}")).await;
+                form.push((
+                    "seen",
+                    support::hidden_value(&html, "seen").unwrap_or_default(),
+                ));
+                form.push(("to_vault", "kv-test".into()));
+                form.push(("to_name", "full".into()));
+                format!("{here}/source/copy")
+            }
+            _ => {
+                let (path, id, parts) = if way == "import" {
+                    let file: &[u8] = b"name,value,tags\nfull,new,one-more=v\n";
+                    let parts = vec![support::Part::File("file", "a.csv", file)];
+                    (format!("{here}/-/import"), "import_id", parts)
+                } else {
+                    let file: &[u8] = include_bytes!("../fixtures/test-plain.pfx");
+                    let mut parts = vec![support::Part::File("file", "a.pfx", file)];
+                    for (k, v) in [
+                        ("name", "web-tls"),
+                        ("tag-name-1", "one-more"),
+                        ("tag-value-1", "v"),
+                    ] {
+                        parts.push(support::Part::Text(k, v));
+                    }
+                    (
+                        "/v/kv-test/certificates/-/upload".into(),
+                        "upload_id",
+                        parts,
+                    )
+                };
+                let html = support::body_text(w.post_multipart(&path, &parts).await).await;
+                form.push((id, support::hidden_value(&html, id).expect("a preview")));
+                format!("{path}/confirm")
+            }
+        };
+        let skip = events(&w, &ingest, 0, 0).await.len();
+        let before = crate::hardening::kv_snapshot(&w);
+        let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        w.post(&path, &fields).await;
+        assert_eq!(before, crate::hardening::kv_snapshot(&w), "{way}");
+        let rows = events(&w, &ingest, skip, 1).await;
+        let codes: Vec<_> = rows
+            .iter()
+            .filter(|r| r["ReasonCode"] == "tag_limit" && r["Outcome"] == "refused")
+            .collect();
+        assert_eq!(codes.len(), 1, "{way}: {rows:#?}");
+        assert!(
+            rows.iter().all(|r| r["Outcome"] != "success"),
+            "{way}: {rows:#?}"
+        );
+    }
+}
+
+/// Taking a reveal limit off asks for a reason even where only reveals need
+/// one. The event of a try without says what it was to become.
+#[tokio::test]
+async fn loosening_a_limit_without_a_reason_is_logged_as_that() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited_with(&ingest, &identity, &[("KEYRING_REQUIRE_REASON", "reveal")]).await;
+    w.kv.state.put_with("db-password", "x", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    let path = "/v/kv-test/secrets/db-password/edit";
+    let mut form = crate::route_sweep::shown_by(&w, path).await;
+    form.retain(|(k, _)| *k != "reveal" && *k != "reason");
+    form.push(("enabled", "on".into()));
+    form.push(("reveal", String::new()));
+    let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let status = w.post(path, &fields).await.status();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let rows = events(&w, &ingest, 0, 1).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    for (column, want) in [
+        ("Action", "secret.update"),
+        ("Outcome", "refused"),
+        ("ReasonCode", "reason_required"),
+        ("RevealLimitFrom", "none"),
+        ("RevealLimitTo", "unset"),
+    ] {
+        assert_eq!(rows[0][column], want, "{column}: {rows:#?}");
     }
 }
