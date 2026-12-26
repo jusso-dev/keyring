@@ -74,6 +74,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - `access.csv` said **No** under "Can grant itself access" for a role that Keyring couldn't read. It says **Not known**.
 - Somebody whose PIM eligibility starts on a later day was shown as **Eligible** on the Access page, an item's page and the access review. They say from when, and leave out one that has ended.
 - The access review said "As the vault" for each item when the roles people are eligible for on single items couldn't be read. It says that they weren't.
+- **My shares** left out secrets shared with a group you are in, and said that none was shared with you. They are listed, as shared with a group. It also kept listing a share of yours that somebody else had ended, and said "No end date" when PIM's dates couldn't be read.
+- **My access** offered to activate and to request roles on a vault that uses access policies, where no role opens anything, and owners were emailed to grant one. The page says so, and offers neither.
+- Turning a PIM role on again just after turning it off said that it was already on. Azure may still be ending it, and the page says that too. When PIM's settings couldn't be read, the pages no longer say what they are.
+- Sharing with an address that two accounts have, such as a person's own and their admin account, said that nobody has it.
 - An access request for one item told the owner to grant the role on the vault's **Access control** page, and led there: a role given there reaches everything in the vault. The email says to give it on that item, and leads to the vault's list of them.
 - A refusal on one of an item's own pages, such as **Set new value**, could only ask for the role on the whole vault. It can ask for the item alone.
 - An access request sent from **My access** was emailed as coming from somebody Key Vault had refused.

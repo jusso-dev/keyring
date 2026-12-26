@@ -45,6 +45,11 @@ pub const MARKER_PREFIX: &str = "Shared by Keyring by ";
 /// ARM's code when PIM isn't licensed in the tenant (Entra ID P2).
 pub const LICENCE_REQUIRED: &str = "AadPremiumLicenseRequired";
 
+/// The tenant has no licence for PIM, so nothing in it was made through PIM.
+pub fn no_licence(e: &AzureError) -> bool {
+    matches!(e, AzureError::Status { code: Some(c), .. } if c == LICENCE_REQUIRED)
+}
+
 /// The ARM scope of one secret: `{vault ID}/secrets/{name}`, built only
 /// from a checked vault resource ID and a checked secret name.
 pub fn secret_scope(vault_id: &str, name: &str) -> Option<String> {

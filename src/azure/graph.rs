@@ -396,15 +396,16 @@ pub async fn group_by_id(
     }
 }
 
-/// The one user whose `mail` or sign-in name is exactly `addr`, or `None`
-/// if there isn't exactly one. The address is already strictly parsed, so
+/// The one user whose `mail` or sign-in name is exactly `addr`. `None` when
+/// nobody has it, and `Some(None)` when more than one do: somebody's second
+/// account can have the same `mail`. The address is already strictly parsed, so
 /// it holds no quote; single quotes would be doubled for OData anyway.
 pub async fn user_by_address(
     azure: &AzureClient,
     session: &Session,
     graph_url: &str,
     addr: &Address,
-) -> Result<Option<Principal>, AzureError> {
+) -> Result<Option<Option<Principal>>, AzureError> {
     let a = addr.as_str().replace('\'', "''");
     let filter = format!("mail eq '{a}' or userPrincipalName eq '{a}'");
     let url = format!(
@@ -417,7 +418,11 @@ pub async fn user_by_address(
         .into_iter()
         .filter_map(UserRow::checked)
         .collect();
-    Ok((found.len() == 1).then(|| found.remove(0)))
+    Ok(match found.len() {
+        0 => None,
+        1 => Some(Some(found.remove(0))),
+        _ => Some(None),
+    })
 }
 
 /// A user or a security group in the person's tenant, by object ID: the

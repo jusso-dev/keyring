@@ -845,6 +845,8 @@ pub(crate) struct PimMock {
     pub eligible_start: Option<String>,
     /// Answer this status to the eligibility list.
     pub eligible_status: Option<u16>,
+    /// Answer the list of active assignments with this status and code.
+    pub active_fails: Option<(u16, &'static str)>,
     /// Answer this status to the request list (`asRequestor()`).
     pub pending_status: Option<u16>,
     /// Return this as every eligibility's `roleDefinitionId`, in place of
@@ -1138,6 +1140,12 @@ async fn pim_answer(
     }
     if path.ends_with(ACTIVE) {
         assert!(query.contains("asTarget()"), "{query}");
+        if let Some((status, code)) = m.pim.active_fails {
+            return Some(json_response(
+                StatusCode::from_u16(status).unwrap(),
+                json!({"error": {"code": code, "message": "x"}}),
+            ));
+        }
         if let Some(live) = &m.pim.live {
             let value: Vec<_> = live
                 .on

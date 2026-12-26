@@ -227,6 +227,34 @@ async fn is_theirs(state: &AppState, session: &CurrentSession, vault: &str) -> b
         .unwrap_or(false)
 }
 
+/// The vault goes by access policies, where no role opens anything. False when
+/// Azure's answer doesn't come, or doesn't have the vault.
+/// <https://learn.microsoft.com/azure/key-vault/general/access-control-default>
+pub(super) async fn by_policies(state: &AppState, session: &CurrentSession, vault: &str) -> bool {
+    let url = &state.config.management_url;
+    let all = crate::azure::vaults::recent_vaults(&state.azure, &session.0, url, vault);
+    match tokio::time::timeout(READ_TIMEOUT, all).await {
+        Ok(Ok(all)) => all
+            .iter()
+            .any(|v| v.name.eq_ignore_ascii_case(vault) && !v.rbac),
+        _ => false,
+    }
+}
+
+/// Nobody is asked for a role that would do nothing.
+fn no_role_helps(shell: Shell, vault: &str) -> Halt {
+    crate::audit::refuse(Refusal::InvalidRequest);
+    let problem = Problem::new(
+        StatusCode::CONFLICT,
+        "A role doesn't open this vault",
+        format!(
+            "{vault} uses access policies, not Azure RBAC, so a role wouldn't give you access to anything in it. Nothing was sent. Ask whoever looks after the vault to add you to an access policy."
+        ),
+    );
+    let page = vault_path(vault, "/access");
+    PageError::new(shell, problem.leading_to(&page, "See who has access")).into()
+}
+
 fn off(shell: Shell) -> Halt {
     crate::audit::refuse(Refusal::InvalidRequest);
     PageError::new(shell, Problem::not_found()).into()
@@ -246,6 +274,9 @@ pub(super) async fn form(
     let Some(n) = named(&q.role, &q.kind, &q.name) else {
         return Err(off(shell));
     };
+    if by_policies(&state, &session, &vault).await {
+        return Err(no_role_helps(shell, &vault));
+    }
     let back = safe_back(&vault, q.back.as_deref());
     // Opened from one item, that item is what they were after.
     let whole_vault = n.item.is_none();
@@ -439,6 +470,11 @@ pub(super) async fn send(
             .into_iter()
             .find(|v| v.name.eq_ignore_ascii_case(&vault))
         {
+            Some(v) if !v.rbac => {
+                state.access_requests.release(&key);
+                session.0.release_form(&form.once);
+                return Err(no_role_helps(shell, &vault));
+            }
             Some(v) => Some(v),
             None if is_theirs(&state, &session, &vault).await => {
                 tracing::info!(

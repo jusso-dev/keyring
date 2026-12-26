@@ -8,6 +8,7 @@
 <p class="page-desc">Your own roles on this vault: the ones on now, and the ones you can turn on through Privileged Identity Management (PIM).</p>
 </div>
 {% if sharing %}<p><a href="{{ shell.vault_prefix() }}/my-access/shares">My shares</a>: secrets shared with you, and the ones you shared.</p>{% endif %}
+{% if by_policies %}<div class="notice notice-warn"><p>This vault uses access policies, not Azure RBAC, so none of the roles below opens its secrets, certificates or keys. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists its policies. To be added to one, ask whoever looks after the vault.</p></div>{% endif %}
 {% for n in notes %}<div class="notice notice-warn"><p>{{ n }}</p></div>{% endfor %}
 <h2>On now</h2>
 {% if active.is_empty() %}
@@ -67,7 +68,7 @@
       <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
       <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
-      <td>{% if r.state.is_empty() %}<a class="button button-secondary" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
+      <td>{% if by_policies %}{% elif r.state.is_empty() %}<a class="button button-secondary" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -99,7 +100,7 @@
 <ul>
   {% for (name, url) in requests %}<li><a href="{{ url }}">Request {{ name }}</a></li>{% endfor %}
 </ul>
-{% else %}
+{% elif !by_policies %}
 <p class="muted">Need a role that isn't here? Ask whoever looks after this vault. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists who has a role on it now.</p>
 {% endif %}
 {% endblock %}

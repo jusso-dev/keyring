@@ -685,10 +685,14 @@ fn check(form: &ActivateForm, ready: &Ready) -> Result<Checked, FieldErrors> {
         Ok(m) if m > max => {
             errors.push(
                 "minutes",
-                format!(
-                    "PIM allows this role for up to {}. Pick a shorter time.",
-                    minutes_words(max)
-                ),
+                if ready.policy.is_some() {
+                    format!(
+                        "PIM allows this role for up to {}. Pick a shorter time.",
+                        minutes_words(max)
+                    )
+                } else {
+                    format!("Pick a time of up to {}.", minutes_words(max))
+                },
             );
             0
         }
@@ -779,6 +783,8 @@ struct ResultPage {
     already_on: bool,
     /// An earlier request for it hasn't finished, and nobody has to approve.
     unfinished: bool,
+    /// The same, when Keyring couldn't read whether somebody has to.
+    maybe_approval: bool,
     approvers: Vec<(String, String)>,
     back: String,
     portal: &'static str,
@@ -911,6 +917,7 @@ pub(super) async fn activate(
         minutes: minutes_words(checked.minutes),
         already_on: false,
         unfinished: false,
+        maybe_approval: false,
         approvers: ready
             .policy
             .as_ref()
@@ -997,13 +1004,13 @@ pub(super) async fn activate(
                     Ok(render(&page).into_response())
                 }
                 e if pim::already_asked(e) => {
-                    let approval = ready.policy.as_ref().is_none_or(|p| p.approval);
                     let mut page = result(
                         Outcome::Waiting,
                         "You've asked for this already",
                         String::new(),
                     );
-                    page.unfinished = !approval;
+                    page.unfinished = ready.policy.as_ref().is_some_and(|p| !p.approval);
+                    page.maybe_approval = ready.policy.is_none();
                     Ok(render(&page).into_response())
                 }
                 AzureError::Status {
@@ -1132,6 +1139,9 @@ struct MyAccessPage {
     requests: Vec<(&'static str, String)>,
     /// `KEYRING_SHARING` is on: link to My shares.
     sharing: bool,
+    /// The vault goes by access policies, where none of these roles opens
+    /// anything.
+    by_policies: bool,
 }
 
 fn ends_words(ends: Option<i64>, now: i64) -> String {
@@ -1207,7 +1217,9 @@ pub(super) async fn my_access(
             ..Mine::default()
         },
     };
-    let requests = if crate::routes::access_request::is_on(&state) {
+    // Kept from the look-up above, as a rule.
+    let by_policies = crate::routes::access_request::by_policies(&state, &session, &vault).await;
+    let requests = if !by_policies && crate::routes::access_request::is_on(&state) {
         let back = vault_path(&vault, "/my-access");
         crate::routes::access_request::roles()
             .into_iter()
@@ -1239,6 +1251,7 @@ pub(super) async fn my_access(
         notes: page.notes,
         portal: PIM_PORTAL,
         sharing: state.config.sharing,
+        by_policies,
     })
     .into_response())
 }

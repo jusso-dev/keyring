@@ -105,7 +105,7 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | PIM couldn't be read for the role's settings | "Keyring couldn't read this role's PIM settings, so it asks for a reason and offers up to" 8 hours. PIM checks the request either way |
 | You asked for longer than PIM allows | "PIM allows this role for up to" the maximum. "Pick a shorter time." Nothing is sent to Azure |
 | PIM wants you to confirm it's you | Keyring sends you to sign in with the challenge and back to the form |
-| The role is already on | The role "was already on", "so nothing was changed" |
+| The role is already on | The role "was already on", "so nothing was changed". If you turned it off in the last few minutes, Azure may still be ending it: wait, then try again |
 | You reload the page that says the role is on, or go back to it | "This form was sent already". Nothing is sent to PIM. **Open My access** shows how things are |
 | An eligibility starts later | **Eligible** shows when it starts, with no **Activate** |
 | You asked for the same role on the same vault within the hour | **You've already asked**, even if the first was for another item in it. "Keyring sends one request for each role and vault an hour." Nothing more is sent, so tell the owner who has your first request |

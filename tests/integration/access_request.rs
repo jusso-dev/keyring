@@ -165,6 +165,23 @@ async fn a_pim_offer_shows_instead() {
     assert!(!html.contains("Request access"));
 }
 
+/// On a vault with access policies a role opens nothing, so no owner is asked
+/// to give one.
+#[tokio::test]
+async fn no_role_is_asked_for_on_an_access_policy_vault() {
+    let r = rig(Some("owner@example.com")).await;
+    r.w.arm.state.vaults.lock().unwrap()[0]["enableRbacAuthorization"] = json!(false);
+    let (status, html) = r.w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains("uses access policies"), "{html}");
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("Nothing was sent"), "{html}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(r.acs.state.attempts().is_empty());
+}
+
 /// Refused on a page of an item's own, such as saving its value, somebody can
 /// ask for the role on that item alone.
 #[tokio::test]

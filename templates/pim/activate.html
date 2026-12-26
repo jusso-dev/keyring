@@ -22,7 +22,7 @@
   <input type="hidden" name="back" value="{{ back }}">
   {% let field_name = "minutes" %}
   <label for="minutes">How long</label>
-  <p class="field-help" id="minutes-help">Up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}, as PIM allows for this role.</p>
+  <p class="field-help" id="minutes-help">{% if ready.policy.is_some() %}Up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}, as PIM allows for this role.{% else %}If PIM refuses a time, pick a shorter one.{% endif %}</p>
   <select id="minutes" name="minutes"{% call ui::aria("minutes", "minutes-help") %}{% endcall %}>
     {% for (m, words) in durations %}<option value="{{ m }}"{% if is_selected(m) %} selected{% endif %}>{{ words }}</option>{% endfor %}
   </select>

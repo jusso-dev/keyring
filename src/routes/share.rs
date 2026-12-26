@@ -346,7 +346,14 @@ async fn recipient(
     } else if is_guid(typed) {
         graph::principal_by_id(&state.azure, &session.0, url, typed).await
     } else if let Ok(addr) = Address::parse(typed) {
-        graph::user_by_address(&state.azure, &session.0, url, &addr).await
+        match graph::user_by_address(&state.azure, &session.0, url, &addr).await {
+            Ok(Some(None)) => {
+                return Err(bad(
+                    "More than one account in your directory has that address. Pick the right one from the list, or type its object ID.",
+                ));
+            }
+            found => found.map(Option::flatten),
+        }
     } else {
         return Err(bad(
             "Pick someone from the list, or type their exact email address or object ID.",
@@ -1396,7 +1403,24 @@ pub(crate) struct MineRow {
     pub until: String,
     pub via_pim: bool,
     pub overdue: bool,
+    /// It is shared with a group I'm in, not with me.
+    pub through_group: bool,
 }
+
+/// A secret that is shared with me, as far as Azure's lists say.
+struct WithMe {
+    secret: String,
+    /// Who shared it, when Keyring made the share.
+    by: Option<String>,
+    until: Option<i64>,
+    /// Azure ends it.
+    via_pim: bool,
+    through_group: bool,
+}
+
+/// Azure can take a few minutes to list the assignment that PIM made. One
+/// that isn't there after this long has been removed.
+const PIM_SETTLES: i64 = 15 * 60;
 
 #[derive(Template)]
 #[template(path = "pim/my_shares.html")]
@@ -1473,7 +1497,9 @@ async fn read_mine(
     };
     let url = &state.config.management_url;
     let s = &session.0;
-    let mine_filter = format!("principalId%20eq%20'{me}'");
+    // With the ones given to groups I'm in, and at any scope below the vault.
+    // <https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest>
+    let mine_filter = format!("assignedTo('{me}')");
     let (assigned_to_me, all_here, active, requested) = tokio::join!(
         share::assignments(&state.azure, s, url, &vault_id, &mine_filter),
         share::assignments(&state.azure, s, url, &vault_id, ""),
@@ -1482,19 +1508,24 @@ async fn read_mine(
     );
     let mut notes = Vec::new();
     let today = today();
-    let mut with_me: Vec<(String, Option<String>, Option<i64>, bool)> = Vec::new();
+    let mut with_me: Vec<WithMe> = Vec::new();
+    // Without PIM there are no end dates of its own to miss.
+    let dates_unread = active.as_ref().is_err_and(|e| !share::no_licence(e));
     match assigned_to_me {
         Ok(list) => {
-            for a in list
-                .into_iter()
-                .filter(|a| a.principal_id == me && a.role == share::SECRETS_USER)
-            {
+            for a in list.into_iter().filter(|a| a.role == share::SECRETS_USER) {
                 if let Some(secret) = share::secret_in(&a.scope, &vault_id) {
                     let (by, until) = a
                         .keyring
                         .map(|(b, u)| (Some(b), Some(u)))
                         .unwrap_or((None, None));
-                    with_me.push((secret, by, until, false));
+                    with_me.push(WithMe {
+                        secret,
+                        by,
+                        until,
+                        via_pim: false,
+                        through_group: a.principal_id != me,
+                    });
                 }
             }
         }
@@ -1509,20 +1540,37 @@ async fn read_mine(
                         continue;
                     }
                     let ends = a.span.ends.map(|e| e.div_euclid(86_400) * 86_400);
-                    match with_me.iter_mut().find(|(s, ..)| s.eq_ignore_ascii_case(&secret)) {
-                        // Azure lists a PIM assignment among the role
-                        // assignments too, there without its end date.
-                        Some(row) => {
-                            row.2 = row.2.or(ends);
-                            row.3 = true;
+                    // Azure lists a PIM assignment among the role assignments
+                    // too, there without its end date. And one made without
+                    // PIM is here as well, with none.
+                    let same = |r: &&mut WithMe| r.secret.eq_ignore_ascii_case(&secret);
+                    match with_me.iter_mut().filter(same).min_by_key(|r| r.until.is_some()) {
+                        Some(row) if row.until.is_none() => {
+                            row.until = ends;
+                            row.via_pim = ends.is_some();
                         }
-                        None => with_me.push((secret, None, ends, true)),
+                        Some(_) => {}
+                        None => with_me.push(WithMe {
+                            secret,
+                            by: None,
+                            until: ends,
+                            via_pim: ends.is_some(),
+                            through_group: false,
+                        }),
                     }
                 }
             }
         }
-        Err(_) => notes.push("PIM assignments to you aren't listed: PIM isn't available here, or Keyring couldn't read them.".to_owned()),
+        Err(_) if dates_unread => notes.push("Keyring couldn't read your PIM assignments, so a secret shared with you through PIM may be missing, or have no date.".to_owned()),
+        Err(_) => {}
     }
+    // Who has a role on which secret now, when Keyring could read that.
+    let standing: Option<Vec<(String, String)>> = all_here.as_ref().ok().map(|list| {
+        list.iter()
+            .filter(|a| a.role == share::SECRETS_USER)
+            .map(|a| (a.scope.to_ascii_lowercase(), a.principal_id.clone()))
+            .collect()
+    });
     let mut by_me: Vec<(String, String, i64, bool)> = Vec::new();
     match all_here {
         Ok(list) => {
@@ -1540,7 +1588,19 @@ async fn read_mine(
     }
     match requested {
         Ok(list) => {
-            for p in list.into_iter().filter(|p| p.sharer == me && p.until >= today) {
+            // PIM gives only my own requests here, so one that somebody else
+            // ended is known by the role that is gone.
+            let ended = |p: &share::PimShare| {
+                p.created.is_none_or(|c| c + PIM_SETTLES < now_ts())
+                    && standing.as_ref().is_some_and(|all| {
+                        let at = p.scope.to_ascii_lowercase();
+                        !all.iter().any(|(s, who)| *s == at && *who == p.principal_id)
+                    })
+            };
+            for p in list
+                .into_iter()
+                .filter(|p| p.sharer == me && p.until >= today && !ended(p))
+            {
                 if let Some(secret) = share::secret_in(&p.scope, &vault_id) {
                     by_me.push((secret, p.principal_id, p.until, true));
                 }
@@ -1548,7 +1608,7 @@ async fn read_mine(
         }
         Err(_) => notes.push("Shares you made through PIM aren't listed: PIM isn't available here, or Keyring couldn't read them.".to_owned()),
     }
-    let mut ids: Vec<String> = with_me.iter().filter_map(|r| r.1.clone()).collect();
+    let mut ids: Vec<String> = with_me.iter().filter_map(|r| r.by.clone()).collect();
     ids.extend(by_me.iter().map(|r| r.1.clone()));
     ids.sort();
     ids.dedup();
@@ -1566,20 +1626,21 @@ async fn read_mine(
         secret,
         other,
         until: until.map(dmy).unwrap_or_else(|| "No end date".into()),
+        through_group: false,
         via_pim,
         overdue: !via_pim && until.is_some_and(|u| u < today),
     };
     let with_me = with_me
         .into_iter()
-        .map(|(secret, by, until, via_pim)| {
-            row(
-                secret,
-                by.as_deref()
-                    .map(name_of)
-                    .unwrap_or_else(|| "Not known".into()),
-                until,
-                via_pim,
-            )
+        .map(|r| {
+            let by = r.by.as_deref().map(name_of);
+            let other = by.unwrap_or_else(|| "Not known".into());
+            let mut row_ = row(r.secret, other, r.until, r.via_pim);
+            row_.through_group = r.through_group;
+            if r.until.is_none() && dates_unread {
+                row_.until = "Not known".into();
+            }
+            row_
         })
         .collect();
     let by_me = by_me

@@ -6,7 +6,7 @@
 //! `/v1.0/groups` (with `$search` and `ConsistencyLevel: eventual`, or
 //! `$filter`), `GET /v1.0/users/{id}`, `/v1.0/groups/{id}`; ARM
 //! `roleAssignments` (PUT, DELETE, GET with `atScope()` or
-//! `principalId eq`, api-version 2022-04-01) and
+//! `assignedTo()`, api-version 2022-04-01) and
 //! `roleAssignmentScheduleRequests` (PUT and GET, api-version 2020-10-01).
 //! Azure's and Graph's error messages carry `LEAKED-AZURE-MESSAGE` so tests
 //! can check it never reaches a page, a log or an email.
@@ -299,6 +299,8 @@ pub(crate) struct Requested {
 #[derive(Default)]
 pub(crate) struct ShareArm {
     pub assignments: Vec<Assigned>,
+    /// The groups that the signed-in person is in, however deep.
+    pub my_groups: Vec<String>,
     /// Who Azure says made an assignment, by its name.
     pub made_by: std::collections::HashMap<String, String>,
     pub requests: Vec<Requested>,
@@ -353,7 +355,7 @@ pub(crate) fn answer(
     body: &str,
 ) -> Option<Response> {
     let at_secret = path.contains("/vaults/") && path.contains("/secrets/");
-    let filtered = query.contains("$filter=atScope()") || query.contains("$filter=principalId");
+    let filtered = query.contains("$filter=atScope()") || query.contains("$filter=assignedTo(");
     // `asRequestor()` at a vault is PIM's own read too (My access); the
     // share mock answers it only once it holds a share request.
     let mine_requests = path.ends_with(REQUESTS)
@@ -385,8 +387,9 @@ pub(crate) fn answer(
         if p["requestType"] == "AdminAssign" && s.has(&scope, p) {
             return Some(err(400, "RoleAssignmentExists"));
         }
-        // A second apart, as nobody shares and revokes faster than that.
-        let created = super::now_unix() - 1_000 + s.requests.len() as i64;
+        // A second apart, as nobody shares and revokes faster than that, and
+        // lately enough that Azure may still be setting it up.
+        let created = super::now_unix() - 300 + s.requests.len() as i64;
         let created = super::rfc3339_utc(created);
         s.requests.push(Requested {
             scope: scope.clone(),
@@ -471,7 +474,7 @@ pub(crate) fn answer(
         .unwrap();
     if is_assign {
         let principal = query
-            .split("principalId eq '")
+            .split("assignedTo('")
             .nth(1)
             .and_then(|r| r.split('\'').next())
             .map(str::to_owned);
@@ -487,7 +490,11 @@ pub(crate) fn answer(
                     .to_ascii_lowercase()
                     .starts_with(&a.scope.to_ascii_lowercase());
                 match &principal {
-                    Some(p) => a.principal_id == *p && (below || above),
+                    // With the groups they are in: <https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest>
+                    Some(p) => {
+                        (a.principal_id == *p || s.my_groups.contains(&a.principal_id))
+                            && (below || above)
+                    }
                     None if query.contains("atScope()") => above,
                     None => below || above,
                 }

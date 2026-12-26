@@ -1745,6 +1745,110 @@ async fn my_shares_has_only_mine_and_no_date_is_never_overdue() {
     assert!(made.contains("(Azure removes it)"), "{made}");
 }
 
+/// A secret shared with a group is shared with whoever is in it, and nothing
+/// else tells them: Keyring emails no groups.
+#[tokio::test]
+async fn my_shares_has_what_my_groups_were_given() {
+    let World { w, .. } = world().await;
+    let to = |n: u32, secret: &str, who: &str| support::share::Assigned {
+        name: format!("dddddddd-0000-0000-0000-00000000000{n}"),
+        scope: format!("{VAULT_ID}/secrets/{secret}"),
+        role: SECRETS_USER.into(),
+        principal_id: who.into(),
+        principal_type: "Group".into(),
+        description: Some(format!("Shared by Keyring by {BLAIR} until {}", dmy(4))),
+    };
+    {
+        let mut s = w.arm.state.share.lock().unwrap();
+        s.assignments = vec![to(1, "for-my-team", TEAM), to(2, "for-others", GUEST)];
+        s.my_groups = vec![TEAM.into()];
+    }
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let mine = html.split_once("Shared by me").unwrap().0;
+    assert!(mine.contains("for-my-team"), "{mine}");
+    assert!(mine.contains("(with a group you're in)"), "{mine}");
+    assert!(
+        mine.contains("Blair Example") && mine.contains(&dmy(4)),
+        "{mine}"
+    );
+    assert!(!html.contains("for-others"), "{html}");
+}
+
+/// PIM gives a person their own requests and no others, so a share that an
+/// admin ended isn't among them as ended. The role that is gone tells.
+#[tokio::test]
+async fn my_shares_leaves_out_one_that_somebody_else_ended() {
+    let World { w, .. } = world().await;
+    share_with(&w, BLAIR, "", &in_days(5)).await;
+    let listed = async || {
+        let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+        html.split_once("Shared by me")
+            .unwrap()
+            .1
+            .contains("Blair Example")
+    };
+    assert!(listed().await);
+    w.arm.state.share.lock().unwrap().assignments.clear();
+    let made = |ago: i64| {
+        let at = support::rfc3339_utc(support::now_unix() - ago);
+        w.arm.state.share.lock().unwrap().requests[0].created = at;
+    };
+    // Azure takes a few minutes to list a new one.
+    made(120);
+    assert!(listed().await);
+    made(3_600);
+    assert!(!listed().await);
+}
+
+/// "No end date" says that access is for good. When PIM's dates couldn't be
+/// read, nobody knows.
+#[tokio::test]
+async fn an_end_date_that_wasnt_read_is_not_called_none() {
+    for (fails, says) in [
+        (None, "No end date"),
+        (Some((400, "AadPremiumLicenseRequired")), "No end date"),
+        (Some((429, "TooManyRequests")), "Not known"),
+    ] {
+        let World { w, .. } = world().await;
+        w.arm.state.share.lock().unwrap().assignments = vec![support::share::Assigned {
+            name: "dddddddd-0000-0000-0000-000000000001".into(),
+            scope: format!("{VAULT_ID}/secrets/db-password"),
+            role: SECRETS_USER.into(),
+            principal_id: USER_OID.into(),
+            principal_type: "User".into(),
+            description: None,
+        }];
+        w.arm.state.authz.lock().unwrap().pim.active_fails = fails;
+        let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+        let mine = html.split_once("Shared by me").unwrap().0;
+        assert!(
+            mine.contains(&format!("<td>{says}</td>")),
+            "{fails:?}: {mine}"
+        );
+        let note = "couldn&#39;t read your PIM assignments";
+        assert_eq!(html.contains(note), says == "Not known", "{html}");
+    }
+}
+
+/// Two accounts can have one address: somebody's own and their admin account.
+/// Neither is picked for the sharer, and neither is called missing.
+#[tokio::test]
+async fn an_address_of_two_accounts_is_not_called_nobodys() {
+    let World { w, graph } = world().await;
+    let mut second = support::share::Person::user(
+        "aaaaaaaa-0000-0000-0000-0000000000aa",
+        "Blair Admin",
+        "blair@example.com",
+    );
+    second.upn = "adm-blair@example.com".into();
+    graph.add(second);
+    let res = share_with(&w, "", "blair@example.com", &in_days(3)).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("More than one account"), "{html}");
+    assert!(w.arm.state.share.lock().unwrap().writes.is_empty());
+}
+
 /// An object ID can be typed as well as picked, spaces and capitals and all.
 /// One that nobody has is said to be that.
 #[tokio::test]

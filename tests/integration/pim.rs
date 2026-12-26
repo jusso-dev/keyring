@@ -1432,6 +1432,8 @@ async fn already_on_names_no_duration() {
     let html = body_text(res).await;
     assert!(html.contains("This role is already on"), "{html}");
     assert!(html.contains("was already on"), "{html}");
+    // Azure says the same of one that is only now being turned off.
+    assert!(html.contains("Azure may still be ending it"), "{html}");
     assert!(!html.contains("for 1 hour"), "{html}");
 }
 
@@ -1461,6 +1463,46 @@ async fn a_role_asked_for_already_is_waiting_not_refused() {
             );
             assert!(!html.contains("refused"), "{html}");
         }
+    }
+}
+
+/// What PIM's settings are isn't said when they couldn't be read.
+#[tokio::test]
+async fn settings_that_werent_read_are_not_guessed_at() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let (_, form) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert!(form.contains("as PIM allows for this role"), "{form}");
+    w.arm.state.authz.lock().unwrap().pim.policy_status = Some(500);
+    let (_, form) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert!(
+        form.contains("couldn't read this role's PIM settings"),
+        "{form}"
+    );
+    assert!(!form.contains("as PIM allows for this role"), "{form}");
+    let body =
+        serde_json::json!({"error": {"code": "RoleAssignmentRequestExists", "message": "x"}});
+    reply(&w, 409, body);
+    let html = body_text(w.post(FORM, &form_fields(&[])).await).await;
+    assert!(html.contains("You&#39;ve asked for this already"), "{html}");
+    assert!(html.contains("It may be waiting for approval"), "{html}");
+    assert!(!html.contains("is waiting for approval"), "{html}");
+}
+
+/// Azure keeps role assignments on a vault that goes by access policies, where
+/// they open nothing.
+#[tokio::test]
+async fn on_an_access_policy_vault_no_role_is_offered() {
+    for rbac in [true, false] {
+        let w = eligible(pim_rules("PT8H", true, false, false)).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", rbac)];
+        let (_, html) = w.page("/v/kv-test/my-access").await;
+        assert!(html.contains("Key Vault Secrets User"), "{html}");
+        assert_eq!(html.contains(">Activate</a>"), rbac, "{html}");
+        assert_eq!(
+            html.contains("none of the roles below opens"),
+            !rbac,
+            "{html}"
+        );
     }
 }
 

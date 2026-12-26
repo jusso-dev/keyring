@@ -20,7 +20,7 @@
     {% for r in with_me %}
     <tr>
       <th scope="row" class="item-name"><a href="{{ r.secret_url }}">{{ r.secret }}</a></th>
-      <td>{{ r.other }}</td>
+      <td>{{ r.other }}{% if r.through_group %} <span class="muted small">(with a group you're in)</span>{% endif %}</td>
       <td>{{ r.until }}{% if r.overdue %} <span class="badge badge-error">Overdue</span>{% endif %}</td>
     </tr>
     {% endfor %}
