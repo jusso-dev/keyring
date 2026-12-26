@@ -21,7 +21,7 @@ use crate::azure::secrets::Attributes;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash;
-use crate::routes::forms::{CsrfForm, FieldErrors};
+use crate::routes::forms::FieldErrors;
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
@@ -583,6 +583,15 @@ pub(crate) async fn create(
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CancelForm {
+    #[serde(default)]
+    csrf: String,
+    /// The ID of the request on the page the button was on.
+    #[serde(default)]
+    request: String,
+}
+
 /// Stop a pending create or renewal: ask Key Vault to cancel it, then
 /// delete the request.
 pub(crate) async fn cancel_pending(
@@ -590,13 +599,21 @@ pub(crate) async fn cancel_pending(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<CsrfForm>,
+    Form(f): Form<CancelForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let path = vault_path(&vault, &format!("/certificates/{name}"));
     let certs = api(&state, &session, &vault);
+    match certs.pending(&name).await {
+        Ok(Some(op)) if op.id() == f.request => {}
+        Ok(Some(_)) => return Err(PageError::new(shell, another_request(&name, &path)).into()),
+        Ok(None) => return Err(PageError::new(shell, nothing_to_cancel(&name, &path)).into()),
+        Err(e) => {
+            return Err(azure_problem(shell, &e, Need::ManageCertificates, &path));
+        }
+    }
     match state
         .azure
         .writes
@@ -604,7 +621,7 @@ pub(crate) async fn cancel_pending(
             &session.0.who(),
             &certs.vault_url,
             &name,
-            certs.cancel_pending(&name),
+            certs.cancel_pending(&name, &f.request),
         )
         .await
     {
@@ -626,6 +643,9 @@ pub(crate) async fn cancel_pending(
                 Cancelled::Issued | Cancelled::Gone => {
                     return Err(PageError::new(shell, nothing_to_cancel(&name, &path)).into());
                 }
+                Cancelled::Replaced => {
+                    return Err(PageError::new(shell, another_request(&name, &path)).into());
+                }
             };
             Ok(redirect_with(&state, &path, said))
         }
@@ -637,6 +657,17 @@ pub(crate) async fn cancel_pending(
             &path,
         )),
     }
+}
+
+fn another_request(name: &str, page: &str) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "That request has ended",
+        format!(
+            "{name} has a newer request now, so Keyring cancelled nothing. Look at that one before you cancel it."
+        ),
+    )
+    .leading_to(page, "See the certificate")
 }
 
 fn nothing_to_cancel(name: &str, page: &str) -> Problem {

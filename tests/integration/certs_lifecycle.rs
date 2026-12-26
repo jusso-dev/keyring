@@ -489,6 +489,112 @@ async fn a_certificate_can_be_changed_as_soon_as_it_is_made() {
     }
 }
 
+/// Press the button that cancels a request, on the page as it was read.
+async fn cancel(w: &support::World, page: &str) -> axum::response::Response {
+    let id = support::hidden_value(page, "request").expect("the request's ID");
+    w.post(
+        "/v/kv-test/certificates/pub-tls/pending/cancel",
+        &[("request", &id)],
+    )
+    .await
+}
+
+/// `pub-tls`, with a request that waits for DigiCert.
+async fn requested() -> support::World {
+    let w = support::world().await;
+    let issuers = &w.kv.state.cert_extra.issuers;
+    issuers.lock().unwrap().push("DigiCert-OV".into());
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &create_fields("pub-tls", "DigiCert-OV"),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    w
+}
+
+/// A certificate has one request at a time. By the time somebody presses the
+/// button, the one they were reading about may have ended, and another person
+/// may have made the next.
+#[tokio::test]
+async fn a_request_made_since_the_page_was_read_is_left_alone() {
+    let w = requested().await;
+    let (_, seen) = w.page("/v/kv-test/certificates/pub-tls").await;
+    let newer = serde_json::json!({
+        "status": "inProgress", "request_id": "b".repeat(32), "issuer": {"name": "DigiCert-OV"},
+    });
+    let state = &w.kv.state;
+    state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("pub-tls")
+        .unwrap()
+        .pending = Some(newer.clone());
+    let res = cancel(&w, &seen).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let said = body_text(res).await;
+    assert!(said.contains("That request has ended"), "{said}");
+    assert!(said.contains("Keyring cancelled nothing"), "{said}");
+    assert_eq!(state.certs.lock().unwrap()["pub-tls"].pending, Some(newer));
+    let log = state.log.lock().unwrap().clone();
+    let wrote = |l: &&String| l.contains("/pending") && !l.starts_with("GET");
+    assert_eq!(log.iter().find(wrote), None, "{log:?}");
+    // The page as it is now cancels the new one.
+    let (_, seen) = w.page("/v/kv-test/certificates/pub-tls").await;
+    assert_eq!(cancel(&w, &seen).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(state.certs.lock().unwrap()["pub-tls"].pending, None);
+}
+
+/// While a request is under way, a change to the certificate is told so, and
+/// not that somebody else's change is going through.
+#[tokio::test]
+async fn a_change_during_a_request_says_what_it_waits_for() {
+    let w = requested().await;
+    let delete = "/v/kv-test/certificates/pub-tls/delete";
+    let res = w.post(delete, &[("confirm_name", "pub-tls")]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let said = body_text(res).await;
+    assert!(said.contains("request hasn&#39;t finished"), "{said}");
+    assert!(
+        said.contains("href=\"/v/kv-test/certificates/pub-tls\""),
+        "{said}"
+    );
+    assert!(!said.contains("5 minutes"), "{said}");
+    let set = |status: &str| {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        certs.get_mut("pub-tls").unwrap().pending.as_mut().unwrap()["status"] = status.into();
+    };
+    set("failed");
+    let res = w.post(delete, &[("confirm_name", "pub-tls")]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+/// Key Vault sends a request with the issuer "Unknown" to nobody. The page
+/// doesn't leave people waiting for an issuer, or warn them of its bill.
+#[tokio::test]
+async fn a_request_to_be_signed_by_hand_says_so() {
+    let w = requested().await;
+    let set = |issuer: &str| {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        certs.get_mut("pub-tls").unwrap().pending.as_mut().unwrap()["issuer"]["name"] =
+            issuer.into();
+    };
+    set("Unknown");
+    let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
+    assert!(html.contains("Waiting to be signed"), "{html}");
+    assert!(html.contains("merges the signed certificate"), "{html}");
+    assert!(!html.contains("once the issuer signs it"), "{html}");
+    let res = cancel(&w, &html).await;
+    let said = w.landed(res).await;
+    assert!(
+        said.contains("Cancelled the request for pub-tls."),
+        "{said}"
+    );
+    assert!(!said.contains("The issuer may still"), "{said}");
+}
+
 #[tokio::test]
 async fn pending_request_can_be_cancelled() {
     let w = support::world().await;
@@ -505,9 +611,7 @@ async fn pending_request_can_be_cancelled() {
     .await;
     let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
     assert!(html.contains("action=\"/v/kv-test/certificates/pub-tls/pending/cancel\""));
-    let res = w
-        .post("/v/kv-test/certificates/pub-tls/pending/cancel", &[])
-        .await;
+    let res = cancel(&w, &html).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let log = w.kv.state.log.lock().unwrap().clone();
     let patch = log
@@ -569,6 +673,7 @@ async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
             &create_fields("pub-tls", "DigiCert-OV"),
         )
         .await;
+        let (_, seen) = w.page("/v/kv-test/certificates/pub-tls").await;
         {
             let mut certs = w.kv.state.certs.lock().unwrap();
             let cert = certs.get_mut("pub-tls").unwrap();
@@ -583,9 +688,7 @@ async fn cancelling_a_request_that_has_ended_says_what_became_of_it() {
             assert_eq!(html.contains(">Remove this request<"), ended, "{b}");
             assert_eq!(html.contains(">Cancel this request<"), !ended, "{b}");
         }
-        let res = w
-            .post("/v/kv-test/certificates/pub-tls/pending/cancel", &[])
-            .await;
+        let res = cancel(&w, &seen).await;
         assert_eq!(res.status().as_u16(), status, "{became:?}");
         let said = w.landed(res).await;
         assert!(said.contains(says), "{became:?}: {said}");
@@ -612,12 +715,15 @@ async fn a_cancel_that_goes_wrong_half_way_says_what_is_known() {
     let pending = "/certificates/pub-tls/pending";
     let cancel = "/v/kv-test/certificates/pub-tls/pending/cancel";
     for (fails, status, says) in [
-        // Refused, and no telling why: nothing was changed.
+        // No telling which request is there: nothing was asked for.
         (
-            vec![
-                (Method::PATCH, 400, "BadParameter"),
-                (Method::GET, 500, "InternalError"),
-            ],
+            vec![(Method::GET, 500, "InternalError")],
+            502,
+            "Azure had a problem",
+        ),
+        // Refused, though the request is still under way.
+        (
+            vec![(Method::PATCH, 400, "BadParameter")],
             502,
             "That didn&#39;t work",
         ),
@@ -683,8 +789,8 @@ async fn a_cancelled_request_that_was_replaced_keeps_its_hold() {
                 "PendingCertificateNotFound",
             ));
         }
-        let cancel = "/v/kv-test/certificates/pub-tls/pending/cancel";
-        assert_eq!(w.post(cancel, &[]).await.status(), StatusCode::SEE_OTHER);
+        let (_, seen) = w.page("/v/kv-test/certificates/pub-tls").await;
+        assert_eq!(cancel(&w, &seen).await.status(), StatusCode::SEE_OTHER);
         s.fail_each.lock().unwrap().clear();
         s.certs.lock().unwrap().get_mut("pub-tls").unwrap().pending =
             Some(serde_json::json!({"status": "inProgress", "issuer": {"name": "DigiCert-OV"}}));

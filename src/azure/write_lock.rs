@@ -17,6 +17,7 @@ use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 const UNAVAILABLE_CODE: &str = "WriteCoordinationUnavailable";
 const HELD_CODE: &str = "WriteInProgress";
 const TIRED_CODE: &str = "TooManyFruitlessClaims";
+const REQUESTED_CODE: &str = "CertificateRequestInProgress";
 
 /// How many claims on one item a person may have come to nothing within
 /// [`FRUITLESS_SECS`]: refused by Azure, or out of date. The item is held
@@ -37,6 +38,9 @@ pub(crate) enum NoClaim {
     Unreachable,
     /// This person's last [`MOST_FRUITLESS`] claims on it came to nothing.
     Tired,
+    /// It is a certificate, and the request that Keyring made for it hasn't
+    /// ended.
+    Requested,
 }
 
 impl NoClaim {
@@ -48,6 +52,7 @@ impl NoClaim {
             HELD_CODE => Some(Self::Held),
             UNAVAILABLE_CODE => Some(Self::Unreachable),
             TIRED_CODE => Some(Self::Tired),
+            REQUESTED_CODE => Some(Self::Requested),
             _ => None,
         }
     }
@@ -60,6 +65,9 @@ impl NoClaim {
             }
             Self::Tired => {
                 "Not sent: your last few tries at it came to nothing. Wait half a minute, then try again."
+            }
+            Self::Requested => {
+                "Not sent: a request for this certificate hasn't finished. Wait for it, or cancel it on the certificate's page."
             }
             Self::Unreachable => {
                 "Not sent: Keyring couldn't reach the storage where it keeps track of changes in progress. Try again. If it keeps happening, tell whoever runs Keyring."
@@ -82,6 +90,9 @@ const CLAIM_TTL_SECS: u64 = 300;
 /// Lifetime of a pending certificate issuance claim (1 hour), released early
 /// as soon as any viewer observes a terminal status or cancels the operation.
 const PENDING_CERT_TTL_SECS: u64 = 3_600;
+/// How long a certificate's page waits to hear whether there is a claim that
+/// it could release.
+const OBSERVE_FOR: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1_500 });
 /// How long to wait before each further try at releasing a claim, after the
 /// first fails. Past the last, the claim's lifetime frees the item.
 const RELEASE_AGAIN_AFTER: [Duration; 4] = {
@@ -178,6 +189,14 @@ fn held() -> AzureError {
     AzureError::Status {
         status: 409,
         code: Some(HELD_CODE.into()),
+        message: None,
+    }
+}
+
+fn requested() -> AzureError {
+    AzureError::Status {
+        status: 409,
+        code: Some(REQUESTED_CODE.into()),
         message: None,
     }
 }
@@ -403,7 +422,11 @@ impl WriteLocks {
         operation: impl Future<Output = Result<Option<Operation>, AzureError>>,
     ) -> Result<Option<Operation>, AzureError> {
         let key = item_key(vault_url, name);
-        let claim = self.pending_claim(&key).await;
+        // The page waits for this, and only the claim's release needs it.
+        let claim = tokio::time::timeout(OBSERVE_FOR, self.pending_claim(&key))
+            .await
+            .ok()
+            .flatten();
         let result = operation.await?;
         if result.as_ref().is_some_and(Operation::terminal)
             && let Some(claim) = claim
@@ -416,25 +439,29 @@ impl WriteLocks {
     /// If a pending certificate claim exists for `(vault_url, name)`, check Key
     /// Vault once and release that exact generation if the operation is now
     /// terminal (`completed` or `cancelled`). Makes no Azure call when no
-    /// pending claim exists, and keeps the claim if still `inProgress`, `None`
-    /// (404), or unreadable.
+    /// pending claim exists, and keeps the claim if `None` (404) or
+    /// unreadable. One still `inProgress` is an error, for the change that was
+    /// to be made next.
     pub(crate) async fn reconcile_certificate_if_pending<F>(
         &self,
         vault_url: &str,
         name: &str,
         operation: impl FnOnce() -> F,
-    ) where
+    ) -> Result<(), AzureError>
+    where
         F: Future<Output = Result<Option<Operation>, AzureError>>,
     {
         let key = item_key(vault_url, name);
         let Some(claim) = self.pending_claim(&key).await else {
-            return;
+            return Ok(());
         };
-        if let Ok(Some(op)) = operation().await
-            && op.terminal()
-        {
+        if let Ok(Some(op)) = operation().await {
+            if !op.terminal() {
+                return Err(requested());
+            }
             self.release_pending(&key, claim).await;
         }
+        Ok(())
     }
 
     pub(crate) async fn cancel_certificate(
@@ -756,6 +783,8 @@ mod tests {
         DoneThen500,
         /// Done, then the connection is dropped.
         DoneThenCut,
+        /// Never answered.
+        Silent,
     }
 
     async fn start_blob_server(claimed: Claims) -> (String, tokio::task::JoinHandle<()>) {
@@ -776,6 +805,9 @@ mod tests {
             async move {
                 if fault == Fault::Refused {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                if fault == Fault::Silent {
+                    std::future::pending::<()>().await;
                 }
                 let res = next.run(req).await;
                 match fault {
@@ -1066,6 +1098,25 @@ mod tests {
             clock.fetch_add(1, Ordering::AcqRel);
             claimed_soon(&locks, "issuing", "an hour").await;
         }
+        server.abort();
+    }
+
+    /// A page only looks for a claim to release it. Storage that never
+    /// answers doesn't keep the page from its own answer.
+    #[tokio::test]
+    async fn a_page_does_not_wait_for_silent_storage() {
+        let (base, server) = start_faulty_blob_server(Claims::default(), |_| Fault::Silent).await;
+        let locks = test_replica(&base, Arc::new(AtomicU64::new(1_000)));
+        let seen = locks.observe_certificate(VAULT, "issuing", async {
+            Ok(Some(Operation {
+                status: Some("completed".into()),
+                ..Operation::default()
+            }))
+        });
+        let seen = tokio::time::timeout(Duration::from_secs(20), seen)
+            .await
+            .expect("the page has its answer");
+        assert!(seen.unwrap().unwrap().completed());
         server.abort();
     }
 

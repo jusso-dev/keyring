@@ -185,6 +185,12 @@ const NEW_CERTIFICATE: [(&str, &str); 6] = [
     ("issuer", "DigiCert-OV"),
 ];
 
+/// The ID of the request for `pub-tls`, as its page posts it.
+async fn request_id(w: &support::World) -> String {
+    let (_, html) = w.page("/v/kv-test/certificates/pub-tls").await;
+    support::hidden_value(&html, "request").expect("a request under way")
+}
+
 /// Cancelling a certificate request has its own way of claiming the item,
 /// since the request holds a claim already.
 #[tokio::test]
@@ -198,8 +204,9 @@ async fn an_unclear_cancel_is_logged_as_unclear() {
         .await;
     assert!(res.status().is_redirection(), "{}", res.status());
     let skip = events(&w, &ingest, 0, 1).await.len();
+    let id = request_id(&w).await;
     *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::CutShort));
-    let html = support::body_text(w.post(PENDING, &[]).await).await;
+    let html = support::body_text(w.post(PENDING, &[("request", &id)]).await).await;
     assert!(html.contains("can&#39;t tell if that worked"), "{html}");
     let rows = events(&w, &ingest, skip, 1).await;
     assert_eq!(rows[0]["Action"], "certificate.pending.cancel");
@@ -225,9 +232,10 @@ async fn a_change_that_was_never_sent_says_so() {
     .await;
     *w.kv.state.fault.lock().unwrap() = None;
     let skip = events(&w, &ingest, 0, 2).await.len();
+    let id = request_id(&w).await;
     let sent = w.kv.state.log.lock().unwrap().len();
     for (n, path, fields) in [
-        (1, PENDING, &[][..]),
+        (1, PENDING, &[("request", id.as_str())][..]),
         (
             2,
             "/v/kv-test/secrets/db-password/enabled",

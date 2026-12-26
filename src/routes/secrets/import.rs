@@ -208,12 +208,13 @@ pub(crate) async fn cancel(
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    session.0.forget_pending_import();
-    Ok(flash::redirect_success(
-        &state,
-        &vault_path(&vault, IMPORT_PATH),
-        "Keyring has forgotten that file. Nothing was imported.",
-    ))
+    let said = if session.0.forget_pending_import() {
+        "Keyring has forgotten that file. Nothing was imported."
+    } else {
+        "Keyring had no file waiting. If you pressed Import before this, look for the secrets in the list before you import them again."
+    };
+    let form = vault_path(&vault, IMPORT_PATH);
+    Ok(flash::redirect_success(&state, &form, said))
 }
 
 /// The posted form. The file is wiped when dropped.

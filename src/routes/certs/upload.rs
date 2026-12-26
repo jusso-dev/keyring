@@ -132,6 +132,11 @@ pub(crate) struct ExistingCert {
     pub subject: String,
     pub thumbprint: String,
     pub expires: String,
+    /// Key Vault renews it by itself. It can't renew what came from a file.
+    pub renews: bool,
+    /// Its private key can be read out of Key Vault now. `None` when Key
+    /// Vault didn't say.
+    pub exportable: Option<bool>,
 }
 
 #[derive(Template)]
@@ -235,12 +240,13 @@ pub(crate) async fn cancel(
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    session.0.forget_pending_upload();
-    Ok(flash::redirect_success(
-        &state,
-        &vault_path(&vault, "/certificates/-/upload"),
-        "Keyring has forgotten that file. Nothing was uploaded.",
-    ))
+    let said = if session.0.forget_pending_upload() {
+        "Keyring has forgotten that file. Nothing was uploaded."
+    } else {
+        "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again."
+    };
+    let form = vault_path(&vault, "/certificates/-/upload");
+    Ok(flash::redirect_success(&state, &form, said))
 }
 
 /// The posted form, gathered from multipart fields. The file buffer is wiped
@@ -351,10 +357,12 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") || text.contains("Proc-Type:") {
             return Err("The private key in this PEM file is encrypted. Key Vault needs it unencrypted in a PEM upload. Use a .pfx with a password instead.".into());
         }
-        let certs: Vec<Vec<u8>> = x509::pem_blocks(text, "CERTIFICATE")
-            .into_iter()
-            .filter(|c| x509::summarise(c).is_some())
-            .collect();
+        let mut certs = x509::pem_blocks(text, "CERTIFICATE");
+        let found = !certs.is_empty();
+        certs.retain(|c| x509::summarise(c).is_some());
+        if certs.is_empty() && (found || text.contains("-----BEGIN CERTIFICATE-----")) {
+            return Err("Keyring can't read the certificate in this PEM file. It may be damaged, or only part of it. Check that the whole certificate is there.".into());
+        }
         if certs.is_empty() {
             return Err("This PEM file has no certificate in it. It needs a -----BEGIN CERTIFICATE----- block.".into());
         }
@@ -552,6 +560,12 @@ pub(crate) async fn preview(
                             )
                         })
                         .unwrap_or_default(),
+                    renews: b.policy.as_ref().is_some_and(Policy::renews_itself),
+                    exportable: b
+                        .policy
+                        .as_ref()
+                        .and_then(|p| p.key_props.as_ref())
+                        .and_then(|k| k.exportable),
                 }),
                 false,
             )
@@ -861,6 +875,26 @@ mod tests {
         assert!(
             matches!(parse_file(BUNDLE.as_bytes(), "a.pem"), Ok(Parsed::Pem { certs, key: Some(_) }) if certs.len() == 1)
         );
+    }
+
+    /// A certificate that is there but can't be read isn't "missing".
+    #[test]
+    fn a_damaged_pem_certificate_is_not_called_missing() {
+        let key = &BUNDLE[BUNDLE.find("-----BEGIN PRIVATE KEY-----").unwrap()..];
+        let key = &key[..key.find("-----END PRIVATE KEY-----").unwrap() + 26];
+        let short = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+        let cut_off = &CERT[..CERT.len() / 2];
+        for (file, says) in [
+            (format!("{key}{short}"), "can't read the certificate"),
+            (format!("{key}{cut_off}"), "can't read the certificate"),
+            (key.to_owned(), "has no certificate in it"),
+        ] {
+            let e = parse_file(file.as_bytes(), "a.pem").err().unwrap();
+            assert!(e.contains(says), "{e}\n{file}");
+        }
+        // One that can be read is enough.
+        let both = format!("{short}{BUNDLE}");
+        assert!(parse_file(both.as_bytes(), "a.pem").is_ok());
     }
 
     #[test]

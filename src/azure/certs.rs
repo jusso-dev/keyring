@@ -185,6 +185,12 @@ impl Policy {
         }
     }
 
+    /// Key Vault renews it before it expires, with nobody asking.
+    pub fn renews_itself(&self) -> bool {
+        self.issuer_name() != "Unknown"
+            && (self.lifetime_actions.iter()).any(|a| a.action.action_type == "AutoRenew")
+    }
+
     /// The day a version with these attributes was to renew by itself, when it
     /// has gone by. Given a day's grace, as Key Vault doesn't say at what hour
     /// it looks, from that day or from the policy's last change if that came
@@ -273,11 +279,26 @@ impl Operation {
         self.is_any(&["completed", "failed", "canceled", "cancelled"])
     }
 
-    pub(crate) fn is_self_signed(&self) -> bool {
+    fn issuer_is(&self, name: &str) -> bool {
         self.issuer
             .as_ref()
             .and_then(|i| i.name.as_deref())
-            .is_some_and(|n| n.eq_ignore_ascii_case("Self"))
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn is_self_signed(&self) -> bool {
+        self.issuer_is("Self")
+    }
+
+    /// Key Vault asks nobody to sign it: somebody takes its signing request
+    /// to a certificate authority, and merges what comes back.
+    pub(crate) fn is_signed_by_hand(&self) -> bool {
+        self.issuer_is("Unknown")
+    }
+
+    /// Its ID, or empty when Key Vault gave none.
+    pub(crate) fn id(&self) -> &str {
+        self.request_id.as_deref().unwrap_or_default()
     }
 }
 
@@ -294,6 +315,8 @@ pub enum Cancelled {
     Issued,
     /// There is no such request, or not any more.
     Gone,
+    /// It has ended, and another request is there now. That one is left alone.
+    Replaced,
 }
 
 impl Cancelled {
@@ -304,6 +327,7 @@ impl Cancelled {
         !matches!(
             self,
             Self::Gone
+                | Self::Replaced
                 | Self::Stopped {
                     confirmed: false,
                     ..
@@ -409,46 +433,49 @@ impl CertsApi<'_> {
         Ok(items)
     }
 
-    /// Ask Key Vault to stop a pending request, then remove the request.
+    /// Ask Key Vault to stop the pending request with this ID, then remove
+    /// it. A certificate has one request at a time, so the one there may have
+    /// taken the place of the one somebody was looking at. `id` is empty for
+    /// a request that Key Vault gave no ID.
     /// Key Vault's reference: "Update Certificate Operation" (PATCH with
     /// `cancellation_requested`) and "Delete Certificate Operation".
     ///
     /// It answers 400 to the first for a request that isn't in progress any
     /// more. One that failed or was cancelled is then removed all the same;
     /// one that was completed is left alone, as the certificate is there.
-    pub async fn cancel_pending(&self, name: &str) -> Result<Cancelled, AzureError> {
-        let path = format!("/certificates/{name}/pending");
+    pub async fn cancel_pending(&self, name: &str, id: &str) -> Result<Cancelled, AzureError> {
+        let mut url =
+            reqwest::Url::parse(&self.client().url(&format!("/certificates/{name}/pending")))
+                .map_err(|_| AzureError::Unreadable)?;
+        if !id.is_empty() {
+            url.query_pairs_mut().append_pair("request_id", id);
+        }
         let asked: Result<Operation, _> = self
-            .client()
-            .send(
+            .azure
+            .send_json(
+                self.session,
+                Resource::KeyVault,
                 Method::PATCH,
-                &path,
+                url.as_str(),
                 &serde_json::json!({ "cancellation_requested": true }),
             )
             .await;
-        let (op, done) = match asked {
-            Ok(op) => {
-                let done = Cancelled::Stopped {
-                    by_issuer: !op.is_self_signed(),
-                    confirmed: true,
-                };
-                (op, done)
-            }
+        let done = match asked {
+            Ok(op) => Cancelled::Stopped {
+                by_issuer: !op.is_self_signed() && !op.is_signed_by_hand(),
+                confirmed: true,
+            },
             Err(AzureError::Status { status: 404, .. }) => return Ok(Cancelled::Gone),
             // Key Vault changed nothing, whatever becomes of asking why.
             Err(e @ AzureError::Status { status: 400, .. }) => match self.pending(name).await {
                 Ok(None) => return Ok(Cancelled::Gone),
+                Ok(Some(op)) if op.id() != id => return Ok(Cancelled::Replaced),
                 Ok(Some(op)) if op.completed() => return Ok(Cancelled::Issued),
-                Ok(Some(op)) if op.terminal() => (op, Cancelled::Cleared),
+                Ok(Some(op)) if op.terminal() => Cancelled::Cleared,
                 Ok(Some(_)) | Err(_) => return Err(e),
             },
             Err(e) => return Err(e),
         };
-        let mut url =
-            reqwest::Url::parse(&self.client().url(&path)).map_err(|_| AzureError::Unreadable)?;
-        if let Some(id) = op.request_id {
-            url.query_pairs_mut().append_pair("request_id", &id);
-        }
         match self
             .azure
             .send(

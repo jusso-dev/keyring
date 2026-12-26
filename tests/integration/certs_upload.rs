@@ -541,6 +541,89 @@ async fn opening_the_form_or_starting_again_forgets_the_file() {
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
 }
 
+/// "Start again", on a check page that was left open, says that nothing was
+/// uploaded only when nothing was.
+#[tokio::test]
+async fn starting_again_after_an_upload_does_not_deny_it() {
+    let w = support::world().await;
+    let start_again = async || {
+        let res = w.post("/v/kv-test/certificates/-/upload/cancel", &[]).await;
+        w.landed(res).await
+    };
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let said = start_again().await;
+    assert!(said.contains("Nothing was uploaded."), "{said}");
+
+    let (_, html2) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert_ne!(html, html2);
+    let id = hidden_value(&html2, "upload_id").unwrap();
+    w.post(
+        "/v/kv-test/certificates/-/upload/confirm",
+        &[("upload_id", &id)],
+    )
+    .await;
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
+    let said = start_again().await;
+    assert!(!said.contains("Nothing was uploaded."), "{said}");
+    assert!(
+        said.contains("look for the certificate in the list"),
+        "{said}"
+    );
+}
+
+/// What a certificate from a file takes away from the one it follows: Key
+/// Vault can't renew it, and its key may be readable where it wasn't, or not
+/// where it was.
+#[tokio::test]
+async fn the_check_page_says_what_the_upload_ends() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web", true, "UEZY");
+    let policy = |issuer: &str, action: &str, exportable: bool| {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        let p = &mut certs.get_mut("web").unwrap().policy;
+        p["issuer"]["name"] = issuer.into();
+        p["key_props"]["exportable"] = exportable.into();
+        p["lifetime_actions"] = serde_json::json!([{
+            "trigger": {"days_before_expiry": 30}, "action": {"action_type": action},
+        }]);
+    };
+    for (issuer, action, was, now, ends_renewal) in [
+        ("DigiCert-OV", "AutoRenew", true, true, true),
+        ("Self", "AutoRenew", false, false, true),
+        ("DigiCert-OV", "EmailContacts", false, true, false),
+        ("Unknown", "EmailContacts", true, false, false),
+    ] {
+        policy(issuer, action, was);
+        let mut parts = vec![
+            Part::File("file", "web.pfx", PLAIN),
+            Part::Text("name", "web"),
+            Part::Text("enabled", "on"),
+        ];
+        if now {
+            parts.push(Part::Text("exportable", "on"));
+        }
+        let res = w
+            .post_multipart("/v/kv-test/certificates/-/upload", &parts)
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        let case = format!("{issuer} {action} {was} {now}");
+        for (says, want) in [
+            (
+                "renews automatically now, and this upload ends that",
+                ends_renewal,
+            ),
+            (
+                "can't leave Key Vault now, and after this upload it can",
+                !was && now,
+            ),
+            ("now, and after this upload they can't", was && !now),
+        ] {
+            assert_eq!(html.contains(says), want, "{case}: {says}\n{html}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_forged_confirm_leaves_the_file_waiting() {
     let mut w = support::world().await;

@@ -1005,7 +1005,7 @@ pub(crate) async fn apply<K: Which>(
                     api.azure
                         .writes
                         .reconcile_certificate_if_pending(&api.url, &name, || certs.pending(&name))
-                        .await;
+                        .await?;
                 }
                 let guard = api
                     .azure

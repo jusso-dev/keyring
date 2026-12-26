@@ -435,8 +435,10 @@ impl Session {
         *lock(&self.pending_upload) = Some(upload);
     }
 
-    pub fn forget_pending_upload(&self) {
-        lock(&self.pending_upload).take();
+    /// Drop any upload waiting in this session. False when there was none:
+    /// it may have been sent already.
+    pub fn forget_pending_upload(&self) -> bool {
+        lock(&self.pending_upload).take().is_some()
     }
 
     fn matching_upload<'a>(
@@ -500,11 +502,12 @@ impl Session {
     }
 
     /// Drop any import waiting in this session, and any preview still
-    /// running: one that finishes later isn't kept.
-    pub fn forget_pending_import(&self) {
+    /// running: one that finishes later isn't kept. False when none was
+    /// waiting: it may have been sent already.
+    pub fn forget_pending_import(&self) -> bool {
         let mut slot = lock(&self.pending_import);
         slot.generation = slot.generation.wrapping_add(1);
-        slot.import = None;
+        slot.import.take().is_some()
     }
 
     /// Remember the chosen vault. The caller checks the name is valid.

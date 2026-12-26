@@ -206,6 +206,11 @@ fn busy(shell: Shell, claim: NoClaim, check: &str) -> Halt {
             "Keyring makes one change to an item at a time, so this one wasn't sent. If you pressed the button twice, the first press is doing it. Check before you try again.",
         )
         .with_hint("A change that got no clear answer from Key Vault holds the item for up to 5 minutes, in case it is still going through."),
+        NoClaim::Requested => Problem::new(
+            StatusCode::CONFLICT,
+            "This certificate's request hasn't finished",
+            "Keyring doesn't change a certificate while a request for it is under way, so this wasn't sent. Wait for the request to finish, or cancel it on the certificate's page, then try again.",
+        ),
         NoClaim::Tired => Problem::new(
             StatusCode::TOO_MANY_REQUESTS,
             "Wait half a minute",
@@ -237,6 +242,12 @@ pub(crate) async fn item_guard(
 ) -> Result<WriteGuard, Halt> {
     let writes = &state.azure.writes;
     let vault_url = state.config.vault_url(vault);
+    let refused = |e: &AzureError| {
+        let claim = NoClaim::of(e).unwrap_or(NoClaim::Unreachable);
+        // Where the request is, whichever page the change is made from.
+        let page = (claim == NoClaim::Requested).then(|| kind.item_url(vault, name));
+        busy(shell.clone(), claim, page.as_deref().unwrap_or(check))
+    };
     if kind == Kind::Certificate {
         let certs = crate::azure::certs::CertsApi {
             azure: &state.azure,
@@ -245,13 +256,14 @@ pub(crate) async fn item_guard(
         };
         writes
             .reconcile_certificate_if_pending(&vault_url, name, || certs.pending(name))
-            .await;
+            .await
+            .map_err(|e| refused(&e))?;
     }
     let who = session.0.who();
-    writes.acquire(&who, &vault_url, name).await.map_err(|e| {
-        let claim = NoClaim::of(&e).unwrap_or(NoClaim::Unreachable);
-        busy(shell.clone(), claim, check)
-    })
+    writes
+        .acquire(&who, &vault_url, name)
+        .await
+        .map_err(|e| refused(&e))
 }
 
 /// [`item_guard`] for a change that its own page shows.

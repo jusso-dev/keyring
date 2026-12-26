@@ -438,6 +438,7 @@ async fn issuers(
 async fn cancel_pending(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
+    Query(asked): Query<Asked>,
     body: String,
 ) -> Response {
     let body: Value = serde_json::from_str(&body).unwrap();
@@ -445,7 +446,8 @@ async fn cancel_pending(
         return err(400, "BadParameter");
     }
     let mut certs = s.certs.lock().unwrap();
-    match certs.get_mut(&name).and_then(|c| c.pending.as_mut()) {
+    let pending = certs.get_mut(&name).and_then(|c| c.pending.as_mut());
+    match pending.filter(|p| asked.is(p)) {
         // "If the request isn't 'inProgress', an http status of 400".
         Some(p) if p["status"] != "inProgress" => err(400, "BadParameter"),
         Some(p) => {
@@ -456,13 +458,29 @@ async fn cancel_pending(
     }
 }
 
+/// "If request_id is specified in the query, it acts like a filter."
+#[derive(serde::Deserialize)]
+struct Asked {
+    request_id: Option<String>,
+}
+
+impl Asked {
+    fn is(&self, pending: &Value) -> bool {
+        self.request_id
+            .as_deref()
+            .is_none_or(|id| pending["request_id"] == id)
+    }
+}
+
 /// "Delete Certificate Operation".
 async fn delete_pending(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
+    Query(asked): Query<Asked>,
 ) -> Response {
     let mut certs = s.certs.lock().unwrap();
-    match certs.get_mut(&name).and_then(|c| c.pending.take()) {
+    let pending = certs.get_mut(&name).map(|c| &mut c.pending);
+    match pending.and_then(|p| p.take_if(|p| asked.is(p))) {
         Some(p) => json_response(StatusCode::OK, p),
         None => err(404, "PendingCertificateNotFound"),
     }
@@ -680,7 +698,8 @@ async fn create(
     } else {
         "Waiting for the CA to approve the request."
     };
-    let op = json!({"id": op_id, "status": "inProgress", "status_details": details, "cancellation_requested": false, "issuer": {"name": issuer}});
+    let request_id = format!("{:032x}", 0xa768 + s.creates.lock().unwrap().len());
+    let op = json!({"id": op_id, "request_id": request_id, "status": "inProgress", "status_details": details, "cancellation_requested": false, "issuer": {"name": issuer}});
     let mut certs = s.certs.lock().unwrap();
     certs.insert(
         name.clone(),

@@ -401,6 +401,10 @@ pub(super) struct PendingView {
     pub ended: bool,
     /// Self-signed and still being made: usually done in seconds.
     pub creating: bool,
+    /// Waiting for somebody to have it signed outside Key Vault.
+    pub by_hand: bool,
+    /// Which request this is, so that cancelling it can't cancel the next.
+    pub id: String,
 }
 
 impl PendingView {
@@ -411,11 +415,15 @@ impl PendingView {
         }
         let failed = op.error.is_some() || status.eq_ignore_ascii_case("failed");
         let self_signed = op.is_self_signed();
-        let in_progress = status.eq_ignore_ascii_case("inProgress");
+        let by_hand = op.is_signed_by_hand();
+        let under_way = status.eq_ignore_ascii_case("inProgress") && !failed;
         Some(Self {
-            creating: self_signed && in_progress && !failed,
+            id: op.id().to_owned(),
+            creating: self_signed && under_way,
+            by_hand: by_hand && under_way,
             status: match status.to_ascii_lowercase().as_str() {
                 "inprogress" if self_signed => "Being created".into(),
+                "inprogress" if by_hand => "Waiting to be signed".into(),
                 "inprogress" => "Waiting for the issuer".into(),
                 "failed" => "Failed".into(),
                 "cancelled" | "canceled" => "Cancelled".into(),

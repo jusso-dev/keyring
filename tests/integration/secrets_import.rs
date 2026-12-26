@@ -226,6 +226,7 @@ async fn start_again_forgets_the_file() {
     let (_, html) = preview(&w, b"A=1\n", ".env").await;
     let res = w.post("/v/kv-test/secrets/-/import/cancel", &[]).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert!(w.landed(res).await.contains("Nothing was imported."));
     let (status, _) = confirm(&w, &html).await;
     assert_eq!(status, StatusCode::GONE);
     assert!(w.kv.state.current("A").is_none());
@@ -287,6 +288,21 @@ async fn an_older_preview_form_leaves_the_newer_import_waiting() {
     assert_eq!(status, StatusCode::OK, "{html}");
     assert!(w.kv.state.current("B").is_some());
     assert!(w.kv.state.current("A").is_none());
+}
+
+/// "Start again", on a check page that was left open, says that nothing was
+/// imported only when nothing was.
+#[tokio::test]
+async fn starting_again_after_an_import_does_not_deny_it() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"A=1\n", ".env").await;
+    let (status, _) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(w.kv.state.current("A").is_some());
+    let res = w.post("/v/kv-test/secrets/-/import/cancel", &[]).await;
+    let said = w.landed(res).await;
+    assert!(!said.contains("Nothing was imported."), "{said}");
+    assert!(said.contains("look for the secrets in the list"), "{said}");
 }
 
 #[tokio::test]

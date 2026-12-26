@@ -16,11 +16,14 @@
   <p><strong>Certificate request: {{ p.status }}.</strong> {{ p.details }}</p>
   {% if p.creating %}
   <p>Key Vault is making this self-signed certificate. It usually takes a few seconds. <a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}">Check again</a></p>
+  {% elif p.by_hand %}
+  <p>Key Vault sends this request to nobody. Someone takes its signing request to a certificate authority, then merges the signed certificate into Key Vault with the Azure portal or CLI. Keyring can't do either. <a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}">Check again</a></p>
   {% elif !p.failed && !p.ended %}
   <p>The certificate appears here once the issuer signs it. <a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}">Check again</a></p>
   {% endif %}
   <form method="post" action="{{ shell.vault_prefix() }}/certificates/{{ row.name }}/pending/cancel">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+    <input type="hidden" name="request" value="{{ p.id }}">
     <button type="submit" class="button-secondary">{% if p.ended %}Remove this request{% else %}Cancel this request{% endif %}</button>
   </form>
 </div>
@@ -79,6 +82,8 @@
     <dt>Notify</dt><dd>{{ ui::owner_value(row.owners.notify_shown()) }}</dd>
     <dt>Tags</dt><dd>{{ ui::tag_links(row.tags, "{}/certificates"|format(shell.vault_prefix())) }}</dd>
   </dl>
+  {% else if issued %}
+  <p class="muted">Keyring can't read what's in this certificate. You can still download it.</p>
   {% else %}
   <p class="muted">There's no issued certificate in this version yet.</p>
   {% endif %}

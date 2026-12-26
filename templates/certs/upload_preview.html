@@ -9,6 +9,9 @@
   <div class="notice notice-warn">
     <p><strong>There's already a certificate called {{ name }}.</strong> Uploading makes this file its new current version. Anything that reads {{ name }} gets the new one from its next read. Anything left blank below, such as the owner or a tag, keeps what it has now. The older versions stay.</p>
     {% if !x.enabled && enabled %}<p><strong>{{ name }} is disabled now, and this upload turns it back on.</strong> To keep it disabled, start again and untick Enabled.</p>{% endif %}
+    {% if x.renews %}<p><strong>{{ name }} renews automatically now, and this upload ends that.</strong> Key Vault can't renew a certificate that came from a file, so someone has to replace this one before it expires.</p>{% endif %}
+    {% if x.exportable == Some(false) && exportable %}<p><strong>The private key of {{ name }} can't leave Key Vault now, and after this upload it can.</strong> To keep it inside, start again and untick Allow the private key to be downloaded later.</p>{% endif %}
+    {% if x.exportable == Some(true) && !exportable %}<p><strong>Apps can read the private key of {{ name }} now, and after this upload they can't.</strong> Any app that loads the certificate with its key from Key Vault stops working. To keep the key readable, start again and tick Allow the private key to be downloaded later.</p>{% endif %}
     <dl class="props">
       <dt>Current subject</dt><dd class="mono">{% if x.subject.is_empty() %}<span class="muted">Not issued yet</span>{% else %}{{ x.subject }}{% endif %}</dd>
       <dt>Current thumbprint</dt><dd class="mono">{{ ui::or_none(x.thumbprint) }}</dd>

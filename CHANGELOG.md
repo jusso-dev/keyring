@@ -70,6 +70,13 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 
 ### Fixed
 - `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
+- **Cancel this request**, on a certificate's page that had been open for a while, could cancel a newer request that somebody else had made. It cancels the request that the page shows, or nothing.
+- The page before a certificate upload didn't say what the upload takes from the certificate it follows: automatic renewal, which Key Vault can't do for one that came from a file, and whether its private key can be read.
+- **Start again**, on a check page left open after its upload or import, said that nothing was uploaded or imported.
+- A change to a certificate whose request hadn't finished was told that another change was going through, and to wait up to 5 minutes. It says that the request hasn't finished, and leads to it.
+- A certificate request to be signed outside Key Vault was shown as waiting for an issuer. The page says what somebody has to do, as nobody was asked to sign it.
+- A certificate that Keyring can't read was said to be not issued yet, and a damaged one in a `.pem` file not to be there.
+- A certificate's page waited for as long as the storage that holds write locks took to answer. It waits a second and a half at most.
 - A certificate set to renew by itself said so even when the day had gone by and it hadn't. Its page says which day that was, and to check the issuer.
 - When Azure had an error while Keyring read somebody's eligible roles, the page said that there was nothing to activate and to ask for an assignment. It says that the roles couldn't be read, and to try again.
 - A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, with where to look if their diagnostic setting changed lately, and a report where every log is silent says that it can't tell what happened.

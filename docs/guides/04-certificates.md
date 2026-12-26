@@ -58,7 +58,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 11. Select **Check the file**.
 
-    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file. "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry.
+    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file. "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. It also says when the upload ends automatic renewal, or changes whether apps can read the private key.
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
@@ -128,6 +128,9 @@ Downloading the public certificate writes no event. A private key download shows
 | --- | --- |
 | Only **Self (self-signed)** is offered | You need Key Vault Certificates Officer to list issuers, or the vault has none |
 | A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Remove this request** and try again |
+| A request is "Waiting to be signed" | Its issuer is `Unknown`, so Key Vault asks nobody to sign it. Take its signing request to a certificate authority and merge the signed certificate with the Azure portal or CLI. Keyring can't do either |
+| "That request has ended" | The certificate has a newer request than the one your page showed. Nothing was cancelled |
+| "This certificate's request hasn't finished" | Keyring doesn't change a certificate while a request for it is under way. Wait for it, or cancel it on the certificate's page |
 | Upload refused: password probably wrong | Start again and type the password. Key Vault's own message shows after "Key Vault said:" |
 | A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`) |
 
