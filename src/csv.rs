@@ -39,13 +39,21 @@ pub(crate) fn push_csv_field(out: &mut String, v: &str) {
 pub(crate) struct CsvWriter {
     out: String,
     col: usize,
+    /// How many cells the heading has, and so every row: the text it was made
+    /// with or, without one, the first row.
+    cols: usize,
 }
 
 impl CsvWriter {
     pub(crate) fn with_header(header: &str, capacity: usize) -> Self {
         let mut out = String::with_capacity(header.len() + capacity);
         out.push_str(header);
-        Self { out, col: 0 }
+        // What is written so far may be more than the heading.
+        let cols = match header.lines().next() {
+            None | Some("") => 0,
+            Some(h) => h.split(',').count(),
+        };
+        Self { out, col: 0, cols }
     }
 
     pub(crate) fn field(&mut self, v: &str) {
@@ -65,6 +73,17 @@ impl CsvWriter {
     }
 
     pub(crate) fn end_row(&mut self) {
+        // A cell short, and every one after it is under the wrong heading.
+        // Tests run with this on; a person still gets their file.
+        if self.cols == 0 {
+            self.cols = self.col;
+        }
+        debug_assert!(
+            self.col == self.cols,
+            "a row of {} cells under a heading of {}",
+            self.col,
+            self.cols
+        );
         self.out.push_str("\r\n");
         self.col = 0;
     }
@@ -114,7 +133,16 @@ pub(crate) fn csv_field(v: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::csv_field;
+    use super::{CsvWriter, csv_field};
+
+    #[test]
+    #[should_panic(expected = "a row of 1 cells under a heading of 2")]
+    fn a_row_is_as_wide_as_the_heading() {
+        let mut w = CsvWriter::with_header("Name,Value\r\n", 0);
+        w.row(&["a", "b"]);
+        w.field("alone");
+        w.end_row();
+    }
 
     #[test]
     fn anything_a_spreadsheet_could_run_is_guarded() {
