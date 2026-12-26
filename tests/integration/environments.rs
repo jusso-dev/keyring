@@ -22,7 +22,7 @@ struct MultiEnvWorld {
     dev: Arc<KvState>,
     test: Arc<KvState>,
     prod: Arc<KvState>,
-    _arm: support::MockArm,
+    arm: support::MockArm,
 }
 
 async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
@@ -103,7 +103,7 @@ async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
         dev,
         test,
         prod,
-        _arm: arm,
+        arm,
     }
 }
 
@@ -280,6 +280,15 @@ async fn unreadable_vault_shows_not_read_instead_of_missing() {
     assert!(html.contains(">Not read<"));
     let (_, csv) = w.get("/environments.csv").await;
     assert!(csv.contains("kv-payments-prod,NOT READ,"));
+    // However Azure spells its name.
+    let w = multi_world(&[]).await;
+    w.arm.state.vaults.lock().unwrap()[0]["name"] = json!("KV-Payments-Prod");
+    w.dev.put("api-token", "dev-val");
+    *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains(">Not read<"), "{html}");
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("KV-Payments-Prod,NOT READ,"), "{csv}");
 
     // The same in the other two, and nobody knows about production, so it
     // is no more than in sync where it was read.
@@ -963,7 +972,7 @@ async fn set_binds_values_by_vault_name_and_never_shifts_on_missing_vault() {
     // Simulate `kv-payments-test` disappearing from the user's visible vaults
     // between GET and POST: `env-val-2` (intended for test) MUST be rejected,
     // never shifted into `kv-payments-prod`!
-    w._arm
+    w.arm
         .state
         .vaults
         .lock()
@@ -1546,7 +1555,7 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
             v
         })
         .collect();
-    *w._arm.state.vaults.lock().unwrap() = rows;
+    *w.arm.state.vaults.lock().unwrap() = rows;
     let (_, html) = w.get("/environments?group=big").await;
     assert!(html.contains("Showing the first 8 vaults"), "{html}");
     assert!(

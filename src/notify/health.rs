@@ -692,6 +692,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_code_is_only_a_plain_word() {
+        for ok in ["ForbiddenByRbac", "purge_disabled", "AKV.10032", "a-b"] {
+            assert!(is_code(ok), "{ok}");
+        }
+        for bad in ["", "two words", "<b>x</b>", "a\nb", "caf\u{e9}"] {
+            assert!(!is_code(bad), "{bad:?}");
+        }
+        assert!(is_code(&"a".repeat(64)) && !is_code(&"a".repeat(65)));
+    }
+
+    #[test]
     fn email_failing_is_logged_once_per_incident() {
         let mut was = false;
         assert_eq!(notify_change(&mut was, false), None);

@@ -1026,6 +1026,27 @@ mod tests {
         );
     }
 
+    /// Azure keeps a vault's access policies when it moves to RBAC, where
+    /// they allow nothing.
+    #[test]
+    fn an_rbac_vaults_old_policies_arent_access() {
+        let policy = PolicyRow {
+            object_id: "old-app".into(),
+            application_id: String::new(),
+            lines: vec![("Secrets", "Get".into())],
+            reads_secret_values: true,
+        };
+        for rbac in [true, false] {
+            let access = Access {
+                rbac,
+                policies: vec![policy.clone()],
+                ..Access::default()
+            };
+            let all = access_all(&access, ItemType::Secret, "db");
+            assert_eq!(all.contains("old-app"), !rbac, "{all}");
+        }
+    }
+
     #[test]
     fn long_access_lists_are_capped_with_a_count() {
         let access = Access {

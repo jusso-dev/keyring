@@ -1024,6 +1024,10 @@ mod tests {
         );
         assert_eq!(p.auth_context.as_deref(), Some("c2"));
         assert_eq!(policy_from_rules(&[]), Policy::default());
+        // A rule that lists nothing asks for nothing.
+        let bare = serde_json::json!({"ruleType": "RoleManagementPolicyEnablementRule",
+            "target": {"caller": "EndUser", "level": "Assignment"}});
+        assert_eq!(policy_from_rules(&[bare]), Policy::default());
     }
 
     #[test]

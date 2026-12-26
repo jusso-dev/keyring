@@ -1655,6 +1655,10 @@ pub(crate) mod tests {
         other.select_vault("kv-b".into());
         assert!(!s.csrf_matches_any(&other.csrf_token()));
         assert!(!s.csrf_matches_any("kv-b.forged"));
+        // Nor can a real one be moved to another vault by changing its name.
+        let moved = a.replacen("kv-a.", "kv-b.", 1);
+        assert_eq!(s.verify_csrf_for_vault(&moved, "kv-b"), Err(None));
+        assert!(!s.csrf_matches_any(&moved));
         assert_eq!(s.verify_csrf_for_vault("kv-a.forged", "kv-b"), Err(None));
     }
 

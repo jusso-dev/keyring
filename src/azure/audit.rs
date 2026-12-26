@@ -1539,6 +1539,7 @@ mod tests {
         assert_eq!(status(Some(&serde_json::json!(202))), Some(202));
         assert_eq!(status(Some(&serde_json::json!(202.0))), Some(202));
         assert_eq!(status(Some(&serde_json::json!("202"))), Some(202));
+        assert_eq!(status(Some(&serde_json::json!(" 403 "))), Some(403));
         assert_eq!(status(Some(&serde_json::json!(null))), None);
         assert_eq!(status(Some(&serde_json::json!(""))), None);
         assert_eq!(status(Some(&serde_json::json!(70000))), None);

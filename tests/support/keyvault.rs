@@ -404,8 +404,8 @@ impl KvState {
 }
 
 /// One mock Key Vault per vault name, all behind one address: requests
-/// start `/{vault}/...`, so the first path segment picks the vault. A vault
-/// not listed gets the first one.
+/// start `/{vault}/...`, so the first path segment picks the vault, in any
+/// case, as a host name does. A vault not listed gets the first one.
 pub(crate) fn several_vaults(vaults: Vec<(&'static str, Arc<KvState>)>) -> Router {
     let routers: Vec<(&'static str, Router)> = vaults
         .into_iter()
@@ -418,7 +418,7 @@ pub(crate) fn several_vaults(vaults: Vec<(&'static str, Arc<KvState>)>) -> Route
             let vault = req.uri().path().split('/').nth(1).unwrap_or_default();
             let router = routers
                 .iter()
-                .find(|(n, _)| *n == vault)
+                .find(|(n, _)| n.eq_ignore_ascii_case(vault))
                 .map(|(_, r)| r.clone())
                 .unwrap_or_else(|| routers[0].1.clone());
             router.oneshot(req).await.unwrap()

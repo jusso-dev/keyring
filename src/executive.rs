@@ -2078,6 +2078,16 @@ mod tests {
         assert_eq!(of(100, 0), "No vaults");
     }
 
+    /// Where a control stops being fine, and where it is a worry.
+    #[test]
+    fn a_controls_bar_changes_colour_where_it_should() {
+        let of = |passed, total| control_bar("", "", passed, total).css_class;
+        assert_eq!([of(85, 100), of(100, 100)], ["bar-ok"; 2]);
+        assert_eq!([of(84, 100), of(55, 100)], ["bar-warn"; 2]);
+        assert_eq!([of(54, 100), of(0, 100)], ["bar-danger"; 2]);
+        assert_eq!(of(0, 0), "bar-muted", "nothing to check");
+    }
+
     /// The tallest bar is the full height, the others are to its scale, and
     /// one with nothing in it is only a line.
     #[test]

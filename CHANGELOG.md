@@ -307,9 +307,16 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 ### Changed
 - **Calmer pages, with less to read.** Colour marks what needs attention and little else, headings and labels are in plain case, and shadows, side stripes and boxes inside boxes are gone. Each fact is said once on a page, and help under a field says only what its label can't.
   - **Home** shows when things expire (each bar links to its list), open Defender alerts, how many vaults meet each security control, and **Vaults to check first**. It fits one screen for most tenants.
-  - **Executive reports**: the settings sit beside a live preview, and the three downloads are at the top and use what is typed, without **Update preview** first. The downloaded report has the same plain look and prints on fewer pages. The CSV and JSON name each control as they did.
+  - **Executive reports**: the settings sit beside a live preview, and the three downloads are at the top and use what is typed, without **Update preview** first. The downloaded report has the same plain look and prints on fewer pages. The CSV and JSON name each control as they did; in the JSON, `horizon` has the **Expiry** page's six groups.
   - On environment labels, only production has a badge.
+  - The preview on **Executive reports** is the report: both are drawn from one template.
+  - **Vault health** says what to do a check at a time and names the vaults it is for, where it repeated the same advice under each vault. What couldn't be checked is listed last, with the reason. **Not cycled** is now **Old values**.
+  - Home's expiry bars, **Expiry** and the report use the same six groups, and 8 to 30 days is red on all of them, as it is on the lists.
+  - **With selected** shows only the fields the chosen change has.
+  - Creating a key, a certificate or a secret has the same sections in the same order, and a key's type is at the top.
+  - The tables on **Expiry**, **Age** and **Search** line up down the page. The secrets list gives its room to descriptions: dates no longer have "(12 days ago)" beside them, and "application/" is left off a content type.
   - **Access review** keeps its last two columns on screen, and dates on one line.
+  - On a phone the page starts two rows higher.
 - `design.md` says all this, and a test holds the stylesheet to it: type sizes and weights, no capitals, shadows only on what floats, no class without a page.
 - Going from page to page is quicker, and opening several at once no longer runs into Azure's limit of 15 Resource Graph queries in five seconds. The list of vaults is kept in the session for a minute, as each vault's items are, where every page asked for it. **Vaults**, **Vault health**, **Environments**, the executive report, copying to another vault and access requests still ask each time.
 - `tools/bicep/check.py` works the deployment templates out on the machine it runs on, with no sign-in, and checks what each refuses and makes. CI runs it. The Terraform stacks have a plan test for every rule.

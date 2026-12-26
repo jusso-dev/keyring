@@ -428,6 +428,31 @@ mod tests {
         assert_eq!(a.newest, old);
     }
 
+    /// Someone seen in two logs keeps every address and program, each once.
+    #[test]
+    fn one_caller_keeps_what_each_log_saw() {
+        let mut a = caller(
+            "o1",
+            "sam@example.com",
+            2,
+            "2026-11-20T00:00:00Z",
+            "10.0.0.1",
+        );
+        a.client_info = "azsdk-python".into();
+        let mut b = caller(
+            "O1",
+            "Sam@example.com",
+            3,
+            "2026-11-01T00:00:00Z",
+            "10.0.0.2",
+        );
+        b.client_info = "curl, azsdk-python".into();
+        let all = add(vec![vec![a], vec![b]]);
+        assert_eq!((all.len(), all[0].reads), (1, 5));
+        assert_eq!(all[0].client_info, "azsdk-python, curl");
+        assert_eq!(all[0].ip, "10.0.0.1, 10.0.0.2");
+    }
+
     #[test]
     fn names_are_checked_first() {
         assert!(UsedByQuery::new("kv-test", "db-password", Usage::SecretReads).is_ok());
