@@ -180,7 +180,7 @@ pub fn carry(
 }
 
 /// Said when a tag row or a bulk tag change names the limit.
-pub const IS_A_FIELD: &str = "The keyring-reveal tag is set with the Reveal limit control on the item's Edit details, so loosening it is checked and recorded. Leave it out of Tags.";
+pub const IS_A_FIELD: &str = "The keyring-reveal tag is set with the Reveal limit control on a secret's or certificate's Edit details, so loosening it is checked and recorded. A key has no value to show, and no limit. Leave it out of Tags.";
 
 /// The tags from a form with the posted limit merged in. `tags` has no
 /// limit tag; `current` is the item's tags as they are. Not posted, or

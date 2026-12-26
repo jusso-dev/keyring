@@ -297,10 +297,10 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
         "Audit logs: couldn't read its diagnostic settings: you don't have Reader on it",
         "Soft delete: Azure didn't say whether soft delete is on",
         "Network access: its network setting (SomethingNew) isn't one Keyring knows",
-        "Secret expiry: couldn't list its secrets: you don't have a Key Vault role on it",
+        "Secret expiry: couldn't list its secrets: you don't have a Key Vault role or access policy for them",
         "Certificate renewal: couldn't list its certificates",
         "Key rotation: couldn't list its keys",
-        "Expiring soon, Old values: couldn't list what's in it: you don't have a Key Vault role on it",
+        "Expiring soon, Old values: couldn't list what's in it: you don't have a Key Vault role or access policy on it",
         "Defender for Key Vault: couldn't tell whether Defender for Key Vault is on: Resource Graph returned no Defender plan",
     ] {
         assert!(issues(&html).contains(words), "{words}: {}", issues(&html));
@@ -319,7 +319,7 @@ async fn a_policy_that_cant_be_read_is_unknown_not_a_pass() {
     let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
     assert_eq!(row_statuses(&html, "kv-test")[8], "Unknown");
     assert!(issues(&html).contains(
-        "Key rotation: 1 key couldn't be checked: you don't have a Key Vault role on it. The rest pass"
+        "Key rotation: 1 key couldn't be checked: you don't have a Key Vault role or access policy for them. The rest pass"
     ));
 }
 

@@ -876,7 +876,7 @@ pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
         }
         AzureError::Token(TokenError::ConsentNeeded) => (Outcome::Denied, "consent_needed".into()),
         AzureError::Token(TokenError::PolicyNotMet { code } | TokenError::Refused { code }) => {
-            (Outcome::Denied, code.clone())
+            (Outcome::Denied, entra_code(code))
         }
         AzureError::Token(TokenError::Unreachable(_)) => {
             (Outcome::Failed, "entra_unreachable".into())
@@ -885,6 +885,14 @@ pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
         AzureError::Network(_) => (Outcome::Failed, "network".into()),
         AzureError::Unreadable => (Outcome::Failed, "unreadable".into()),
     }
+}
+
+/// Entra's own number out of `invalid_grant (AADSTS53003)`, which is the part
+/// that says why, and the error's name when it has none. As the page shows it,
+/// the whole isn't a reason code.
+fn entra_code(shown: &str) -> String {
+    let number = shown.split_once('(').and_then(|(_, n)| n.split_once(')'));
+    number.map_or(shown, |(n, _)| n).to_owned()
 }
 
 /// The reason code of a change that may have been made: it was sent, and
@@ -1303,6 +1311,26 @@ mod tests {
     use super::*;
 
     /// Outside a request there is no change it could be about.
+    /// The page shows `invalid_grant (AADSTS53003)`. The log keeps the part
+    /// that tells a policy from a broken app registration.
+    #[test]
+    fn entras_refusals_are_logged_by_their_number() {
+        for (shown, logged) in [
+            ("invalid_grant (AADSTS53003)", "AADSTS53003"),
+            ("invalid_client (AADSTS7000215)", "AADSTS7000215"),
+            ("invalid_resource", "invalid_resource"),
+        ] {
+            for e in [
+                TokenError::PolicyNotMet { code: shown.into() },
+                TokenError::Refused { code: shown.into() },
+            ] {
+                let (outcome, code) = of_azure_error(&AzureError::Token(e));
+                assert_eq!(outcome, Outcome::Denied);
+                assert_eq!(safe_code(&code), logged);
+            }
+        }
+    }
+
     #[test]
     fn no_request_has_no_unknown_outcome() {
         note_outcome_unknown();

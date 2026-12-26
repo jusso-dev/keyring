@@ -422,6 +422,16 @@ struct Words {
     fix: &'static str,
 }
 
+/// Why one kind of item, or some of them, couldn't be read. Somebody with a
+/// role on the vault may have none for these.
+fn why_not(why: &str) -> String {
+    if why == crate::azure::fanout::NO_ROLE {
+        crate::azure::fanout::NOT_FOR_THEM.to_owned()
+    } else {
+        lower_first(why)
+    }
+}
+
 fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding {
     match c {
         Count::Deferred => Finding {
@@ -430,7 +440,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
         },
         Count::Failed(why) => Finding::unknown(
             kind,
-            format!("Couldn't list its {}: {}", w.noun.1, lower_first(why)),
+            format!("Couldn't list its {}: {}", w.noun.1, why_not(why)),
         ),
         Count::Read {
             failing,
@@ -440,7 +450,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
             let more = if *unread > 0 {
                 format!(
                     " ({unread} more couldn't be checked: {})",
-                    lower_first(unread_why)
+                    why_not(unread_why)
                 )
             } else {
                 String::new()
@@ -453,7 +463,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
                     kind,
                     format!(
                         "{unread} {noun} couldn't be checked: {}. The rest pass",
-                        lower_first(unread_why)
+                        why_not(unread_why)
                     ),
                 )
             } else {
@@ -957,7 +967,7 @@ mod tests {
         let mut r = reads();
         r.secrets_without_expiry = Count::all_read(1);
         r.certs_not_renewing = Count::all_read(3);
-        r.keys_without_rotation = Count::Failed("You don't have a Key Vault role on it".into());
+        r.keys_without_rotation = Count::Failed(crate::azure::fanout::NO_ROLE.into());
         let f = assess(&vault(), &r);
         let by = |k: Kind| f.iter().find(|x| x.kind == k).unwrap();
         assert_eq!(by(Kind::SecretExpiry).status, Status::Warn);
@@ -975,7 +985,7 @@ mod tests {
         assert_eq!(k.status, Status::Unknown);
         assert_eq!(
             k.detail,
-            "Couldn't list its keys: you don't have a Key Vault role on it"
+            "Couldn't list its keys: you don't have a Key Vault role or access policy for them"
         );
     }
 

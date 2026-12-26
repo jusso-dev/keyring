@@ -53,7 +53,7 @@ pub(crate) fn azure_problem(shell: Shell, err: &AzureError, need: Need, path: &s
         && let Some((list, label)) = list_of(path)
     {
         if list.ends_with("/deleted") {
-            problem.message = "It isn't among the deleted ones now. It may have been recovered, or permanently deleted.".into();
+            problem.message = "It isn't among the deleted ones now. It may have been recovered, or permanently deleted. If you deleted it a moment ago, it can take a few seconds to show: try again.".into();
         }
         problem = problem.leading_to(&list, label);
         if list != path {

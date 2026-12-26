@@ -413,10 +413,14 @@ impl Session {
 
     /// True if this session's sign-in asked Entra for MFA and no exchange for
     /// `service` has worked since. `None` for the person's own token: true
-    /// while that is so for any service.
+    /// until an exchange for any service has worked. After that the sign-in did
+    /// its job, and what Entra asks for now is new.
     pub fn mfa_asked(&self, service: Option<usize>) -> bool {
         let left = self.mfa_asked.load(std::sync::atomic::Ordering::Relaxed);
-        left & service.map_or(u8::MAX, |s| 1 << s) != 0
+        match service {
+            Some(s) => left & (1 << s) != 0,
+            None => left == u8::MAX,
+        }
     }
 
     /// How the person signed in, from the verified ID token.
@@ -1276,6 +1280,24 @@ pub(crate) mod tests {
             expires_at: SystemTime::now() + Duration::from_secs(3600),
             refresh_token: Some(Secret::new("refresh-token-value")),
         }
+    }
+
+    /// The guard is there so that a sign-in with MFA can't lead back to itself.
+    /// For the person's own token it is over once that sign-in has worked for
+    /// any service, however many others were never asked.
+    #[test]
+    fn the_mfa_guard_ends_when_the_sign_in_has_worked() {
+        let store = SessionStore::default();
+        let id = store.create(user(), tokens());
+        let s = store.get(&id).unwrap();
+        assert!(!s.mfa_asked(None) && !s.mfa_asked(Some(1)));
+        s.set_mfa_asked();
+        assert!(s.mfa_asked(None) && s.mfa_asked(Some(0)) && s.mfa_asked(Some(3)));
+        s.clear_mfa_asked(2);
+        assert!(!s.mfa_asked(None));
+        assert!(!s.mfa_asked(Some(2)));
+        assert!(s.mfa_asked(Some(0)), "it never worked there");
+        assert!(s.signed_in_for_mfa());
     }
 
     #[test]

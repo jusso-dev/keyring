@@ -430,8 +430,10 @@ impl Config {
             "ENTRA_AUTHORITY_HOST",
             &get("ENTRA_AUTHORITY_HOST").unwrap_or_else(|| DEFAULT_AUTHORITY_HOST.into()),
         )?;
-        let api_scope =
-            get("ENTRA_API_SCOPE").unwrap_or_else(|| format!("api://{client_id}/access_as_user"));
+        let api_scope = match get("ENTRA_API_SCOPE") {
+            Some(s) => checked_scope(&s)?,
+            None => format!("api://{client_id}/access_as_user"),
+        };
 
         let session_secret = take("SESSION_SECRET");
         // The placeholder in .env.example is published, so it is no secret.
@@ -593,12 +595,14 @@ impl Config {
     /// the deployer may have made on purpose.
     pub fn risky_settings(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
-        if self.sharing
-            && (!self.step_up.is_on() || self.reason.require == crate::reason::RequireReason::Off)
-        {
-            out.push(
-                "KEYRING_SHARING is on without both step-up (KEYRING_STEP_UP_*) and the reason gate (KEYRING_REQUIRE_REASON), so a stolen session can share anything the person can assign with nothing more to pass (threat T29). Turn both on with sharing",
-            );
+        let asks_why = self.reason.require != crate::reason::RequireReason::Off;
+        if self.sharing {
+            out.extend(match (self.step_up.is_on(), asks_why) {
+                (true, true) => None,
+                (false, false) => Some("KEYRING_SHARING is on without step-up (KEYRING_STEP_UP_*) or the reason gate (KEYRING_REQUIRE_REASON), so a stolen session can share anything the person can assign with nothing more to pass (threat T29). Turn both on with sharing"),
+                (false, true) => Some("KEYRING_SHARING is on without step-up (KEYRING_STEP_UP_*), so a stolen session can share anything the person can assign by giving any reason (threat T29). Turn step-up on with sharing"),
+                (true, false) => Some("KEYRING_SHARING is on without the reason gate (KEYRING_REQUIRE_REASON), so nobody has to say why they share a secret (threat T29). Turn it on with sharing"),
+            });
         }
         if let Some(n) = &self.notify
             && n.allowed_domains.is_none()
@@ -1065,6 +1069,24 @@ fn default_origin(
     default: &str,
 ) -> Result<String, ConfigError> {
     checked_origin(name, &get(name).unwrap_or_else(|| default.to_owned()))
+}
+
+/// `ENTRA_API_SCOPE`: the app's own address, and the scope's name after it. The
+/// name alone, or a Key Vault reference that wasn't resolved, would only fail
+/// at each sign-in.
+fn checked_scope(raw: &str) -> Result<String, ConfigError> {
+    let s = raw.trim();
+    let whole = s
+        .rsplit_once('/')
+        .is_some_and(|(app, name)| !name.is_empty() && !app.ends_with('/') && !app.is_empty());
+    let plain = s.bytes().all(|b| b.is_ascii_graphic()) && !s.contains(['"', '(', ')']);
+    if whole && plain {
+        return Ok(s.to_owned());
+    }
+    Err(ConfigError::Invalid {
+        name: "ENTRA_API_SCOPE",
+        reason: "needs the scope in full, such as api://<client ID>/access_as_user, as the app registration's \"Expose an API\" page shows it".into(),
+    })
 }
 
 fn checked_azure_endpoint(
@@ -2063,6 +2085,32 @@ pub(crate) mod tests {
             "DoNotReply@mail.example.com".into(),
         );
         env
+    }
+
+    #[test]
+    fn a_scope_that_isnt_whole_stops_the_start() {
+        let with = |scope: &str| {
+            let mut env = sample_env();
+            env.insert("ENTRA_API_SCOPE", scope.into());
+            load(&env).map(|c| c.api_scope)
+        };
+        for ok in [
+            "api://00000000-0000-0000-0000-000000000000/access_as_user",
+            "https://contoso.example/keyring/use",
+            "00000000-0000-0000-0000-000000000000/access_as_user",
+        ] {
+            assert_eq!(with(&format!(" {ok} ")).unwrap(), ok);
+        }
+        for bad in [
+            "access_as_user",
+            "/access_as_user",
+            "api://access_as_user",
+            "api://x/",
+            "api://x/access as user",
+            "@Microsoft.KeyVault(SecretUri=https://kv.vault.azure.net/secrets/scope)",
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

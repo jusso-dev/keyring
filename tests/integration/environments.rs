@@ -1346,14 +1346,12 @@ async fn the_set_form_says_what_blank_keeps_even_after_an_error() {
     assert!(html.contains("will add a new version"), "{html}");
 }
 
-/// Each vault gets one event that says who stopped it: Azure (`denied`) or
-/// Keyring (`refused`).
-#[tokio::test]
-async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
-    let ingest = support::ingestion::start().await;
-    let identity = support::start_identity().await;
+async fn with_sink(
+    ingest: &support::ingestion::MockIngestion,
+    identity: &support::MockIdentity,
+) -> MultiEnvWorld {
     let leak = |s: String| -> &'static str { s.leak() };
-    let w = multi_world(&[
+    multi_world(&[
         (
             "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
             support::IDENTITY_CLIENT_ID,
@@ -1368,7 +1366,66 @@ async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
         ("KEYRING_AUDIT_STREAM", support::ingestion::STREAM),
         ("KEYRING_TEST_AUDIT_INGESTION_URL", leak(ingest.url())),
     ])
-    .await;
+    .await
+}
+
+/// The request has an event of its own, beside each vault's: what came of it
+/// as a whole. Denied is only for one that Azure refused in every vault, and
+/// one that may have been written isn't "none".
+#[tokio::test]
+async fn the_events_own_ending_is_of_all_its_vaults() {
+    let refused = Some((403, "ForbiddenByRbac"));
+    let firewall = Some((403, "ForbiddenByFirewall"));
+    let bad = Some((400, "BadParameter"));
+    let unclear = Some((500, "InternalError"));
+    for (dev, test, outcome, code) in [
+        (None, None, "success", ""),
+        (refused, None, "failed", "partly_written"),
+        (refused, refused, "denied", "none_written"),
+        (bad, bad, "failed", "none_written"),
+        (refused, bad, "failed", "none_written"),
+        (refused, firewall, "failed", "none_written"),
+        (refused, unclear, "failed", "partly_written"),
+    ] {
+        let ingest = support::ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = with_sink(&ingest, &identity).await;
+        for (vault, fails) in [(&w.dev, dev), (&w.test, test)] {
+            if let Some((status, code)) = fails {
+                let refusal = (Method::PUT, "/secrets/db-pass".into(), status, code);
+                vault.fail_each.lock().unwrap().push(refusal);
+            }
+        }
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "NewDev!11"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", "NewTest!22"),
+            ("enabled", "1"),
+        ];
+        let (status, html) = w.post("/environments/set", &fields).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        w.state.audit_sink.as_ref().unwrap().shutdown().await;
+        let rows = ingest.state.rows();
+        let own: Vec<_> = (rows.iter())
+            .filter(|r| r["Action"] == "secret.multi_env_set")
+            .collect();
+        assert_eq!(own.len(), 1, "{rows:?}");
+        let f = |k: &str| own[0][k].as_str().unwrap_or_default();
+        let ended = (f("Outcome"), f("ReasonCode"));
+        assert_eq!(ended, (outcome, code), "{dev:?} {test:?}");
+    }
+}
+
+/// Each vault gets one event that says who stopped it: Azure (`denied`) or
+/// Keyring (`refused`).
+#[tokio::test]
+async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = with_sink(&ingest, &identity).await;
     w.dev.fail_each.lock().unwrap().push((
         Method::GET,
         "/secrets/db-pass/versions".into(),

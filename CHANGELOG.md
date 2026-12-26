@@ -70,6 +70,17 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 
 ### Fixed
 - `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
+- The page of a shown value said that Keyring would clear the clipboard if you copied the value. It clears it after its own **Copy**, and can't after a copy by hand, the browser's Back button or a closed tab: the page says so.
+- On the share form, with somebody picked and the form shown again for a wrong date, a name typed over theirs was ignored when the page's script didn't run, and the first person got the secret.
+- A page left open for an hour said that you had been signed out, though a download from it had kept you signed in. Being signed out while a page is open clears the pinned names, as signing out does.
+- **Hide** on the generator lost its way back to the secret form.
+- **Disable** turned off whichever version of a secret, certificate or key was the newest when it was confirmed, which could be a new one that somebody had set meanwhile, and the page didn't say that older versions stay on. It is of the version that the page showed, and says so. The audit event has the version.
+- Importing a `.env` file saved a value with no quotes only up to a ` #`, without a word. The preview marks such a row, and the page and the guide give the rules for quotes and escapes.
+- The audit event for a request that a Conditional Access policy or a wrong app registration stopped had `unrecognised` for its reason. It has Entra's number, such as `AADSTS53003`.
+- Saving a certificate's or key's details unchanged was logged as an update. It is logged as `no_change`.
+- Vault health told people with a role for secrets that they had no Key Vault role on the vault, and this and other pages sent people on a vault with access policies after a role, which does nothing there. A certificate that Key Vault can't renew passed the renewal check if its policy said to.
+- Right after a delete, the list of deleted items could be empty, and the item's page say that it may have been permanently deleted. Both say that it can take a few seconds.
+- `ENTRA_API_SCOPE` without its first part, or holding a Key Vault reference that wasn't resolved, only failed at each sign-in. Keyring stops at start and says what it needs.
 - The **Access** page and its CSV left out people with a role on a single secret, certificate or key, without a word, though the access review sends people to that CSV for the full list. The page says how many there are, and the CSV has them.
 - `access.csv` said **No** under "Can grant itself access" for a role that Keyring couldn't read. It says **Not known**.
 - Somebody whose PIM eligibility starts on a later day was shown as **Eligible** on the Access page, an item's page and the access review. They say from when, and leave out one that has ended.

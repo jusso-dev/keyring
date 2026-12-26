@@ -213,6 +213,37 @@ async fn an_unclear_cancel_is_logged_as_unclear() {
     assert_eq!(rows[0]["ReasonCode"], OUTCOME_UNKNOWN);
 }
 
+/// The event of a disable says which version it was, and one of a form that
+/// was saved as it was says that nothing changed.
+#[tokio::test]
+async fn an_event_says_what_was_changed_and_when_nothing_was() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    let version = w.kv.state.current("db-password").unwrap().version;
+    w.post(
+        "/v/kv-test/secrets/db-password/enabled",
+        &[("state", "off")],
+    )
+    .await;
+    let rows = events(&w, &ingest, 0, 1).await;
+    assert_eq!(rows[0]["Action"], "secret.enabled.set");
+    assert_eq!(rows[0]["ItemVersion"], version.as_str());
+
+    let form = "/v/kv-test/keys/app-key/details";
+    let (_, html) = w.page(form).await;
+    let seen = |f: &str| support::hidden_value(&html, f).unwrap_or_default();
+    let (version, updated) = (seen("version"), seen("updated"));
+    let same = [("version", version.as_str()), ("updated", updated.as_str())];
+    let res = w.post(form, &same).await;
+    assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER);
+    let rows = events(&w, &ingest, 1, 1).await;
+    assert_eq!(rows[0]["Action"], "key.update");
+    assert_eq!(rows[0]["Outcome"], "success");
+    assert_eq!(rows[0]["ReasonCode"], keyring::audit::NO_CHANGE);
+}
+
 /// Someone else's change holds the item, so this one is never sent. That
 /// isn't "it may have been made", on the page or in the log.
 #[tokio::test]

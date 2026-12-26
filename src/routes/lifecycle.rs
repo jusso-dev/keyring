@@ -134,7 +134,7 @@ impl Kind {
     fn disable_effect(self) -> &'static str {
         match self {
             Self::Secret => {
-                "Key Vault will refuse to hand out its value. Apps that read this secret will start failing on their next read."
+                "Key Vault will refuse to hand out the current version's value. Apps that read this secret will start failing on their next read."
             }
             Self::Certificate => {
                 "Key Vault will refuse to hand out the current version. Apps that read this certificate, or its key or secret, can start failing on their next read."
@@ -200,6 +200,8 @@ struct DisablePage<'a> {
     effect: &'static str,
     about: About,
     used_by: crate::routes::used_by::UsedBy,
+    /// The one the page is about, for the form to say.
+    version: String,
 }
 
 /// The confirmation before a disable. Disabling can break apps as fast as
@@ -210,6 +212,7 @@ pub(crate) fn disable_page(
     vault: &str,
     kind: Kind,
     name: &str,
+    version: String,
     about: About,
     used_by: crate::routes::used_by::UsedBy,
 ) -> Response {
@@ -221,6 +224,7 @@ pub(crate) fn disable_page(
         effect: kind.disable_effect(),
         about,
         used_by,
+        version,
     })
     .into_response()
 }

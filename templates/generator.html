@@ -13,14 +13,14 @@
 {% if value.is_some() %}
 <section class="panel reveal" aria-labelledby="gen-heading" data-reveal data-clear-after="{{ clear_after }}">
   <h2 id="gen-heading">Your {% if is("guid") %}GUID{% elif is("api_key") %}API key{% else %}password{% endif %}</h2>
-  <p class="muted">Not kept in your browser history. Reloading makes a new one. If you copy it, Keyring will try to clear the clipboard after {{ clear_after }} seconds.</p>
+  <p class="muted">Not kept in your browser history. Reloading makes a new one. If you use Copy, Keyring will try to clear the clipboard after {{ clear_after }} seconds, or when you leave by a link here. It can't if you copy by hand, or go back in the browser or close the tab first.</p>
   <label for="secret-value" class="visually-hidden">Generated value</label>
   <textarea id="secret-value" class="secret-value mono" readonly rows="2"{% call ui::ident() %}{% endcall %} data-secret-value>{{ value() }}</textarea>
   <div class="actions">
     <button type="button" data-copy hidden>Copy</button>
     <button type="button" class="button-secondary" data-extend hidden>Show for longer</button>
     {% if !use_target().is_empty() %}<button type="button" class="button-secondary" data-use-value="{{ use_target() }}" hidden>Use this value</button>{% endif %}
-    <a href="/generator" data-hide-link>Hide</a>
+    <a href="/generator{% if !use_target().is_empty() %}?for_secret={{ form.for_secret }}{% endif %}" data-hide-link>Hide</a>
     <span class="muted" role="status" aria-live="polite" data-copy-status></span>
   </div>
   <p class="muted countdown" data-countdown hidden><svg class="countdown-mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span aria-hidden="true">Hiding in <span data-countdown-secs>{{ clear_after }}</span> seconds.</span><span class="visually-hidden" role="status" data-countdown-announce></span></p>

@@ -1048,3 +1048,29 @@ async fn a_start_date_cant_be_taken_off_a_version() {
     let now = w.kv.state.current("db-password").unwrap();
     assert_eq!(now.nbf, Some(1_700_000_000));
 }
+
+/// Each version is on or off by itself. Somebody who read of a leaked value
+/// and pressed Disable doesn't turn off the new one that a colleague has set
+/// meanwhile, and think that the leaked one is off.
+#[tokio::test]
+async fn a_disable_is_of_the_version_that_was_on_the_page() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.put("db-password", "leaked");
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    assert!(page.contains("Older versions stay as they are"), "{page}");
+    let seen = support::hidden_value(&page, "version").expect("the version");
+    assert_eq!(seen, kv.current("db-password").unwrap().version);
+    kv.put("db-password", "new");
+    let path = "/v/kv-test/secrets/db-password/enabled";
+    let off = [("state", "off"), ("version", seen.as_str())];
+    let res = w.post(path, &off).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(kv.current("db-password").unwrap().enabled);
+    // The page as it is now turns off the one it shows.
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    let seen = support::hidden_value(&page, "version").unwrap();
+    let off = [("state", "off"), ("version", seen.as_str())];
+    assert_eq!(w.post(path, &off).await.status(), StatusCode::SEE_OTHER);
+    assert!(!kv.current("db-password").unwrap().enabled);
+}

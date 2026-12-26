@@ -418,6 +418,7 @@ pub(crate) async fn disable_form<E: Editable>(
         &vault,
         E::KIND,
         &name,
+        current.version,
         super::lifecycle::About::of(&current.tags),
         used_by,
     ))
@@ -441,6 +442,12 @@ pub(crate) async fn set_enabled<E: Editable>(
         crate::routes::vault_ctx::write_guard(&state, &session, &shell, E::KIND, &vault, &name)
             .await?;
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
+    // Each version is on or off by itself. A newer one than the page showed
+    // isn't the one that was meant.
+    if !f.version.is_empty() && f.version != current.version {
+        return Err(changed_problem(shell, &vault, E::KIND, &name));
+    }
+    crate::audit::note_version(&current.version);
     let body = UpdateProperties::enabled(enable);
     let write = E::write(&state, &session, &vault, &name, &current.version, &body);
     let item = E::KIND.item_url(&vault, &name);
@@ -510,6 +517,7 @@ pub(crate) async fn save<E: Editable>(
     let tags = match tags.and_then(|t| if long.is_empty() { Ok(t) } else { Err(long) }) {
         Ok(Some(t)) => t,
         Ok(None) => {
+            crate::audit::end(crate::audit::Outcome::Success, crate::audit::NO_CHANGE);
             return Ok(redirect_with(
                 &state,
                 &item,

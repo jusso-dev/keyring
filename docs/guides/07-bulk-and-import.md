@@ -50,7 +50,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 7. Choose the **File of secrets**:
 
-   - `.env`: one `NAME=value` per line. Values can be in quotes, and lines starting with `#` are skipped.
+   - `.env`: one `NAME=value` per line. Lines starting with `#` are skipped, and a value with no quotes ends before a `#` that follows a space: the preview marks such a row **Ends at a #**. Put a value in single quotes to keep it exactly as it is. In double quotes, `\n`, `\r` and `\t` become a line break, a carriage return and a tab.
    - CSV: a first line naming the columns `name,value`, and optionally `content_type`, `expires` (YYYY-MM-DD), `tags` (`env=prod;team=ops`), `description`, `owner` and `notify`.
 
    Names are changed to fit Key Vault: `DB_PASSWORD` becomes `DB-PASSWORD`.

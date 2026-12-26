@@ -1937,6 +1937,44 @@ async fn an_end_date_that_wasnt_read_is_not_called_none() {
     }
 }
 
+/// With no script on the page, nothing drops an earlier pick when another name
+/// is typed over it. The name that can be seen is the one that counts.
+#[tokio::test]
+async fn a_name_typed_over_an_earlier_pick_counts() {
+    let World { w, .. } = world().await;
+    // Blair was picked, and the date was wrong.
+    let fields = [
+        ("principal", BLAIR),
+        ("who", "Blair Example"),
+        ("until", ""),
+    ];
+    let res = w.post(FORM, &fields).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    let kept = |f: &str| support::hidden_value(&html, f).unwrap();
+    assert_eq!(kept("principal"), BLAIR);
+    let (principal, picked_as, until) = (kept("principal"), kept("picked_as"), in_days(3));
+    let send = async |who: &str| {
+        let fields = [
+            ("principal", principal.as_str()),
+            ("picked_as", picked_as.as_str()),
+            ("who", who),
+            ("until", until.as_str()),
+        ];
+        w.post(FORM, &fields).await.status()
+    };
+    assert_eq!(send("gale@partner.example").await, StatusCode::SEE_OTHER);
+    let to = |n: usize| {
+        w.arm.state.share.lock().unwrap().assignments[n]
+            .principal_id
+            .clone()
+    };
+    assert_eq!(to(0), GUEST);
+    // Left alone, the pick stands.
+    assert_eq!(send("Blair Example").await, StatusCode::SEE_OTHER);
+    assert_eq!(to(1), BLAIR);
+}
+
 /// Two accounts can have one address: somebody's own and their admin account.
 /// Neither is picked for the sharer, and neither is called missing.
 #[tokio::test]

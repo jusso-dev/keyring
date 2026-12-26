@@ -15,7 +15,7 @@
 {% endif %}
 </div>
 {% if disable && !changing.is_empty() %}
-<p class="notice notice-warn">Anything that reads a disabled {{ kind.noun() }} gets an error until it is enabled again. Nothing is deleted.</p>
+<p class="notice notice-warn">Anything that reads a disabled {{ kind.noun() }} gets an error until it is enabled again. Only the current versions are disabled: an app that asks for an older one by its version still gets it. Nothing is deleted.</p>
 {% endif %}
 
 {% call ui::table_wrap("review-table-caption") %}

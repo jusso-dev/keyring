@@ -96,7 +96,7 @@ Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried 
 | A reveal, copy or private key download on a limited item | **Not shown in Keyring**, before any value is read. "Nothing was read." |
 | A limit was set while Keyring was reading the value | **Not shown in Keyring**, saying Keyring read it from Key Vault and didn't show or keep it |
 | Loosening a limit without a reason, where one is asked for | "Loosening the reveal limit needs a reason of 5 to 200 characters." |
-| `keyring-reveal` typed as a tag name | "The keyring-reveal tag is set with the Reveal limit control on the item's Edit details, so loosening it is checked and recorded. Leave it out of Tags." |
+| `keyring-reveal` typed as a tag name | "The keyring-reveal tag is set with the Reveal limit control on a secret's or certificate's Edit details, so loosening it is checked and recorded. A key has no value to show, and no limit. Leave it out of Tags." |
 | `keyring-reveal` in a bulk change | "The keyring-reveal tag can't be changed in bulk." |
 
 ## What is recorded

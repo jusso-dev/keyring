@@ -217,7 +217,7 @@ pub(crate) fn one_tag(name: &str, value: &str) -> Result<(String, String), Strin
     if crate::reveal_limit::is_tag(k) {
         crate::audit::refuse(crate::audit::Refusal::RevealLimited);
         return Err(
-            "The keyring-reveal tag can't be changed in bulk. Set the reveal limit on each item's Edit details, where loosening it is checked and recorded."
+            "The keyring-reveal tag can't be changed in bulk. Set the reveal limit on each secret's or certificate's Edit details, where loosening it is checked and recorded. A key has none."
                 .into(),
         );
     }

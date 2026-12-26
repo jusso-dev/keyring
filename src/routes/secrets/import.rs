@@ -84,6 +84,8 @@ pub(crate) struct PreviewRow {
     pub tags: Vec<(String, String)>,
     pub description: String,
     pub owner: crate::owner::Display,
+    /// It would be written without what follows a # on its line.
+    pub cut: bool,
 }
 
 impl PreviewRow {
@@ -479,6 +481,7 @@ pub(crate) async fn preview(
             owner: crate::owner::Display::of_owner(
                 crate::owner::owner_of(&row.tags).unwrap_or_default(),
             ),
+            cut: row.cut && matches!(plan, Plan::New | Plan::NewVersion),
         });
         if matches!(plan, Plan::New | Plan::NewVersion) {
             pending.push(PendingSecret {
@@ -659,7 +662,7 @@ fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, 
             status: 401 | 403, ..
         }) => (
             Written::Denied,
-            "Azure said you can't change secrets in this vault (Key Vault Secrets Officer).".into(),
+            "Azure said you can't change secrets in this vault. That needs the Key Vault Secrets Officer role, or an access policy that allows it.".into(),
         ),
         Err(AzureError::Status { status: 429, .. }) => (
             Written::Failed,

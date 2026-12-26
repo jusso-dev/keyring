@@ -360,7 +360,7 @@ pub(super) fn partly_read(
 ) -> String {
     // They have a role on the vault, or nothing would have been read.
     let why = |e: &AzureError| match reason(e) {
-        r if r == fanout::NO_ROLE => "you don't have a Key Vault role for them".to_owned(),
+        r if r == fanout::NO_ROLE => fanout::NOT_FOR_THEM.to_owned(),
         r => crate::health::lower_first(&r),
     };
     let said = |kinds: &str, why: &str| format!("Its {kinds} couldn't be read{}", because(why));
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(failed_reason(&[]), None);
         assert_eq!(
             failed_reason(&[("certificates", &role), ("keys", &role)]).unwrap(),
-            "Its certificates and keys couldn't be read (you don't have a Key Vault role for them). The rest is included"
+            "Its certificates and keys couldn't be read (you don't have a Key Vault role or access policy for them). The rest is included"
         );
         let two = failed_reason(&[("certificates", &role), ("keys", &busy)]).unwrap();
         assert!(two.starts_with("Its certificates couldn't be read (you don't have"));
@@ -421,7 +421,7 @@ mod tests {
         );
         assert_eq!(
             partly_read(&[("keys", &role)], |why| format!(": {why}")),
-            "Its keys couldn't be read: you don't have a Key Vault role for them"
+            "Its keys couldn't be read: you don't have a Key Vault role or access policy for them"
         );
         // Nothing read: the vault as a whole.
         assert_eq!(

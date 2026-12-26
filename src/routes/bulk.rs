@@ -1138,7 +1138,7 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
         } => (
             Done::Denied,
             format!(
-                "Azure said you can't change this {}. That needs the {} role.",
+                "Azure said you can't change this {}. That needs the {} role, or an access policy that allows it.",
                 kind.noun(),
                 hint(kind).need().role()
             ),
@@ -1186,12 +1186,12 @@ mod tests {
             (
                 azure(401, None),
                 Done::Denied,
-                "That needs the Key Vault Crypto Officer role.",
+                "That needs the Key Vault Crypto Officer role, or an access policy",
             ),
             (
                 azure(403, Some("Forbidden")),
                 Done::Denied,
-                "That needs the Key Vault Crypto Officer role.",
+                "That needs the Key Vault Crypto Officer role, or an access policy",
             ),
             // No role gets through a firewall.
             (

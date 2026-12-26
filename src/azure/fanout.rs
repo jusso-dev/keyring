@@ -70,7 +70,11 @@ impl Limits {
 }
 
 /// [`reason`] for a refusal that a role would lift.
-pub const NO_ROLE: &str = "You don't have a Key Vault role on it";
+pub const NO_ROLE: &str = "You don't have a Key Vault role or access policy on it";
+
+/// The same of one kind of item, or of some items: there may be one on the
+/// vault, for others.
+pub const NOT_FOR_THEM: &str = "you don't have a Key Vault role or access policy for them";
 
 /// Of one item in a list of results, when the vault's own network rules
 /// refused it.
@@ -263,10 +267,7 @@ mod tests {
             quick(5_000),
         )
         .await;
-        assert_eq!(
-            got(&out.skipped),
-            [("kv-locked", "You don't have a Key Vault role on it")]
-        );
+        assert_eq!(got(&out.skipped), [("kv-locked", NO_ROLE)]);
         let found: Vec<&String> = out.read.iter().flat_map(|(_, v)| v).collect();
         assert_eq!(found, ["kv-ok"]);
     }

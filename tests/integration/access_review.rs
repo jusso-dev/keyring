@@ -908,7 +908,9 @@ async fn lists_that_cant_be_read_are_said() {
     let w = world(true).await;
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
     let html = page(&w).await;
-    assert!(html.contains("couldn't be listed: You don't have a Key Vault role on it"));
+    assert!(
+        html.contains("couldn't be listed: You don't have a Key Vault role or access policy on it")
+    );
     assert!(html.contains("Keyring couldn't list this vault's secrets"));
     let (_, csv) = get_csv(&w).await;
     assert!(

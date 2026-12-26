@@ -8,7 +8,7 @@
 <p class="page-desc">Deleted {{ kind.plural() }} are kept for a while so they can be recovered. On the date shown, Key Vault deletes them permanently.</p>
 </div>
 {% if rows.is_empty() %}
-<div class="empty-state"><p>No deleted {{ kind.plural() }} in this vault.</p></div>
+<div class="empty-state"><p>No deleted {{ kind.plural() }} in this vault. One you deleted a moment ago can take a few seconds to show: refresh the page if it isn't here.</p></div>
 {% else %}
 {% let needs = hints.needs(Action::recover(*kind)) %}
 {% if let Some(role) = needs %}<p class="muted" id="recover-needs">To recover one, you need {{ role }}. A role on a single {{ kind.noun() }} may do: open it to see.</p>{% endif %}

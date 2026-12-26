@@ -577,7 +577,7 @@ Sessions live in memory, so restarting Keyring signs everyone out. A request tha
 
 ### Behind a proxy
 
-- **Reverse proxy or load balancer in front.** Keyring ignores `X-Forwarded-*` headers, except that `KEYRING_TRUSTED_PROXY_HOPS` lets audit events take the browser's address from `X-Forwarded-For`. Set `APP_BASE_URL` to exactly the origin the browser uses (scheme, host and any port). If it differs, sign-in redirects go to the wrong place and every form post is refused with "This request didn't come from Keyring".
+- **Reverse proxy or load balancer in front.** Keyring ignores `X-Forwarded-*` headers, except that `KEYRING_TRUSTED_PROXY_HOPS` lets audit events take the browser's address from `X-Forwarded-For`. Set `APP_BASE_URL` to exactly the origin the browser uses (scheme, host and any port). If it differs, sign-in redirects go to the wrong place and form posts can be refused with "This request didn't come from Keyring".
 - **Outbound proxy.** Calls to Entra ID and Azure honour `HTTPS_PROXY` and `NO_PROXY` (and their lower-case forms).
 - **Private CA**, for example a firewall that inspects TLS. Keyring trusts the operating system's certificate store. The distroless image has only the public roots, so point `SSL_CERT_FILE` at a PEM file in the container that holds the public roots plus your CA. When `SSL_CERT_FILE` is set, only that file is used.
 

@@ -286,6 +286,7 @@ export function page(
     querySelectorAll: (s) => bodyEl.querySelectorAll(s),
     addEventListener: Element.prototype.addEventListener,
     dispatch: Element.prototype.dispatch,
+    dispatchEvent: (e) => doc.dispatch(e.type),
   });
   // `*` matches any element in the stub.
   const qsa = Element.prototype.querySelectorAll;
@@ -300,6 +301,11 @@ export function page(
     opener,
     closed: false,
     localStorage: storage,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
     location: { origin: "https://keyring.example", assign: (u) => assigned.push(u) },
     history: { replaceState: (state, title, url) => replaced.push(url) },
     close() {

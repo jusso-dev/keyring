@@ -39,6 +39,9 @@
     var url = form.getAttribute("data-share-picker");
     var input = form.querySelector("input[data-share-query]");
     var hidden = form.querySelector("input[data-share-principal]");
+    // Only for a form with no script to drop an earlier pick, as this one does.
+    var pickedAs = form.querySelector("input[data-share-picked-as]");
+    if (pickedAs) pickedAs.value = "";
     var list = form.querySelector("ul[data-share-results]");
     var status = form.querySelector("p[data-share-status]");
     if (!URL_RE.test(url || "") || !input || !hidden || !list || !status || !window.fetch) {

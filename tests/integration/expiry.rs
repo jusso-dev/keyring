@@ -95,11 +95,11 @@ async fn several_vaults_and_skipped_ones() {
     );
     assert!(html.contains("couldn't be read"));
     assert_eq!(
-        html.matches("You don&#39;t have a Key Vault role on it")
+        html.matches("You don&#39;t have a Key Vault role or access policy on it")
             .count(),
         3
     );
-    assert!(html.contains("You don&#39;t have a Key Vault role on it"));
+    assert!(html.contains("You don&#39;t have a Key Vault role or access policy on it"));
 }
 
 #[tokio::test]
@@ -238,7 +238,7 @@ async fn partly_readable_vaults_say_what_is_missing() {
     assert!(!html.contains(">a-key<"));
     assert!(
         html.contains(
-            "Its keys couldn&#39;t be read (you don&#39;t have a Key Vault role for them)"
+            "Its keys couldn&#39;t be read (you don&#39;t have a Key Vault role or access policy for them)"
         ),
         "{}",
         &html[html.find("notice-warn").unwrap_or(0)..][..300]
@@ -286,7 +286,7 @@ async fn csv_lists_vaults_it_could_not_read() {
     assert_eq!(lines.len(), 3, "{csv}");
     assert_eq!(
         lines[1],
-        "kv-a,NOT READ,You don't have a Key Vault role on it,,,,,,,"
+        "kv-a,NOT READ,You don't have a Key Vault role or access policy on it,,,,,,,"
     );
     assert!(lines[2].starts_with("kv-test,NOT READ,"));
 }

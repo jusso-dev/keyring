@@ -62,6 +62,8 @@ pub(crate) struct Row {
     pub tags: BTreeMap<String, String>,
     /// Why this row can't be imported, if it can't. Never quotes the value.
     pub problem: Option<String>,
+    /// The value ended at a comment, which may have been meant as part of it.
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for Row {
@@ -81,6 +83,8 @@ struct Raw {
     /// over Key Vault's limit, and `too_long` says so.
     value: Zeroizing<String>,
     too_long: bool,
+    /// See [`Row::cut`].
+    cut: bool,
     content_type: String,
     expires: String,
     tags: String,
@@ -217,6 +221,7 @@ fn check(raw: Raw, now: i64, rules: crate::owner::Rules<'_>) -> Row {
         expires,
         tags,
         problem,
+        cut: raw.cut,
     }
 }
 
@@ -335,7 +340,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
         }
         let spaced = rest.starts_with([' ', '\t']);
         let rest = rest.trim_start();
-        let (value, too_long) = match rest.chars().next() {
+        let (value, too_long, cut) = match rest.chars().next() {
             Some(q @ ('"' | '\'')) => {
                 // Each character is looked at once, however many lines the
                 // value runs over, and the value stops growing at the limit.
@@ -361,7 +366,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                 if !after.is_empty() && !after.starts_with('#') {
                     return Err(format!("Line {line_no} has text after the closing quote."));
                 }
-                (value.value, value.too_long)
+                (value.value, value.too_long, false)
             }
             _ => {
                 // A comment starts at a # with a space before it, which may
@@ -372,7 +377,9 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                         c == '#' && (rest[..i].ends_with([' ', '\t']) || (i == 0 && spaced))
                     })
                     .map_or(rest.len(), |(i, _)| i);
-                (Zeroizing::new(rest[..end].trim_end().to_owned()), false)
+                let value = rest[..end].trim_end();
+                let cut = end < rest.len() && !value.is_empty();
+                (Zeroizing::new(value.to_owned()), false, cut)
             }
         };
         room_for_one(out.len())?;
@@ -381,6 +388,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
             name: name.to_owned(),
             value,
             too_long,
+            cut,
             content_type: String::new(),
             expires: String::new(),
             tags: String::new(),
@@ -549,6 +557,7 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
             name: take("name"),
             value: Zeroizing::new(take("value")),
             too_long: false,
+            cut: false,
             content_type: take("content_type"),
             expires: take("expires"),
             tags: take("tags"),
@@ -710,6 +719,33 @@ mod tests {
         assert_eq!(rows[0].original, "DB_PASSWORD");
         assert_eq!(rows[1].line, 4);
         assert!(rows.iter().all(|r| r.problem.is_none()));
+    }
+
+    /// A bare value ends at a comment. Whoever has a password with a # in it
+    /// has to hear of that before it is saved without its end.
+    #[test]
+    fn a_value_that_ended_at_a_comment_says_so() {
+        for (line, value, cut) in [
+            ("A=correct horse #7 battery", "correct horse", true),
+            ("A=secret # rotate in May", "secret", true),
+            ("A=pass#word", "pass#word", false),
+            (
+                "A='correct horse #7 battery'",
+                "correct horse #7 battery",
+                false,
+            ),
+            ("A=\"x\" # a comment", "x", false),
+            ("A=plain", "plain", false),
+        ] {
+            let raws = parse_env(line).unwrap();
+            assert_eq!(
+                (raws[0].value.as_str(), raws[0].cut),
+                (value, cut),
+                "{line}"
+            );
+        }
+        // Nothing before the comment is no value, which is said by itself.
+        assert!(!parse_env("A= # todo").unwrap()[0].cut);
     }
 
     #[test]

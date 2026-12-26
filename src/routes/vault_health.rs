@@ -282,10 +282,7 @@ async fn certs_not_renewing(
                 vault_url,
             };
             let policy = api.policy(&name).await?;
-            Ok(!policy
-                .lifetime_actions
-                .iter()
-                .any(|a| a.action.action_type.eq_ignore_ascii_case("AutoRenew")))
+            Ok(!policy.renews_itself())
         }
     })
     .await

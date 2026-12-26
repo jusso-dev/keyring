@@ -1111,7 +1111,7 @@ impl WriteError {
             }
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,
-                "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
+                "Needs Key Vault Secrets Officer on this vault, or an access policy that allows it (couldn't verify existing secret metadata).".to_owned(),
             ),
             Self::Check(_) => (
                 EnvWriteStatus::Failed,
@@ -1122,7 +1122,7 @@ impl WriteError {
             }
             Self::Write(e) if denied(e) => (
                 EnvWriteStatus::Denied,
-                "Needs Key Vault Secrets Officer on this vault.".to_owned(),
+                "Needs Key Vault Secrets Officer on this vault, or an access policy that allows it.".to_owned(),
             ),
             // It was free when it was looked at, or that couldn't be seen.
             Self::Write(e @ AzureError::Status { status: 409, .. }) => {

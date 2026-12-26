@@ -138,6 +138,9 @@ pub(crate) struct ToggleForm {
     /// `on` or `off`.
     #[serde(default)]
     pub state: String,
+    /// The version on the page the button was on. Empty isn't checked.
+    #[serde(default)]
+    pub version: String,
 }
 
 impl ToggleForm {
@@ -330,6 +333,7 @@ mod tests {
         let t = |s: &str| ToggleForm {
             csrf: String::new(),
             state: s.into(),
+            version: String::new(),
         };
         assert_eq!(t("on").enable(), Some(true));
         assert_eq!(t("off").enable(), Some(false));

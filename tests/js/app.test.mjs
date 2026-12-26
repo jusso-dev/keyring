@@ -180,6 +180,34 @@ test("key presses do not reset the idle timer", () => {
   assert.equal(notice(p).hidden, false);
 });
 
+// The server renewed the session, and no page was loaded to say so.
+test("a download keeps the page from saying the session ended", () => {
+  // What `closest` finds for the script's selector, on a link and in the text.
+  const link = (href) => ({ closest: (s) => (s === "a[href]:not([href^='#'])" && !href.startsWith("#") ? {} : null) });
+  for (const [target, kept] of [[link("/expiry.csv"), true], [link("#main"), false], [{}, false]]) {
+    const p = idle();
+    p.clock.advance(50 * 60_000);
+    p.doc.dispatch("click", { target });
+    p.clock.advance(15 * 60_000);
+    assert.equal(notice(p).hidden, kept);
+  }
+  const p = idle();
+  p.clock.advance(50 * 60_000);
+  p.doc.dispatch("submit", { target: {} });
+  p.clock.advance(15 * 60_000);
+  assert.equal(notice(p).hidden, true, "a form that answers with a file");
+});
+
+test("being signed out clears the pinned names", async () => {
+  const removed = [];
+  const storage = { getItem: () => null, setItem() {}, removeItem: (k) => k === "keyring.pins" && removed.push(k) };
+  const p = idle({ storage, script: ["pins.js", "app.js"] });
+  p.clock.advance(59 * 60_000);
+  assert.deepEqual(removed, []);
+  p.clock.advance(2 * 60_000);
+  assert.deepEqual(removed, ["keyring.pins"]);
+});
+
 test("when the limit passes the notice says the person is signed out", async () => {
   const p = idle();
   p.clock.advance(61 * 60_000);

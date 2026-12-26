@@ -244,6 +244,9 @@ pub(crate) struct ShareForm {
     /// confirmed through Graph.
     #[serde(default)]
     principal: String,
+    /// What `who` held when a form with a `principal` was shown again.
+    #[serde(default)]
+    picked_as: String,
     /// `YYYY-MM-DD`.
     #[serde(default)]
     until: String,
@@ -257,6 +260,7 @@ struct SharePage {
     name: String,
     who: String,
     principal: String,
+    picked_as: String,
     until: String,
     min_date: String,
     max_date: String,
@@ -279,6 +283,10 @@ fn page_for(
     SharePage {
         picker_url: vault_path(&vault, "/share/people"),
         who: f
+            .map(|f| crate::azure::pim::clean_line(&f.who, 254).unwrap_or_default())
+            .unwrap_or_default(),
+        picked_as: f
+            .filter(|f| is_guid(f.principal.trim()))
             .map(|f| crate::azure::pim::clean_line(&f.who, 254).unwrap_or_default())
             .unwrap_or_default(),
         principal: f
@@ -334,8 +342,11 @@ async fn recipient(
     f: &ShareForm,
 ) -> Result<Principal, (FieldErrors, Refusal)> {
     let url = &state.config.graph_url;
-    let picked = f.principal.trim();
     let typed = f.who.trim();
+    // The form was shown again with somebody picked, and another name was typed
+    // over theirs with no script there to drop the pick. The name counts.
+    let typed_over = !f.picked_as.is_empty() && f.picked_as.trim() != typed;
+    let picked = if typed_over { "" } else { f.principal.trim() };
     let bad = |msg: &str| (FieldErrors::one("who", msg), Refusal::SharePrincipal);
     let lookup = if !picked.is_empty() {
         if !is_guid(picked) {

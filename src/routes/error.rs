@@ -464,7 +464,11 @@ impl Problem {
             429 => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Azure asked Keyring to slow down",
-                "Too many requests went to this vault at once. Wait a few seconds and try again.",
+                if need.uses_vault_rbac() {
+                    "Too many requests went to this vault at once. Wait a few seconds and try again."
+                } else {
+                    "Azure had too many requests at once. Wait a few seconds and try again."
+                },
             )
             .with_next(NextStep::Retry("/".into())),
             500..=599 => Self::new(

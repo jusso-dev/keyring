@@ -160,10 +160,10 @@
   }
 
   function start() {
-    // Signing out clears the list. A plain listener, so no inline script.
-    document.querySelectorAll("form[data-pins-clear]").forEach(function (form) {
-      form.addEventListener("submit", clear);
-    });
+    // Signing out clears the list, and so does being signed out while a page is
+    // open (static/app.js). Plain listeners, so no inline script.
+    document.addEventListener("keyring-signed-out", clear);
+    document.querySelectorAll("form[data-pins-clear]").forEach(function (f) { f.addEventListener("submit", clear); });
     if (document.querySelector("[data-pins-signed-out]")) {
       clear();
       return;

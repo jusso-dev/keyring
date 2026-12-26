@@ -195,7 +195,8 @@ impl Policy {
     /// Key Vault renews it before it expires, with nobody asking.
     pub fn renews_itself(&self) -> bool {
         self.issuer_name() != "Unknown"
-            && (self.lifetime_actions.iter()).any(|a| a.action.action_type == "AutoRenew")
+            && (self.lifetime_actions.iter())
+                .any(|a| a.action.action_type.eq_ignore_ascii_case("AutoRenew"))
     }
 
     /// The day a version with these attributes was to renew by itself, when it

@@ -320,24 +320,20 @@
     var lead = Math.min(300, Math.floor(limit / 5));
     var deadline = 0;
     var state = "";
-    var region = document.createElement("div");
-    region.className = "idle-status";
-    region.setAttribute("role", "status");
-    var box = document.createElement("div");
-    box.className = "notice notice-warn idle-notice";
-    var text = document.createElement("p");
-    text.setAttribute("tabindex", "-1");
-    var stay = document.createElement("button");
-    stay.type = "button";
+    function make(tag, attrs, inside) {
+      var el = document.createElement(tag);
+      Object.keys(attrs).forEach(function (a) { el.setAttribute(a, attrs[a]); });
+      if (inside) inside.appendChild(el);
+      return el;
+    }
+    var region = make("div", { "class": "idle-status", role: "status" });
+    var box = make("div", { "class": "notice notice-warn idle-notice" }, region);
+    var text = make("p", { tabindex: "-1" }, box);
+    var stay = make("button", { type: "button" }, box);
     stay.textContent = "Stay signed in";
-    box.appendChild(text);
-    box.appendChild(stay);
-    region.appendChild(box);
     // Where focus goes once the notice closes, so it isn't lost. Outside the
     // live region, so it is read once.
-    var done = document.createElement("p");
-    done.className = "visually-hidden";
-    done.setAttribute("tabindex", "-1");
+    var done = make("p", { "class": "visually-hidden", tabindex: "-1" });
     var main = document.getElementById("main") || body;
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
@@ -364,7 +360,15 @@
         check();
       }
     };
+    // A download leaves its page open, and keeps the session going all the same.
+    function asked(e) {
+      var link = e.type === "submit" || (e.target.closest && e.target.closest("a[href]:not([href^='#'])"));
+      if (link && state !== "out") setTimeout(used, 2000);
+    }
+    document.addEventListener("click", asked);
+    document.addEventListener("submit", asked);
     function signedOut() {
+      document.dispatchEvent(new window.Event("keyring-signed-out")); // static/pins.js forgets its names.
       if (document.activeElement === stay) text.focus();
       state = "out";
       stay.hidden = true;
@@ -372,7 +376,6 @@
       say(text, "You have been signed out because nothing happened for a while. " +
         "Reload the page to sign in again.");
     }
-
     function check() {
       var left = deadline - Date.now();
       if (left <= 0 && state !== "out") {
@@ -388,10 +391,7 @@
       }
     }
 
-    function failed() {
-      say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
-    }
-
+    var failed = function () { say(text, "Couldn't reach Keyring. Choose Stay signed in to try again."); };
     stay.addEventListener("click", function () {
       window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" })
         .then(function (res) {

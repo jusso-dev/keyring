@@ -26,6 +26,7 @@
       <li><form method="post" action="{{ shell.vault_prefix() }}/keys/{{ row.name }}/enabled">
         <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
         <input type="hidden" name="state" value="on">
+        <input type="hidden" name="version" value="{{ row.version }}">
         <span class="needs"><button type="submit" class="menu-item"{{ ui::needs_attrs(hints.needs(Action::UpdateKey), "enable") }}>Enable</button>{{ ui::needs_note(hints.needs(Action::UpdateKey), "enable") }}</span>
       </form></li>
       {% endif %}
