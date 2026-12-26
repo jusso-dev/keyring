@@ -597,6 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn renewal_in_words() {
+        for (action, trigger, says) in [
+            (
+                "AutoRenew",
+                serde_json::json!({"lifetime_percentage": 80}),
+                "Renews automatically at 80% of its lifetime",
+            ),
+            (
+                "EmailContacts",
+                serde_json::json!({"days_before_expiry": 1}),
+                "Emails the vault's contacts 1 day before it expires",
+            ),
+            (
+                "EmailContacts",
+                serde_json::json!({}),
+                "Emails the vault's contacts near expiry",
+            ),
+            (
+                "Archive",
+                serde_json::json!({"days_before_expiry": 9}),
+                "Archive 9 days before it expires",
+            ),
+        ] {
+            let p: Policy = serde_json::from_value(serde_json::json!({
+                "lifetime_actions": [{"trigger": trigger, "action": {"action_type": action}}]
+            }))
+            .unwrap();
+            assert_eq!(p.renewal(), says);
+        }
+    }
+
+    #[test]
     fn policy_uses_key_vault_field_names() {
         let p = Policy {
             key_props: Some(KeyProps {

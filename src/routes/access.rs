@@ -936,6 +936,65 @@ mod tests {
         assert_eq!(policy_row(&p, Some(Kind::Secret)).lines.len(), 1);
     }
 
+    /// Every permission that an access policy can give has words of its own,
+    /// however Azure writes it.
+    /// <https://learn.microsoft.com/rest/api/keyvault/keyvault/vaults/create-or-update>
+    #[test]
+    fn every_policy_permission_has_words() {
+        for (kind, all) in [
+            (
+                "secrets",
+                "all backup delete get list purge recover restore set",
+            ),
+            (
+                "keys",
+                "all backup create decrypt delete encrypt get getrotationpolicy import list purge recover release restore rotate setrotationpolicy sign unwrapKey update verify wrapKey",
+            ),
+            (
+                "certificates",
+                "all backup create delete deleteissuers get getissuers import list listissuers managecontacts manageissuers purge recover restore setissuers update",
+            ),
+        ] {
+            let ops: Vec<&str> = all.split(' ').collect();
+            let words: Vec<String> = ops.iter().map(|op| op_words(kind, op)).collect();
+            let distinct: std::collections::BTreeSet<_> = words.iter().collect();
+            assert_eq!(distinct.len(), ops.len(), "{kind}: {words:?}");
+            for (op, words) in ops.iter().zip(&words) {
+                assert_eq!(op_words(kind, &op.to_uppercase()), *words, "{kind} {op}");
+                // A single plain word may stay as it is, a joined one not.
+                let joined = ["issuers", "contacts", "policy", "Key"];
+                let joined = joined.iter().any(|j| op.ends_with(j));
+                assert!(words.contains(' ') || !joined, "{kind} {op}: {words}");
+            }
+        }
+        assert_eq!(op_words("secrets", "Teleport"), "Teleport", "a new one");
+    }
+
+    /// Why a read failed is said without a word of Azure's.
+    #[test]
+    fn each_failed_read_has_its_own_reason() {
+        let status = |status| AzureError::Status {
+            status,
+            code: Some("Code".into()),
+            message: Some("private detail".into()),
+        };
+        let token = AzureError::Token(crate::azure::TokenError::SignInAgain);
+        let failures = [
+            status(429),
+            status(404),
+            status(500),
+            AzureError::Network("private detail".into()),
+            token,
+            AzureError::Unreadable,
+        ];
+        let reasons: Vec<String> = failures.iter().map(arm_reason).collect();
+        let distinct: std::collections::BTreeSet<_> = reasons.iter().collect();
+        assert_eq!(distinct.len(), failures.len(), "{reasons:?}");
+        for r in &reasons {
+            assert!(!r.contains("private detail") && !r.ends_with('.'), "{r}");
+        }
+    }
+
     #[test]
     fn csv_guards_formulas_and_says_what_it_left_out() {
         let access = Access {

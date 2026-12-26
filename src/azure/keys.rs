@@ -764,6 +764,49 @@ pub(crate) mod tests {
         assert_eq!(simple.rotate_before_expiry_days(), Some(30));
     }
 
+    /// Each part that the form would lose is named, alone.
+    #[test]
+    fn each_unsupported_part_is_named() {
+        let act =
+            |kind: &str, trigger| serde_json::json!({"trigger": trigger, "action": {"type": kind}});
+        let after = serde_json::json!({"timeAfterCreate": "P30D"});
+        let before = serde_json::json!({"timeBeforeExpiry": "P30D"});
+        let both = serde_json::json!({"timeAfterCreate": "P30D", "timeBeforeExpiry": "P30D"});
+        let neither = serde_json::json!({});
+        let one = "a rotate action that doesn't have exactly one trigger";
+        let back = "a notify action that doesn't count back from expiry";
+        for (actions, expiry, says) in [
+            (vec![act("Rotate", both.clone())], "P1Y", one),
+            (vec![act("Rotate", neither.clone())], "P1Y", one),
+            (vec![act("Notify", after.clone())], "P1Y", back),
+            (vec![act("Notify", both)], "P1Y", back),
+            (vec![act("Notify", neither)], "P1Y", back),
+            (
+                vec![act("Archive", before.clone())],
+                "P1Y",
+                "an action of type Archive",
+            ),
+            (
+                vec![act("Notify", before.clone()), act("Notify", before.clone())],
+                "P1Y",
+                "2 notify actions",
+            ),
+            (
+                vec![],
+                "P1DT1H",
+                "the expiry P1DT1H, which isn't a whole number of days",
+            ),
+            (vec![act("ROTATE", after), act("notify", before)], "P2Y", ""),
+        ] {
+            let p = policy(serde_json::json!({
+                "lifetimeActions": actions,
+                "attributes": {"expiryTime": expiry}
+            }));
+            let says: Vec<&str> = Some(says).filter(|s| !s.is_empty()).into_iter().collect();
+            assert_eq!(p.unsupported(), says, "{p:?}");
+        }
+    }
+
     #[test]
     fn create_body_shape() {
         let b = CreateKey {
