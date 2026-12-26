@@ -42,8 +42,9 @@ use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::is_valid_object_name;
 
 /// Most fields carried over to the reason page. More than any of
-/// Keyring's own forms post: a bulk change's items and its other fields.
-const MAX_CARRIED_FIELDS: usize = super::bulk::MAX_ITEMS + 64;
+/// Keyring's own forms post: a bulk change's items, each with what the review
+/// showed of it, and its other fields.
+const MAX_CARRIED_FIELDS: usize = 2 * super::bulk::MAX_ITEMS + 64;
 
 /// Fields the gate decides by. It must read what the handler does, so a form
 /// has each of them once at most.

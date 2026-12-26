@@ -86,6 +86,9 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The email that Keyring's client secret is about to expire was lost for good if the email service refused it once, as it does before Keyring's role there takes effect. It is tried again each hour.
 - Pressing **Upload** twice said that the file had expired and to upload it again, which would have added a second version.
 - Stopping Keyring during a long import or bulk change cut it off after 20 seconds with no page of results. It ends the items it has begun, starts no more, and says which weren't sent.
+- After a mistake on **Set across environments**, **Activate**, **Revoke** or **Request access**, a sign-in led back to the form without what it was for: Set opened on the vaults of another application, and the others said that there was no such role or share. Each keeps it in its address.
+- **Revoke** asked for a stronger sign-in only after the name was typed, and then lost it. It asks first, as Share does.
+- An email that the email service was too busy for was tried again under the same request ID, which it answers with the same refusal, so it was given up after five minutes. The next try has a new ID.
 - When a vault logs to two workspaces, one deleted and one that you can't read, **Audit** and "Used by" said that the workspace is gone. They say which role you need.
 - **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that none was issued.
 - Somebody who had signed in with MFA, and then met a service that asks for an authentication context of its own, was told that signing in again won't help, though Entra had never been asked for it. It is passed on, and only one that comes straight back is a dead end.

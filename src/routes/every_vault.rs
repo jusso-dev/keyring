@@ -204,6 +204,7 @@ pub(super) async fn read_secret(
     session: &CurrentSession,
     wanted: Vec<String>,
     name: &str,
+    fresh: bool,
     limits: Limits,
 ) -> Fanned<Vec<Item>> {
     fanout::read_each_within(
@@ -214,7 +215,7 @@ pub(super) async fn read_secret(
             let url = state.config.vault_url(&vault);
             let name = name.to_owned();
             async move {
-                if let Some(items) = sess.cached_list(&vault) {
+                if let Some(items) = sess.cached_list(&vault).filter(|_| !fresh) {
                     let its = |i: &&Item| {
                         i.kind == ItemType::Secret && i.name.eq_ignore_ascii_case(&name)
                     };

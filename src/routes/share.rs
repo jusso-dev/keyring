@@ -1078,16 +1078,12 @@ async fn read_shared_with(
             row.shared_by = name_of(by);
             row.until = dmy(*until);
             row.overdue = *until < today;
-            row.revoke_url = format!("{}/revoke?assignment={}", form_path(vault, name), a.name);
+            row.revoke_url = revoke_path(vault, name, &a.name, "");
         } else if let Some(p) = pim_share {
             row.shared_by = name_of(&p.sharer);
             row.until = dmy(p.until);
             row.via_pim = true;
-            row.revoke_url = format!(
-                "{}/revoke?principal={}",
-                form_path(vault, name),
-                p.principal_id
-            );
+            row.revoke_url = revoke_path(vault, name, "", &p.principal_id);
         }
         rows.push(row);
     }
@@ -1105,11 +1101,7 @@ async fn read_shared_with(
                 until: dmy(p.until),
                 via_pim: true,
                 overdue: false,
-                revoke_url: format!(
-                    "{}/revoke?principal={}",
-                    form_path(vault, name),
-                    p.principal_id
-                ),
+                revoke_url: revoke_path(vault, name, "", &p.principal_id),
             });
         }
     }
@@ -1206,7 +1198,23 @@ struct RevokePage {
     who: String,
     assignment: String,
     principal: String,
+    /// Where the form posts to: its own address, so that it is about the same
+    /// share again after a sign-in.
+    action: String,
     error: Option<String>,
+}
+
+/// The confirmation's address for one share: a plain assignment's name, or the
+/// principal of one made through PIM.
+fn revoke_path(vault: &str, name: &str, assignment: &str, principal: &str) -> String {
+    let which = [
+        ("assignment", assignment.trim()),
+        ("principal", principal.trim()),
+    ];
+    let query: Vec<String> = (which.iter().filter(|(_, id)| is_guid(id)))
+        .map(|(k, id)| format!("{k}={id}"))
+        .collect();
+    format!("{}/revoke?{}", form_path(vault, name), query.join("&"))
 }
 
 async fn revoke_target(
@@ -1239,6 +1247,10 @@ pub(crate) async fn revoke_form(
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Secrets, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
+    // Before the form is filled in: a new sign-in would lose it.
+    let here = revoke_path(&vault, &name, &q.assignment, &q.principal);
+    let back = secret_path(&vault, &name);
+    let shell = crate::routes::step_up::require(&state, &session.0, shell, &here, &back)?;
     ask_to_revoke(
         &state,
         &session,
@@ -1290,6 +1302,7 @@ async fn ask_to_revoke(
         vault: vault.to_owned(),
         name: name.to_owned(),
         who,
+        action: revoke_path(vault, name, &assignment, &principal),
         assignment,
         principal,
         error,
@@ -1310,7 +1323,8 @@ pub(crate) async fn revoke(
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
     let back = secret_path(&vault, &name);
-    let shell = crate::routes::step_up::require(&state, &session.0, shell, &back, &back)?;
+    let here = revoke_path(&vault, &name, &f.assignment, &f.principal);
+    let shell = crate::routes::step_up::require(&state, &session.0, shell, &here, &back)?;
     if f.confirm_name.trim() != name {
         crate::audit::refuse(Refusal::TypedNameMismatch);
         let said = crate::routes::confirm::ConfirmError::mismatch(&name, "revoked");

@@ -71,7 +71,7 @@ Not yet confirmed on a real tenant: every sharing step but the recipient's email
 
 7. Under **Shared with**, select **Revoke** beside the share. Only shares Keyring made on this one secret have **Revoke**.
 
-8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**. If you see **Confirm it's you**, sign in again: you come back to the secret's page with nothing revoked, so start the revoke again.
+8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**. If you see **Confirm it's you** first, sign in again: you come back to this page.
 
    Keyring says "Revoked the share of" the secret. "Azure can take a few minutes to apply it."
 

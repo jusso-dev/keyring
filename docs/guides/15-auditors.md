@@ -44,7 +44,7 @@ Know the three records that come up:
 
    Not yet confirmed on a real tenant: that the ID lands in `CorrelationId`. See the "Request ID joins to Key Vault's log" rows in [real-vault-checklist.md](../real-vault-checklist.md).
 
-7. Look for Key Vault reads with no Keyring event. Those came from somewhere else (the Azure CLI, the portal, an app). Whoever runs Keyring can turn on a Microsoft Sentinel rule for this.
+7. Look for Key Vault reads with no Keyring event of the same person, vault, item and time. Most came from somewhere else (the Azure CLI, the portal, an app): the row's client address tells them from Keyring's. Go by the time as well as the ID: a rollback reads the old value and then writes, and its event has the ID of the write. Whoever runs Keyring can turn on a Microsoft Sentinel rule for reads from Keyring's own addresses that have no event; it says nothing of reads from elsewhere.
 
 ### Know what Keyring's own controls are and aren't
 

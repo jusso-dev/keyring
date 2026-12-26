@@ -970,6 +970,53 @@ async fn the_reason_gate_and_step_up_apply_as_for_reveal() {
         "revoke asks for step-up too"
     );
     assert!(writes(&w).is_empty());
+    // As a share does, it asks before the name is typed, and comes back to
+    // the same share.
+    let form = format!("/v/kv-test/secrets/db-password/share/revoke?principal={BLAIR}");
+    let (status, html) = w.page(&form).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let back = format!("return_to={}", keyring::auth::return_to::encode(&form));
+    assert!(html.contains(&back), "{back}: {html}");
+    let posted = [("principal", BLAIR), ("confirm_name", "db-password")];
+    let to = "/v/kv-test/secrets/db-password/share/revoke";
+    let html = body_text(w.post(to, &posted).await).await;
+    assert!(html.contains(&back), "{html}");
+    // Only a plain ID goes into that address.
+    let odd = [
+        ("principal", "x&return_to=/evil"),
+        ("confirm_name", "db-password"),
+    ];
+    let html = body_text(w.post(to, &odd).await).await;
+    assert!(!html.contains("evil"), "{html}");
+}
+
+/// A form that is shown again after a mistake is at its own address, so a
+/// sign-in in between leads back to the same share.
+#[tokio::test]
+async fn a_revoke_form_keeps_which_share_it_is_for() {
+    let World { w, .. } = world().await;
+    assert_eq!(
+        share_with(&w, BLAIR, "", &in_days(7)).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let link = html.split("/share/revoke?").nth(1).expect("a Revoke link");
+    let link = link.split('"').next().unwrap();
+    let url = format!("/v/kv-test/secrets/db-password/share/revoke?{link}");
+    let (_, html) = w.page(&url).await;
+    let action = format!("action=\"{url}\"");
+    assert!(html.contains(&action), "{action}: {html}");
+    let which = if link.starts_with("assignment") {
+        "assignment"
+    } else {
+        "principal"
+    };
+    let id = link.split('=').nth(1).unwrap();
+    let wrong = [(which, id), ("confirm_name", "not-it")];
+    let res = w.post(&url, &wrong).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains(&action), "{action}: {html}");
 }
 
 #[tokio::test]

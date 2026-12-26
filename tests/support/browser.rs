@@ -175,11 +175,13 @@ pub(crate) fn options(html: &str, select: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The fields of the form that posts to `action`, in order.
+/// The fields of the form that posts to `action`, in order, whatever its
+/// address has after a question mark.
 pub(crate) fn untouched_form(html: &str, action: &str) -> Vec<(String, String)> {
+    let path = |a: &str| a.split('?').next() == Some(action);
     let (_, at) = forms(html)
         .into_iter()
-        .find(|(form, _)| form.get("action") == Some(action))
+        .find(|(form, _)| form.get("action").is_some_and(path))
         .unwrap_or_else(|| panic!("no form to {action}"));
     fields_in(html, at)
 }

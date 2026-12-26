@@ -144,7 +144,7 @@ With `health` in `KEYRING_NOTIFY_TYPES`, Keyring emails `KEYRING_NOTIFY_ADMINS` 
 | Audit sink failing | Degraded for over five minutes | Check the identity still has Monitoring Metrics Publisher on the rule and the endpoint can be reached |
 | Audit sink recovered | Sending again after an emailed incident | Events dropped meanwhile are still on standard output |
 | Many refused requests | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) refused or denied requests from one person, or one address with nobody signed in, in 15 minutes. A bulk change counts once | Open the linked report and check whether it was them, a script, someone probing, a stolen session or a scanner |
-| Client secret expires soon | 30, 14, 7 and 1 days before `KEYRING_CLIENT_SECRET_EXPIRES`, on the day, and once it has passed | Rotate the secret, or move to the managed identity |
+| Client secret expires soon | 30, 14, 7 and 1 days before `KEYRING_CLIENT_SECRET_EXPIRES`, and on the day | Rotate the secret, or move to the managed identity |
 | Client secret has expired | The date has passed | As above; nobody can sign in until it is replaced |
 
 When email itself can't be sent, Keyring logs one `warn` line and `/healthz/notify` answers 503. Point a probe at both health endpoints to hear about either without email.

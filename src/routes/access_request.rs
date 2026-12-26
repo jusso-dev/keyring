@@ -162,6 +162,9 @@ struct FormPage {
     item: Option<(&'static str, String)>,
     whole_vault: bool,
     back: String,
+    /// Where the form posts to: its own address, so that it asks for the same
+    /// thing again after a sign-in.
+    action: String,
     reason: String,
     ticket: String,
     errors: FieldErrors,
@@ -173,6 +176,8 @@ struct SentPage {
     shell: Shell,
     role_name: &'static str,
     back: String,
+    /// Azure lists the vault for them. My access has nothing to say without.
+    listed: bool,
 }
 
 #[derive(Template)]
@@ -309,8 +314,18 @@ fn form_page(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
+    let item = match &n.item {
+        Some((k, name)) => format!("&kind={}&name={name}", k.as_str()),
+        None => String::new(),
+    };
     let page = FormPage {
         shell,
+        action: format!(
+            "{}?role={}{item}&back={}",
+            vault_path(&vault, "/my-access/request"),
+            n.role,
+            return_to::encode(&back)
+        ),
         vault,
         role: n.role,
         role_name: n.role_name,
@@ -573,6 +588,7 @@ pub(super) async fn send(
         shell,
         role_name: n.role_name,
         back,
+        listed: seen.is_some(),
     })
     .into_response())
 }

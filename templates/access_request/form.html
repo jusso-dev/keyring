@@ -9,7 +9,7 @@
 {% call ui::about() %}<p>Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal.</p>{% endcall %}
 </div>
 {% call ui::error_summary(errors) %}{% endcall %}
-<form method="post" action="{{ shell.vault_prefix() }}/my-access/request" class="stacked" novalidate>
+<form method="post" action="{{ action }}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="role" value="{{ role }}">

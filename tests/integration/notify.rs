@@ -225,7 +225,7 @@ async fn recipients_go_on_the_event_only_when_asked() {
 }
 
 #[tokio::test]
-async fn a_429_waits_for_retry_after_and_resends_the_same_request() {
+async fn a_429_waits_for_retry_after_and_is_asked_as_a_new_request() {
     let r = rig().await;
     r.acs
         .state
@@ -239,11 +239,27 @@ async fn a_429_waits_for_retry_after_and_resends_the_same_request() {
     assert!(started.elapsed() >= Duration::from_secs(1));
     let a = r.acs.state.attempts();
     assert_eq!(a.len(), 2);
-    // The same ID, first-sent time and body: ACS can tell it's a retry.
-    assert_eq!(a[0].request_id, a[1].request_id);
-    assert_eq!(a[0].first_sent, a[1].first_sent);
+    // Nothing was sent, and ACS answers the same ID with the same 429.
+    assert_ne!(a[0].request_id, a[1].request_id);
     assert_eq!(a[0].raw, a[1].raw);
     assert_eq!(r.n.health().failed_attempts, 1);
+}
+
+/// Throttled after a try that may have got through: only the same ID keeps
+/// that one from going out twice, so it is kept, whatever comes next.
+#[tokio::test]
+async fn a_429_after_a_try_in_doubt_keeps_its_id() {
+    let r = rig().await;
+    {
+        let mut s = r.acs.state.script.lock().unwrap();
+        s.push_back(Answer::Status(503, None));
+        s.push_back(Answer::Status(429, None));
+    }
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("three tries", || r.acs.state.attempts().len() >= 3).await;
+    let a = r.acs.state.attempts();
+    assert!(a.iter().all(|x| x.request_id == a[0].request_id), "{a:?}");
+    assert!(a.iter().all(|x| x.first_sent == a[0].first_sent), "{a:?}");
 }
 
 #[tokio::test]

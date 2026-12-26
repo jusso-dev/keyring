@@ -422,6 +422,7 @@ struct ActivatePage<'a> {
     ready: &'a Ready,
     back: String,
     form: ActivateForm,
+    action: String,
     errors: FieldErrors,
     durations: Vec<(u32, String)>,
 }
@@ -620,7 +621,11 @@ fn activate_page(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
+    let shown = Shown::of(&ready.eligibility);
     let page = ActivatePage {
+        // Its own address, so that it opens on the same role again after a
+        // sign-in.
+        action: activate_url(&vault, &ready.eligibility.role, Some(&shown), &back),
         durations: durations(ready.max_minutes()),
         shell,
         vault,

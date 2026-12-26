@@ -375,10 +375,14 @@ async fn a_form_with_a_value_is_shown_again_with_what_was_typed() {
         crate::accessibility::page_basics(&html, path);
         assert!(!html.contains("Brand-New-Value-999"), "{path}");
         assert!(!html.contains("<script>,x"), "{path}");
-        assert!(
-            html.contains(&format!("action=\"{path}\"")),
-            "{path}: {html}"
-        );
+        // Its own address, which for the last has the vaults and the name.
+        let action = match name {
+            "db-password" if path.starts_with("/env") => {
+                format!("action=\"{path}?vaults=kv-test&#38;name={name}\"")
+            }
+            _ => format!("action=\"{path}\""),
+        };
+        assert!(html.contains(&action), "{path}: {html}");
         assert!(
             html.contains("href=\"#ticket\">Give a ticket reference"),
             "{path}: {html}"
@@ -638,6 +642,28 @@ async fn a_bulk_change_asks_for_the_reason_on_its_review_page() {
         ("tag_name", "rota"),
         ("tag_value", "payments"),
     ];
+    // The most that can be ticked, and a reason too short: it is asked for
+    // again with all of it still there.
+    let names: Vec<String> = (0..100).map(|n| format!("many-{n}")).collect();
+    let mut many: Vec<(&str, &str)> = Vec::new();
+    for n in &names {
+        w.kv.state.put(n, "x");
+        many.push(("item", n));
+    }
+    many.extend_from_slice(&fields[2..]);
+    let review = support::body_text(w.post("/v/kv-test/secrets/-/bulk", &many).await).await;
+    let apply = "/v/kv-test/secrets/-/bulk/apply";
+    let mut form = support::browser::untouched_form(&review, apply);
+    form.retain(|(k, _)| k != "csrf" && k != "reason" && k != "ticket");
+    form.push(("reason".into(), "no".into()));
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let res = w.post(apply, &form).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let asked = support::body_text(res).await;
+    let back = support::browser::untouched_form(&asked, apply);
+    let count = |name: &str| back.iter().filter(|(k, _)| k == name).count();
+    assert_eq!((count("item"), count("seen")), (100, 100), "{asked}");
+    assert_eq!(patches(&w), 0);
     // Without a reason nothing is changed.
     let res = w.post("/v/kv-test/secrets/-/bulk/apply", &fields).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);

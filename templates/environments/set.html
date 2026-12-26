@@ -10,7 +10,7 @@
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
-<form method="post" action="/environments/set" class="stacked" novalidate>
+<form method="post" action="{{ action }}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="vaults" value="{{ vaults_csv }}">

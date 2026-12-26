@@ -7,12 +7,14 @@
 //!   token, an access key or a connection string.
 //! - **Sending.** `POST {endpoint}/emails:send?api-version=`[`API_VERSION`]
 //!   with `Repeatability-Request-Id` (a new UUID) and
-//!   `Repeatability-First-Sent` (when it was first tried). A retry sends
-//!   the same ID, the same first-sent time and the same body, so ACS can
-//!   tell it from a new email. ACS remembers a request for five minutes,
-//!   so once an email is [`Tuning::give_up_after`] old the sender stops
-//!   trying it. It is never tried again under a new ID, which could send
-//!   it twice.
+//!   `Repeatability-First-Sent` (when it was first tried). Once a try may
+//!   have got through, each one after it has the same ID, first-sent time
+//!   and body, so ACS can tell it from a new email. ACS remembers a request
+//!   for five minutes, so once an email is [`Tuning::give_up_after`] old the
+//!   sender stops trying it. A new ID then could send it twice.
+//!   After a 4xx nothing was sent, and ACS would answer the same ID with the
+//!   same 4xx for as long as it remembers it, so the next try has a new one:
+//!   <https://learn.microsoft.com/rest/api/communication/repeatable-requests>
 //! - **Answers.** 202 is accepted. 429, 408 and 5xx are retried, honouring
 //!   `Retry-After`. 409 means the first try is still being processed, and
 //!   is retried the same way. 412 means the first try is too old to match,
@@ -729,8 +731,8 @@ impl Notifier {
     async fn submit(&self, job: &Job) -> Result<Option<(String, Duration)>, Ending> {
         let t = self.settings.tuning;
         let started = Instant::now();
-        let request_id = crate::audit::new_uuid();
-        let first_sent = imf_fixdate(SystemTime::now());
+        let new_id = || (crate::audit::new_uuid(), imf_fixdate(SystemTime::now()));
+        let (mut request_id, mut first_sent) = new_id();
         let mut backoff = t.backoff_first;
         // Did a try possibly reach ACS and get processed?
         let mut maybe_sent = false;
@@ -788,6 +790,9 @@ impl Notifier {
                 return Err(self.gave_up(maybe_sent));
             }
             tokio::time::sleep(wait).await;
+            if !maybe_sent {
+                (request_id, first_sent) = new_id();
+            }
         };
         Ok(op)
     }

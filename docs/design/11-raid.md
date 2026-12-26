@@ -55,7 +55,7 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 | D15 | Recover sends `Content-Length: 0` | A real vault answers 411 without it |
 | D16 | Pins in `localStorage`, not on the server | Keeps "store nothing" true |
 | D17 | The webhook checks `topic` | The token proves only that Event Grid delivered the event |
-| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice. Expiry email is the exception: Event Grid sends an event again when Keyring never heard that its email was accepted, and a second email is better than none |
+| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice. Two are the exception, as a second email is better than none: an expiry email, whose event Event Grid sends again when Keyring never heard that it was accepted, and the one about Keyring's own client secret, tried again each hour |
 | D19 | The description is counted in UTF-16 code units | Key Vault is a .NET service; browsers count the same units |
 | D20 | Request access emails the vault's owners and grants nothing | Keyring has no right to assign roles and must not gain one; the owners decide in Azure |
 | D21 | Watched-read emails go to `notify`, and to `owner` only with `KEYRING_NOTIFY_OWNER_ON_READ` | An owner may not want an email on every read; `notify` is the explicit opt-in |

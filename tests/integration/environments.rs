@@ -702,6 +702,44 @@ async fn a_value_set_since_the_form_was_opened_is_kept() {
     );
 }
 
+/// What the form says is read then, and not from a list that another page
+/// kept: the write is held to it.
+#[tokio::test]
+async fn the_forms_notes_are_never_from_a_kept_list() {
+    let w = multi_world(&[]).await;
+    w.dev.put("api-key", "old");
+    // Search keeps each vault's lists for a minute.
+    let (_, html) = w.get("/search?q=api-key").await;
+    assert!(html.contains("api-key"), "{html}");
+    w.prod.put("api-key", "a colleague's");
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let (_, html) = w
+        .get(&format!("/environments/set?vaults={vaults}&name=api-key"))
+        .await;
+    assert_eq!(html.matches("Exists, last changed").count(), 2, "{html}");
+    assert!(!html.contains("Not in this vault yet"), "{html}");
+}
+
+/// Shown again after a mistake, the form is at an address that has its vaults,
+/// so that a sign-in in between doesn't lead to another application's.
+#[tokio::test]
+async fn the_set_form_keeps_its_vaults_in_its_address() {
+    let w = multi_world(&[]).await;
+    let open = "/environments/set?vaults=kv-payments-prod&name=api-key";
+    let action = "action=\"/environments/set?vaults=kv-payments-prod&#38;name=api-key\"";
+    let (_, html) = w.get(open).await;
+    assert!(html.contains(action), "{html}");
+    let fields = [
+        ("vaults", "kv-payments-prod"),
+        ("name", "api-key"),
+        ("env-vault-1", "kv-payments-prod"),
+        ("env-val-1", ""),
+    ];
+    let (status, html) = w.post(open, &fields).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains(action), "{html}");
+}
+
 /// Each mistake is named beside its field, and nothing is written.
 #[tokio::test]
 async fn each_mistake_on_the_set_form_is_named_beside_its_field() {

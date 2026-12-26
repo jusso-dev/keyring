@@ -444,7 +444,10 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
                 let html = body_text(res).await;
                 assert_eq!(got, status, "{step}: {what}");
                 if status == 422 {
-                    assert!(html.contains(&format!("action=\"{ACTIVATE}\"")), "{step}");
+                    assert!(
+                        html.contains(&format!("action=\"{ACTIVATE}?role=")),
+                        "{step}"
+                    );
                 }
                 if what == "refused by the form" {
                     for (field, bad) in [

@@ -368,12 +368,7 @@ impl MatrixPage {
     }
 
     fn set_secret_href(&self, name: &str) -> String {
-        let enc = crate::auth::return_to::encode;
-        format!(
-            "/environments/set?vaults={}&name={}",
-            enc(&self.vaults_csv),
-            enc(name)
-        )
+        set_url(&self.vaults_csv, name)
     }
 }
 
@@ -390,10 +385,11 @@ async fn load_row(
     session: &CurrentSession,
     selected: &[EnvVault],
     name: &str,
+    fresh: bool,
     limits: Limits,
 ) -> Matrix {
     let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
-    let fanned = every_vault::read_secret(state, session, wanted, name, limits).await;
+    let fanned = every_vault::read_secret(state, session, wanted, name, fresh, limits).await;
     matrix_of(
         state,
         selected,
@@ -691,7 +687,7 @@ pub(crate) async fn siblings_for_secret(
     }
 
     let limits = beside_a_page(state.fanout, TIME_LIMIT.saturating_sub(start.elapsed()));
-    let matrix = load_row(state, session, &env_vaults, name, limits).await;
+    let matrix = load_row(state, session, &env_vaults, name, false, limits).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -875,11 +871,24 @@ struct SetPage {
     saw_name: String,
     form: SetFormView,
     errors: FieldErrors,
+    /// Where the form posts to: its own address, so that it opens on the same
+    /// vaults again after a sign-in.
+    action: String,
     /// True when a duplicate value was detected so the confirmation checkbox
     /// is shown prominently.
     show_duplicate_confirm: bool,
     back_url: String,
     owner_options: Vec<String>,
+}
+
+/// The form's address for these vaults and, when it could be one, this name.
+fn set_url(vaults: &str, name: &str) -> String {
+    let enc = crate::auth::return_to::encode;
+    let mut url = format!("/environments/set?vaults={}", enc(vaults));
+    if crate::routes::vault_ctx::is_valid_object_name(name) {
+        url = format!("{url}&name={}", enc(name));
+    }
+    url
 }
 
 impl SetPage {
@@ -948,7 +957,7 @@ async fn without_owner(
     let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
     // Before any write, so it can't take the time that those have.
     let limits = beside_a_page(state.fanout, TIME_LIMIT);
-    let matrix = load_row(state, session, &writing, name, limits).await;
+    let matrix = load_row(state, session, &writing, name, false, limits).await;
     let row = matrix
         .rows
         .iter()
@@ -971,8 +980,9 @@ async fn without_owner(
 }
 
 /// What each vault has under `name` now, for the note above its value, and
-/// tag suggestions from those secrets. Names and properties only, from the
-/// cached lists where they are fresh. Nothing when `name` is empty.
+/// tag suggestions from those secrets. Names and properties only, and not from
+/// a kept list: the write is held to what this says. Nothing when `name` is
+/// empty.
 async fn existing_notes(
     state: &AppState,
     session: &CurrentSession,
@@ -988,6 +998,7 @@ async fn existing_notes(
         session,
         selected,
         name,
+        true,
         beside_a_page(state.fanout, TIME_LIMIT),
     )
     .await;
@@ -1092,6 +1103,7 @@ pub(super) async fn set_form(
         shell,
         once: once_id(&session, ""),
         targets,
+        action: set_url(&vaults_csv, &safe_name),
         vaults_csv,
         saw_name: safe_name.clone(),
         form: SetFormView {
@@ -1715,6 +1727,7 @@ async fn check_and_write(
             shell,
             once: once_id(&session, &once),
             targets,
+            action: set_url(&selected_csv, known),
             vaults_csv: selected_csv,
             saw_name: known.to_owned(),
             form: SetFormView {
@@ -1878,13 +1891,8 @@ async fn check_and_write(
         .filter(|r| matches!(r.status, EnvWriteStatus::Failed | EnvWriteStatus::Changed))
         .map(|r| r.vault.as_str())
         .collect();
-    let again_url = (!again.is_empty() && (changed || written + unknown > 0)).then(|| {
-        format!(
-            "/environments/set?vaults={}&name={}",
-            enc(&again.join(",")),
-            enc(&trimmed_name)
-        )
-    });
+    let again_url = (!again.is_empty() && (changed || written + unknown > 0))
+        .then(|| set_url(&again.join(","), &trimmed_name));
     let compare_url = format!(
         "/environments?vaults={}&q={}",
         enc(&selected_csv),

@@ -13,7 +13,7 @@
 <p class="muted">Keyring couldn't read this role's PIM settings, so it asks for a reason and offers up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}. PIM checks the request either way.</p>
 {% endif %}
 {% call ui::error_summary(errors) %}{% endcall %}
-<form method="post" action="{{ shell.vault_prefix() }}/my-access/activate" class="stacked" novalidate>
+<form method="post" action="{{ action }}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="once" value="{{ form.once }}">
   <input type="hidden" name="role" value="{{ ready.eligibility.role }}">

@@ -78,7 +78,7 @@ From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/
 | Email | `notify.sent`, `notify.failed`, `notify.webhook` |
 :::
 
-Outcomes: `success`, `denied` (Azure said 401 or 403, PIM said no, or Entra ID refused the sign-in or a token: a policy, consent or MFA), `refused` (Keyring's own check), `failed` (anything else).
+Outcomes: `success`, `denied` (Azure said 401 or 403, PIM turned a role request down, or Entra ID refused the sign-in or a token: a policy, consent or MFA), `refused` (Keyring's own check), `failed` (anything else).
 
 ::: compact
 | Keyring's refusal codes | Meaning |
@@ -90,7 +90,7 @@ Outcomes: `success`, `denied` (Azure said 401 or 403, PIM said no, or Entra ID r
 | `managed_item` | The item belongs to a certificate |
 | `tag_limit` | A change would pass Key Vault's 15 tags |
 | `no_session` | A form post with no live session |
-| `invalid_request` | A bad name, field or form, or one too large |
+| `invalid_request` | A bad name, field or form, or one too large. Also a form that was sent already, and a change left undone because somebody changed the item after the page was shown |
 | `stale_sign_in` | The sign-in reply didn't match one Keyring started |
 | `id_token_rejected` | Entra's ID token failed Keyring's checks |
 | `audit_unavailable` | `KEYRING_AUDIT_REQUIRED` is on and the sink is degraded |

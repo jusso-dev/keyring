@@ -64,8 +64,9 @@ pub(crate) struct AcsState {
     pub poll_after: Mutex<u64>,
     /// Every result poll, by operation ID.
     pub polls: Mutex<Vec<String>>,
-    /// Bodies seen for each request ID, to answer 400 to a changed body.
-    pub seen: Mutex<HashMap<String, String>>,
+    /// What was seen for each request ID: the body, to answer 400 to a
+    /// changed one, and the status it was answered with, if it was.
+    pub seen: Mutex<HashMap<String, (String, Option<u16>)>>,
     /// Anything that broke the rules.
     pub violations: Mutex<Vec<String>>,
 }
@@ -235,11 +236,17 @@ async fn send(
     {
         let mut seen = s.seen.lock().unwrap();
         match seen.get(&request_id) {
-            Some(prev) if *prev != raw => {
+            Some((prev, _)) if *prev != raw => {
                 return violation("a request ID was sent again with a different body".into());
             }
+            // "If original request's status code was 2xx or 4xx, return that
+            // status code." A 409 says that there is none yet.
+            // <https://learn.microsoft.com/rest/api/communication/repeatable-requests>
+            Some((_, Some(code))) if matches!(code, 400..=499) && *code != 409 => {
+                return StatusCode::from_u16(*code).unwrap().into_response();
+            }
             _ => {
-                seen.insert(request_id.clone(), raw);
+                seen.insert(request_id.clone(), (raw, None));
             }
         }
     }
@@ -259,6 +266,9 @@ async fn send(
     match answer {
         Some(Answer::Never) => std::future::pending().await,
         Some(Answer::Status(code, retry)) => {
+            if let Some((_, answered)) = s.seen.lock().unwrap().get_mut(&request_id) {
+                *answered = Some(code);
+            }
             let mut res = (
                 StatusCode::from_u16(code).unwrap(),
                 [("content-type", "application/json")],

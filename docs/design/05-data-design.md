@@ -81,7 +81,7 @@ Every audited request writes one `AuditEvent` (`src/audit/mod.rs`), schema versi
 |---|---|
 | `kind`, `schema_version` | `audit`, `1` |
 | `time`, `event_id` | UTC with milliseconds; a random UUID |
-| `action`, `outcome`, `reason_code` | What was done; `success`, `denied` (Azure 401 or 403, a no from PIM, or Entra ID refusing the sign-in or a token), `refused` (Keyring's own check) or `failed`; Azure's error code or Keyring's reason, never Azure's message |
+| `action`, `outcome`, `reason_code` | What was done; `success`, `denied` (Azure 401 or 403, a role request that PIM turned down, or Entra ID refusing the sign-in or a token), `refused` (Keyring's own check) or `failed`; Azure's error code or Keyring's reason, never Azure's message |
 | `actor_oid`, `actor_tid`, `actor_upn` | From the verified ID token |
 | `session_ref` | An HMAC of the session ID with a key derived from `SESSION_SECRET` |
 | `client_ip`, `user_agent` | The socket peer, or `X-Forwarded-For` counted `KEYRING_TRUSTED_PROXY_HOPS` from the right; the user agent cut to 256 characters |
