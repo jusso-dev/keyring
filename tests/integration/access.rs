@@ -508,6 +508,52 @@ async fn a_certificates_page_counts_access_to_its_secret_and_key() {
     assert!(alice.contains("read values") && alice.contains("Reads secret values"));
 }
 
+/// A certificate's private key is read through its secret or its key, so not
+/// being able to say who has a role on those is said on its page.
+#[tokio::test]
+async fn a_certificates_page_says_when_its_secrets_roles_werent_read() {
+    let said = "couldn't be read, so people who can reach its private key that way may be missing";
+    for (at, missing) in [
+        (None, false),
+        (Some("/secrets/"), true),
+        (Some("/keys/"), true),
+    ] {
+        let w = world(true).await;
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        w.arm.state.authz.lock().unwrap().assignments_forbidden_at = at;
+        let (status, html) = page(&w, "/v/kv-test/certificates/web-tls").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(html.contains(said), missing, "{at:?}: {html}");
+    }
+}
+
+/// Keyring looks up the first 50 different roles. The rest are listed all the
+/// same, as roles it hasn't read, and the page says why.
+#[tokio::test]
+async fn more_roles_than_keyring_looks_up_are_listed_unread() {
+    for (roles, unread) in [(50, 0), (53, 3)] {
+        let w = world(true).await;
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            m.assignments.clear();
+            m.eligible.clear();
+            for n in 0..roles {
+                let guid = format!("eeeeeeee-0000-0000-0000-{n:012}");
+                let read = vec!["Microsoft.KeyVault/vaults/secrets/getSecret/action".to_owned()];
+                m.roles
+                    .insert(guid.clone(), (format!("Custom {n:02}"), read));
+                let who = format!("cccccccc-0000-0000-0000-{n:012}");
+                m.assignments.push((VAULT.into(), guid, who, "User".into()));
+            }
+        }
+        let (_, html) = page(&w, "/v/kv-test/access").await;
+        assert_eq!(html.matches(">Role not read<").count(), unread, "{html}");
+        let said = html.contains("More than 50 different roles are used here.");
+        assert_eq!(said, unread > 0);
+        assert!(html.contains("Custom 49"));
+    }
+}
+
 /// The file is what an auditor sorts and keeps, so every cell of it is held to
 /// what each person can do, for both kinds of vault.
 #[tokio::test]

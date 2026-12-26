@@ -53,6 +53,18 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env3", "secret", "api-key", "kv-73", "", "",
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env4", "secret", "api-key", "kv-74", "", "",
     5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env5", "secret", "api-key", "kv-75", "", "",
+    // A script with Mo's session: five tries in three vaults within a minute.
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-one", "secret", "a", "kv-90", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-one", "secret", "b", "kv-91", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-two", "secret", "a", "kv-92", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-two", "secret", "b", "kv-93", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-three", "secret", "a", "kv-94", "", "",
+    // Nia tries to share a secret in five vaults with no right to in any.
+    9, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-one", "secret", "api-key", "arm-0", "", "",
+    8, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-two", "secret", "api-key", "arm-1", "", "",
+    7, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-three", "secret", "api-key", "arm-2", "", "",
+    6, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-four", "secret", "api-key", "arm-3", "", "",
+    5, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-env1", "secret", "api-key", "arm-4", "", "",
     // Lee may read them all, but a firewall is in the way: not probing.
     6, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-one", "secret", "a", "kv-80", "", "",
     5, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-two", "secret", "a", "kv-81", "", "",

@@ -14,8 +14,8 @@
   {
     "rule": "denied-probing",
     "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet step = 15m;\nlet probingVaults = 3;\nlet probingDenied = 5;",
-    "rows": 1,
-    "why": "Casey, denied in three vaults. Dana was denied in two, Kit's five were one press of \"Set across environments\", and a firewall stopped Lee"
+    "rows": 3,
+    "why": "Casey, denied in three vaults, Mo's script, all within a minute, and Nia's shares. Dana was denied in two, Kit's five were one press of \"Set across environments\", and a firewall stopped Lee"
   },
   {
     "rule": "off-hours",

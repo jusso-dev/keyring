@@ -594,6 +594,38 @@ async fn each_rule_pim_names_lands_on_its_field() {
     assert!(body_text(res).await.contains("Nothing was turned on"));
 }
 
+/// The page somebody came from has its button back as soon as the role is on,
+/// though what Keyring knew of their roles is minutes old by then.
+#[tokio::test]
+async fn a_role_that_was_turned_on_shows_on_the_page_they_came_from() {
+    let already = serde_json::json!({"error": {"code": "RoleAssignmentExists", "message": "x"}});
+    for reply_with in [None, Some(already)] {
+        let w = eligible(pim_rules("PT8H", true, false, false)).await;
+        *w.kv.state.fail.lock().unwrap() = None;
+        let may = |roles: &[&str]| {
+            let all = roles
+                .iter()
+                .map(|r| support::role_data_actions(r))
+                .collect();
+            w.arm.state.authz.lock().unwrap().permissions = Some(all);
+        };
+        let shown = async || w.page("/v/kv-test/secrets/db-password").await.1;
+        may(&["Key Vault Reader"]);
+        assert!(shown().await.contains("id=\"reveal-needs\""));
+        may(&["Key Vault Reader", "Key Vault Secrets User"]);
+        assert!(shown().await.contains("id=\"reveal-needs\""), "still kept");
+        if let Some(body) = &reply_with {
+            reply(&w, 400, body.clone());
+        }
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            !shown().await.contains("id=\"reveal-needs\""),
+            "{reply_with:?}"
+        );
+    }
+}
+
 /// What the form itself refuses, before anything is sent to PIM.
 #[tokio::test]
 async fn the_form_checks_the_reason_and_the_ticket() {

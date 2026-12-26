@@ -380,6 +380,35 @@ async fn one_query_per_workspace_however_many_items() {
     assert!(row(&html, "s-07").contains("(Person, 1,"));
 }
 
+/// A vault that logs to two workspaces has a copy in each. One that has nothing
+/// from it can't vouch for what the other doesn't have.
+#[tokio::test]
+async fn a_workspace_with_nothing_from_the_vault_is_named() {
+    let quiet = "1 of 2 Log Analytics workspaces this vault logs to had no events";
+    for both in [true, false] {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+        *w.arm.state.diagnostics.lock().unwrap() = Some(json!({"value": [
+            settings_to("logs", true)["value"][0].clone(),
+            settings_to("logs-b", false)["value"][0].clone(),
+        ]}));
+        w.kv.state.put("db", "x");
+        let read = RawEvent::days_ago(1);
+        let events = vec![
+            RawEvent::long_ago("kv-test"),
+            used(read, "alex@example.com", "db"),
+        ];
+        let mut all = vec![("/workspaces/logs".to_owned(), events.clone())];
+        if both {
+            all.push(("/workspaces/logs-b".to_owned(), events));
+        }
+        *w.arm.state.workspace_events.lock().unwrap() = all;
+        let html = page(&w).await;
+        assert!(row(&html, "db").contains("alex@example.com"));
+        assert_eq!(html.contains(quiet), !both, "{html}");
+    }
+}
+
 #[tokio::test]
 async fn caps_are_said_on_the_page_and_in_the_csv() {
     let w = support::world().await;

@@ -853,7 +853,7 @@ pub(crate) async fn aside<T>(work: impl Future<Output = T>) -> T {
 pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
     match err {
         AzureError::Status { status, code, .. } => (
-            if matches!(status, 401 | 403) {
+            if matches!(status, 401 | 403) || crate::azure::pim::not_allowed(err) {
                 Outcome::Denied
             } else {
                 Outcome::Failed

@@ -437,7 +437,9 @@ fn azure_refused(
         Asked::Revoke => "Not revoked",
     };
     let problem = match err {
-        AzureError::Status { status: 403, .. } => {
+        e if matches!(e, AzureError::Status { status: 403, .. })
+            || crate::azure::pim::not_allowed(e) =>
+        {
             Problem::new(StatusCode::FORBIDDEN, heading, lead).with_role_hint(WHO_CAN_SHARE)
         }
         e if asked == Asked::Share && crate::azure::pim::already_asked(e) => Problem::new(

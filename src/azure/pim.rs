@@ -662,6 +662,14 @@ fn has_code(err: &AzureError, codes: &[&str]) -> bool {
     matches!(err, AzureError::Status { code: Some(c), .. } if codes.contains(&c.as_str()))
 }
 
+/// PIM's way of saying that the person may not make this request. It comes as a
+/// 400, where the rest of Azure answers 403. Not in Microsoft's list of PIM's
+/// errors, but seen from its requests API:
+/// <https://github.com/hashicorp/terraform-provider-azurerm/issues/27672>
+pub fn not_allowed(err: &AzureError) -> bool {
+    has_code(err, &["InsufficientPermissions"])
+}
+
 /// PIM doesn't end an assignment within five minutes of it being made or
 /// turned on: "Can't be removed within five minutes of it being assigned".
 pub fn too_soon_to_end(err: &AzureError) -> bool {

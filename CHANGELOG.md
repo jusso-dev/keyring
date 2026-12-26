@@ -25,10 +25,14 @@ Do these as you deploy the new image. Each is explained under the headings below
 - **Container Apps: list your own domains in `customDomains`**, or the deployment takes them off the app, as it did before.
 - **`KEYRING_STEP_UP_MAX_AGE`: add the optional claim `auth_time`** to the app registration's ID token (README, "Token configuration"). Without it nobody can meet the step-up.
 - **App Service with `logAnalyticsWorkspaceId`: consider clearing the `AppServiceHTTPLogs` table.** It holds what people searched for. The templates no longer fill it.
-- **`infra/alerts` and `infra/sentinel`: deploy both again** if you use them. A new Keyring image doesn't change the rules, and several missed events or could be avoided. Give Sentinel your config vault's name in `keyringConfigVaults`.
+- **`infra/alerts` and `infra/sentinel`: deploy both again** if you use them. A new Keyring image doesn't change the rules, and several missed events or could be avoided. Give Sentinel your config vault's name in `keyringConfigVaults`. With `deadLetterContainerId`, the Event Grid topic's own identity now writes to the container, and needs its role there first: `docs/alerts.md`, "Expiry emails from Keyring".
 - **Read the warnings in the log at the first start.** Keyring now names settings that it doesn't know, which used to do nothing without a word.
 
-If you deployed the VM templates from `main` before a release, `allowedProxySourcePrefix` (Bicep) or `allowed_proxy_source_prefix` (Terraform) is now required, and is your reverse proxy's own range.
+If you deployed a template from `main` before a release, read `terraform plan` or `az deployment group what-if` before you apply, as some of these replace things:
+
+- **VM:** `allowedProxySourcePrefix` (Bicep) or `allowed_proxy_source_prefix` (Terraform) is now required, and is your reverse proxy's own range. What the VM is told at its first boot has changed too, which Azure can't change on a running one: replace the VM as in `infra/vm/README.md`.
+- **Terraform, Container Apps with a subnet:** the environment is replaced, and its address changes. It needs a new, empty subnet of /27 or larger, delegated to `Microsoft.App/environments`, before you apply: `infra/terraform/README.md`.
+- **Terraform with `audit_workspace_id`:** the audit data collection rule moves to the workspace's own resource group and region, and until the app has the new one, events wait in Keyring's queue. To leave it where it is, set `audit_workspace_resource_group_id` and `audit_workspace_location` to where it is now.
 
 ### Security
 - With `KEYRING_AUDIT_REQUIRED`, only a copy's read had a place kept in the audit queue. The event of its write, the only one that says where the secret went, could be pushed out of a full queue. Both have a place before anything is read.
@@ -72,6 +76,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - "Copy to this vault" on a secret's page could be the row's vault or the page's. It says which, as "Copy to dev".
 - The pages that ask before a delete or disable give the item's description and owner, so "ask us first" is read in time, and both name the vault.
 - After a mistyped name, the page that asks before a share is revoked said "They will lose" the role, not who. It names them again, and the delete page still has the vault's retention period.
+- A share that PIM refused for want of a role was logged as failed, not denied, and the page showed only Azure's code. PIM says it with another status than the rest of Azure. The page names the roles that can share.
 - **Set across environments** can be sent only once, so when some vaults failed, going back to set those again was refused. The results have a link to a new form for just the vaults that failed.
 - When Keyring's own time limit cut off a copy whose write had been sent, the page said to try again. It says that Keyring can't tell if it worked, as for any other change.
 - On a phone, **My access** had its buttons out of sight and **Expiry** its dates. The date is now beside the name, on a wide screen too.
@@ -116,7 +121,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - The Sentinel rules, tried for the first time on a KQL engine and with events over time instead of one set of rows:
   - The rules that count (many reveals, denied in several vaults, forged requests, shares) missed a burst that fell across two runs: 38 reads in 49 minutes could raise nothing at a threshold of 20. They run every 15 minutes, and a burst that goes on stays in one incident.
   - The working hours rule raised an alert for each of the 100 items of a bulk change, and for what Keyring refused. It raises one for each person, action and vault.
-  - The probing rule fired on one press of "Set across environments" by somebody without a role on the vaults, and on a vault's firewall.
+  - The probing rule fired on one press of "Set across environments" by somebody without a role on the vaults, and on a vault's firewall. It names Azure's own refusal of a share as well as Key Vault's.
   - The audit gap rule didn't see an outage in which people only edited items, nor a call from the subnet of a private endpoint, and could fire when Keyring's row was a little later than Key Vault's.
   - `keyringOutboundIps` takes ranges as well as addresses.
 - The Sentinel hunting query that puts Key Vault's log beside Keyring's reads the table chosen by `keyVaultTable`, the ones for values read and private keys downloaded leave out attempts that failed, and the packaged solution can be deployed over an earlier one.

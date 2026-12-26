@@ -318,6 +318,9 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
             "ForbiddenByPolicy",
             "AccessDenied",
             "Forbidden",
+            // And of Azure Resource Manager and PIM, for a share.
+            "AuthorizationFailed",
+            "InsufficientPermissions",
         ])
         .collect();
     for (file, s) in literals() {

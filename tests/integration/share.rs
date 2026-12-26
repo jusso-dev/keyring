@@ -540,6 +540,32 @@ async fn refusals_before_anything_changes() {
     );
 }
 
+/// Azure's own no is a denial in the log, which is what the probing rule counts,
+/// and the page says who can share. PIM says it with a 400.
+#[tokio::test]
+async fn a_share_azure_denies_is_logged_as_denied_whatever_the_status() {
+    for (status, code) in [
+        (403, "AuthorizationFailed"),
+        (400, "InsufficientPermissions"),
+    ] {
+        let ingest = support::ingestion::start().await;
+        let identity = support::start_identity().await;
+        let World { w, .. } =
+            world_with(&crate::audit_sink::sink_settings(&ingest, &identity)).await;
+        w.arm.state.share.lock().unwrap().pim_fail = Some((status, code));
+        let res = share_with(&w, BLAIR, "", &in_days(7)).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{code}");
+        let html = body_text(res).await;
+        assert!(html.contains("User Access Administrator"), "{code}: {html}");
+        w.state.audit_sink.as_ref().unwrap().shutdown().await;
+        let rows = ingest.state.rows();
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_eq!(rows[0]["Outcome"], "denied", "{rows:#?}");
+        assert_eq!(rows[0]["ReasonCode"], code);
+        assert_eq!(rows[0]["Vault"], "kv-test");
+    }
+}
+
 /// A search of the audit log for one of these codes finds every share that the
 /// rule stopped.
 #[tokio::test]

@@ -789,6 +789,8 @@ pub(crate) struct AuthzMock {
     pub policies: std::collections::HashMap<String, serde_json::Value>,
     /// Answer 403 to role assignments.
     pub assignments_forbidden: bool,
+    /// The same, only at a scope with this in it.
+    pub assignments_forbidden_at: Option<&'static str>,
     /// Answer this status to eligibility, as a tenant without PIM might.
     pub eligible_status: Option<u16>,
     /// Only the list of what is given below the vault fails.
@@ -1361,7 +1363,10 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
     }
     if path.ends_with(ASSIGN) {
         assert!(query.contains("api-version=2022-04-01"), "{query}");
-        if m.assignments_forbidden {
+        let here = m
+            .assignments_forbidden_at
+            .is_some_and(|at| path.contains(at));
+        if m.assignments_forbidden || here {
             return Some(forbidden());
         }
         let mut value: Vec<_> = m
