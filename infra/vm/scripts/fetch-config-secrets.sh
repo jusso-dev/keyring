@@ -20,21 +20,32 @@ if [[ ! "$vault_uri" =~ ^https://[a-zA-Z0-9-]+\.vault\.azure\.net$ ]]; then
 fi
 
 token_json="$(curl -fsS --max-time 10 -H "Metadata: true" \
-  "${IMDS_URL}?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net&client_id=${KEYRING_MANAGED_IDENTITY_CLIENT_ID}")"
+  "${IMDS_URL}?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net&client_id=${KEYRING_MANAGED_IDENTITY_CLIENT_ID}")" || {
+  echo "Couldn't get a token as the VM's managed identity. Check that the identity in KEYRING_MANAGED_IDENTITY_CLIENT_ID is assigned to this VM." >&2
+  exit 1
+}
 
 kv_token="$(printf '%s' "$token_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
 unset token_json
 
 # The value of a secret, quoted as systemd reads it from an EnvironmentFile. The
 # token goes in on standard input: arguments are there for every user to see.
+# On a first run the secrets aren't there yet, and this is what the log shows
+# every few seconds until they are: a line on what to do, not a stack trace.
 fetch_secret() {
   local name="$1"
   local body
   body="$(printf 'Authorization: Bearer %s\n' "$kv_token" | curl -fsS --max-time 10 -H @- \
-    "${vault_uri}/secrets/${name}?api-version=7.5")"
+    "${vault_uri}/secrets/${name}?api-version=7.5")" || {
+    echo "Couldn't read ${name} from ${vault_uri}. Set it there, and give the VM's identity Key Vault Secrets User on that vault. systemd tries again in a few seconds." >&2
+    return 1
+  }
   printf '%s' "$body" | python3 -c '
 import json, re, sys
-v = json.load(sys.stdin)["value"]
+try:
+    v = json.load(sys.stdin)["value"]
+except (ValueError, KeyError, TypeError):
+    sys.exit("the answer holds no secret: is that address really Key Vault?")
 if not v or re.search(r"[\x00-\x1f\x7f]", v):
     sys.exit("the secret is empty, or has a line break or another control character in it")
 print("\"" + re.sub(r"([\"\\$`])", r"\\\1", v) + "\"", end="")

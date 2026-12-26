@@ -78,6 +78,17 @@ az vm run-command invoke -g <rg> -n <name>-vm --command-id RunShellScript \
   --scripts "journalctl -u keyring --no-pager | tail -50"
 ```
 
+## What has been checked
+
+No VM has been made in Azure from this directory yet. On 26-12-2026 the Packer template's install steps, `keyring.service`, `fetch-config-secrets.sh` and the cloud-init text that `main.bicep` makes were run on Azure Linux 3.0 in a local 64-bit Arm VM, put together from Microsoft's own packages, with no network and stand-ins for the identity service and the config vault:
+
+- the service waited for the vault, trying every five seconds, and started when the secrets could be read. Quotes, `$`, backticks and backslashes in them arrived as they were
+- it ran as `keyring` with no capabilities, with `/run/keyring` its own (0700) and the secrets file 0600, and both were gone once it stopped
+- port 3000 was open in the system's own firewall, and SSH refused passwords and root
+- it restarted in 0.2 seconds, and came back by itself after being killed.
+
+Not checked: `packer build` itself, a real gallery image, Trusted Launch, `waagent -deprovision`, `linux/amd64`, and everything in Azure around the VM.
+
 ## Confidential VMs
 
 `securityType` (`security_type`) `ConfidentialVM` needs a size from the DC or EC families, which is the default with it, and those sizes can't run Trusted Launch. The example files set an ordinary size, so take `vmSize` (`vm_size`) out. It also needs an image of your own: Microsoft [doesn't list Azure Linux](https://learn.microsoft.com/azure/confidential-computing/confidential-vm-overview#os-support) among the systems confidential VMs support, and both the stock image and the Packer template here are Azure Linux. Build one on a listed system with the binary, `systemd/keyring.service` and `scripts/fetch-config-secrets.sh`, in a definition with `SecurityType=ConfidentialVM`. This hasn't been tried yet.

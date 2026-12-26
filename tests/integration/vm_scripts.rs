@@ -14,13 +14,16 @@ const SCRIPT: &str = concat!(
 /// asked, and refuses a vault request with no token on standard input.
 const CURL: &str = r#"#!/bin/sh
 echo "$*" >> "$TEST_DIR/asked"
+if [ -n "$TEST_REFUSED" ]; then
+  case "$*" in *"$TEST_REFUSED"*) echo "curl: (22) error: 403" >&2; exit 22 ;; esac
+fi
 case "$*" in
   *169.254.169.254*) echo '{"access_token":"T0KEN"}' ;;
   *"-H @-"*)
     read -r header
     [ "$header" = "Authorization: Bearer T0KEN" ] || exit 22
     case "$*" in
-      *session-secret*) cat "$TEST_DIR/session.json" ;;
+      *session-secret*) cat "$TEST_DIR/${TEST_ANSWER:-session.json}" ;;
       *entra-client-secret*) echo '{"value":"client~secret"}' ;;
       *) exit 22 ;;
     esac ;;
@@ -108,6 +111,34 @@ fn secrets_are_fetched_whole_and_the_token_isnt_an_argument() {
         }
     }
     assert!(!vm.file("asked").unwrap().contains("T0KEN"));
+}
+
+/// On a first run the secrets aren't there yet, and systemd runs the script
+/// again every few seconds: the log says what it waits for, in a line or two.
+#[test]
+fn it_says_what_it_waits_for() {
+    let vm = Vm::new("wait");
+    for (refused, says) in [
+        ("169.254.169.254", "the VM's managed identity"),
+        ("session-secret", "session-secret from https://kv-config"),
+        ("entra-client-secret", "entra-client-secret from https://"),
+    ] {
+        let out = vm.run("plain0123", &[("TEST_REFUSED", refused)]);
+        assert!(!out.status.success(), "{refused}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains(says), "{said}");
+        assert!(said.lines().count() <= 3, "{said}");
+        assert!(vm.file("secrets.env").is_none(), "{refused}");
+    }
+    // Something other than Key Vault answered.
+    for odd in ["<html>sign in to the network</html>", "[]", "{}"] {
+        std::fs::write(vm.0.join("odd"), odd).unwrap();
+        let out = vm.run("plain0123", &[("TEST_ANSWER", "odd")]);
+        assert!(!out.status.success(), "{odd}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("holds no secret"), "{said}");
+        assert!(!said.contains("Traceback"), "{said}");
+    }
 }
 
 #[test]
