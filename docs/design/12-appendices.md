@@ -185,7 +185,7 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Screen | Address | Notes |
 |---|---|---|
 | Sign in, signed out | `/auth/sign-in`, `/auth/signed-out` | No session needed |
-| Home | `/` | Pinned and recently opened |
+| Home | `/` | When things expire, Defender alerts, the security controls, the vaults to check first, and pinned and recently opened items |
 | Vaults | `/vaults` | Every vault the person can see, with environment badges |
 | Environments | `/environments`, `/environments.csv` | Cross-environment secret parity matrix, drift notes, missing-secret actions and CSV export (never reads values) |
 | Set across environments | `/environments/set` | Create or update one secret across up to 8 environment vaults with distinct per-environment values and duplicate-value guard |

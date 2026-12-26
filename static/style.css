@@ -1232,7 +1232,11 @@ td.nowrap .muted { font-size: var(--text-caption); line-height: var(--lh-caption
   table.check-grid th, table.check-grid td { padding-left: var(--space-3xs); padding-right: var(--space-3xs); }
 }
 @container (max-width: 66rem) { .col-p2 { display: none; } }
-@container (max-width: 50rem) { .col-p1 { display: none; } }
+@container (max-width: 50rem) {
+  .col-p1 { display: none; }
+  /* With fewer columns, a name is worth more of the room. */
+  .item-list th.cell-fluid { width: 34%; }
+}
 dd.note { white-space: pre-line; }
 
 .tag {
@@ -1680,6 +1684,10 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   }
 }
 
+@media (max-width: 36rem) {
+  .horizon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 /* Small screens. Last, so it overrides the rules above. */
 @media (max-width: 48rem) {
   input:not([type="checkbox"]):not([type="radio"]), select, textarea, textarea.mono:not([readonly]) { font-size: var(--text-subtitle); line-height: var(--lh-subtitle); }
@@ -1703,7 +1711,6 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   .account-name { min-width: 0; overflow-wrap: anywhere; }
   /* What fits beside a name is worth more than the end of a long one. */
   tbody th .clip-lg { max-width: 10rem; }
-  .horizon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .env-parity { display: none; }
   .env-why { display: block; }
   #env-table tbody th { min-width: 8rem; }
