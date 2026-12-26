@@ -168,6 +168,8 @@ One small container is enough for most organisations: the Container Apps templat
 | Each signed-in person | About 3 KB |
 | Each person who opened Home, a search, the expiry pages or a report in the last minute | About 600 bytes for each secret, certificate and key they can see, with three tags on each |
 
+On Linux (64-bit Arm), as the container runs it (process 1, user 65532, a read-only file system), it took 9 MB at the start and 16 MB at most through 30,000 requests from 40 clients with nobody signed in, held to 48 MB in all.
+
 So 20 people searching 10,000 items in the same minute take about 120 MB. With 88,000 items in 40 vaults, a search took about 0.1 seconds once the vaults had been read. Reading them the first time depends on Key Vault: one request for every 25 items, six vaults at a time.
 
 Raise `memory` in `infra/container-apps/main.bicep` if many people work across very large estates at once. More copies (`replicas`) also spread people out, and need `writeLockAccount`.

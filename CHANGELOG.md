@@ -81,6 +81,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 - **My access** offered **Activate** for an eligible role that an admin has also given outright at the same scope, which PIM can only refuse. It says **On now**.
 - Uploading a `.pem` in which one certificate's last line is cut short lost the private key after it: the check said that the key belongs to the certificate, and Key Vault then refused the file.
 - **Deleted secrets** and **Deleted keys** offered **Recover** and **Permanently delete** on the secret and key behind a deleted certificate, which only come back, or go, with the certificate. They are marked **Managed by a certificate** and lead to it.
+- With no file handles left, Keyring logged a warning ten times a second. It says so once a minute, with the number of tries.
 - A request could get the proxy's gateway error in place of an answer, if the proxy sent it on a connection just as Keyring closed it after ten quiet seconds. App Service and Container Apps keep connections far longer than that. Each connection now carries one request.
 - The alerts for a watched secret read and for a purge also came, with nobody's name, for the request without a token that Azure's SDKs send first. They don't now, and say that an attempt may have been refused.
 - The access review showed a secret with only a `rotation` tag, such as `quarterly`, as rotated by "quarterly" with an unknown result. It shows the tag, as the secret's own page does.

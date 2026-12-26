@@ -43,6 +43,8 @@ pub const MAX_CONNECTION_AGE: Duration = Duration::from_secs(5 * 60);
 /// How long a closing connection gets to finish. Longer than the 90 second
 /// request limit, so a slow page in progress still completes.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(2 * 60);
+/// How often to log that connections can't be accepted, while it lasts.
+const WARN_EVERY: Duration = Duration::from_secs(60);
 
 pub async fn serve(
     listener: TcpListener,
@@ -86,6 +88,8 @@ pub async fn serve_with(
     // Flips to true when shutdown starts, telling every connection to close.
     let (stop_tx, stop_rx) = watch::channel(false);
     tokio::pin!(shutdown);
+    // When a refused connection was last logged, and how many since.
+    let (mut warned, mut failed) = (None::<tokio::time::Instant>, 0u32);
     loop {
         // Wait for a free slot before accepting, so extra clients queue in
         // the backlog rather than being accepted and dropped.
@@ -97,8 +101,14 @@ pub async fn serve_with(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(e) => {
-                    // Usually too many open files; back off briefly.
-                    tracing::warn!(error = %e, "accept failed");
+                    // Usually too many open files. Back off briefly, and say
+                    // so once a minute rather than at each try.
+                    failed += 1;
+                    if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
+                        tracing::warn!(error = %e, tries = failed, "couldn't take a new connection");
+                        warned = Some(tokio::time::Instant::now());
+                        failed = 0;
+                    }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
