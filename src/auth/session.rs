@@ -367,6 +367,18 @@ impl Session {
         *lock(&self.sign_in_wanted) = Some(Instant::now());
     }
 
+    /// PIM or Azure wants multifactor authentication in the sign-in. Has the
+    /// next one ask for it, unless this one did: then another would only lead
+    /// back here, and this is false.
+    pub fn want_mfa(&self) -> bool {
+        if self.signed_in_for_mfa() {
+            return false;
+        }
+        self.set_recovery(None, true);
+        self.want_sign_in();
+        true
+    }
+
     /// True if one was wanted at `since` or after it.
     pub fn sign_in_wanted_since(&self, since: Instant) -> bool {
         lock(&self.sign_in_wanted).is_some_and(|at| at >= since)

@@ -964,10 +964,19 @@ pub(super) async fn activate(
                 let mut errors = FieldErrors::new();
                 for b in broken {
                     match b {
-                        BrokenRule::Expiration => errors.push("minutes", "PIM won't allow this role for that long. Pick a shorter time."),
-                        BrokenRule::Justification => errors.push("justification", "PIM wants a reason for this role."),
-                        BrokenRule::Ticketing => errors.push("ticket_number", "PIM wants a ticket number for this role."),
-                        BrokenRule::Mfa => errors.push("minutes", "PIM wants you to have signed in with multifactor authentication. Sign out and in again with it, then try again."),
+                        BrokenRule::Expiration => errors.push(
+                            "minutes",
+                            "PIM won't allow this role for that long. Pick a shorter time.",
+                        ),
+                        BrokenRule::Justification => {
+                            errors.push("justification", "PIM wants a reason for this role.")
+                        }
+                        BrokenRule::Ticketing => {
+                            errors.push("ticket_number", "PIM wants a ticket number for this role.")
+                        }
+                        BrokenRule::Mfa => {
+                            errors.push("minutes", pim::wants_mfa(session.0.want_mfa()))
+                        }
                         BrokenRule::Eligibility => {}
                     }
                 }

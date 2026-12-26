@@ -408,6 +408,7 @@ enum Asked {
 /// Azure's checked code. When Azure may have done it anyway, says so and
 /// links to `item`, the secret's page, which lists its shares.
 fn azure_refused(
+    session: &CurrentSession,
     shell: Shell,
     err: &AzureError,
     asked: Asked,
@@ -464,13 +465,15 @@ fn azure_refused(
         AzureError::Status { code: Some(c), .. } if c == crate::azure::pim::POLICY_FAILED => {
             use crate::azure::pim::BrokenRule as B;
             // Only the rule's name is read from Azure's message.
-            let why: Vec<&str> = crate::azure::pim::broken_rules(err)
+            let broken = crate::azure::pim::broken_rules(err);
+            let ask_mfa = broken.contains(&B::Mfa) && session.0.want_mfa();
+            let why: Vec<&str> = broken
                 .into_iter()
                 .map(|b| match b {
                     B::Expiration => "PIM won't allow this role for that long: pick an earlier end date.",
                     B::Justification => "PIM wants a reason for this role.",
                     B::Ticketing => "PIM wants a ticket number for this role, which Keyring's share doesn't send.",
-                    B::Mfa => "PIM wants you to have signed in with multifactor authentication: sign out and in again with it, then try again.",
+                    B::Mfa => crate::azure::pim::wants_mfa(ask_mfa),
                     B::Eligibility => "PIM's settings don't allow this assignment.",
                 })
                 .collect();
@@ -479,9 +482,14 @@ fn azure_refused(
             } else {
                 why.join(" ")
             };
-            Problem::new(StatusCode::CONFLICT, heading, lead).with_hint(format!(
+            let p = Problem::new(StatusCode::CONFLICT, heading, lead).with_hint(format!(
                 "{why} Keyring doesn't make a plain role assignment instead, because that would have no end date and step round the PIM setting."
-            ))
+            ));
+            if ask_mfa {
+                p.with_next(NextStep::SignIn("/".into()))
+            } else {
+                p
+            }
         }
         AzureError::Status { status, code, .. } => {
             let code = code
@@ -624,12 +632,30 @@ pub(crate) async fn grant(
             {
                 Ok(Ok(_)) => (SharePath::Plain, false),
                 Ok(Err(e)) => {
-                    return Err(azure_refused(shell, &e, Asked::Share, lead, &back, &item));
+                    return Err(azure_refused(
+                        &session,
+                        shell,
+                        &e,
+                        Asked::Share,
+                        lead,
+                        &back,
+                        &item,
+                    ));
                 }
                 Err(_) => return Err(timed_out(shell, &item)),
             }
         }
-        Ok(Err(e)) => return Err(azure_refused(shell, &e, Asked::Share, lead, &back, &item)),
+        Ok(Err(e)) => {
+            return Err(azure_refused(
+                &session,
+                shell,
+                &e,
+                Asked::Share,
+                lead,
+                &back,
+                &item,
+            ));
+        }
         Err(_) => return Err(timed_out(shell, &item)),
     };
     crate::audit::note_share(&scope, &to.id, None, None, Some(path.as_str()));
@@ -1343,7 +1369,15 @@ pub(crate) async fn revoke(
         Ok(Ok(_)) => Ok(revoked(format!(
             "Revoked the share of {name}. Azure can take a few minutes to apply it."
         ))),
-        Ok(Err(e)) => Err(azure_refused(shell, &e, Asked::Revoke, lead, &back, &back)),
+        Ok(Err(e)) => Err(azure_refused(
+            &session,
+            shell,
+            &e,
+            Asked::Revoke,
+            lead,
+            &back,
+            &back,
+        )),
         Err(_) => Err(timed_out(shell, &back)),
     }
 }

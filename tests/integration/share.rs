@@ -274,6 +274,30 @@ async fn a_pim_setting_that_refuses_is_not_stepped_round() {
     let b = bodies(&w);
     assert_eq!(b.len(), 1, "{b:?}");
     assert_eq!(b[0].1["properties"]["requestType"], "AdminAssign");
+    // For want of MFA, the way on is a sign-in that asks for it, and after one
+    // that did, nobody is sent round again.
+    for (asked_before, says) in [(false, "Keyring asks for it"), (true, "Ask your admin")] {
+        {
+            let mut s = w.arm.state.share.lock().unwrap();
+            s.pim_fail = Some((400, "RoleAssignmentRequestPolicyValidationFailed"));
+            s.pim_rule = Some("MfaRule");
+        }
+        let id = w.cookie.split_once('=').unwrap().1;
+        if asked_before {
+            w.state.sessions.get(id).unwrap().set_mfa_asked();
+        }
+        let html = body_text(share_with(&w, BLAIR, "", &in_days(10)).await).await;
+        assert!(html.contains(says), "{html}");
+        assert_eq!(
+            html.contains("/auth/sign-in?return_to="),
+            !asked_before,
+            "{html}"
+        );
+        if !asked_before {
+            let res = w.get("/auth/start?return_to=%2F").await;
+            assert!(location(&res).contains("mfa"), "{}", location(&res));
+        }
+    }
 }
 
 #[tokio::test]

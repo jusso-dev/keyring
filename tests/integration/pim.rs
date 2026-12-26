@@ -575,7 +575,13 @@ async fn each_rule_pim_names_lands_on_its_field() {
         assert!(html.contains(&format!("id=\"{field}-error\"")), "{rule}");
         assert!(!html.contains(rule), "never Azure's message");
         assert!(html.contains("Fixing INC-42"), "what was typed is kept");
+        let way_on = html.contains("href=\"/auth/sign-in?return_to=");
+        assert_eq!(way_on, rule == "MfaRule", "{rule}: {html}");
     }
+    // For MFA, the page leads to a sign-in that asks for it.
+    let res = w.get("/auth/start?return_to=%2F").await;
+    let url = support::location(&res);
+    assert!(url.contains("claims=") && url.contains("mfa"), "{url}");
     // One that isn't the form's to fix ends on the result page.
     reply(
         &w,

@@ -304,6 +304,8 @@ pub(crate) struct ShareArm {
     pub requests: Vec<Requested>,
     /// Answer the next schedule request PUT with this status and code.
     pub pim_fail: Option<(u16, &'static str)>,
+    /// The PIM rule that a [`Self::pim_fail`] names, in Azure's own way.
+    pub pim_rule: Option<&'static str>,
     /// Answer every read of the schedule requests with this status and code.
     pub list_fail: Option<(u16, &'static str)>,
     /// Status PIM gives an accepted request. `Provisioned` when unset.
@@ -370,7 +372,13 @@ pub(crate) fn answer(
         s.writes.push(("PUT".into(), path.to_owned()));
         s.bodies.push((path.to_owned(), v.clone()));
         if let Some((status, code)) = s.pim_fail.take() {
-            return Some(err(status, code));
+            let Some(rule) = s.pim_rule else {
+                return Some(err(status, code));
+            };
+            let message = format!("The following policy rules failed: [\"{rule}\"]");
+            let body = json!({"error": {"code": code, "message": message}});
+            let status = StatusCode::from_u16(status).unwrap();
+            return Some(json_response(status, body));
         }
         let status = s.pim_status.unwrap_or("Provisioned").to_owned();
         let p = &v["properties"];

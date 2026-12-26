@@ -104,7 +104,7 @@ Azure then decides:
 | --- | --- |
 | You can't create role assignments here | "Not shared", naming the roles that can: Owner, User Access Administrator, or Key Vault Data Access Administrator |
 | They already have the role on this secret | "Already shared". To change the end date of a share made in Keyring, revoke it and make it again. A role given outside Keyring has to be removed in Azure first. Azure can take a few minutes to finish a revoke |
-| A PIM setting refuses it | "Not shared", naming the setting, such as "PIM wants you to have signed in with multifactor authentication". Nothing else is tried |
+| A PIM setting refuses it | "Not shared", naming the setting, such as "PIM won't allow this role for that long". When it wants multifactor authentication, **Sign in again** asks for it. Nothing else is tried |
 | PIM refuses the request | "PIM refused the request", and nothing was shared |
 
 ## What is recorded

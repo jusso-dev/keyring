@@ -611,6 +611,16 @@ pub const ACRS_FAILED: &str = "RoleAssignmentRequestAcrsValidationFailed";
 /// The code for a request that breaks one of the role's PIM settings.
 pub const POLICY_FAILED: &str = "RoleAssignmentRequestPolicyValidationFailed";
 
+/// Said when PIM wants multifactor authentication, and `asked` when the next
+/// sign-in will ask for it ([`crate::auth::session::Session::want_mfa`]).
+pub fn wants_mfa(asked: bool) -> &'static str {
+    if asked {
+        "PIM wants you to have signed in with multifactor authentication. Sign in again, and Keyring asks for it. Then try again."
+    } else {
+        "PIM wants multifactor authentication and doesn't find it in your sign-in, though Keyring asked for it. Ask your admin to check the Conditional Access policy."
+    }
+}
+
 /// Which PIM setting a refused request broke, from the rule name in ARM's
 /// message (`The following policy rules failed: ["ExpirationRule"]`). The
 /// message is only searched for these names, never shown or logged.
