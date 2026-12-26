@@ -107,7 +107,8 @@ Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when
 | **Please sign in again** | Your organisation wants a fresh sign-in, for example to check a second factor. Sign in again |
 | **Microsoft sign-in said no** | Entra ID wouldn't let Keyring act for you. Ask whoever runs Keyring, with the code shown |
 | A vault you expect isn't listed | You need Reader on it. Role changes can take a few minutes to apply |
-| **Can't reach this vault** | The vault only accepts private network connections and Keyring isn't on that network. Ask whoever runs Keyring |
+| **Can't reach this vault** | Nothing answered at that name. Check the name first. If it's right, the vault is on a private network that Keyring can't reach: ask whoever runs Keyring |
+| **This vault is blocked from here** | The vault only takes calls from certain networks, and Keyring isn't on one. Ask whoever runs Keyring |
 
 ## Related walkthroughs
 

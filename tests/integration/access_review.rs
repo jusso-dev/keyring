@@ -61,7 +61,10 @@ async fn world(dedicated: bool) -> support::World {
         v.exp = Some(1_900_000_000);
     });
     s.put("quiet", "x");
-    s.put_with("off", "x", |v| v.enabled = false);
+    s.put_with("off", "x", |v| {
+        v.enabled = false;
+        v.tags.insert("rotation".into(), "quarterly".into());
+    });
     s.add_cert("web-tls", true, "UEZY");
     s.add_key_with("app-key", "RSA", |_| {});
     *w.arm.state.workspace_events.lock().unwrap() = vec![(
@@ -245,6 +248,16 @@ async fn page_and_csv_agree_row_for_row() {
         );
         assert!(r.contains("badge badge-error\">Failed"));
         assert!(!r.contains('\u{202E}'), "rotation tags are cleaned");
+        // A `rotation` tag on its own may be a note: it names no rotator and
+        // no result.
+        let note = row(&html, "off");
+        assert!(note.contains(">quarterly</span>"));
+        assert!(!note.contains("By <span") && !note.contains("Unknown"));
+        assert!(line(&csv, "off").ends_with(&[
+            "No result".to_owned(),
+            "quarterly".to_owned(),
+            String::new()
+        ]));
         let l = line(&csv, "db-password");
         assert_eq!(l[0], "kv-test");
         assert_eq!(l[1], "Secret");

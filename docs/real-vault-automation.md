@@ -42,7 +42,7 @@ Each row has two tests:
 
 The three certificate rows were first run on 13-11-2026. Change renewal: each action replaces the last, but an empty `lifetime_actions` list is answered 200 and the old action stays, and a day count above 27 times the validity gets 400 `BadParameter`. Import onto a soft-deleted name gets the same 409 as for secrets, with inner code `ObjectIsDeletedButRecoverable`. BER-encoded PFX: Key Vault imports `tests/fixtures/test-ber.pfx`, which has indefinite lengths (see `tests/fixtures/README.md`). The twelve rows after those were first run on 22-11-2026. Two were findings in Keyring itself: "Get Deleted Key" sends the key's `kid` inside `key`, not at the top as the list does, and Key Vault's 25,600 limit on a secret value counts UTF-16 code units, not bytes. Both are fixed. The rest confirmed what Keyring assumed: tag values are limited to 256 UTF-16 code units, tags are replaced as a whole, a certificate's tags are copied to its backing secret and key, and list calls give the current version's `created` and mark backing items `managed`. If a later run answers differently, change the mock and the expected value together.
 
-The last five rows haven't been run on a real vault yet. What they expect comes from Microsoft's documents or, where those say nothing, from what Keyring and the mock assume. The codes are the least certain part: `SecretManagedByKeyVault` is known only from other people's reports, and `KeyManagedByKeyVault` is a guess by its pattern.
+The last five rows haven't been run on a real vault yet. What they expect comes from Microsoft's documents or, where those say nothing, from what Keyring and the mock assume. The codes are the least certain part: `SecretManagedByKeyVault` is known only from other people's reports. `KeyManagedByKeyVault` was seen by hand on 11-11-2026 (see "Managed key" in the checklist).
 
 The steps call Keyring's own clients in `src/azure/` (`SecretsApi`, `KeysApi`, `CertsApi`), so the code that was checked is the code that ships.
 
@@ -75,8 +75,10 @@ The seeded token is treated as valid for 50 minutes. Nothing can refresh it: the
    ```sh
    KEYRING_REAL_VAULT=kr-test-<something> \
    KEYRING_REAL_TOKEN_FILE="$TOKEN_FILE" \
-   cargo test --test real_vault -- --ignored --test-threads=1
+   cargo test --test real_vault -- --ignored --test-threads=1 --skip real_defender_query
    ```
+
+   The one left out needs another token: see below.
 
 4. Delete the token file (`rm "$TOKEN_FILE"`). Add what you saw to "Record of runs" in the checklist, with no tenant-identifying values.
 

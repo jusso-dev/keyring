@@ -811,7 +811,9 @@ pub(crate) fn to_csv(r: &Report) -> String {
             ),
         };
         let (status, by, last) = match &row.rotation {
-            Some(rot) => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
+            Some(rot) if rot.reported => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
+            // Only the `rotation` tag, which may be a note of any kind.
+            Some(rot) => ("No result", rot.by.as_str(), ""),
             None => ("Not tagged", "", ""),
         };
         w.field(&r.vault);
