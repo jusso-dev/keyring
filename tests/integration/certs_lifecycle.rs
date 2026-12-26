@@ -26,6 +26,15 @@ async fn create_form_has_plain_help_and_defaults() {
     let (status, html) = w.page("/v/kv-test/certificates/-/new").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("RSA 2048 works with almost everything"));
+    // The first kind of key, and only that one, is chosen to begin with.
+    let keys = html.split("name=\"key\"").nth(1).unwrap();
+    let keys = keys.split("</select>").next().unwrap();
+    let chosen: Vec<&str> = keys
+        .split("<option ")
+        .filter(|o| o.contains(" selected"))
+        .collect();
+    assert_eq!(chosen.len(), 1, "{keys}");
+    assert!(chosen[0].contains("value=\"RSA-2048\""), "{keys}");
     assert!(html.contains("Self for self-signed"));
     assert!(html.contains("value=\"12\""));
     assert!(

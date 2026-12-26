@@ -82,6 +82,38 @@ async fn share_with(
     .await
 }
 
+/// Sentinel's rule for a share with a guest goes by the event's type, and a
+/// report of who has what by its date and how it was made.
+#[tokio::test]
+async fn the_event_says_who_it_was_shared_with_and_until_when() {
+    for (who, kind) in [(BLAIR, "user"), (GUEST, "guest"), (TEAM, "group")] {
+        for (pim_fails, path) in [
+            (None, "pim"),
+            (Some((400, "AadPremiumLicenseRequired")), "plain"),
+        ] {
+            let ingest = support::ingestion::start().await;
+            let identity = support::start_identity().await;
+            let World { w, .. } =
+                world_with(&crate::audit_sink::sink_settings(&ingest, &identity)).await;
+            w.arm.state.share.lock().unwrap().pim_fail = pim_fails;
+            let res = share_with(&w, who, "", &in_days(7)).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{kind} {path}");
+            w.state.audit_sink.as_ref().unwrap().shutdown().await;
+            let rows = ingest.state.rows();
+            let row = rows
+                .iter()
+                .find(|r| r["Action"] == "share.grant")
+                .expect("an event");
+            assert_eq!(row["Outcome"], "success");
+            assert_eq!(row["SharePrincipalId"], who);
+            assert_eq!(row["SharePrincipalType"], kind);
+            assert_eq!(row["ShareUntil"], in_days(7));
+            assert_eq!(row["SharePath"], path);
+            assert_eq!(row["RoleScope"], SECRET_SCOPE);
+        }
+    }
+}
+
 #[tokio::test]
 async fn off_by_default_every_route_is_not_found_and_pages_are_unchanged() {
     let w = support::world().await;

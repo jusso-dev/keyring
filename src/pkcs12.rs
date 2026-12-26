@@ -251,6 +251,18 @@ pub(crate) mod tests {
     #[test]
     fn rejects_other_files() {
         assert!(inspect(b"").is_none());
+        // Lengths that say more than is there, or are longer than any file.
+        for not_one in [
+            &b""[..],
+            &[0x30],
+            &[0x31, 0x03, 0x02, 0x01, 0x03],
+            &[0x30, 0x82, 0x01],
+            &[0x30, 0x85, 0, 0, 0, 0, 5, 0x02, 0x01, 0x03],
+            &[0x30, 0x03, 0x02, 0x01, 0x04],
+        ] {
+            assert!(!looks_like_pfx(not_one), "{not_one:x?}");
+        }
+        assert!(looks_like_pfx(&[0x30, 0x84, 0, 0, 0, 3, 0x02, 0x01, 0x03]));
         assert!(inspect(b"-----BEGIN CERTIFICATE-----").is_none());
         assert!(inspect(&[0x30, 0x03, 0x02, 0x01, 0x01]).is_none());
         let pem_cert = crate::x509::pem_blocks(crate::x509::tests::TEST_CERT_PEM, "CERTIFICATE");

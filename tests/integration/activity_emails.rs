@@ -494,6 +494,35 @@ async fn a_bulk_change_is_one_email_with_up_to_50_names() {
     assert!(!acs.state.all_bodies().contains("TAGLEAK"));
 }
 
+/// A role on the vault alone is its owners' business, however Azure writes
+/// the vault's resource ID.
+#[tokio::test]
+async fn a_role_on_one_vault_isnt_the_admins_business() {
+    for vault in ["vaults/kv-test", "Vaults/KV-Test"] {
+        let (w, acs) = world_with("role-use", &[]).await;
+        owners(&w, "lead@example.com");
+        let scope = format!("{RG}/providers/Microsoft.KeyVault/{vault}");
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            m.pim.eligible = vec![(scope.clone(), SECRETS_USER.into(), SCHEDULE.into())];
+            let rules = pim_rules("PT8H", true, false, false);
+            m.pim.policies.insert(SECRETS_USER.into(), rules);
+        }
+        let form = [
+            ("role", SECRETS_USER),
+            ("scope", scope.as_str()),
+            ("schedule", SCHEDULE),
+            ("back", "/v/kv-test/secrets"),
+            ("minutes", "90"),
+            ("justification", "A look at one vault"),
+        ];
+        let res = w.post("/v/kv-test/my-access/activate", &form).await;
+        assert_eq!(res.status(), StatusCode::OK, "{vault}");
+        let m = mails(&acs, 1).await;
+        assert_eq!(to(&m[0]), ["lead@example.com"], "{vault}");
+    }
+}
+
 #[tokio::test]
 async fn role_use_emails_the_owners_with_role_scope_and_duration() {
     let (w, acs) = world_with("role-use", &[]).await;

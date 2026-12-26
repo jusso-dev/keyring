@@ -742,6 +742,9 @@ mod tests {
         f.not_before = "2027-03-02".into();
         let e = for_create(&f, NOW, &OFF, R).err().unwrap();
         assert_eq!(e[0].field, "not_before");
+        // The same day for both is a day it works.
+        f.not_before = "2027-03-01".into();
+        assert!(for_create(&f, NOW, &OFF, R).is_ok());
     }
 
     #[test]
