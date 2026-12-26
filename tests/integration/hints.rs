@@ -32,9 +32,17 @@ async fn page(w: &support::World, path: &str) -> String {
 
 /// The control labelled `label`: disabled, with "Needs {role}" tied to it.
 fn assert_disabled(html: &str, id: &str, label: &str, role: &str) {
-    let needs = format!(
-        "<span class=\"needs-role\" id=\"{id}-needs\">Needs <a href=\"/v/kv-test/my-access\">{role}<span class=\"visually-hidden\">: see My access</span></a></span>"
-    );
+    // From an item's own page, My access is told which item.
+    let link = |back: &str| {
+        format!(
+            "<span class=\"needs-role\" id=\"{id}-needs\">Needs <a href=\"/v/kv-test/my-access{back}\">{role}<span class=\"visually-hidden\">: see My access</span></a></span>"
+        )
+    };
+    let from_item = html
+        .split("/my-access?back=")
+        .nth(1)
+        .map(|b| format!("?back={}", b.split('"').next().unwrap()));
+    let needs = link(from_item.as_deref().unwrap_or_default());
     assert!(html.contains(&needs), "no '{needs}' for {label}");
     let button = html
         .split("<button")
@@ -670,5 +678,47 @@ async fn only_a_form_that_edits_says_an_empty_owner_is_removed() {
                 "{path} {field}: {help}"
             );
         }
+    }
+}
+
+/// The item stays with them: from the button that needs a role, through My
+/// access, to turning the role on, which leads back to the item.
+#[tokio::test]
+async fn my_access_keeps_the_item_that_it_was_opened_from() {
+    let w = world(true, Some(&["Key Vault Reader"])).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        let schedule = "11111111-aaaa-bbbb-cccc-000000000001".to_owned();
+        m.pim.eligible = vec![(VAULT.into(), support::SECRETS_USER.into(), schedule)];
+    }
+    let back = "back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password";
+    let html = page(&w, "/v/kv-test/secrets/db-password").await;
+    assert!(
+        html.contains(&format!("/v/kv-test/my-access?{back}\"")),
+        "{html}"
+    );
+    let html = page(&w, &format!("/v/kv-test/my-access?{back}")).await;
+    assert!(
+        html.contains("For the secret <a href=\"/v/kv-test/secrets/db-password\""),
+        "{html}"
+    );
+    let activate = html.split("/my-access/activate?").nth(1).expect("Activate");
+    assert!(
+        activate.split('"').next().unwrap().ends_with(back),
+        "{activate}"
+    );
+    // A page that isn't an item's, or isn't this vault's, isn't kept.
+    let html = page(&w, "/v/kv-test/secrets").await;
+    assert!(!html.contains("/my-access?back="), "{html}");
+    for back in [
+        "/v/kv-other/secrets/db",
+        "//evil.example/v/kv-test/secrets/db",
+    ] {
+        let back = keyring::auth::return_to::encode(back);
+        let html = page(&w, &format!("/v/kv-test/my-access?back={back}")).await;
+        assert!(
+            !html.contains("For the secret") && !html.contains("evil"),
+            "{html}"
+        );
     }
 }

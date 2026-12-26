@@ -486,6 +486,16 @@ pub struct PermissionSet {
     pub not_data_actions: Vec<String>,
 }
 
+impl Permissions {
+    /// The person may give roles here: outright, or by asking PIM to.
+    pub(crate) fn may_assign_roles(&self) -> bool {
+        const ASK_PIM: &str = "Microsoft.Authorization/roleAssignmentScheduleRequests/write";
+        [ASSIGN_ROLES, ASK_PIM]
+            .iter()
+            .any(|a| self.sets.iter().any(|s| s.allows_action(a)))
+    }
+}
+
 impl PermissionSet {
     /// This set allows the control-plane `action`: one of its `actions`
     /// matches and none of its `notActions` does.

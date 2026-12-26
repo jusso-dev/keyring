@@ -363,6 +363,11 @@ impl OfItem {
         Display::of(&self.notify)
     }
 
+    /// The "No owner" filter: nobody is named to look after it.
+    pub fn is_ownerless(&self) -> bool {
+        self.owner.is_empty()
+    }
+
     /// The "Owned by me" filter: `upn` from the verified session. No UPN
     /// matches nothing.
     pub fn names(&self, upn: Option<&str>) -> bool {

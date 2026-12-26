@@ -1147,6 +1147,14 @@ struct MyAccessPage {
     /// The vault goes by access policies, where none of these roles opens
     /// anything.
     by_policies: bool,
+    /// The item that the person came from: its kind, name and page.
+    item: Option<(&'static str, String, String)>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MyAccessQuery {
+    #[serde(default)]
+    back: Option<String>,
 }
 
 fn ends_words(ends: Option<i64>, now: i64) -> String {
@@ -1198,12 +1206,14 @@ pub(super) async fn my_access(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
+    Query(q): Query<MyAccessQuery>,
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::MyAccess, &vault)?;
+    let back = safe_back(&vault, q.back.as_deref());
     // What is on may have changed outside Keyring since the buttons last asked:
     // someone approved a request, or a role ended.
     session.0.forget_permissions();
-    let read = read_mine(&state, &session, &vault);
+    let read = read_mine(&state, &session, &vault, &back);
     let page = match tokio::time::timeout(LOOKUP_TIMEOUT * 2, read).await {
         Ok(Ok(Some(m))) => m,
         Ok(Ok(None)) => {
@@ -1214,7 +1224,7 @@ pub(super) async fn my_access(
                 shell,
                 &e,
                 Need::ListVaults,
-                &vault_path(&vault, "/my-access"),
+                &my_access_url(&vault, &back),
             ));
         }
         Err(_) => Mine {
@@ -1225,7 +1235,6 @@ pub(super) async fn my_access(
     // Kept from the look-up above, as a rule.
     let by_policies = crate::routes::access_request::by_policies(&state, &session, &vault).await;
     let requests = if !by_policies && crate::routes::access_request::is_on(&state) {
-        let back = vault_path(&vault, "/my-access");
         crate::routes::access_request::roles()
             .into_iter()
             .filter(|(g, _)| {
@@ -1245,7 +1254,10 @@ pub(super) async fn my_access(
     } else {
         Vec::new()
     };
+    let item = crate::routes::access_request::item_of(&vault, &back)
+        .map(|(kind, name)| (kind.as_str(), name, back));
     Ok(render(&MyAccessPage {
+        item,
         requests,
         shell,
         vault,
@@ -1274,10 +1286,21 @@ struct Mine {
 
 /// The person's own Key Vault roles at or above `vault`. `Ok(None)` when
 /// the vault isn't one they can see.
+/// My access, opened from `back`, an item's page as a rule.
+fn my_access_url(vault: &str, back: &str) -> String {
+    let page = vault_path(vault, "/my-access");
+    if back == page {
+        return page;
+    }
+    format!("{page}?back={}", return_to::encode(back))
+}
+
+/// `back` is where a role that is turned on leads.
 async fn read_mine(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
+    back: &str,
 ) -> Result<Option<Mine>, AzureError> {
     let Some(vault_id) = super::audit::vault_id(state, session, vault).await? else {
         return Ok(None);
@@ -1393,7 +1416,6 @@ async fn read_mine(
             When::Unknown => unclear += 1,
         }
     }
-    let back = vault_path(vault, "/my-access");
     for e in eligible.iter().filter(|e| is_kv(&e.role)) {
         let state = match e.span.when(now) {
             When::Now => {
@@ -1429,7 +1451,7 @@ async fn read_mine(
             origin: Origin::of(&e.scope, &vault_id).label(),
             ends: ends_words(e.span.ends, now),
             can_deactivate: false,
-            activate_url: activate_url(vault, &e.role, Some(&Shown::of(e)), &back),
+            activate_url: activate_url(vault, &e.role, Some(&Shown::of(e)), back),
             state,
         });
     }

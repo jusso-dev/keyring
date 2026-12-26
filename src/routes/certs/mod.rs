@@ -202,6 +202,7 @@ impl CertFilter {
             "30" => r.is_expired() || r.within30(),
             "90" => r.is_expired() || r.within30() || r.within90(),
             "disabled" => r.is_disabled(),
+            "ownerless" => r.owners.is_ownerless(),
             _ => true,
         }
     }
@@ -296,6 +297,7 @@ pub(super) async fn list(
             ("30", "Expired or expiring within 30 days"),
             ("90", "Expired or expiring within 90 days"),
             ("disabled", "Disabled"),
+            ("ownerless", "No owner"),
         ],
         &filter.show,
     );

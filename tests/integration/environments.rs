@@ -407,7 +407,7 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
             "ForbiddenByRbac",
             "Refused",
             "Needs Key Vault Secrets Officer",
-            "/my-access",
+            "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key",
         ),
         (
             &get,
@@ -416,7 +416,7 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
             "ForbiddenByRbac",
             "Refused",
             "Needs Key Vault Secrets Officer",
-            "/my-access",
+            "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key",
         ),
         (
             &get,

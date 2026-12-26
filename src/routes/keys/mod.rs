@@ -187,6 +187,7 @@ impl KeyFilter {
                 "expiring" => r.is_expiring(),
                 "expired" => r.is_expired(),
                 "disabled" => !r.enabled,
+                "ownerless" => r.owners.is_ownerless() && !r.managed,
                 _ => true,
             }
     }
@@ -280,6 +281,7 @@ pub(super) async fn list(
             ("expiring", "Expiring within 30 days"),
             ("expired", "Expired"),
             ("disabled", "Disabled"),
+            ("ownerless", "No owner"),
         ],
         &filter.show,
     );

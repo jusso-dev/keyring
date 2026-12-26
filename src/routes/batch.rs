@@ -136,7 +136,8 @@ where
                 return (i, Ran::NotStarted);
             }
             began[i].store(true, Ordering::SeqCst);
-            (i, Ran::Done(events.run(&name, work(item)).await))
+            let work = crate::azure::client::patiently(work(item));
+            (i, Ran::Done(events.run(&name, work).await))
         });
     }
     let stop = started + deadlines.stop;

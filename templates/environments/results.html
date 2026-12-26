@@ -45,7 +45,7 @@
         {% when crate::routes::environments::EnvWriteStatus::Unknown | crate::routes::environments::EnvWriteStatus::Changed %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}
-          {{ r.why }} <a href="/v/{{ r.vault }}/my-access">Check my access in {{ r.vault }}</a>
+          {{ r.why }} <a href="/v/{{ r.vault }}/my-access?back=%2Fv%2F{{ r.vault }}%2Fsecrets%2F{{ name }}">Check my access in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::BlockedDeleted %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/-/deleted">Deleted secrets in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::BlockedTyped %}

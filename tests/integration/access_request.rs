@@ -550,6 +550,14 @@ async fn a_request_from_an_item_starts_with_that_item() {
     assert!(html.contains("value=\"vault\">"), "{html}");
     let (_, html) = r.w.page(&url).await;
     assert!(html.contains("name=\"scope\" value=\"vault\""), "{html}");
+    // So does one from My access, when that was opened from the item.
+    let from = "/v/kv-test/my-access?back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password";
+    let (_, html) = r.w.page(from).await;
+    let ask = html.split("/my-access/request?").nth(1).expect("Request");
+    assert!(
+        ask.contains("&#38;kind=secret&#38;name=db-password&#38;"),
+        "{ask}"
+    );
 }
 
 /// An owner who asks is among the people it goes to, so has no copy of

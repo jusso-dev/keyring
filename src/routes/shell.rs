@@ -186,6 +186,22 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// This page's own address, with its query. Empty when signed out.
+    pub fn here(&self) -> &str {
+        self.request.as_ref().map_or("", |r| r.path.as_str())
+    }
+
+    /// The vault's My access page. From an item's page it is told which item,
+    /// so that what is turned on or asked for there leads back to it.
+    pub fn my_access_path(&self) -> String {
+        let page = format!("{}/my-access", self.vault_prefix());
+        let from = self.vault.as_ref().zip(self.request.as_ref());
+        match from.and_then(|(v, r)| crate::routes::access_request::item_page(&v.name, &r.path)) {
+            Some(item) => format!("{page}?back={}", crate::auth::return_to::encode(&item)),
+            None => page,
+        }
+    }
+
     /// Where a nav link goes. The vault-scoped sections go to the vault
     /// last used, or to `/vaults` to choose one when none is selected yet
     /// (`Audit` falls back to the across-vaults `/audit` page).

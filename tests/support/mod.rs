@@ -811,6 +811,8 @@ pub(crate) struct AuthzMock {
     /// Permissions at one scope (compared without regard to case), in
     /// place of `permissions` there.
     pub permissions_at: Vec<(String, Vec<RolePerms>)>,
+    /// The person may give roles, too.
+    pub may_assign: bool,
     /// Answer this status to every `permissions` read.
     pub permissions_status: Option<u16>,
     /// Answer `permissions` with a body Keyring can't read.
@@ -1366,10 +1368,12 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         let Some(sets) = sets else {
             return Some(forbidden());
         };
+        let mut actions = vec!["Microsoft.KeyVault/vaults/*/read"];
+        actions.extend(m.may_assign.then_some("Microsoft.Authorization/*"));
         let value: Vec<_> = sets
             .iter()
             .map(|(data, not)| {
-                json!({"actions": ["Microsoft.KeyVault/vaults/*/read"], "notActions": [],
+                json!({"actions": actions, "notActions": [],
                        "dataActions": data, "notDataActions": not})
             })
             .collect();

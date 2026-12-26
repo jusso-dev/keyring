@@ -16,6 +16,7 @@
 <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/-/bulk{% if field == "confirm_count" %}/apply{% endif %}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   {% if field == "confirm_count" %}<input type="hidden" name="once" value="{{ p.once }}">{% endif %}
+  <input type="hidden" name="back" value="{{ p.back }}">
   <input type="hidden" name="op" value="{{ p.op }}">
   {% for n in names %}<input type="hidden" name="item" value="{{ n }}">{% if field == "confirm_count" %}{% if let Some(seen) = p.seen_of(n) %}<input type="hidden" name="seen" value="{{ seen }}">{% endif %}{% endif %}
   {% endfor %}
@@ -56,7 +57,7 @@
   <div class="actions">
     {% if field == "confirm_count" %}<button type="submit" class="button-danger">{{ heading }}</button>{% else %}<button type="submit">Review changes</button>
     {% if let Some((op, label)) = self.instead() %}<button type="submit" name="op" value="{{ op }}" class="button-secondary">{{ label }}</button>{% endif %}{% endif %}
-    <a href="{{ shell.vault_prefix() }}{{ kind.base() }}">Cancel</a>
+    <a href="{{ p.back }}">Cancel</a>
   </div>
 </form>
 {% endblock %}

@@ -425,7 +425,9 @@ async fn disabled_buttons_keep_their_label_and_say_why() {
             );
         }
         assert!(
-            html.contains("-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault"),
+            html.split("-needs\">Needs <a href=\"/v/kv-test/my-access")
+                .skip(1)
+                .any(|rest| rest.split_once("\">").unwrap().1.starts_with("Key Vault")),
             "{p}: the role, as text, and where to get it"
         );
     }

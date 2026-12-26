@@ -180,6 +180,9 @@ struct Posted {
     notify: String,
     expires: String,
     confirm_count: String,
+    /// The list that the items were ticked on, filters and all. See
+    /// [`list_back`].
+    back: String,
 }
 
 impl std::fmt::Debug for Posted {
@@ -213,6 +216,7 @@ impl Posted {
                 "notify" => p.notify = v,
                 "expires" => p.expires = v,
                 "confirm_count" => p.confirm_count = v,
+                "back" => p.back = v,
                 _ => {}
             }
         }
@@ -714,6 +718,17 @@ struct Checked {
     names: Vec<String>,
 }
 
+/// `back` when it is this list, with any filters, and the plain list if not.
+fn list_back(kind: Kind, vault: &str, back: &str) -> String {
+    let list = kind.list_url(vault);
+    let filtered = back.strip_prefix(&list).is_some_and(|q| q.starts_with('?'));
+    if filtered && crate::auth::return_to::sanitise(Some(back)) == back {
+        back.to_owned()
+    } else {
+        list
+    }
+}
+
 /// The checks both posts start with: the vault, the form token, the change
 /// asked for, and the items it is for.
 fn checked(
@@ -726,7 +741,8 @@ fn checked(
     now: Timestamp,
 ) -> Result<Checked, Halt> {
     let (vault, shell) = vault_ctx::path_vault(session, shell, kind.section(), vault)?;
-    let p = Posted::parse(body);
+    let mut p = Posted::parse(body);
+    p.back = list_back(kind, &vault, &p.back);
     let shell = check_csrf(session, &vault, &p.csrf, shell)?;
     let op = p.op(kind, now, crate::owner::Rules::of(&state.config));
     match (op, p.items(kind)) {
@@ -853,6 +869,7 @@ struct ReviewPage {
     owner: String,
     notify: String,
     expires: String,
+    back: String,
 }
 
 impl ReviewPage {
@@ -954,6 +971,7 @@ pub(crate) async fn review<K: Which>(
         owner: p.owner,
         notify: p.notify,
         expires: p.expires,
+        back: p.back,
     });
     Ok(no_store(page.into_response()))
 }
@@ -992,6 +1010,7 @@ struct ResultsPage {
     not_changed: usize,
     /// Items that may or may not have been changed.
     unknown: usize,
+    back: String,
 }
 
 /// What one item's work came to.
@@ -1037,7 +1056,7 @@ pub(crate) async fn apply<K: Which>(
         Kind::Certificate => "See the certificates",
         Kind::Key => "See the keys",
     };
-    let shell = spend_once(&session, &p.once, shell, (&kind.list_url(&vault), see))?;
+    let shell = spend_once(&session, &p.once, shell, (&p.back, see))?;
 
     let api = Vault::new(&state, &session, &vault);
     let work_op = op.clone();
@@ -1152,6 +1171,7 @@ pub(crate) async fn apply<K: Which>(
             changed,
             not_changed,
             unknown,
+            back: p.back,
         })
         .into_response(),
     ))

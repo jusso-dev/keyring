@@ -67,7 +67,7 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 
     The page's address only says `mine=1`, never your address.
 
-11. Search for an owner from the search box (for example `owner=payments-team@example.com`), or type it into a **Tag** filter.
+11. Search for an owner from the search box (for example `owner=payments-team@example.com`), or type it into a **Tag** filter. For the ones that nobody looks after, pick **No owner** under **Status** on a list.
 
     This works, but the address then goes in the page's address, which your browser keeps in its history. **Owned by me** avoids that.
 

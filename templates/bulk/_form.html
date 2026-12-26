@@ -7,6 +7,7 @@
 <details class="bulk"><summary>With selected: change many {{ bulk_plural }} at once</summary>
 <form id="bulk-form" class="filters" method="post" action="{{ shell.vault_prefix() }}{{ bulk_base }}/-/bulk" data-tag-row>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="back" value="{{ shell.here() }}">
   <p class="toolbar-note" id="bulk-op-help">Tick {{ bulk_plural }} below, up to 100. You'll see every change before anything is saved.</p>
   <div class="fpill"><label for="bulk-op">Change</label><select id="bulk-op" name="op" aria-describedby="bulk-op-help">
       <option value="tag_set">Add or change a tag</option>

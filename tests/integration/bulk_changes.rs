@@ -730,3 +730,109 @@ async fn a_mistake_in_the_change_keeps_what_was_ticked() {
         assert_eq!(ticked, asked_again, "{op}: {html}");
     }
 }
+
+/// Twenty at a time from a filtered list: each round leads back to it, from
+/// the review, a mistake on the way and the results.
+#[tokio::test]
+async fn a_bulk_change_leads_back_to_the_filtered_list() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-one", VALUE);
+    s.put("db-two", VALUE);
+    s.put_with("api-key", VALUE, |v| {
+        v.tags.insert("owner".into(), "kim@example.com".into());
+    });
+    s.add_cert("web-tls", true, "UEZY");
+    let list = "/v/kv-test/secrets?q=&tag=&show=ownerless";
+    let link = |html: &str, words: &str| {
+        let shown = list.replace('&', "&#38;");
+        assert!(
+            html.contains(&format!("href=\"{shown}\">{words}</a>")),
+            "{words}: {html}"
+        );
+    };
+    let (_, html) = w.page(list).await;
+    for (name, there) in [
+        ("db-one", true),
+        ("db-two", true),
+        ("api-key", false),
+        ("web-tls", false),
+    ] {
+        assert_eq!(
+            html.contains(&format!(">{name}</a>")),
+            there,
+            "{name}: {html}"
+        );
+    }
+    assert!(
+        html.contains("<option value=\"ownerless\" selected>No owner</option>"),
+        "{html}"
+    );
+    let review = "/v/kv-test/secrets/-/bulk";
+    let form = support::browser::untouched_form(&html, review);
+    let back = &form.iter().find(|(k, _)| k == "back").unwrap().1;
+    assert_eq!(back, list);
+    let mut f = items(&["db-one"]);
+    f.extend([
+        ("op", "owner_set"),
+        ("owner", "not an address"),
+        ("back", back),
+    ]);
+    let (_, html) = post(&w, review, &f).await;
+    link(&html, "Cancel");
+    f[2].1 = "ops@example.com";
+    let (_, html) = post(&w, review, &f).await;
+    link(&html, "Cancel");
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    link(&html, "Back to the secrets");
+    let (_, html) = w.page(list).await;
+    assert!(
+        !html.contains(">db-one</a>") && html.contains(">db-two</a>"),
+        "{html}"
+    );
+    // Nowhere but this list.
+    for odd in [
+        "https://evil.example/",
+        "//evil.example",
+        "/v/kv-test/secrets/db-two",
+        "/v/kv-test/secretsx?a",
+        "/v/other/secrets?q=a",
+    ] {
+        f[3].1 = odd;
+        let (_, html) = post(&w, review, &f).await;
+        assert!(
+            html.contains("href=\"/v/kv-test/secrets\">"),
+            "{odd}: {html}"
+        );
+        assert!(
+            !html.contains("evil") && !html.contains("/v/other"),
+            "{odd}: {html}"
+        );
+    }
+}
+
+/// Many items at once are what goes over Key Vault's limit, so each waits
+/// longer for it than a single change does.
+#[tokio::test]
+async fn an_item_of_many_waits_longer_when_key_vault_is_busy() {
+    let w = support::world().await;
+    w.kv.state.put("one", VALUE);
+    *w.kv.state.throttle_secs.lock().unwrap() = 0;
+    let busy = |times| *w.kv.state.throttle_next.lock().unwrap() = times;
+    let mut f = items(&["one"]);
+    f.extend([
+        ("op", "tag_set"),
+        ("tag_name", "env"),
+        ("tag_value", "test"),
+    ]);
+    busy(5);
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert!(html.contains("Every secret was changed."), "{html}");
+    // It gives up in the end.
+    f[3].1 = "prod";
+    busy(100);
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert!(html.contains("Key Vault was too busy."), "{html}");
+    let left = std::mem::take(&mut *w.kv.state.throttle_next.lock().unwrap());
+    assert!(left > 80, "{left}");
+}

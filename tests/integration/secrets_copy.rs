@@ -562,7 +562,7 @@ async fn the_button_is_disabled_without_read_access() {
         "{html}"
     );
     assert!(html.contains(
-        "<span class=\"needs-role\" id=\"copy-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault Secrets User<"
+        "<span class=\"needs-role\" id=\"copy-needs\">Needs <a href=\"/v/kv-test/my-access?back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password\">Key Vault Secrets User<"
     ));
 }
 

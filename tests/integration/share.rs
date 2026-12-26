@@ -990,6 +990,35 @@ async fn the_reason_gate_and_step_up_apply_as_for_reveal() {
     assert!(!html.contains("evil"), "{html}");
 }
 
+/// Share is as the buttons beside it: there, and off with the reason, for
+/// somebody whose roles don't let them give one.
+#[tokio::test]
+async fn share_is_off_for_somebody_who_cant_give_roles() {
+    let World { w, .. } = world().await;
+    let link = "href=\"/v/kv-test/secrets/db-password/share\">Share</a>";
+    let off = "disabled aria-describedby=\"share-needs\">Share</button>";
+    // What they may do couldn't be read, so Azure is left to say.
+    for (read, may, on) in [
+        (false, false, true),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        {
+            let mut m = w.arm.state.authz.lock().unwrap();
+            let officer = support::role_data_actions("Key Vault Secrets Officer");
+            m.permissions = read.then(|| vec![officer]);
+            m.may_assign = may;
+        }
+        let id = w.cookie.split('=').nth(1).unwrap();
+        w.state.sessions.get(id).unwrap().forget_list("kv-test");
+        // My access asks Azure anew.
+        w.page("/v/kv-test/my-access").await;
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        assert_eq!(html.contains(link), on, "{read} {may}: {html}");
+        assert_eq!(html.contains(off), !on, "{read} {may}: {html}");
+    }
+}
+
 /// A form that is shown again after a mistake is at its own address, so a
 /// sign-in in between leads back to the same share.
 #[tokio::test]

@@ -309,13 +309,23 @@ impl AzureClient {
             }
             let busy = status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || (method == Method::GET && is_transient(status));
-            if busy && throttled < MAX_THROTTLE_RETRIES {
+            let patient = PATIENT.try_with(|()| ()).is_ok();
+            let most = if patient {
+                PATIENT_RETRIES
+            } else {
+                MAX_THROTTLE_RETRIES
+            };
+            if busy && throttled < most {
                 throttled += 1;
-                let wait = retry_after(res.headers().get(reqwest::header::RETRY_AFTER), throttled)
-                    .max(quota_resets_after(
-                        res.headers().get("x-ms-user-quota-resets-after"),
-                    ))
-                    .min(MAX_RETRY_WAIT);
+                let wait = retry_after(
+                    res.headers().get(reqwest::header::RETRY_AFTER),
+                    throttled,
+                    patient,
+                )
+                .max(quota_resets_after(
+                    res.headers().get("x-ms-user-quota-resets-after"),
+                ))
+                .min(MAX_RETRY_WAIT);
                 tracing::info!(resource = ?resource, status = status.as_u16(), wait_ms = wait.as_millis() as u64, "Azure throttled or briefly unavailable, waiting");
                 tokio::time::sleep(wait).await;
                 continue;
@@ -443,19 +453,41 @@ fn is_transient(status: reqwest::StatusCode) -> bool {
 
 /// Throttled calls are tried again at most this many times.
 pub const MAX_THROTTLE_RETRIES: u32 = 2;
+/// The same for a call made [`patiently`]. Key Vault counts over ten seconds,
+/// and asks for waits of 1, 2, 4 seconds and so on when it is over its limit:
+/// <https://learn.microsoft.com/azure/key-vault/general/overview-throttling>
+const PATIENT_RETRIES: u32 = 5;
+
+tokio::task_local! {
+    static PATIENT: ();
+}
+
+/// Do `work` with longer waits for Azure to stop throttling: for one of many
+/// items at once, which are what goes over the limit.
+pub(crate) async fn patiently<T>(work: impl Future<Output = T>) -> T {
+    PATIENT.scope((), work).await
+}
+
 /// Longest Keyring will wait before trying a throttled call again.
 pub const MAX_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long to wait after a 429: Azure's `Retry-After` seconds if given,
-/// otherwise a short backoff, capped at [`MAX_RETRY_WAIT`].
+/// otherwise a short backoff, or for a [`patient`](patiently) call one that
+/// doubles from a second. Capped at [`MAX_RETRY_WAIT`].
 pub fn retry_after(
     header: Option<&reqwest::header::HeaderValue>,
     attempt: u32,
+    patient: bool,
 ) -> std::time::Duration {
     header
         .and_then(|v| crate::http::parse_retry_after_value(v, MAX_RETRY_WAIT))
         .unwrap_or_else(|| {
-            std::time::Duration::from_millis(500 * u64::from(attempt)).min(MAX_RETRY_WAIT)
+            let millis = if patient {
+                1000 << attempt.saturating_sub(1).min(8)
+            } else {
+                500 * u64::from(attempt)
+            };
+            std::time::Duration::from_millis(millis).min(MAX_RETRY_WAIT)
         })
 }
 
@@ -613,13 +645,22 @@ mod tests {
     #[test]
     fn retry_after_rules() {
         let h = reqwest::header::HeaderValue::from_static("2");
-        assert_eq!(retry_after(Some(&h), 1), std::time::Duration::from_secs(2));
+        assert_eq!(
+            retry_after(Some(&h), 1, false),
+            std::time::Duration::from_secs(2)
+        );
         let big = reqwest::header::HeaderValue::from_static("120");
-        assert_eq!(retry_after(Some(&big), 1), MAX_RETRY_WAIT);
-        assert_eq!(retry_after(None, 2), std::time::Duration::from_millis(1000));
+        assert_eq!(retry_after(Some(&big), 1, true), MAX_RETRY_WAIT);
+        for (patient, waits) in [
+            (false, [500, 1000, 1500, 2000, 2500]),
+            (true, [1000, 2000, 4000, 5000, 5000]),
+        ] {
+            let got = [1, 2, 3, 4, 5].map(|n| retry_after(None, n, patient).as_millis());
+            assert_eq!(got, waits);
+        }
         let date = reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT");
         assert_eq!(
-            retry_after(Some(&date), 1),
+            retry_after(Some(&date), 1, false),
             std::time::Duration::from_millis(500)
         );
     }

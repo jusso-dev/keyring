@@ -306,6 +306,8 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
     // Added to the page by Keyring's scripts: the idle notice and the pins.
     ("Stay signed in", "static/app.js"),
     ("Recently opened", "static/pins.js"),
+    // A choice in a list's Status filter.
+    ("No owner", "src/routes/secrets/mod.rs"),
     // Headings of error and result pages, passed to error.html or
     // pim/result.html from the handlers in src/routes/.
     ("Auditing is unavailable", "src/routes/audit_gate.rs"),

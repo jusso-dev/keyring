@@ -342,7 +342,7 @@
     be turned on or asked for. Key Vault still decides. -#}
 {%- macro link_button(needs, id, href, class, label) -%}
 {%- if let Some(role) = needs -%}
-<span class="needs"><button type="button" class="{{ class }}" disabled aria-describedby="{{ id }}-needs">{{ label }}</button> <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.vault_prefix() }}/my-access">{{ role }}<span class="visually-hidden">: see My access</span></a></span></span>
+<span class="needs"><button type="button" class="{{ class }}" disabled aria-describedby="{{ id }}-needs">{{ label }}</button> <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.my_access_path() }}">{{ role }}<span class="visually-hidden">: see My access</span></a></span></span>
 {%- else -%}
 <a class="{{ class }}" href="{{ href }}">{{ label }}</a>
 {%- endif -%}
@@ -355,7 +355,7 @@
 {%- endmacro -%}
 
 {%- macro needs_note(needs, id) -%}
-{%- if let Some(role) = needs %} <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.vault_prefix() }}/my-access">{{ role }}<span class="visually-hidden">: see My access</span></a></span>{% endif -%}
+{%- if let Some(role) = needs %} <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.my_access_path() }}">{{ role }}<span class="visually-hidden">: see My access</span></a></span>{% endif -%}
 {%- endmacro -%}
 
 {#- Reason and ticket fields (KEYRING_REQUIRE_REASON). `id` keeps the ids

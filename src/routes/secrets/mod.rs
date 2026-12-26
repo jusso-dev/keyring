@@ -187,6 +187,8 @@ impl SecretFilter {
             "expiring" => row.expiry == ExpiryState::Soon,
             "expired" => row.expiry == ExpiryState::Expired,
             "disabled" => !row.enabled,
+            // One that a certificate holds is the certificate's owner's.
+            "ownerless" => row.owners.is_ownerless() && !row.managed,
             _ => true,
         }
     }
@@ -358,6 +360,7 @@ pub(super) async fn list(
             ("expiring", "Expiring within 30 days"),
             ("expired", "Expired"),
             ("disabled", "Disabled"),
+            ("ownerless", "No owner"),
         ],
         &filter.show,
     );

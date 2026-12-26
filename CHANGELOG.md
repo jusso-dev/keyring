@@ -93,6 +93,11 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The **Repeated refusals** alert went off for somebody with no role on a vault who opened Home, **Expiry** or **Search** a few times. It leaves out the lists that those pages ask for.
 - The Sentinel workbook and hunting queries counted an event twice when its batch was sent again, and the parser called a role that waits for approval turned on.
 - A copy stopped because Azure refused to show the target was logged as Keyring's own refusal. It is `denied`, with Azure's code.
+- A button that needs a role led to **My access** without the item, so a request there could only be for the whole vault, and a role turned on there led nowhere. The item goes along: the request can be for it alone, and turning a role on leads back to it.
+- **Share** was offered to people whose roles don't let them give one, who then filled in the form for a refusal. It is off, and says why, as the buttons beside it.
+- **No owner** on the lists of secrets, certificates and keys shows the ones that nobody is named for.
+- After a bulk change there was no way back but to the whole list, and **Cancel** on its review led there too. Both lead back to the list as it was filtered.
+- A large import or bulk change could go over what Key Vault takes in ten seconds, and gave each item a second and a half to get through. It waits up to seventeen, as Key Vault asks.
 - After a mistake on **Set across environments**, **Activate**, **Revoke** or **Request access**, a sign-in led back to the form without what it was for: Set opened on the vaults of another application, and the others said that there was no such role or share. Each keeps it in its address.
 - **Revoke** asked for a stronger sign-in only after the name was typed, and then lost it. It asks first, as Share does.
 - An email that the email service was too busy for was tried again under the same request ID, which it answers with the same refusal, so it was given up after five minutes. The next try has a new ID.

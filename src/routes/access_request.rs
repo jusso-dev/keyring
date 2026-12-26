@@ -79,6 +79,12 @@ pub(crate) fn item_of(vault: &str, path: &str) -> Option<(ItemKind, String)> {
     is_valid_object_name(name).then(|| (kind, name.to_owned()))
 }
 
+/// The page of the item that [`item_of`] finds in `path`.
+pub(crate) fn item_page(vault: &str, path: &str) -> Option<String> {
+    let (kind, name) = item_of(vault, path)?;
+    Some(vault_path(vault, &format!("/{}/{name}", kind.path())))
+}
+
 /// The request form's address. `role` must be one of the roles Keyring
 /// names; anything else gives the address with no role, which the form
 /// refuses. `back` must already be a local path under the vault.

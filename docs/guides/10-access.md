@@ -78,9 +78,9 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 12. On the "You don't have access" page with no **Activate**, read "You can ask this vault's owners for" the role, and select **Request access**.
 
-    You can also start from **My access**: under **Request access**, select **Request** and the role, for each Key Vault role you neither hold nor are eligible for.
+    You can also start from **My access**, which keeps the item you came from: under **Request access**, select **Request** and the role, for each Key Vault role you neither hold nor are eligible for.
 
-13. On the **Request access** page, pick **For**: "Only the" item you were on, or "The whole vault". From **My access** the request is for the whole vault.
+13. On the **Request access** page, pick **For**: "Only the" item you were on, or "The whole vault". From **My access** you have that choice when you came there from an item's page; otherwise the request is for the whole vault.
 
     The page says who it goes to: the owners named in the vault's `keyring-owners` tag, or Keyring's admins when it names nobody. You get a copy.
 
