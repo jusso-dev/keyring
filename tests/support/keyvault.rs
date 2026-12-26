@@ -96,6 +96,9 @@ pub(crate) struct KvState {
     /// version's own, as if someone changed them just after the versions
     /// list was read.
     pub tags_on_value_read: Mutex<Option<BTreeMap<String, String>>>,
+    /// If set, given to the current version of a secret as soon as a value
+    /// of it is read, as if someone changed them just after.
+    pub tags_after_value_read: Mutex<Option<BTreeMap<String, String>>>,
     seq: Mutex<i64>,
 }
 
@@ -866,16 +869,19 @@ async fn get_version(
     let b = base(&headers, &vault);
     s.settle(Some(&name));
     let r = s.retention();
-    let secrets = s.secrets.lock().unwrap();
-    let Some(sec) = secrets.get(&name) else {
+    let mut secrets = s.secrets.lock().unwrap();
+    let Some(sec) = secrets.get_mut(&name) else {
         return err(404, "SecretNotFound");
     };
     match sec.versions.iter().find(|v| v.version == version) {
         Some(v) if !v.enabled => err(403, "Forbidden"),
-        Some(v) => json_response(
-            StatusCode::OK,
-            s.raced(bundle(&b, &name, v, sec.managed, r)),
-        ),
+        Some(v) => {
+            let read = s.raced(bundle(&b, &name, v, sec.managed, r));
+            if let Some(t) = s.tags_after_value_read.lock().unwrap().clone() {
+                sec.versions.last_mut().unwrap().tags = t;
+            }
+            json_response(StatusCode::OK, read)
+        }
         None => err(404, "SecretNotFound"),
     }
 }

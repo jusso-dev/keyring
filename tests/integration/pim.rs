@@ -1687,3 +1687,23 @@ async fn the_event_for_a_role_says_what_pim_did() {
     assert_eq!(rows[0]["ReasonCode"], "eligibility_changed", "{rows:#?}");
     assert_eq!(puts(&w).len(), sent);
 }
+
+/// With PIM's settings out of reach, the form asks for a reason, since PIM
+/// may want one, and offers an hour, or the most there is when that's less.
+#[tokio::test]
+async fn the_form_starts_at_an_hour_and_asks_for_a_reason_when_unsure() {
+    let link = format!("{FORM}?role={SECRETS_USER}");
+    for (longest, first) in [("PT8H", "60"), ("PT30M", "30")] {
+        let w = eligible(pim_rules(longest, true, false, false)).await;
+        let (_, html) = w.page(&link).await;
+        let picked = format!("<option value=\"{first}\" selected>");
+        assert!(html.contains(&picked), "{longest}: {html}");
+    }
+    let w = eligible(pim_rules("PT8H", false, false, false)).await;
+    w.arm.state.authz.lock().unwrap().pim.policies.clear();
+    let res = w.post(FORM, &form_fields(&[("justification", "")])).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("Say why you need the role"), "{html}");
+    assert!(puts(&w).is_empty());
+}

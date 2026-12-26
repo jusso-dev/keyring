@@ -108,6 +108,17 @@ async fn an_old_version_follows_the_current_versions_limit() {
     );
 }
 
+/// The limit is on the current version, so one set while an older version was
+/// being read counts too.
+#[tokio::test]
+async fn a_limit_set_while_an_old_version_is_read_still_refuses() {
+    let (w, old) = seeded("env", "test", &[]).await;
+    *w.kv.state.tags_after_value_read.lock().unwrap() = Some(limit("none"));
+    let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[("version", &old)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains(REFUSED) && !html.contains(OLD), "{html}");
+}
+
 #[tokio::test]
 async fn copy_only_keeps_the_value_off_the_screen() {
     let (w, old) = seeded("keyring-reveal", "copy-only", &[]).await;

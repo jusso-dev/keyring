@@ -1628,3 +1628,32 @@ async fn my_shares_has_only_mine_and_no_date_is_never_overdue() {
     let made = html.split_once("Shared by me").unwrap().1;
     assert!(made.contains("(Azure removes it)"), "{made}");
 }
+
+/// An object ID can be typed as well as picked, spaces and capitals and all.
+/// One that nobody has is said to be that.
+#[tokio::test]
+async fn an_object_id_can_be_typed() {
+    let World { w, .. } = world().await;
+    let typed = format!(" {} ", BLAIR.to_uppercase());
+    let res = share_with(&w, "", &typed, &in_days(3)).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let (_, html) = w.page("/v/kv-test/my-access/shares").await;
+    let made = html.split_once("Shared by me").unwrap().1;
+    assert!(made.contains("Blair Example"), "{made}");
+    for (who, says) in [
+        (
+            "aaaaaaaa-0000-0000-0000-0000000000ff",
+            "couldn&#39;t find a person",
+        ),
+        ("", "Type a name, an email address or an object ID."),
+        (
+            "somebody",
+            "Pick someone from the list, or type their exact",
+        ),
+    ] {
+        let res = share_with(&w, "", who, &in_days(3)).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{who}");
+        let html = body_text(res).await;
+        assert!(html.contains(says), "{who}: {html}");
+    }
+}

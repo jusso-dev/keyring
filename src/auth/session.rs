@@ -1398,6 +1398,22 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only the page that was made for a file can take it.
+    #[test]
+    fn an_upload_is_taken_once_by_its_own_id_and_vault() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        s.set_pending_upload(upload(t0));
+        for (vault, id) in [("kv-a", "up-2"), ("kv-a", ""), ("kv-b", "up-1")] {
+            assert!(s.take_pending_upload(vault, id).is_none(), "{vault} {id}");
+            assert!(s.pending_upload_name(vault, id).is_none(), "{vault} {id}");
+        }
+        assert_eq!(s.take_pending_upload("kv-a", "up-1").unwrap().name, "web");
+        assert!(s.take_pending_upload("kv-a", "up-1").is_none());
+    }
+
     #[test]
     fn sweep_drops_stale_uploads_from_live_sessions() {
         let store = SessionStore::default();

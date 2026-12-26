@@ -828,6 +828,46 @@ mod tests {
         assert!(rows[0].problem.is_some());
     }
 
+    /// An expiry date lasts to the end of its day, so today is one that can
+    /// be given.
+    #[test]
+    fn an_expiry_of_today_hasnt_passed() {
+        let day = |n: i64| dates::iso_date(NOW + n * 86_400);
+        let today = dates::parse_iso_date(&day(0)).unwrap();
+        let rows = csv(&format!(
+            "name,value,expires\na,v,{}\nb,v,{}\n",
+            day(0),
+            day(-1)
+        ));
+        assert_eq!(
+            (rows[0].expires, rows[0].problem.as_deref()),
+            (Some(today + 86_399), None)
+        );
+        let passed = Some("Its expiry date has already passed.");
+        assert_eq!(
+            (rows[1].expires, rows[1].problem.as_deref()),
+            (None, passed)
+        );
+    }
+
+    /// The line in a message is the file's own, past values that take up
+    /// several.
+    #[test]
+    fn a_csv_problem_names_the_line_it_is_on() {
+        let refused = |text: &str| {
+            parse(text.as_bytes(), Format::Csv, NOW, crate::owner::Rules::OFF)
+                .err()
+                .unwrap()
+        };
+        let long = "name,value\na,\"one\ntwo\nthree\"\n";
+        let e = refused(&format!("{long}b,x,y\n"));
+        assert!(e.starts_with("Line 5 has 3 fields"), "{e}");
+        let e = refused(&format!("{long}b,\"x\ny\" z\n"));
+        assert!(e.starts_with("Line 6 has text straight after"), "{e}");
+        let e = refused(&format!("{long}b,x,3,4,5,6,7,8,9,10\n"));
+        assert!(e.starts_with("Line 5 has more than"), "{e}");
+    }
+
     #[test]
     fn csv_columns_quotes_and_optional_fields() {
         let rows = csv(concat!(

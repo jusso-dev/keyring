@@ -369,6 +369,7 @@ async fn the_event_says_which_version_it_was() {
     let ingest = ingestion::start().await;
     let identity = support::start_identity().await;
     let w = audited(&ingest, &identity).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
     w.kv.state.put("db-password", "two");
     w.kv.state.add_cert("web-tls", true, "UEZY");
     let secret = w.kv.state.current("db-password").unwrap().version;
@@ -400,6 +401,18 @@ async fn the_event_says_which_version_it_was() {
         let rows = events(&w, &ingest, n, 1).await;
         assert_eq!(rows[0]["Outcome"], "success", "{path}: {rows:#?}");
         assert_eq!(rows[0]["ItemVersion"], version.as_str(), "{path}");
+    }
+    // A copy has an event for each secret, with that one's version.
+    let to = [("to_vault", "kv-test"), ("to_name", "free")];
+    w.post("/v/kv-test/secrets/db-password/copy", &to).await;
+    let rows = events(&w, &ingest, 2, 2).await;
+    let copied = w.kv.state.current("free").unwrap().version;
+    for (action, version) in [
+        ("secret.copy.read", &secret),
+        ("secret.copy.write", &copied),
+    ] {
+        let row = rows.iter().find(|r| r["Action"] == action).unwrap();
+        assert_eq!(row["ItemVersion"], version.as_str(), "{rows:#?}");
     }
 }
 

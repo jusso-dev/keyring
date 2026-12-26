@@ -1462,6 +1462,15 @@ mod tests {
         let tags = body.tags.unwrap();
         assert_eq!(tags["env"], "prod");
         assert_eq!(tags["owner"], "alex@example.com");
+        let other = Op::SetOwner("sam@example.com".into());
+        let owned = Current {
+            tags: tags.clone(),
+            ..Current::default()
+        };
+        let Plan::Change(why, _) = plan(Kind::Secret, &other, &owned) else {
+            panic!()
+        };
+        assert_eq!(why, "Replaces its owner.");
         let with = Current {
             tags: tags.clone(),
             ..cur.clone()

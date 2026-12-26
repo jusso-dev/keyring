@@ -155,7 +155,19 @@ mod tests {
             }
         }
         assert_eq!(csv_field("\n=1"), "\"'\n=1\"", "guarded inside the quotes");
-        for plain in ["db-password", "a=b", "2026-11-09", "x@example.com", ""] {
+        // Some spreadsheets drop these and read on, whatever comes next.
+        assert_eq!(csv_field("\tplain"), "'\tplain");
+        for start in ["\r", "\n"] {
+            assert_eq!(csv_field(&format!("{start}a")), format!("\"'{start}a\""));
+        }
+        for plain in [
+            "db-password",
+            "a=b",
+            "2026-11-09",
+            "x@example.com",
+            "a\t",
+            "",
+        ] {
             assert_eq!(csv_field(plain), plain);
         }
         assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
