@@ -85,6 +85,23 @@ pub(crate) fn item_page(vault: &str, path: &str) -> Option<String> {
     Some(vault_path(vault, &format!("/{}/{name}", kind.path())))
 }
 
+/// Does `role`, one that Keyring names, open anything on an item of this kind?
+/// Given on a secret, a role for keys does nothing.
+pub(crate) fn acts_on(role: &str, kind: ItemKind) -> bool {
+    use crate::routes::error::Need as N;
+    OFFERED_NEEDS
+        .into_iter()
+        .filter(|n| role_for(*n).is_some_and(|g| g == role))
+        .any(|n| match n {
+            N::ReadSecrets | N::ManageSecrets => kind == ItemKind::Secret,
+            N::ExportCertificate | N::ManageCertificates => kind == ItemKind::Certificate,
+            N::ManageKeys => kind == ItemKind::Key,
+            // Key Vault Reader is for them all.
+            N::ReadCertificates | N::ReadKeys => true,
+            N::ListVaults | N::ReadAuditLogs => false,
+        })
+}
+
 /// The request form's address. `role` must be one of the roles Keyring
 /// names; anything else gives the address with no role, which the form
 /// refuses. `back` must already be a local path under the vault.

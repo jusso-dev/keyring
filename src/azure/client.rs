@@ -309,7 +309,8 @@ impl AzureClient {
             }
             let busy = status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || (method == Method::GET && is_transient(status));
-            let patient = PATIENT.try_with(|()| ()).is_ok();
+            let patience = PATIENT.try_with(Clone::clone).ok();
+            let patient = patience.is_some();
             let most = if patient {
                 PATIENT_RETRIES
             } else {
@@ -327,8 +328,16 @@ impl AzureClient {
                 ))
                 .min(MAX_RETRY_WAIT);
                 tracing::info!(resource = ?resource, status = status.as_u16(), wait_ms = wait.as_millis() as u64, "Azure throttled or briefly unavailable, waiting");
-                tokio::time::sleep(wait).await;
-                continue;
+                let go_on = match &patience {
+                    Some(p) => p.wait(wait).await,
+                    None => {
+                        tokio::time::sleep(wait).await;
+                        true
+                    }
+                };
+                if go_on {
+                    continue;
+                }
             }
             let challenge = matches!(status.as_u16(), 401 | 403)
                 .then(|| claims_challenge(res.headers()))
@@ -458,14 +467,36 @@ pub const MAX_THROTTLE_RETRIES: u32 = 2;
 /// <https://learn.microsoft.com/azure/key-vault/general/overview-throttling>
 const PATIENT_RETRIES: u32 = 5;
 
+/// How long a call of one of many items may go on waiting.
+#[derive(Clone)]
+pub(crate) struct Patience {
+    /// No wait goes past this, so that the answer comes before the page of
+    /// results does.
+    pub until: tokio::time::Instant,
+    pub stopping: crate::serve::Stopping,
+}
+
+impl Patience {
+    /// Wait, unless there is no time for it: then the last answer stands.
+    async fn wait(&self, wait: std::time::Duration) -> bool {
+        if tokio::time::Instant::now() + wait >= self.until || self.stopping.has_begun() {
+            return false;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => true,
+            () = self.stopping.wait() => false,
+        }
+    }
+}
+
 tokio::task_local! {
-    static PATIENT: ();
+    static PATIENT: Patience;
 }
 
 /// Do `work` with longer waits for Azure to stop throttling: for one of many
 /// items at once, which are what goes over the limit.
-pub(crate) async fn patiently<T>(work: impl Future<Output = T>) -> T {
-    PATIENT.scope((), work).await
+pub(crate) async fn patiently<T>(how: Patience, work: impl Future<Output = T>) -> T {
+    PATIENT.scope(how, work).await
 }
 
 /// Longest Keyring will wait before trying a throttled call again.
@@ -512,6 +543,32 @@ pub fn quota_resets_after(header: Option<&reqwest::header::HeaderValue>) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait that would outlast the page of results, or Keyring itself, isn't
+    /// begun, or ends at once.
+    #[tokio::test]
+    async fn patience_ends_with_the_time_there_is() {
+        let ms = std::time::Duration::from_millis;
+        let now = tokio::time::Instant::now;
+        let p = Patience {
+            until: now() + ms(400),
+            stopping: crate::serve::Stopping::default(),
+        };
+        assert!(p.wait(ms(20)).await);
+        let before = now();
+        assert!(!p.wait(ms(30_000)).await, "past the end");
+        let p = Patience {
+            until: now() + ms(60_000),
+            ..p
+        };
+        let (went_on, ()) = tokio::join!(p.wait(ms(30_000)), async {
+            tokio::time::sleep(ms(20)).await;
+            p.stopping.begin();
+        });
+        assert!(!went_on, "stopping");
+        assert!(!p.wait(ms(30_000)).await, "stopping already");
+        assert!(before.elapsed() < ms(10_000));
+    }
 
     #[test]
     fn a_claims_challenge_is_read_from_its_header() {

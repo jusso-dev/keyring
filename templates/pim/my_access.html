@@ -8,7 +8,7 @@
 <p class="page-desc">Your own roles on this vault: the ones on now, and the ones you can turn on through Privileged Identity Management (PIM).</p>
 </div>
 {% if sharing %}<p><a href="{{ shell.vault_prefix() }}/my-access/shares">My shares</a>: secrets shared with you, and the ones you shared.</p>{% endif %}
-{% if let Some((kind, name, url)) = item %}<p>For the {{ kind }} <a href="{{ url }}" class="item-name">{{ name }}</a>: what you turn on leads back to it, and a request can be for it alone.</p>{% endif %}
+{% if let Some((kind, name, url)) = item %}{% if !by_policies %}<p>For the {{ kind }} <a href="{{ url }}" class="item-name">{{ name }}</a>: what you turn on leads back to it{% if !requests.is_empty() %}, and a request for a role on {{ kind }}s can be for it alone{% endif %}.</p>{% endif %}{% endif %}
 {% if by_policies %}<div class="notice notice-warn"><p>This vault uses access policies, not Azure RBAC, so none of the roles below opens its secrets, certificates or keys. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists its policies. To be added to one, ask whoever looks after the vault.</p></div>{% endif %}
 {% for n in notes %}<div class="notice notice-warn"><p>{{ n }}</p></div>{% endfor %}
 <h2>On now</h2>

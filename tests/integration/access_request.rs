@@ -553,10 +553,22 @@ async fn a_request_from_an_item_starts_with_that_item() {
     // So does one from My access, when that was opened from the item.
     let from = "/v/kv-test/my-access?back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password";
     let (_, html) = r.w.page(from).await;
-    let ask = html.split("/my-access/request?").nth(1).expect("Request");
+    // Only for a role that opens something there: one for keys does nothing on
+    // a secret, and Key Vault Reader is for all three.
+    let mut asked = 0;
+    for link in html.split("/my-access/request?").skip(1) {
+        let (address, rest) = link.split_once("\">").unwrap();
+        let role = rest.split("</a>").next().unwrap();
+        let fits = role.contains("Secrets") || role.ends_with("Reader");
+        let item = address.contains("&#38;kind=secret&#38;name=db-password&#38;");
+        assert_eq!(item, fits, "{role}: {address}");
+        assert!(address.contains("db-password"), "it leads back: {address}");
+        asked += 1;
+    }
+    assert!(asked > 3, "{html}");
     assert!(
-        ask.contains("&#38;kind=secret&#38;name=db-password&#38;"),
-        "{ask}"
+        html.contains("a request for a role on secrets can be for it alone"),
+        "{html}"
     );
 }
 

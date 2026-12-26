@@ -407,7 +407,7 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
             "ForbiddenByRbac",
             "Refused",
             "Needs Key Vault Secrets Officer",
-            "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key",
+            "/my-access",
         ),
         (
             &get,
@@ -416,7 +416,7 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
             "ForbiddenByRbac",
             "Refused",
             "Needs Key Vault Secrets Officer",
-            "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key",
+            "/my-access",
         ),
         (
             &get,
@@ -700,6 +700,33 @@ async fn a_value_set_since_the_form_was_opened_is_kept() {
         "for-prod",
         "{said}"
     );
+}
+
+/// Where Azure refuses, My access is told which secret, if there is one: what
+/// is turned on or asked for there leads back to it.
+#[tokio::test]
+async fn a_refused_vault_leads_to_my_access_for_a_secret_that_is_there() {
+    for there in [true, false] {
+        let w = multi_world(&[]).await;
+        if there {
+            w.prod.put("api-key", "old");
+        }
+        *w.prod.fault.lock().unwrap() = Some(support::fault::Fault::writes(
+            support::fault::Broken::Status(403),
+        ));
+        let fields = [
+            ("vaults", "kv-payments-prod"),
+            ("name", "api-key"),
+            ("env-vault-1", "kv-payments-prod"),
+            ("env-val-1", "for-prod"),
+            ("enabled", "1"),
+        ];
+        let (_, html) = w.post("/environments/set", &fields).await;
+        assert!(html.contains(">Refused<"), "{html}");
+        let item = "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key\"";
+        assert_eq!(html.contains(item), there, "{html}");
+        assert_eq!(html.contains("/my-access\""), !there, "{html}");
+    }
 }
 
 /// What the form says is read then, and not from a list that another page

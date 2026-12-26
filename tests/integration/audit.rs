@@ -151,7 +151,7 @@ async fn item_history_and_csv_match() {
     ];
     let (_, detail) = w.page("/v/kv-test/secrets/db-password").await;
     assert!(
-        detail.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=30d&amp;from=secret\"")
+        detail.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=31d&amp;from=secret\"")
     );
     let (_, html) = w.page("/v/kv-test/audit?item=db-password&range=30d").await;
     assert!(html.contains("Who used <span class=\"item-name\">db-password</span>"));
@@ -281,15 +281,31 @@ async fn an_earlier_month_can_be_asked_for() {
     let csv = "/v/kv-test/audit.csv?item=db&range=30d&until=2026-11-30";
     let text = body_text(w.get(csv).await).await;
     assert!(
-        text.contains("PERIOD,\"Key Vault's log of kv-test from 1 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, item db\""),
+        text.contains("PERIOD,\"Key Vault's log of kv-test from 31 Oct 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, item db\""),
         "{text}"
     );
     assert!(asked(
-        "| where TimeGenerated > datetime(2026-12-01T00:00:00Z) - 30d\n"
+        "| where TimeGenerated > datetime(2026-12-01T00:00:00Z) - 31d\n"
     ));
+    // With nothing in it at all, the file says that too, and not only when.
+    assert!(
+        text.contains("NO EVENTS,\"The log has no event of any kind"),
+        "{text}"
+    );
+    let (_, html) = w.page("/v/kv-test/audit?range=30d&until=2026-11-30").await;
+    assert!(html.contains("The log has no event of any kind"), "{html}");
+    w.arm.state.audit_queries.lock().unwrap().clear();
+    // One day of then may be in the table from before a change of setting.
+    w.page("/v/kv-test/audit?range=24h&until=2026-11-30").await;
+    let tables = w.arm.state.audit_queries.lock().unwrap().clone();
+    assert_eq!(tables.len(), 2, "{tables:#?}");
+    w.arm.state.audit_queries.lock().unwrap().clear();
+    w.page("/v/kv-test/audit?range=24h").await;
+    assert_eq!(w.arm.state.audit_queries.lock().unwrap().len(), 1);
+    w.arm.state.audit_queries.lock().unwrap().clear();
     // Up to a day that isn't over yet is up to now.
     w.page("/v/kv-test/audit?range=30d&until=2199-01-01").await;
-    assert!(asked("| where TimeGenerated > ago(30d)\n"));
+    assert!(asked("| where TimeGenerated > ago(31d)\n"));
     let (status, html) = w.page("/v/kv-test/audit?until=2026-13-01").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("id=\"until-error\""), "{html}");
@@ -764,7 +780,10 @@ async fn an_empty_workspace_is_an_empty_log() {
     *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::NoContent));
     let (status, html) = w.page("/v/kv-test/audit?range=30d").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("No events match."), "{html}");
+    assert!(
+        html.contains("The log has no event of any kind from this vault"),
+        "{html}"
+    );
     assert!(!html.contains("understand"), "{html}");
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
     assert!(
@@ -826,7 +845,7 @@ async fn events_from_before_a_change_of_table_are_listed() {
         setup(&w);
         *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(dedicated));
         *w.arm.state.audit_raw.lock().unwrap() = vec![
-            raw(old, 29, "sam@example.com"),
+            raw(old, 30, "sam@example.com"),
             raw(old, 5, "alex@example.com"),
             raw(new, 5, "alex@example.com"),
             raw(new, 1, "kim@example.com"),

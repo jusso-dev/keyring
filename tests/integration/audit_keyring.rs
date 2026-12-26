@@ -247,7 +247,7 @@ async fn filters_go_in_as_literals_and_bad_input_is_refused() {
     assert!(q.contains("let itemName = \"db-password\";"));
     assert!(q.contains("let act = \"secret.reveal\";"));
     assert!(q.contains("let who = \"alex@example.com\";"));
-    assert!(q.contains("ago(30d)"));
+    assert!(q.contains("ago(31d)"));
 
     for (bad, says) in [
         ("item=x%22%20%7C%20union%20*", "Item names use letters"),

@@ -676,8 +676,8 @@ async fn a_refusal_is_logged_with_the_rule_it_broke() {
     }
 }
 
-/// Azure said no to the look at where a copy goes, so the event says that, and
-/// not that Keyring did.
+/// Azure said no to the look at where a copy goes, so there is an event of that
+/// for where it goes. Nothing was read of the secret itself.
 #[tokio::test]
 async fn a_copy_to_where_azure_says_no_is_logged_as_denied() {
     use support::fault::{Broken, Fault};
@@ -700,10 +700,20 @@ async fn a_copy_to_where_azure_says_no_is_logged_as_denied() {
         html.contains("Keyring couldn&#39;t check the target"),
         "{html}"
     );
-    let rows = events(&w, &ingest, 0, 1).await;
-    assert_eq!(rows.len(), 1, "{rows:#?}");
-    assert_eq!(rows[0]["Action"], "secret.copy.read");
-    assert_eq!(rows[0]["Outcome"], "denied", "{rows:#?}");
+    let rows = events(&w, &ingest, 0, 2).await;
+    let mut said: Vec<_> = rows
+        .iter()
+        .map(|r| ["Action", "ItemName", "Outcome"].map(|c| r[c].as_str().unwrap().to_owned()))
+        .collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            ["secret.copy.read", "db-password", "refused"],
+            ["secret.copy.write", "other", "denied"]
+        ],
+        "{rows:#?}"
+    );
 }
 
 /// Signing out where nobody is signed in does nothing, and the event says

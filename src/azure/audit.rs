@@ -211,7 +211,8 @@ impl Range {
         match s {
             "1h" => Self::Hour,
             "7d" => Self::Week,
-            "30d" => Self::Month,
+            // 30 until the end of 2026, and in links from then.
+            "31d" | "30d" => Self::Month,
             _ => Self::Day,
         }
     }
@@ -220,7 +221,7 @@ impl Range {
             Self::Hour => "1h",
             Self::Day => "24h",
             Self::Week => "7d",
-            Self::Month => "30d",
+            Self::Month => "31d",
         }
     }
     pub fn label(self) -> &'static str {
@@ -228,7 +229,7 @@ impl Range {
             Self::Hour => "Last hour",
             Self::Day => "Last 24 hours",
             Self::Week => "Last 7 days",
-            Self::Month => "Last 30 days",
+            Self::Month => "Last 31 days",
         }
     }
     /// KQL timespan. A fixed constant, never user text.
@@ -240,7 +241,8 @@ impl Range {
         match self {
             Self::Hour | Self::Day => 1,
             Self::Week => 7,
-            Self::Month => 30,
+            // As long as any month, so that up to its last day is all of it.
+            Self::Month => 31,
         }
     }
     pub(crate) fn seconds(self) -> i64 {
@@ -255,7 +257,7 @@ impl Range {
             Self::Hour => "PT1H",
             Self::Day => "P1D",
             Self::Week => "P7D",
-            Self::Month => "P30D",
+            Self::Month => "P31D",
         }
     }
 }
@@ -266,11 +268,18 @@ pub struct Period {
     pub range: Range,
     /// Unix seconds. What is from then or later is left out.
     pub end: Option<i64>,
+    /// The same, for the older part of it that the events shown so far don't
+    /// reach. It moves the start of the time no further back.
+    pub before: Option<i64>,
 }
 
 impl From<Range> for Period {
     fn from(range: Range) -> Self {
-        Self { range, end: None }
+        Self {
+            range,
+            end: None,
+            before: None,
+        }
     }
 }
 
@@ -300,6 +309,11 @@ impl Period {
                 )
             }
         }
+    }
+
+    /// What is from then or later is left out.
+    pub(crate) fn last(self) -> Option<i64> {
+        self.end.into_iter().chain(self.before).min()
     }
 
     pub(crate) fn end_or(self, now: i64) -> i64 {
@@ -377,7 +391,7 @@ impl AuditQuery {
         q.push_str(&kv_vault_events_kql(
             resource_specific,
             &self.period.start_kql(),
-            self.before.into_iter().chain(self.period.end).min(),
+            self.before.into_iter().chain(self.period.last()).min(),
         ));
         q.push_str("let events = vaultEvents\n");
         q.push_str(kv_event_fields_kql(resource_specific));
@@ -640,10 +654,12 @@ pub(crate) async fn both_tables<A: LogPart, F>(
 where
     F: Future<Output = Result<A, AzureError>>,
 {
+    let up_to_now = end >= crate::azure::secrets::now_ts() - 60;
     let first = ask(resource_specific, None).await;
     let before = match &first {
-        // A quiet day is common, and a change of table within it isn't.
-        Ok(a) if a.oldest().is_empty() && days <= 1 => return first,
+        // A quiet day is common, and a change of table within it isn't. One
+        // that has gone by may be from before the change.
+        Ok(a) if a.oldest().is_empty() && days <= 1 && up_to_now => return first,
         Ok(a) if a.oldest().is_empty() => end,
         Ok(a) => match starts_late(a.oldest(), days, end) {
             Some(t) => t,
@@ -1298,11 +1314,15 @@ mod tests {
             (
                 Range::Month,
                 end,
-                "datetime(2026-12-01T00:00:00Z) - 30d",
-                "2026-11-01T00:00:00Z/2026-12-01T00:00:00Z",
+                "datetime(2026-12-01T00:00:00Z) - 31d",
+                "2026-10-31T00:00:00Z/2026-12-01T00:00:00Z",
             ),
         ] {
-            let p = Period { range, end };
+            let p = Period {
+                range,
+                end,
+                before: None,
+            };
             assert_eq!((p.start_kql().as_str(), p.iso().as_str()), (start, iso));
         }
         // The other table's part of the log ends at whichever comes first.
@@ -1311,6 +1331,7 @@ mod tests {
             Period {
                 range: Range::Week,
                 end,
+                before: None,
             },
             "",
             "",
@@ -1327,6 +1348,12 @@ mod tests {
             assert!(k.contains(says), "{k}");
             assert_eq!(k.matches("TimeGenerated <").count(), 1, "{k}");
         }
+        // Older events of the same week: it starts where it did.
+        q.before = None;
+        q.period.before = end.map(|t| t - 3_600);
+        let k = q.kql(true);
+        assert!(k.contains("> datetime(2026-12-01T00:00:00Z) - 7d\n"), "{k}");
+        assert!(k.contains("< datetime(2026-11-30T23:00:00Z)"), "{k}");
     }
 
     /// Runs [`both_tables`] with an answer for each table, as the time of its
@@ -1366,7 +1393,7 @@ mod tests {
     #[tokio::test]
     async fn the_other_table_is_asked_for_what_came_before() {
         const OLD: &str = "2020-01-01T00:00:00Z";
-        // In the last 30 days whenever this runs.
+        // In the last 31 days whenever this runs.
         let now = crate::azure::secrets::now_ts();
         let t = now - 5 * 86_400;
         let late: &'static str = crate::dates::rfc3339(t).leak();

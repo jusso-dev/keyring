@@ -1245,9 +1245,14 @@ pub(super) async fn my_access(
                     .any(|r| r.role.eq_ignore_ascii_case(g))
             })
             .map(|(g, name)| {
+                let fits = crate::routes::access_request::item_of(&vault, &back)
+                    .is_none_or(|(kind, _)| crate::routes::access_request::acts_on(g, kind));
+                // One for the whole vault comes back here.
+                let mine = my_access_url(&vault, &back);
+                let from = if fits { &back } else { &mine };
                 (
                     name,
-                    crate::routes::access_request::request_url(&vault, g, &back),
+                    crate::routes::access_request::request_url(&vault, g, from),
                 )
             })
             .collect()

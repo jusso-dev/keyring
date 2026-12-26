@@ -1143,6 +1143,8 @@ struct EnvResultRow {
     status: EnvWriteStatus,
     version: String,
     why: String,
+    /// The secret is there, so far as Keyring could see.
+    there: bool,
 }
 
 #[derive(Template)]
@@ -1172,7 +1174,11 @@ enum WriteError {
     Claim(NoClaim),
     /// The existing secret couldn't be read, so nothing was sent.
     Check(AzureError),
-    Write(AzureError),
+    Write {
+        e: AzureError,
+        /// The secret was there, for a new version.
+        there: bool,
+    },
 }
 
 impl WriteError {
@@ -1189,10 +1195,10 @@ impl WriteError {
         };
         match self {
             Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
-            Self::Check(AzureError::Token(t)) | Self::Write(AzureError::Token(t)) => {
+            Self::Check(AzureError::Token(t)) | Self::Write { e: AzureError::Token(t), .. } => {
                 (EnvWriteStatus::Failed, format!("{}.", t.in_short()))
             }
-            Self::Check(e) | Self::Write(e) if e.blocked_by_network() => {
+            Self::Check(e) | Self::Write { e, .. } if e.blocked_by_network() => {
                 (EnvWriteStatus::Failed, fanout::FIREWALL.to_owned())
             }
             Self::Check(e) if denied(e) => (
@@ -1203,15 +1209,15 @@ impl WriteError {
                 EnvWriteStatus::Failed,
                 "Couldn't verify existing secret metadata in Key Vault, so this vault wasn't written.".to_owned(),
             ),
-            Self::Write(e) if e.may_have_applied() => {
+            Self::Write { e, .. } if e.may_have_applied() => {
                 (EnvWriteStatus::Unknown, batch::in_doubt("secret"))
             }
-            Self::Write(e) if denied(e) => (
+            Self::Write { e, .. } if denied(e) => (
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault, or an access policy that allows it.".to_owned(),
             ),
             // It was free when it was looked at, or that couldn't be seen.
-            Self::Write(e @ AzureError::Status { status: 409, .. }) => {
+            Self::Write { e: e @ AzureError::Status { status: 409, .. }, .. } => {
                 let why = NotFree::of(e);
                 let status = match why {
                     NotFree::Deleted => EnvWriteStatus::BlockedDeleted,
@@ -1219,11 +1225,11 @@ impl WriteError {
                 };
                 (status, why.says(Kind::Secret, name))
             }
-            Self::Write(AzureError::Status { status: 429, .. }) => (
+            Self::Write { e: AzureError::Status { status: 429, .. }, .. } => (
                 EnvWriteStatus::Failed,
                 "Key Vault was too busy. Set this vault again later.".to_owned(),
             ),
-            Self::Write(AzureError::Status { status, code, .. }) => (
+            Self::Write { e: AzureError::Status { status, code, .. }, .. } => (
                 EnvWriteStatus::Failed,
                 match code.as_deref() {
                     Some(c) if !c.is_empty() => {
@@ -1232,7 +1238,7 @@ impl WriteError {
                     _ => format!("Key Vault returned HTTP {status}."),
                 },
             ),
-            Self::Write(_) => (
+            Self::Write { .. } => (
                 EnvWriteStatus::Failed,
                 "Couldn't reach Key Vault.".to_owned(),
             ),
@@ -1328,7 +1334,10 @@ async fn write_one(
     let item = guard
         .write(api.set(name, &body))
         .await
-        .map_err(WriteError::Write)?;
+        .map_err(|e| WriteError::Write {
+            e,
+            there: !versions.is_empty(),
+        })?;
     crate::audit::note_version(item.version());
     Ok(Wrote::Version {
         version: item.version().to_owned(),
@@ -1797,6 +1806,7 @@ async fn check_and_write(
             status: EnvWriteStatus::SkippedBlank,
             version: String::new(),
             why: "Left blank".to_owned(),
+            there: false,
         };
         let Some(value) = values_by_vault.remove(&vault_name.to_ascii_lowercase()) else {
             rows.push(row);
@@ -1849,7 +1859,10 @@ async fn check_and_write(
                 (status, String::new())
             }
             Ok(Ok(Wrote::Blocked(status, why))) => (status, why),
-            Ok(Err(e)) => e.words(&trimmed_name),
+            Ok(Err(e)) => {
+                row.there = matches!(e, WriteError::Write { there: true, .. });
+                e.words(&trimmed_name)
+            }
             Err(_) => (
                 EnvWriteStatus::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written."

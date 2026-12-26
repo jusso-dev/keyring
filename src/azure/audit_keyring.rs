@@ -109,7 +109,7 @@ impl KeyringQuery {
             action = lit(&self.action),
             person = lit(&self.person),
             from = self.period.start_kql(),
-            to = self.period.end.map_or_else(String::new, |t| format!(
+            to = self.period.last().map_or_else(String::new, |t| format!(
                 " and TimeGenerated < datetime({})",
                 crate::dates::rfc3339(t)
             )),

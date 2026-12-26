@@ -380,7 +380,7 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
     ("Last hour", "src/azure/audit.rs"),
     ("Last 24 hours", "src/azure/audit.rs"),
     ("Last 7 days", "src/azure/audit.rs"),
-    ("Last 30 days", "src/azure/audit.rs"),
+    ("Last 31 days", "src/azure/audit.rs"),
     ("Secret values read", "src/azure/audit_across.rs"),
     ("Private keys downloaded", "src/azure/audit_across.rs"),
     (

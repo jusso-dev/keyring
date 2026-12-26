@@ -1046,6 +1046,11 @@ async fn a_revoke_form_keeps_which_share_it_is_for() {
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body_text(res).await;
     assert!(html.contains(&action), "{action}: {html}");
+    // So does the page that asks for a reason in between.
+    let World { w, .. } = world_with(&[("KEYRING_REQUIRE_REASON", "all".into())]).await;
+    let html = body_text(w.post(&url, &wrong).await).await;
+    assert!(html.contains("name=\"reason\""), "{html}");
+    assert!(html.contains(&action), "{action}: {html}");
 }
 
 #[tokio::test]

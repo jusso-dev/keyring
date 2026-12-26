@@ -536,26 +536,32 @@ fn form_again(
 }
 
 /// What's at the target name, from its versions list and, if it has none,
-/// the deleted secrets. Names and properties only.
-async fn look_at_target(state: &AppState, session: &CurrentSession, t: &Target) -> AtTarget {
-    // Azure's no, and not Keyring's, on the event of a copy that stops here.
-    let unknown = |e: &AzureError| {
-        crate::audit::note_azure_error(e);
+/// the deleted secrets. Names and properties only. With Azure's error when it
+/// can't be told.
+async fn look_at_target(
+    state: &AppState,
+    session: &CurrentSession,
+    t: &Target,
+) -> (AtTarget, Option<AzureError>) {
+    let mut why = None;
+    let mut unknown = |e| {
+        why = Some(e);
         AtTarget::Unknown
     };
     let target = api(state, session, &t.vault);
-    match target.versions(&t.name).await {
+    let found = match target.versions(&t.name).await {
         Ok(v) if is_managed(&v) => AtTarget::Managed,
         Ok(v) if !v.is_empty() => AtTarget::Exists(v),
         Ok(_) | Err(AzureError::Status { status: 404, .. }) => {
             match target.soft_delete().get(&t.name).await {
                 Ok(_) => AtTarget::Deleted,
                 Err(AzureError::Status { status: 404, .. }) => AtTarget::New,
-                Err(e) => unknown(&e),
+                Err(e) => unknown(e),
             }
         }
-        Err(e) => unknown(&e),
-    }
+        Err(e) => unknown(e),
+    };
+    (found, why)
 }
 
 async fn review_inner(
@@ -578,7 +584,7 @@ async fn review_inner(
         Ok(t) => t,
         Err(errors) => return Ok(form_again(shell, vault, name, vaults, &f, errors)),
     };
-    let at_target = look_at_target(&state, &session, &target).await;
+    let (at_target, _) = look_at_target(&state, &session, &target).await;
     let a = &item.attributes;
     let limit = crate::reveal_limit::of(item.tags());
     let carried = limit.max(crate::reveal_limit::of(&at_target.tags()));
@@ -883,7 +889,7 @@ async fn apply_inner(
         &target.name,
     )
     .await?;
-    let at_target = look_at_target(&state, &session, &target).await;
+    let (at_target, unread) = look_at_target(&state, &session, &target).await;
     let target_tags = at_target.tags();
     match &at_target {
         AtTarget::Deleted => {
@@ -913,18 +919,29 @@ async fn apply_inner(
         // Keyring can't see whether the target has a reveal limit of its
         // own, so a copy could write a version without it. Refused.
         AtTarget::Unknown => {
-            let problem = Problem::new(
+            // Azure's no is about the target, so that is where it is logged.
+            // Nothing was read of the source, which this request's event says.
+            if let Some(e) = unread {
+                let events =
+                    ItemEvents::for_request(Action::SecretCopyWrite, state.audit_sink.clone())
+                        .in_vault(&target.vault);
+                let _ = events
+                    .run_with(place, &target.name, async {
+                        crate::audit::note_azure_error(&e);
+                        Err::<(), _>(e)
+                    })
+                    .await;
+            }
+            return Err(refused(
+                shell,
                 StatusCode::CONFLICT,
                 "Keyring couldn't check the target",
                 format!(
                     "Keyring couldn't read {} in {}, so it can't tell whether a copy would keep that secret's reveal limit. Check you can read secrets there, then try again. Nothing was copied.",
                     target.name, target.vault
                 ),
-            );
-            return Err(no_store(
-                PageError::new(shell, problem.returning_to(&back)).into_response(),
-            )
-            .into());
+                &back,
+            ));
         }
         AtTarget::New | AtTarget::Exists(_) => {}
     }

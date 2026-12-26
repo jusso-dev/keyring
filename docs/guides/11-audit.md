@@ -25,9 +25,9 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    ![A vault's audit page.](../images/screenshots/audit.png)
 
-2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 30 days**), **Up to**, **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
+2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 31 days**), **Up to**, **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
 
-   **Up to** is the last day to show. For November, pick **Last 30 days** and up to 30 November. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
+   **Up to** is the last day to show. For October, pick **Last 31 days** and up to 31 October: that is as long as any month, so for a shorter one the first day or so is of the month before. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
 
    With more than 500 events, **Older events** leads to the ones before those shown, and **Newest events** back.
 
@@ -37,7 +37,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 4. On a secret, certificate or key, select **Who used it**.
 
-   The audit page opens filtered to that item for the last 30 days, headed **Who used** and the name.
+   The audit page opens filtered to that item for the last 31 days, headed **Who used** and the name.
 
 5. Read **Used by in the last 30 days** on the item's page, and before you set a new value, roll back, disable, rotate or delete.
 
@@ -59,7 +59,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 8. Pick **When**, and **Up to** for a time that has gone by, and select **Run report**. Select **Download CSV** to save it.
 
-   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 30 days.
+   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days.
 
 ### Read Keyring's own activity
 

@@ -718,11 +718,20 @@ struct Checked {
     names: Vec<String>,
 }
 
-/// `back` when it is this list, with any filters, and the plain list if not.
+/// `back` when it is this list with a filter, and the plain list if not.
 fn list_back(kind: Kind, vault: &str, back: &str) -> String {
     let list = kind.list_url(vault);
-    let filtered = back.strip_prefix(&list).is_some_and(|q| q.starts_with('?'));
-    if filtered && crate::auth::return_to::sanitise(Some(back)) == back {
+    let query = back.strip_prefix(&list).and_then(|q| q.strip_prefix('?'));
+    let Some(query) = query.filter(|_| crate::auth::return_to::sanitise(Some(back)) == back) else {
+        return list;
+    };
+    // A page of the whole list is found from where the pages before it ended,
+    // which a change to the vault forgets. A filter finds its pages anew.
+    let filters = url::form_urlencoded::parse(query.as_bytes());
+    if filters
+        .into_iter()
+        .any(|(k, v)| k != "page" && !v.is_empty())
+    {
         back.to_owned()
     } else {
         list

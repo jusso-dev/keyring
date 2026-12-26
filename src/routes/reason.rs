@@ -151,10 +151,12 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
     let (Some(session), Some(target)) = (session, target) else {
         return refuse(parts, Problem::not_found()).await;
     };
-    let path = parts
-        .extensions
-        .get::<OriginalUri>()
-        .map_or_else(|| parts.uri.path().to_owned(), |u| u.path().to_owned());
+    // With its query: a form's address can say what it is for.
+    let own = parts.extensions.get::<OriginalUri>().map(|u| &u.0);
+    let path = own
+        .unwrap_or(&parts.uri)
+        .path_and_query()
+        .map_or_else(String::new, |p| p.as_str().to_owned());
     // Every audited form is URL-encoded. Anything else can't carry a
     // reason, so it's refused here rather than left for the handler.
     let is_form = parts

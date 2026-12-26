@@ -369,8 +369,8 @@ async fn the_page_lists_the_reports_as_fixed_links() {
     assert_eq!(status, StatusCode::OK);
     for (slug, range) in [
         ("reads", "7d"),
-        ("private-keys", "30d"),
-        ("deletes", "30d"),
+        ("private-keys", "31d"),
+        ("deletes", "31d"),
         ("refused", "7d"),
         ("person", "7d"),
     ] {

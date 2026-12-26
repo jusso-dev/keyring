@@ -183,7 +183,13 @@ fn empty_page(shell: Shell, vault: &str, filter: &KeyringFilter) -> KeyringPage 
         before: before.map(|t| (crate::dates::format_datetime(t), here(vault, filter, ""))),
         vault_log_url: super::audit::other_log(
             &vault_path(vault, "/audit"),
-            [&filter.range, &filter.item, &filter.person, &filter.until],
+            [
+                &filter.range,
+                &filter.item,
+                &filter.person,
+                &filter.until,
+                &filter.before,
+            ],
         ),
         csv_url: vault_path(
             vault,
@@ -225,7 +231,8 @@ async fn load(
 /// The page for a failed [`load`], with the way back to the same filters.
 fn load_problem(shell: Shell, e: &AzureError, vault: &str, filter: &KeyringFilter) -> Halt {
     let problem = Problem::from_azure(e, Need::ReadAuditLogs);
-    PageError::new(shell, problem.returning_to(&here(vault, filter, ""))).into()
+    let before = super::audit::with_before(&filter.before);
+    PageError::new(shell, problem.returning_to(&here(vault, filter, &before))).into()
 }
 
 pub(super) async fn page(

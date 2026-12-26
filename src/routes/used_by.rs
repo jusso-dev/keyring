@@ -132,7 +132,7 @@ impl UsedBy {
             newest: String::new(),
             oldest: String::new(),
             since: None,
-            audit_url: vault_path(vault, &format!("/audit?item={name}&range=30d&from={from}")),
+            audit_url: vault_path(vault, &format!("/audit?item={name}&range=31d&from={from}")),
         }
     }
 
@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(k.coverage(), None);
         assert_eq!(
             UsedBy::new("kv", Kind::Key, "k").audit_url,
-            "/v/kv/audit?item=k&range=30d&from=key"
+            "/v/kv/audit?item=k&range=31d&from=key"
         );
     }
 }

@@ -220,7 +220,20 @@ impl ReportQuery {
         q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&outcome_kql());
         q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, ObjectId, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
-        q.push_str(&self.report.body());
+        // Cut here and not above: the certificates that say which reads are of
+        // a private key may have been used after them.
+        let before = self.period.before.map_or_else(String::new, |t| {
+            format!(
+                "\n| where TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )
+        });
+        q.push_str(
+            &self
+                .report
+                .body()
+                .replace("let found = audit", &format!("let found = audit{before}")),
+        );
         q.push_str(VAULTS_HEARD_KQL);
         q
     }

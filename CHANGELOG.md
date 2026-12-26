@@ -86,13 +86,13 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - The email that Keyring's client secret is about to expire was lost for good if the email service refused it once, as it does before Keyring's role there takes effect. It is tried again each hour.
 - Pressing **Upload** twice said that the file had expired and to upload it again, which would have added a second version.
 - Stopping Keyring during a long import or bulk change cut it off after 20 seconds with no page of results. It ends the items it has begun, starts no more, and says which weren't sent.
-- The audit pages showed the newest 500 events and said to narrow the filters for older ones, which only a filter by item, action or person did: an earlier month couldn't be asked for at all. **Up to** sets the last day to show, **Older events** leads to the ones before those on the page, and the CSV's last line says which vault, time and filters it is of.
+- The audit pages showed the newest 500 events and said to narrow the filters for older ones, which only a filter by item, action or person did: an earlier month couldn't be asked for at all. **Up to** sets the last day to show, **Older events** leads to the ones before those on the page, and the CSV's last line says which vault, time and filters it is of. The longest time is 31 days in place of 30, so that it holds any month.
 - A vault whose log is in a table on the Basic or Auxiliary plan got "refresh the page to try again". The pages say that the plan is why.
 - Switching between Key Vault's log and **Keyring activity**, and trying again after an error, dropped the filters.
 - In a workspace whose `AzureDiagnostics` table has all of its 500 columns, Key Vault's callers are in another field: the audit pages, **Used by**, the access review, the alerts and the Sentinel rule showed an app ID in place of each person. They read both.
 - The **Repeated refusals** alert went off for somebody with no role on a vault who opened Home, **Expiry** or **Search** a few times. It leaves out the lists that those pages ask for.
 - The Sentinel workbook and hunting queries counted an event twice when its batch was sent again, and the parser called a role that waits for approval turned on.
-- A copy stopped because Azure refused to show the target was logged as Keyring's own refusal. It is `denied`, with Azure's code.
+- A copy stopped because Azure refused to show the target left only an event of Keyring's own refusal, on the source. There is one for the target as well, `denied`, with Azure's code.
 - A button that needs a role led to **My access** without the item, so a request there could only be for the whole vault, and a role turned on there led nowhere. The item goes along: the request can be for it alone, and turning a role on leads back to it.
 - **Share** was offered to people whose roles don't let them give one, who then filled in the form for a refusal. It is off, and says why, as the buttons beside it.
 - **No owner** on the lists of secrets, certificates and keys shows the ones that nobody is named for.

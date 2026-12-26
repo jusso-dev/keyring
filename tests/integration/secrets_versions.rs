@@ -202,7 +202,7 @@ async fn detail_links_to_history() {
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
     assert!(html.contains("href=\"/v/kv-test/secrets/db-password/versions\""));
     assert!(
-        html.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=30d&amp;from=secret\"")
+        html.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=31d&amp;from=secret\"")
     );
 }
 

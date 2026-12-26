@@ -26,6 +26,10 @@ pub(crate) const START_DEADLINE: Duration = Duration::from_secs(45);
 /// Stop waiting for work still running after this long.
 pub(crate) const STOP_DEADLINE: Duration = Duration::from_secs(70);
 
+/// What is left for a call's last answer once waiting for a throttled one to
+/// get through is over.
+const LAST_CALL: Duration = Duration::from_secs(5);
+
 /// When work stops starting, and when Keyring stops waiting for it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadlines {
@@ -109,6 +113,7 @@ where
 {
     let started = tokio::time::Instant::now();
     let start_by = started + deadlines.start;
+    let patient_until = started + deadlines.stop.saturating_sub(LAST_CALL);
     let permits = Arc::new(Semaphore::new(CONCURRENCY));
     // Set just before an item's work begins, so an item whose task was cut
     // off before then is known not to have been sent.
@@ -136,7 +141,11 @@ where
                 return (i, Ran::NotStarted);
             }
             began[i].store(true, Ordering::SeqCst);
-            let work = crate::azure::client::patiently(work(item));
+            let patience = crate::azure::client::Patience {
+                until: patient_until,
+                stopping: stopping.clone(),
+            };
+            let work = crate::azure::client::patiently(patience, work(item));
             (i, Ran::Done(events.run(&name, work).await))
         });
     }

@@ -177,7 +177,7 @@ fn workspace_reason(err: &AzureError) -> String {
 }
 
 /// Why a vault with no events is named.
-const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too for 7 or 30 days.";
+const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days.";
 
 /// The last part of an ARM ID, for showing a workspace.
 fn last_segment(id: &str) -> &str {
@@ -656,8 +656,11 @@ pub(super) async fn page(
         Err(e) => {
             return Err(PageError::new(
                 page.shell,
-                Problem::from_azure(&e, need_for(&e))
-                    .returning_to(&format!("/audit?{}", filter.query_string(report))),
+                Problem::from_azure(&e, need_for(&e)).returning_to(&format!(
+                    "/audit?{}{}",
+                    filter.query_string(report),
+                    super::audit::with_before(&filter.before)
+                )),
             )
             .into());
         }
@@ -666,7 +669,9 @@ pub(super) async fn page(
     page.capped = loaded.capped;
     match &loaded.answer {
         Answer::Events(e) => {
-            page.rows = rows(e, &loaded.names, &filter.when(report));
+            // To what the vault's own page shows for the same time.
+            let when = filter.when(report) + &super::audit::with_before(&filter.before);
+            page.rows = rows(e, &loaded.names, &when);
             page.older_url = (e.last().filter(|_| loaded.capped))
                 .and_then(|e| super::audit::older_than(&e.event.time, q.period))
                 .map(|t| format!("/audit?{}&before={t}", filter.query_string(report)));
@@ -790,7 +795,7 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
         "{} from {} to {}",
         q.report.title(),
         at(end - q.period.range.seconds()),
-        at(end)
+        at(q.period.last().unwrap_or(end))
     );
     if let Some(p) = &q.person {
         covers.push_str(&format!(", person {p}"));
@@ -868,8 +873,8 @@ mod tests {
             "/v/kv-a/audit?range=7d&item=db-password&from=secret"
         );
         assert_eq!(
-            detail_url("kv-a", "range=30d", "", "sam@example.com", ""),
-            "/v/kv-a/audit?range=30d&person=sam%40example.com"
+            detail_url("kv-a", "range=31d", "", "sam@example.com", ""),
+            "/v/kv-a/audit?range=31d&person=sam%40example.com"
         );
         // Values that couldn't be a name or a person are left out.
         assert_eq!(

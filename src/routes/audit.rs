@@ -60,14 +60,22 @@ impl AuditFilter {
     }
 }
 
+/// `before` for the end of an address, when there is one.
+pub(super) fn with_before(before: &str) -> String {
+    before
+        .parse::<i64>()
+        .map_or_else(|_| String::new(), |t| format!("&before={t}"))
+}
+
 /// The address of the vault's other log at `path`, with the filters that both
 /// have, so far as they are set.
-pub(super) fn other_log(path: &str, [range, item, person, until]: [&str; 4]) -> String {
+pub(super) fn other_log(path: &str, [range, item, person, until, before]: [&str; 5]) -> String {
     let both = [
         ("range", range),
         ("item", item),
         ("person", person),
         ("until", until),
+        ("before", before),
     ];
     let set: Vec<String> = (both.iter().filter(|(_, v)| !v.is_empty()))
         .map(|(k, v)| format!("{k}={}", crate::auth::return_to::encode(v)))
@@ -79,7 +87,7 @@ pub(super) fn other_log(path: &str, [range, item, person, until]: [&str; 4]) -> 
 }
 
 /// The time that a log page is about: `range` long, up to the end of the day
-/// `until`, or to `before` (Unix seconds) where a link to older events says.
+/// `until`. `before` (Unix seconds) is where a link to older events left off.
 pub(super) fn period(range: Range, until: &str, before: &str) -> Result<Period, FieldError> {
     const DAY: i64 = 86_400;
     let until = match until.trim() {
@@ -91,12 +99,11 @@ pub(super) fn period(range: Range, until: &str, before: &str) -> Result<Period, 
             })? + DAY,
         ),
     };
-    let before = before.parse::<i64>().ok();
-    let now = crate::azure::secrets::now_ts();
-    let end = until.into_iter().chain(before).min();
+    let past = 0..crate::azure::secrets::now_ts();
     Ok(Period {
         range,
-        end: end.filter(|t| (0..now).contains(t)),
+        end: until.filter(|t| past.contains(t)),
+        before: before.parse::<i64>().ok().filter(|t| past.contains(t)),
     })
 }
 
@@ -105,7 +112,7 @@ pub(super) fn period(range: Range, until: &str, before: &str) -> Result<Period, 
 /// that would be this page again.
 pub(super) fn older_than(last: &str, shown: Period) -> Option<i64> {
     let next = crate::dates::parse_rfc3339(last, true)? + 1;
-    (shown.end != Some(next)).then_some(next)
+    (shown.last() != Some(next)).then_some(next)
 }
 
 pub(super) struct EventRow {
@@ -215,6 +222,8 @@ pub(super) struct Loaded {
     /// The day of the vault's first event, when it leaves part of the time
     /// range out.
     since: Option<String>,
+    /// Everything was read, and has no event of any kind from the vault.
+    silent: bool,
 }
 
 impl Loaded {
@@ -245,6 +254,13 @@ impl Loaded {
                 )
             },
         )
+    }
+
+    /// An empty log isn't one that says that nothing was done.
+    fn silent_notice(&self) -> Option<String> {
+        self.silent.then(|| {
+            "The log has no event of any kind from this vault in this time: nothing used it, or its log wasn't sent or kept then".to_owned()
+        })
     }
 
     fn unread_notice(&self) -> Option<String> {
@@ -294,6 +310,8 @@ struct AuditPage {
     partial: Option<String>,
     /// Where the log starts, when that is inside the time range.
     since: Option<String>,
+    /// It has nothing at all from this vault.
+    silent: Option<String>,
     capped: bool,
     /// The events before the oldest here, when there are more.
     older_url: Option<String>,
@@ -370,7 +388,9 @@ fn load_problem(shell: Shell, err: &AzureError, vault: &str, filter: &AuditFilte
             Problem::vault_not_listed(vault)
         }
         _ => {
-            let same = vault_path(vault, &format!("/audit?{}", filter.query_string()));
+            let same = filter.query_string();
+            let before = with_before(&filter.before);
+            let same = vault_path(vault, &format!("/audit?{same}{before}"));
             Problem::from_azure(err, Need::ReadAuditLogs).returning_to(&same)
         }
     };
@@ -486,7 +506,9 @@ pub(super) async fn load(
     let end = q.period.end_or(crate::azure::secrets::now_ts());
     let since =
         audit::starts_late(&first, q.period.range.days(), end).map(crate::dates::format_date);
+    let read = partial_workspaces.len() + denied + failed + gone;
     Ok(Ok(Loaded {
+        silent: first.is_empty() && events.is_empty() && read == 0 && q.period.before.is_none(),
         events,
         workspaces: ws_count,
         partial_workspaces,
@@ -536,7 +558,13 @@ fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter)
         older_url: None,
         keyring_url: other_log(
             &vault_path(vault, "/audit/keyring"),
-            [&filter.range, &filter.item, &filter.person, &filter.until],
+            [
+                &filter.range,
+                &filter.item,
+                &filter.person,
+                &filter.until,
+                &filter.before,
+            ],
         ),
         shell,
         vault: vault.to_owned(),
@@ -548,6 +576,7 @@ fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter)
         unavailable: None,
         partial: None,
         since: None,
+        silent: None,
         capped: false,
         errors: FieldErrors::new(),
         keyring_activity: state.config.audit_workspace_id.is_some(),
@@ -588,6 +617,7 @@ pub(super) async fn page(
                 .flatten()
                 .collect::<Vec<_>>();
             page.since = loaded.since_notice();
+            page.silent = loaded.silent_notice();
             page.partial = (!notices.is_empty()).then(|| notices.join(" "));
         }
         Ok(Err(u)) => page.unavailable = Some(u),
@@ -611,7 +641,7 @@ pub(super) fn covers(
     let mut said = format!(
         "{log} of {vault} from {} to {}",
         at(end - period.range.seconds()),
-        at(end)
+        at(period.last().unwrap_or(end))
     );
     for (what, value) in filters {
         if let Some(v) = value {
@@ -696,6 +726,7 @@ pub(super) async fn csv(
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
         ("FIRST EVENT", loaded.since_notice()),
+        ("NO EVENTS", loaded.silent_notice()),
         (
             "PERIOD",
             Some(covers(

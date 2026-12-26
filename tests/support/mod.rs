@@ -2046,8 +2046,11 @@ impl RawEvent {
 
 /// The time a query asks for what is before.
 fn before(query: &str) -> Option<&str> {
-    let (_, rest) = query.split_once("TimeGenerated < datetime(")?;
-    Some(rest.split_once(')')?.0)
+    query
+        .split("TimeGenerated < datetime(")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once(')')?.0))
+        .min()
 }
 
 /// The string in `let <name> = "...";`, unescaped.

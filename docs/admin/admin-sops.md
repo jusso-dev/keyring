@@ -152,7 +152,7 @@ Settings and template parameters are described once, in the README (Configuratio
 **Verification.**
 
 - Open **Access** on each vault in Keyring: it lists the group. Check the group's members in Entra ID. A person is listed only for a role given to them directly.
-- For a leaver, run **Activity by one person** on **Audit** for the last 30 days and keep the CSV with the leaver record.
+- For a leaver, run **Activity by one person** on **Audit** for the last 31 days and keep the CSV with the leaver record.
 
 ---
 

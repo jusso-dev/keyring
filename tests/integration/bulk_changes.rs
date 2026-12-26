@@ -790,6 +790,25 @@ async fn a_bulk_change_leads_back_to_the_filtered_list() {
         !html.contains(">db-one</a>") && html.contains(">db-two</a>"),
         "{html}"
     );
+    // A page of the whole list can't be found again after a change.
+    for (at, to) in [
+        ("/v/kv-test/secrets?page=4", "/v/kv-test/secrets"),
+        (
+            "/v/kv-test/secrets?q=&tag=&show=&page=4",
+            "/v/kv-test/secrets",
+        ),
+        (
+            "/v/kv-test/secrets?q=db&page=2",
+            "/v/kv-test/secrets?q=db&#38;page=2",
+        ),
+    ] {
+        f[3].1 = at;
+        let (_, html) = post(&w, review, &f).await;
+        assert!(
+            html.contains(&format!("href=\"{to}\">Back to the secrets</a>")),
+            "{at}: {html}"
+        );
+    }
     // Nowhere but this list.
     for odd in [
         "https://evil.example/",
