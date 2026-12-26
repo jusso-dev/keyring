@@ -656,6 +656,8 @@ pub(crate) struct ArmState {
     pub vaults: Mutex<Vec<serde_json::Value>>,
     pub subscriptions: Mutex<Vec<serde_json::Value>>,
     pub page_size: Mutex<usize>,
+    /// Wait this long before answering a Resource Graph query.
+    pub graph_delay: Mutex<Duration>,
     /// If set, every query fails with this status and Azure error code.
     /// Broken answers, for the fault sweep.
     pub fault: Mutex<Option<fault::Fault>>,
@@ -1413,6 +1415,7 @@ pub(crate) async fn start_arm() -> MockArm {
         vaults: Mutex::new(Vec::new()),
         subscriptions: Mutex::new(Vec::new()),
         page_size: Mutex::new(1000),
+        graph_delay: Mutex::new(Duration::ZERO),
         fail: Mutex::new(None),
         fault: Mutex::new(None),
         requests: Mutex::new(Vec::new()),
@@ -1474,6 +1477,10 @@ async fn resource_graph(
             .unwrap_or_default()
             .to_owned(),
     );
+    let delay = *s.graph_delay.lock().unwrap();
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     if let Some((status, code)) = *s.fail.lock().unwrap() {
         return json_response(
             StatusCode::from_u16(status).unwrap(),

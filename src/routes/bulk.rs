@@ -1155,10 +1155,7 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
                 None => format!("Key Vault answered {status}."),
             },
         ),
-        AzureError::Token(_) => (
-            Done::Denied,
-            "Keyring couldn't get a token for Key Vault as you. Sign in again.".into(),
-        ),
+        AzureError::Token(t) => (Done::Failed, format!("{}.", t.in_short())),
         _ => (Done::Failed, "Keyring couldn't reach Key Vault.".into()),
     }
 }
@@ -1213,7 +1210,7 @@ mod tests {
                 Done::Failed,
                 "Key Vault answered 400 (unrecognised).",
             ),
-            (token(), Done::Denied, "Sign in again."),
+            (token(), Done::Failed, "Sign out and in again."),
             (network(), Done::Failed, "couldn't reach Key Vault"),
             (
                 Failure::InDoubt,

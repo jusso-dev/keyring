@@ -275,7 +275,8 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
 }
 
 /// Every vault the user can see, sorted by name, asked of Azure now. For a
-/// page about the vaults themselves, or before a write or an email.
+/// page about the vaults themselves, and before writing to one of several or
+/// emailing its owners.
 pub async fn list_vaults(
     azure: &AzureClient,
     session: &Session,
@@ -316,14 +317,23 @@ pub(crate) async fn recent_vaults(
     management_url: &str,
     vault: &str,
 ) -> Result<Arc<Vec<Vault>>, AzureError> {
-    let has_it = |all: &Vec<Vault>| {
-        vault.is_empty() || all.iter().any(|v| v.name.eq_ignore_ascii_case(vault))
+    let kept = || {
+        session.cached_vaults_at(Instant::now()).filter(|all| {
+            vault.is_empty() || all.iter().any(|v| v.name.eq_ignore_ascii_case(vault))
+        })
     };
-    if let Some(all) = session
-        .cached_vaults_at(Instant::now())
-        .filter(|a| has_it(a))
-    {
+    if let Some(all) = kept() {
         return Ok(all);
+    }
+    // One page may want the list for several things at once, and several pages
+    // may open together. The first asks and the rest wait for its answer. If
+    // it got none, they ask for themselves, side by side.
+    let first = session.listing_vaults.try_lock();
+    if first.is_err() {
+        drop(session.listing_vaults.lock().await);
+        if let Some(all) = kept() {
+            return Ok(all);
+        }
     }
     list_vaults(azure, session, management_url)
         .await

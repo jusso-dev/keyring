@@ -831,6 +831,20 @@ pub fn note_azure_error(err: &AzureError) {
     note(|d| d.azure = Some((outcome, safe_code(&code))));
 }
 
+/// Do `work` without a word of it in the event: a look-up made after the call
+/// that the event is about, only to word the answer better.
+pub(crate) async fn aside<T>(work: impl Future<Output = T>) -> T {
+    let mut before = None;
+    note(|d| {
+        before = Some((d.azure.clone(), d.kv_request_id.clone(), d.kv_request_kept));
+    });
+    let out = work.await;
+    if let Some((azure, id, kept)) = before {
+        note(|d| (d.azure, d.kv_request_id, d.kv_request_kept) = (azure, id, kept));
+    }
+    out
+}
+
 /// How a call that ended so is recorded: `denied` when Azure or Entra said no,
 /// and `failed` for anything else, with their code, never their message.
 pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {

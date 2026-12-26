@@ -436,7 +436,7 @@ impl AuditSink {
                 + self.in_flight.swap(0, Ordering::Relaxed) as usize;
             self.count_shutdown_drop(left);
             tracing::warn!(
-                dropped = left,
+                dropped = dropped() - before,
                 "audit sink: shutdown grace ran out; events still queued were only written to standard output"
             );
         } else if dropped() > before {

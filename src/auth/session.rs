@@ -311,6 +311,9 @@ pub struct Session {
     /// Dropped with the permissions, and under the same generation: a role
     /// may show more vaults, or fewer.
     vaults: Mutex<Option<CachedVaults>>,
+    /// Held while the vaults are listed, for others who want the same list
+    /// to wait for it. See [`crate::azure::vaults::recent_vaults`].
+    pub(crate) listing_vaults: tokio::sync::Mutex<()>,
     tokens: Mutex<UserTokens>,
     created: Instant,
     /// Nanoseconds since [`created`](Self::created) when last touched.
@@ -1088,6 +1091,7 @@ impl SessionStore {
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
             vaults: Mutex::new(None),
+            listing_vaults: tokio::sync::Mutex::new(()),
             tokens: Mutex::new(tokens),
             created: now,
             last_seen_ns: AtomicU64::new(0),

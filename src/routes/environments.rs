@@ -1085,10 +1085,9 @@ impl WriteError {
         };
         match self {
             Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
-            Self::Check(AzureError::Token(_)) | Self::Write(AzureError::Token(_)) => (
-                EnvWriteStatus::Denied,
-                "Keyring couldn't get a token for Key Vault as you. Sign in again.".to_owned(),
-            ),
+            Self::Check(AzureError::Token(t)) | Self::Write(AzureError::Token(t)) => {
+                (EnvWriteStatus::Failed, format!("{}.", t.in_short()))
+            }
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,
                 "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),

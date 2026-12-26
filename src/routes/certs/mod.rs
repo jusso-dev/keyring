@@ -37,7 +37,7 @@ pub(super) fn new_name_problem(name: &str) -> Option<String> {
 /// can't tell a request in progress from a name in use, so that is looked up.
 pub(super) async fn not_free(certs: &CertsApi<'_>, name: &str, err: &AzureError) -> NotFree {
     match NotFree::of(err) {
-        NotFree::Busy => match certs.pending(name).await {
+        NotFree::Busy => match crate::audit::aside(certs.pending(name)).await {
             Ok(Some(op)) if !op.terminal() => NotFree::Requested,
             _ => NotFree::Busy,
         },

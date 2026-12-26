@@ -78,7 +78,7 @@ pub fn reason(e: &AzureError) -> String {
             "Azure was throttling requests. Try again in a minute".into()
         }
         AzureError::Network(_) => "Couldn't reach Azure Resource Graph".into(),
-        AzureError::Token(_) => "Sign-in needs refreshing".into(),
+        AzureError::Token(t) => t.in_short().into(),
         _ => "Azure Resource Graph returned an error".into(),
     }
 }

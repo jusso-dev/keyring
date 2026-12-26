@@ -220,6 +220,22 @@ pub enum TokenError {
     Unreachable(String),
 }
 
+impl TokenError {
+    /// The same for a row or a note: why this one thing couldn't be read or
+    /// written. No full stop, as it may be followed by more.
+    pub(crate) fn in_short(&self) -> &'static str {
+        match self {
+            Self::SignInAgain | Self::WantsMore { .. } => {
+                "Sign-in needs refreshing. Sign out and in again"
+            }
+            Self::MfaStillNeeded { .. } => "Entra ID keeps asking for a stronger sign-in",
+            Self::ConsentNeeded => "Your organisation hasn't approved Keyring for this yet",
+            Self::Refused { .. } => "Entra ID wouldn't let Keyring act for you",
+            Self::Unreachable(_) => "Keyring couldn't reach Entra ID. Try again in a moment",
+        }
+    }
+}
+
 impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

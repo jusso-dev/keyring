@@ -90,7 +90,7 @@ pub fn reason(err: &AzureError) -> String {
         AzureError::Network(_) => {
             "Couldn't reach it. It may only be reachable on a private network".into()
         }
-        AzureError::Token(_) => "Sign-in needs refreshing".into(),
+        AzureError::Token(t) => t.in_short().into(),
         _ => "Azure returned an error".into(),
     }
 }

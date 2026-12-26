@@ -664,10 +664,7 @@ fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, 
         Err(AzureError::Status { status, .. }) => {
             (Written::Failed, format!("Key Vault answered {status}."))
         }
-        Err(AzureError::Token(_)) => (
-            Written::Denied,
-            "Keyring couldn't get a token for Key Vault as you. Sign in again.".into(),
-        ),
+        Err(AzureError::Token(t)) => (Written::Failed, format!("{}.", t.in_short())),
         Err(_) => (Written::Failed, "Keyring couldn't reach Key Vault.".into()),
     }
 }
@@ -1029,7 +1026,7 @@ mod tests {
                 Written::Failed,
                 "Key Vault answered 500",
             ),
-            (token, Written::Denied, "Sign in again"),
+            (token, Written::Failed, "Sign out and in again."),
             (
                 AzureError::Network("refused".into()),
                 Written::Failed,

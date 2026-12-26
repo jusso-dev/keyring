@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use axum::http::{Method, StatusCode};
+
 use crate::audit_sink::sink_settings;
 use crate::bug_history_props::Rng;
 use crate::route_sweep::{fill, routes};
@@ -298,5 +300,51 @@ async fn a_bulk_change_refused_in_part_isnt_logged_as_denied() {
             .unwrap_or_else(|| panic!("{rows:#?}"));
         assert_eq!(whole["Outcome"], outcome, "{refused:?}: {rows:#?}");
         assert_eq!(whole["ReasonCode"].as_str().unwrap_or_default(), code);
+    }
+}
+
+/// A name that isn't free is looked up again to say why. The event is about
+/// the write that was refused, not about what that look-up met.
+#[tokio::test]
+async fn a_look_up_to_explain_a_conflict_stays_out_of_the_event() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = audited(&ingest, &identity).await;
+    let issuers = &w.kv.state.cert_extra.issuers;
+    issuers.lock().unwrap().push("DigiCert-OV".into());
+    let put = |path: &str| (Method::PUT, path.to_owned(), 409, "Conflict");
+    let get = |path: &str| (Method::GET, path.to_owned(), 403, "ForbiddenByRbac");
+    let post = |path: &str| (Method::POST, path.to_owned(), 409, "Conflict");
+    *w.kv.state.fail_each.lock().unwrap() = vec![
+        put("/secrets/taken$"),
+        get("/deletedsecrets/taken"),
+        post("/certificates/pub-tls/create"),
+        get("/certificates/pub-tls/pending"),
+    ];
+    let secret = [("name", "taken"), ("value", "x"), ("enabled", "on")];
+    for (n, (path, form)) in [
+        ("/v/kv-test/secrets/-/new", &secret[..]),
+        ("/v/kv-test/certificates/-/new", &NEW_CERTIFICATE[..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = w.kv.state.client_request_ids.lock().unwrap().len();
+        let res = w.post(path, form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let rows = events(&w, &ingest, n, 1).await;
+        let row = &rows[0];
+        assert_eq!(row["ReasonCode"], "Conflict", "{path}: {row}");
+        assert_eq!(row["Outcome"], "failed", "{path}: {row}");
+        // The ID joins the event to the write in Key Vault's own log.
+        let ids = w.kv.state.client_request_ids.lock().unwrap()[before..].to_vec();
+        let log = w.kv.state.log.lock().unwrap().clone();
+        let calls = &log[log.len() - ids.len()..];
+        let write = calls
+            .iter()
+            .position(|l| l.starts_with("PUT") || l.ends_with("/create"))
+            .unwrap();
+        assert!(write + 1 < ids.len(), "{calls:?}: looked up after it");
+        assert_eq!(row["KvRequestId"], ids[write].as_str(), "{calls:?}: {row}");
     }
 }

@@ -274,7 +274,7 @@ pub(crate) fn arm_reason(e: &AzureError) -> String {
         }
         AzureError::Status { status: 404, .. } => "Azure couldn't find the vault".into(),
         AzureError::Network(_) => "Keyring couldn't reach Azure Resource Manager".into(),
-        AzureError::Token(_) => "Sign-in needs refreshing. Sign out and in again".into(),
+        AzureError::Token(t) => t.in_short().into(),
         AzureError::Unreadable => "Azure's answer wasn't one Keyring could read".into(),
         _ => "Azure returned an error".into(),
     }

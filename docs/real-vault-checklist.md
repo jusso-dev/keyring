@@ -14,7 +14,7 @@ Use a test tenant or a test resource group, and test vaults that hold nothing th
 
 The "Code" column names where Keyring depends on the behaviour, so you know what to change if it differs.
 
-Twenty-one of the Key Vault REST rows can be re-run by a test against a throwaway vault, from Key Vault's side (the REST answers, not Keyring's pages). See [real-vault-automation.md](real-vault-automation.md) for which.
+Twenty-six of the Key Vault REST rows can be re-run by a test against a throwaway vault, from Key Vault's side (the REST answers, not Keyring's pages). See [real-vault-automation.md](real-vault-automation.md) for which.
 
 ## Sign-in and tokens
 

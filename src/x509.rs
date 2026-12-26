@@ -4,8 +4,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use x509_cert::Certificate;
+use x509_cert::der::asn1::AnyRef;
 use x509_cert::der::{Decode, Encode};
-use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
 use zeroize::Zeroizing;
 
@@ -29,12 +29,8 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
     let mut sans = Vec::new();
     if let Some(exts) = tbs.extensions() {
         for ext in exts {
-            if ext.extn_id == x509_cert::der::oid::db::rfc5280::ID_CE_SUBJECT_ALT_NAME
-                && let Ok(san) = SubjectAltName::from_der(ext.extn_value.as_bytes())
-            {
-                for name in san.0 {
-                    sans.push(shown_name(&name).unwrap_or_else(|| UNREADABLE_NAME.to_owned()));
-                }
+            if ext.extn_id == x509_cert::der::oid::db::rfc5280::ID_CE_SUBJECT_ALT_NAME {
+                sans.extend(shown_names(ext.extn_value.as_bytes()));
             }
         }
     }
@@ -59,6 +55,23 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
 /// Listed for a name of a kind Keyring can't read, so that a certificate
 /// never seems to have fewer names than it does.
 const UNREADABLE_NAME: &str = "a name of another kind";
+
+/// Each name in a subject alternative name, read by itself: one that can't be
+/// mustn't hide the rest.
+fn shown_names(der: &[u8]) -> Vec<String> {
+    let unreadable = || UNREADABLE_NAME.to_owned();
+    let Ok(names) = Vec::<AnyRef<'_>>::from_der(der) else {
+        return vec![unreadable()];
+    };
+    names
+        .iter()
+        .map(|name| {
+            let name = GeneralName::from_der(&name.to_der().ok()?).ok()?;
+            shown_name(&name)
+        })
+        .map(|shown| shown.unwrap_or_else(unreadable))
+        .collect()
+}
 
 fn shown_name(name: &GeneralName) -> Option<String> {
     Some(match name {
@@ -282,8 +295,31 @@ pub(crate) mod tests {
                 "upn@keyring.test",
             ]
         );
-        // An address of a length that no address has.
-        assert_eq!(shown_ip(&[192, 0, 2]), None);
+    }
+
+    /// One name that can't be read is said to be there, and hides no other.
+    #[test]
+    fn an_unreadable_name_hides_no_other() {
+        let dns = [&[0x82, 9][..], b"a.example"].concat();
+        for odd in [
+            // An address of a length that no address has.
+            &[0x87, 3, 192, 0, 2][..],
+            // A DNS name with a byte that isn't ASCII.
+            &[0x82, 2, b'a', 0xe9],
+            // An X.400 address, and a kind that doesn't exist.
+            &[0xa3, 2, 0x30, 0],
+            &[0x8e, 1, 0],
+        ] {
+            for names in [[odd, &dns], [&dns, odd]] {
+                let body = names.concat();
+                let der = [&[0x30, body.len() as u8][..], &body].concat();
+                let mut shown = shown_names(&der);
+                shown.sort();
+                assert_eq!(shown, [UNREADABLE_NAME, "a.example"], "{odd:?}");
+            }
+        }
+        assert_eq!(shown_names(b"junk"), [UNREADABLE_NAME]);
+        assert_eq!(shown_names(&[0x30, 0]), [""; 0]);
     }
 
     /// Read once for each of a hundred thousand headers, this would take hours.

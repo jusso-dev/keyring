@@ -360,3 +360,33 @@ async fn only_a_good_list_of_vaults_is_kept() {
         "{html}"
     );
 }
+
+/// Opened together with nothing kept yet, pages that each want the list for
+/// several things ask for it once between them.
+#[tokio::test]
+async fn pages_opened_together_list_the_vaults_once() {
+    let w = three_vaults().await;
+    *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(150);
+    let page = |path: &'static str| w.page(path);
+    let (a, b, c, d) = tokio::join!(
+        page("/v/kv-one/secrets/db-password"),
+        page("/v/kv-two/secrets/db-password"),
+        page("/v/kv-new/secrets/db-password"),
+        page("/search?q=db"),
+    );
+    for (status, html) in [a, b, c, d] {
+        assert_eq!(status, StatusCode::OK, "{html}");
+    }
+    assert_eq!(asked(&w), 1);
+    // The one that asked got no answer: the others ask for themselves, and
+    // not one after another.
+    let w = three_vaults().await;
+    *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(150);
+    *w.arm.state.fail.lock().unwrap() = Some((403, "AuthorizationFailed"));
+    let started = std::time::Instant::now();
+    let search = || w.page("/search?q=db");
+    let _ = tokio::join!(search(), search(), search(), search(), search());
+    assert_eq!(asked(&w), 5);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(700), "{took:?}");
+}

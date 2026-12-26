@@ -559,7 +559,7 @@ pub(crate) async fn create(
         // what was typed.
         Err(e @ AzureError::Status { status: 409, .. }) => {
             let mut why = NotFree::of(&e);
-            if why == NotFree::Busy && is_soft_deleted(&api, &name).await {
+            if why == NotFree::Busy && crate::audit::aside(is_soft_deleted(&api, &name)).await {
                 why = NotFree::Deleted;
             }
             let (errors, clash) = match why {
