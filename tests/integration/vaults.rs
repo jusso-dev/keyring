@@ -361,6 +361,34 @@ async fn only_a_good_list_of_vaults_is_kept() {
     );
 }
 
+/// Somebody with a role on a secret and none on its vault, as a share gives:
+/// Azure lists them no such vault. Its page wants the list for several things,
+/// and asks once for them all.
+#[tokio::test]
+async fn a_page_of_a_vault_azure_doesnt_list_asks_for_the_list_once() {
+    for listed in [vec![], vec![support::vault_row("kv-two", "sub-a", true)]] {
+        let w = support::world_with(&[("KEYRING_SHARING", "true")]).await;
+        w.kv.state.put("db-password", "x");
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        w.kv.state.add_key_with("app-key", "RSA", |_| {});
+        *w.arm.state.vaults.lock().unwrap() = listed;
+        *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(50);
+        for (n, path) in [
+            "/v/kv-test/secrets/db-password",
+            "/v/kv-test/certificates/web-tls",
+            "/v/kv-test/keys/app-key",
+            "/v/kv-test/secrets",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (status, _) = w.page(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(asked(&w), n + 1, "{path}");
+        }
+    }
+}
+
 /// Opened together with nothing kept yet, pages that each want the list for
 /// several things ask for it once between them.
 #[tokio::test]

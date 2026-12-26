@@ -131,6 +131,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - A report with Keyring's name left off, and no other given, ended with "Prepared by Security report".
 - A vault with a name like `kv-pay-prod-dr` wasn't counted as production, and was in a group of its own on **Environments**.
 - With more than 8 vaults, **Environments** said that it showed the first 8 and not which it left out, which are those nearest production. It names them.
+- For somebody with a role on a secret, certificate or key and none on its vault, as a share gives, each item's page asked Azure for their list of vaults up to five times at once. That is most of what Azure answers one person in five seconds, so their next page waited. It asks once.
 - A bookmarked group on **Environments** that has gone gave an empty page and CSV, as if it had no secrets.
 - With seven or more vaults that never answer, Home showed no summary at all, however often it was reloaded. It shows what it could read.
 - The vault list said that audit logs were off when they only go somewhere other than Log Analytics.

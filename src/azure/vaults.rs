@@ -326,18 +326,26 @@ pub(crate) async fn recent_vaults(
         return Ok(all);
     }
     // One page may want the list for several things at once, and several pages
-    // may open together. The first asks and the rest wait for its answer. If
-    // it got none, they ask for themselves, side by side.
-    let first = session.listing_vaults.try_lock();
-    if first.is_err() {
-        drop(session.listing_vaults.lock().await);
-        if let Some(all) = kept() {
-            return Ok(all);
-        }
-    }
-    list_vaults(azure, session, management_url)
-        .await
-        .map(Arc::new)
+    // may open together. The first asks and the rest wait for its answer,
+    // which is theirs too when their vault isn't in it: somebody with a role
+    // on one secret may be listed no vault, on every page. If it got none,
+    // they ask for themselves, side by side.
+    let ask = || async {
+        let all = list_vaults(azure, session, management_url).await;
+        all.map(Arc::new)
+    };
+    let Ok(mut told) = session.listing_vaults.try_lock() else {
+        let told = session.listing_vaults.lock().await.clone();
+        return match told {
+            Some((asked, all)) if asked == session.permissions_generation() => Ok(all),
+            _ => ask().await,
+        };
+    };
+    *told = None;
+    let generation = session.permissions_generation();
+    let all = ask().await;
+    *told = all.as_ref().ok().map(|all| (generation, all.clone()));
+    all
 }
 
 #[derive(Deserialize)]

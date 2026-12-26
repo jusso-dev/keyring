@@ -259,6 +259,9 @@ struct CachedVaults {
     vaults: Arc<Vec<crate::azure::vaults::Vault>>,
 }
 
+/// The generation a list of vaults was asked under, and the list.
+type ToldVaults = (u64, Arc<Vec<crate::azure::vaults::Vault>>);
+
 #[derive(Default)]
 struct PermissionsCache {
     generation: u64,
@@ -326,8 +329,9 @@ pub struct Session {
     /// may show more vaults, or fewer.
     vaults: Mutex<Option<CachedVaults>>,
     /// Held while the vaults are listed, for others who want the same list
-    /// to wait for it. See [`crate::azure::vaults::recent_vaults`].
-    pub(crate) listing_vaults: tokio::sync::Mutex<()>,
+    /// to wait for it. Inside is what they waited for, with the generation it
+    /// was asked under. See [`crate::azure::vaults::recent_vaults`].
+    pub(crate) listing_vaults: tokio::sync::Mutex<Option<ToldVaults>>,
     tokens: Mutex<UserTokens>,
     created: Instant,
     /// Nanoseconds since [`created`](Self::created) when last touched.
@@ -788,6 +792,10 @@ impl Session {
             .map
             .retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
         lock(&self.vaults).take_if(|c| now.saturating_duration_since(c.read_at) >= LIST_TTL);
+        // Whoever waited for it has it by now.
+        if let Ok(mut told) = self.listing_vaults.try_lock() {
+            *told = None;
+        }
     }
 
     fn last_seen(&self) -> Instant {
@@ -1174,7 +1182,7 @@ impl SessionStore {
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
             vaults: Mutex::new(None),
-            listing_vaults: tokio::sync::Mutex::new(()),
+            listing_vaults: tokio::sync::Mutex::new(None),
             tokens: Mutex::new(tokens),
             created: now,
             last_seen_ns: AtomicU64::new(0),
