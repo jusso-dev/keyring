@@ -95,21 +95,12 @@ pub fn reason(err: &AzureError) -> String {
     }
 }
 
-/// Run `read` for each vault, [`CONCURRENCY`] at a time, each within
-/// [`VAULT_TIMEOUT`], giving up on whatever is left at [`DEADLINE`].
+/// Run `read` for each vault, as many at a time and each for as long as
+/// `limits` allow, giving up on whatever is left at the deadline.
 ///
 /// `read` returns what it found and, if part or all of the vault couldn't
 /// be read, the reason. A vault with a reason is listed in `skipped` and
 /// what it did find is still kept.
-pub async fn read_each<T, F, Fut>(vaults: impl IntoIterator<Item = String>, read: F) -> Fanned<T>
-where
-    T: Send + 'static,
-    F: FnMut(String) -> Fut,
-    Fut: Future<Output = (T, Option<String>)> + Send + 'static,
-{
-    read_each_within(vaults, read, Limits::STANDARD).await
-}
-
 pub(crate) async fn read_each_within<T, F, Fut>(
     vaults: impl IntoIterator<Item = String>,
     mut read: F,

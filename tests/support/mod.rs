@@ -770,6 +770,8 @@ pub(crate) struct ArmState {
 pub(crate) struct AuthzMock {
     /// Active role assignments: (scope, role GUID, principal ID, type).
     pub assignments: Vec<(String, String, String, String)>,
+    /// Who has a condition on every role they are given, by principal ID.
+    pub conditional: Vec<String>,
     /// PIM eligible assignments, the same shape.
     pub eligible: Vec<(String, String, String, String)>,
     /// Role definitions by GUID: (role name, data actions).
@@ -1263,7 +1265,11 @@ impl AuthzMock {
     }
 }
 
-fn assignment_json(kind: &str, a: &(String, String, String, String)) -> serde_json::Value {
+fn assignment_json(
+    kind: &str,
+    a: &(String, String, String, String),
+    conditional: &[String],
+) -> serde_json::Value {
     json!({
         "id": format!("{}/providers/Microsoft.Authorization/{kind}/{}", a.0, a.2),
         "properties": {
@@ -1271,6 +1277,7 @@ fn assignment_json(kind: &str, a: &(String, String, String, String)) -> serde_js
             "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.1),
             "principalId": a.2,
             "principalType": a.3,
+            "condition": conditional.contains(&a.2).then_some("@Resource[Microsoft.KeyVault/vaults/secrets:name] StringEquals 'x'"),
         }
     })
 }
@@ -1354,7 +1361,7 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         let mut value: Vec<_> = m
             .assignments
             .iter()
-            .map(|a| assignment_json("roleAssignments", a))
+            .map(|a| assignment_json("roleAssignments", a, &m.conditional))
             .collect();
         // Shares (#286) are role assignments too: ARM lists them, with
         // their description, beside the rest.
@@ -1379,7 +1386,7 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
             .eligible
             .iter()
             .filter(|a| !at_scope || !a.0.to_ascii_lowercase().starts_with(&below))
-            .map(|a| assignment_json("roleEligibilityScheduleInstances", a))
+            .map(|a| assignment_json("roleEligibilityScheduleInstances", a, &m.conditional))
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }

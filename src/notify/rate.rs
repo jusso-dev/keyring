@@ -178,11 +178,6 @@ impl RateLimit {
         }
     }
 
-    /// The default: 20 an hour, 10,000 pairs.
-    pub fn hourly(per_hour: u32) -> Self {
-        Self::new(per_hour, Duration::from_secs(3600), DEFAULT_MAX_ENTRIES)
-    }
-
     /// Most emails of one type to one mailbox in a window.
     pub fn most(&self) -> u32 {
         self.per_window

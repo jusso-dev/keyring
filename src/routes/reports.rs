@@ -210,7 +210,7 @@ pub(super) async fn page(
     let continuous_url = format!(
         "{}/reports/executive?{}",
         state.config.base_url.trim_end_matches('/'),
-        opts.query_string(None)
+        opts.query_string()
     );
 
     Ok(no_store(

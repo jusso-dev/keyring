@@ -628,3 +628,30 @@ async fn a_refusal_is_logged_with_the_rule_it_broke() {
         assert_eq!(before, crate::hardening::kv_snapshot(&w), "{what}");
     }
 }
+
+/// Signing out where nobody is signed in does nothing, and the event says
+/// that: it isn't a sign-out that worked.
+#[tokio::test]
+async fn a_sign_out_with_no_session_is_logged_as_that() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut w = audited(&ingest, &identity).await;
+    for (cookie, code) in [
+        (w.cookie.clone(), ""),
+        // The same again: the session has gone.
+        (w.cookie.clone(), "no_session"),
+        ("other=1".to_owned(), "no_session"),
+    ] {
+        let skip = ingest.state.rows().len();
+        w.cookie = cookie;
+        let res = w.post("/auth/sign-out", &[]).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let rows = events(&w, &ingest, skip, 1).await;
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_eq!(rows[0]["Action"], "session.sign_out", "{rows:#?}");
+        let said = rows[0]["ReasonCode"].as_str().unwrap_or_default();
+        assert_eq!(said, code, "{rows:#?}");
+        let outcome = if code.is_empty() { "success" } else { "failed" };
+        assert_eq!(rows[0]["Outcome"], outcome, "{rows:#?}");
+    }
+}

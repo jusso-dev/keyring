@@ -793,6 +793,32 @@ async fn a_role_is_on_the_row_of_the_item_it_was_given_on() {
     }
 }
 
+/// A condition narrows what a role allows, so a role with one is never shown
+/// as if it had none.
+#[tokio::test]
+async fn a_role_with_a_condition_says_so() {
+    let w = world(true).await;
+    w.arm.state.authz.lock().unwrap().conditional = vec![BOB.into()];
+    let with = |html: &str, who: &str| {
+        let at = html.find(who).expect(who);
+        let end = html[at..].find("</tr>").unwrap();
+        html[at..at + end].contains("(with a condition)")
+    };
+    let html = page(&w).await;
+    assert!(with(&html, BOB) && !with(&html, CAROL), "{html}");
+    let (_, csv) = get_csv(&w).await;
+    let bob = &line(&csv, "db-password")[12];
+    assert!(
+        bob.contains("Key Vault Secrets User, with a condition"),
+        "{bob}"
+    );
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(with(&html, BOB) && !with(&html, CAROL), "{html}");
+    let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+    let row = csv.lines().find(|l| l.starts_with(CAROL)).unwrap();
+    assert!(row.ends_with(",No"), "{row}");
+}
+
 #[tokio::test]
 async fn an_access_policy_vault() {
     let w = world(true).await;

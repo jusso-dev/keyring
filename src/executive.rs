@@ -263,9 +263,9 @@ impl ReportOptions {
     }
 
     /// URL query string for bookmarkable continuous reporting links.
-    pub fn query_string(&self, format: Option<&str>) -> String {
+    pub fn query_string(&self) -> String {
         let enc = crate::auth::return_to::encode;
-        let mut qs = format!(
+        format!(
             "client={}&title={}&prepared_by={}&period={}&theme={}&scope={}&white_label={}&charts={}&vaults={}&envs={}&actions={}",
             enc(&self.client_name),
             enc(&self.report_title),
@@ -278,12 +278,7 @@ impl ReportOptions {
             if self.include_vaults { "1" } else { "0" },
             if self.include_environments { "1" } else { "0" },
             if self.include_actions { "1" } else { "0" },
-        );
-        if let Some(fmt) = format {
-            qs.push_str("&format=");
-            qs.push_str(fmt);
-        }
-        qs
+        )
     }
 
     pub fn display_client(&self) -> &str {

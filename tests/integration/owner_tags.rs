@@ -1152,3 +1152,25 @@ async fn the_form_says_what_the_addresses_are_emailed_about() {
         assert_eq!(said.contains("Keyring emails it when"), owner, "{said}");
     }
 }
+
+/// An owner taken off a secret between the check and the read isn't lost on
+/// the way: with an owner required, the copy isn't made.
+#[tokio::test]
+async fn a_copy_whose_owner_went_before_the_read_is_refused() {
+    let w = support::world_with(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.put_with("db", "x", |v| {
+        v.tags.insert("owner".into(), "ann@example.com".into());
+    });
+    let to = |name| [("to_vault", "kv-test"), ("to_name", name), ("tags", "on")];
+    let copy = "/v/kv-test/secrets/db/copy";
+    assert_eq!(
+        w.post(copy, &to("one")).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    *w.kv.state.tags_on_value_read.lock().unwrap() = Some(Default::default());
+    let res = w.post(copy, &to("two")).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(w.kv.state.current("one").is_some());
+    assert!(w.kv.state.current("two").is_none());
+}

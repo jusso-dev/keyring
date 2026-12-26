@@ -491,3 +491,22 @@ async fn a_name_purged_after_the_preview_isnt_called_deleted() {
     );
     assert!(w.kv.state.current("late").is_none());
 }
+
+/// A row whose tags have no room beside the ones the secret keeps isn't
+/// written, and says why. The rest of the file is.
+#[tokio::test]
+async fn a_row_with_too_many_tags_to_keep_is_left_out() {
+    let w = support::world().await;
+    w.kv.state.put_with("full", "old", |v| {
+        v.tags = (0..15).map(|i| (format!("t{i}"), "v".into())).collect();
+    });
+    let file = b"name,value,tags\nfull,new,one-more=v\nfine,new,one-more=v\n";
+    let (_, html) = preview(&w, file, "s.csv").await;
+    let (_, html) = confirm(&w, &html).await;
+    assert!(
+        html.contains("would pass Key Vault&#39;s 15 tags"),
+        "{html}"
+    );
+    assert_eq!(w.kv.state.current("full").unwrap().value, "old");
+    assert_eq!(w.kv.state.current("fine").unwrap().value, "new");
+}

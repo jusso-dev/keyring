@@ -792,6 +792,40 @@ async fn uploading_a_new_version_keeps_the_other_tags() {
     assert_eq!(tags["env"], "test");
 }
 
+/// With no room for the tags it has and the new ones, nothing is uploaded
+/// and none are dropped without a word.
+#[tokio::test]
+async fn a_new_version_with_too_many_tags_to_keep_is_refused() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    let tags = (0..15).map(|i| (format!("t{i}"), "v".to_owned())).collect();
+    w.kv.state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("web-tls")
+        .unwrap()
+        .versions[0]
+        .tags = tags;
+    let extra = [
+        Part::Text("tag-name-1", "one-more"),
+        Part::Text("tag-value-1", "v"),
+    ];
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &extra).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let form = [("upload_id", id.as_str())];
+    let res = w
+        .post("/v/kv-test/certificates/-/upload/confirm", &form)
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("would pass Key Vault&#39;s 15 tags"),
+        "{html}"
+    );
+    assert!(w.kv.state.imports.lock().unwrap().is_empty());
+}
+
 /// Disabling doesn't make a new version, but it is still a change.
 #[tokio::test]
 async fn a_disable_since_the_check_page_is_not_undone() {
