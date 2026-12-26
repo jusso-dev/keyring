@@ -13,7 +13,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
 use super::json_response;
-use super::keyvault::KvState;
+use super::keyvault::{KvState, Retention};
 
 #[derive(Clone, Debug)]
 pub(crate) struct CertVersion {
@@ -148,7 +148,27 @@ fn deleted_name_conflict() -> Response {
     )
 }
 
+/// "When a pending request's state is inProgress, create (and import)
+/// operations will fail with an http status code of 409".
+fn pending_conflict(s: &KvState, name: &str) -> Option<Response> {
+    settle(s, name);
+    let certs = s.certs.lock().unwrap();
+    let pending = certs.get(name)?.pending.as_ref()?;
+    (pending["status"] == "inProgress").then(|| {
+        json_response(
+            StatusCode::CONFLICT,
+            json!({"error": {"code": "Conflict", "message": "A new key vault certificate can not be created or imported while a pending key vault certificate's status is inProgress."}}),
+        )
+    })
+}
+
 /// A 400 with Key Vault's own message, which Keyring now shows.
+/// A certificate needs a secret and a key of its own name, so it can't have
+/// the name of one that is already there.
+fn name_conflict(s: &KvState, name: &str) -> Option<Response> {
+    s.plain_item_has(name).then(|| err(409, "Conflict"))
+}
+
 fn bad_request(message: &str) -> Response {
     json_response(
         StatusCode::BAD_REQUEST,
@@ -205,8 +225,8 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-fn attrs(v: &CertVersion) -> Value {
-    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": "Recoverable+Purgeable"});
+fn attrs(v: &CertVersion, retention: Retention) -> Value {
+    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": retention.0, "recoverableDays": retention.1});
     if let Some(e) = v.exp {
         a["exp"] = json!(e);
     }
@@ -216,21 +236,21 @@ fn attrs(v: &CertVersion) -> Value {
     a
 }
 
-fn item(b: &str, name: &str, v: &CertVersion, with_version: bool) -> Value {
+fn item(b: &str, r: Retention, name: &str, v: &CertVersion, with_version: bool) -> Value {
     let id = if with_version {
         format!("{b}/certificates/{name}/{}", v.version)
     } else {
         format!("{b}/certificates/{name}")
     };
-    let mut out = json!({"id": id, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"id": id, "attributes": attrs(v, r), "tags": v.tags});
     if let Some(d) = &v.der {
         out["x5t"] = json!(thumb(d));
     }
     out
 }
 
-fn bundle(b: &str, name: &str, c: &StoredCert, v: &CertVersion) -> Value {
-    let mut out = item(b, name, v, true);
+fn bundle(b: &str, r: Retention, name: &str, c: &StoredCert, v: &CertVersion) -> Value {
+    let mut out = item(b, r, name, v, true);
     if let Some(d) = &v.der {
         out["cer"] = json!(STANDARD.encode(d));
     }
@@ -244,6 +264,10 @@ fn bundle(b: &str, name: &str, c: &StoredCert, v: &CertVersion) -> Value {
 struct PageQuery {
     #[serde(rename = "$skiptoken")]
     skip: Option<usize>,
+    /// "Specifies whether to include certificates which are not completely
+    /// provisioned."
+    #[serde(rename = "includePending", default)]
+    include_pending: bool,
 }
 
 fn page(items: Vec<Value>, q: &PageQuery, uri: &Uri, b: &str) -> Response {
@@ -252,7 +276,12 @@ fn page(items: Vec<Value>, q: &PageQuery, uri: &Uri, b: &str) -> Response {
     let mut out = json!({"value": items[start.min(end)..end].to_vec(), "nextLink": null});
     if end < items.len() {
         let path = uri.path().splitn(3, '/').nth(2).unwrap_or_default();
-        out["nextLink"] = json!(format!("{b}/{path}?api-version=7.5&$skiptoken={end}"));
+        let also = if q.include_pending {
+            "&includePending=true"
+        } else {
+            ""
+        };
+        out["nextLink"] = json!(format!("{b}/{path}?api-version=7.5&$skiptoken={end}{also}"));
     }
     json_response(StatusCode::OK, out)
 }
@@ -271,7 +300,15 @@ async fn list(
         .lock()
         .unwrap()
         .iter()
-        .filter_map(|(n, c)| c.versions.last().map(|v| item(&b, n, v, false)))
+        .filter(|(_, c)| {
+            let issued = c.versions.iter().any(|v| v.der.is_some());
+            q.include_pending || issued || c.pending.is_none()
+        })
+        .filter_map(|(n, c)| {
+            c.versions
+                .last()
+                .map(|v| item(&b, s.retention(), n, v, false))
+        })
         .collect();
     page(items, &q, &uri, &b)
 }
@@ -297,7 +334,7 @@ async fn versions(
     page(
         c.versions
             .iter()
-            .map(|v| item(&b, &name, v, true))
+            .map(|v| item(&b, s.retention(), &name, v, true))
             .collect(),
         &q,
         &uri,
@@ -315,7 +352,7 @@ async fn get_current(
     match s.certs.lock().unwrap().get(&name) {
         Some(c) => json_response(
             StatusCode::OK,
-            bundle(&b, &name, c, c.versions.last().unwrap()),
+            bundle(&b, s.retention(), &name, c, c.versions.last().unwrap()),
         ),
         None => err(404, "CertificateNotFound"),
     }
@@ -333,7 +370,7 @@ async fn get_version(
         return err(404, "CertificateNotFound");
     };
     match c.versions.iter().find(|v| v.version == version) {
-        Some(v) => json_response(StatusCode::OK, bundle(&b, &name, c, v)),
+        Some(v) => json_response(StatusCode::OK, bundle(&b, s.retention(), &name, c, v)),
         None => err(404, "CertificateNotFound"),
     }
 }
@@ -388,7 +425,7 @@ async fn update_version(
     }
     let certs = s.certs.lock().unwrap();
     let c = &certs[&name];
-    json_response(StatusCode::OK, bundle(&b, &name, c, &v))
+    json_response(StatusCode::OK, bundle(&b, s.retention(), &name, c, &v))
 }
 
 /// "Get Certificate Issuers".
@@ -409,15 +446,23 @@ async fn issuers(
     json_response(StatusCode::OK, json!({"value": items, "nextLink": null}))
 }
 
-/// "Update Certificate Operation": records `cancellation_requested`.
+/// "Update Certificate Operation": records `cancellation_requested`, the
+/// only thing it takes, and only as `true`.
 async fn cancel_pending(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
+    Query(asked): Query<Asked>,
     body: String,
 ) -> Response {
     let body: Value = serde_json::from_str(&body).unwrap();
+    if body != json!({"cancellation_requested": true}) {
+        return err(400, "BadParameter");
+    }
     let mut certs = s.certs.lock().unwrap();
-    match certs.get_mut(&name).and_then(|c| c.pending.as_mut()) {
+    let pending = certs.get_mut(&name).and_then(|c| c.pending.as_mut());
+    match pending.filter(|p| asked.is(p)) {
+        // "If the request isn't 'inProgress', an http status of 400".
+        Some(p) if p["status"] != "inProgress" => err(400, "BadParameter"),
         Some(p) => {
             p["cancellation_requested"] = body["cancellation_requested"].clone();
             json_response(StatusCode::OK, p.clone())
@@ -426,13 +471,29 @@ async fn cancel_pending(
     }
 }
 
+/// "If request_id is specified in the query, it acts like a filter."
+#[derive(serde::Deserialize)]
+struct Asked {
+    request_id: Option<String>,
+}
+
+impl Asked {
+    fn is(&self, pending: &Value) -> bool {
+        self.request_id
+            .as_deref()
+            .is_none_or(|id| pending["request_id"] == id)
+    }
+}
+
 /// "Delete Certificate Operation".
 async fn delete_pending(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
+    Query(asked): Query<Asked>,
 ) -> Response {
     let mut certs = s.certs.lock().unwrap();
-    match certs.get_mut(&name).and_then(|c| c.pending.take()) {
+    let pending = certs.get_mut(&name).map(|c| &mut c.pending);
+    match pending.and_then(|p| p.take_if(|p| asked.is(p))) {
         Some(p) => json_response(StatusCode::OK, p),
         None => err(404, "PendingCertificateNotFound"),
     }
@@ -532,6 +593,12 @@ async fn import(
     if s.deleted_certs.lock().unwrap().contains_key(&name) {
         return deleted_name_conflict();
     }
+    if let Some(busy) = pending_conflict(&s, &name) {
+        return busy;
+    }
+    if let Some(taken) = name_conflict(&s, &name) {
+        return taken;
+    }
     if let Some(refused) = super::keyvault::tag_problem(&body) {
         return refused;
     }
@@ -545,6 +612,15 @@ async fn import(
     {
         return bad_request(
             "The specified PEM X.509 certificate content is in an unexpected format. Please check if certificate is in valid PEM format.",
+        );
+    }
+    // <https://learn.microsoft.com/azure/key-vault/certificates/faq>
+    let between_blocks = value
+        .lines()
+        .any(|l| l.contains([' ', '=']) && !l.starts_with("-----") && !l.ends_with('='));
+    if is_pem && (value.contains('\r') || between_blocks) {
+        return bad_request(
+            "The specified PEM X.509 certificate content is in an unexpected format.",
         );
     }
     let want = s.cert_extra.pfx_password.lock().unwrap().clone();
@@ -596,7 +672,7 @@ async fn import(
     let c = certs.get(&name).unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, c, c.versions.last().unwrap()),
+        bundle(&b, s.retention(), &name, c, c.versions.last().unwrap()),
     )
 }
 
@@ -609,6 +685,12 @@ async fn create(
     let body: Value = serde_json::from_str(&body).unwrap();
     if s.deleted_certs.lock().unwrap().contains_key(&name) {
         return deleted_name_conflict();
+    }
+    if let Some(busy) = pending_conflict(&s, &name) {
+        return busy;
+    }
+    if let Some(taken) = name_conflict(&s, &name) {
+        return taken;
     }
     s.creates.lock().unwrap().push(ImportRecord {
         name: name.clone(),
@@ -629,7 +711,8 @@ async fn create(
     } else {
         "Waiting for the CA to approve the request."
     };
-    let op = json!({"id": op_id, "status": "inProgress", "status_details": details, "cancellation_requested": false, "issuer": {"name": issuer}});
+    let request_id = format!("{:032x}", 0xa768 + s.creates.lock().unwrap().len());
+    let op = json!({"id": op_id, "request_id": request_id, "status": "inProgress", "status_details": details, "cancellation_requested": false, "issuer": {"name": issuer}});
     let mut certs = s.certs.lock().unwrap();
     certs.insert(
         name.clone(),
@@ -651,6 +734,19 @@ async fn create(
     json_response(StatusCode::ACCEPTED, op)
 }
 
+/// Take `name` out, if it is there and belongs to a certificate.
+fn take_managed<T>(
+    items: &mut BTreeMap<String, T>,
+    name: &str,
+    managed: impl Fn(&T) -> bool,
+) -> Option<T> {
+    if items.get(name).is_some_and(managed) {
+        items.remove(name)
+    } else {
+        None
+    }
+}
+
 async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
@@ -658,22 +754,43 @@ async fn delete(
     let Some(c) = s.certs.lock().unwrap().remove(&name) else {
         return err(404, "CertificateNotFound");
     };
+    let (deleted, purge) = (
+        super::now_unix() - 10 * 86_400,
+        super::now_unix() + 80 * 86_400,
+    );
+    // The key and secret behind it go too, and a deleted item says when it
+    // is one of those (REST reference, Secrets, Get Deleted Secrets:
+    // `managed`).
+    if let Some(secret) = take_managed(&mut s.secrets.lock().unwrap(), &name, |x| x.managed) {
+        let gone = super::keyvault::Deleted {
+            secret,
+            deleted,
+            purge,
+        };
+        s.deleted.lock().unwrap().insert(name.clone(), gone);
+    }
+    if let Some(key) = take_managed(&mut s.keys.lock().unwrap(), &name, |x| x.managed) {
+        let gone = super::keys::DeletedKey {
+            key,
+            deleted,
+            purge,
+        };
+        s.deleted_keys.lock().unwrap().insert(name.clone(), gone);
+    }
     s.deleted_certs.lock().unwrap().insert(
         name,
         DeletedCert {
             cert: c,
-            deleted: 1_790_000_000,
-            purge: 1_790_000_000 + 90 * 86_400,
+            deleted,
+            purge,
         },
     );
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedCert, retention: (&str, u32)) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedCert, r: Retention) -> Value {
     let v = d.cert.versions.last().unwrap();
-    let mut out = item(b, name, v, false);
-    out["attributes"]["recoveryLevel"] = json!(retention.0);
-    out["attributes"]["recoverableDays"] = json!(retention.1);
+    let mut out = item(b, r, name, v, false);
     out["recoveryId"] = json!(format!("{b}/deletedcertificates/{name}"));
     out["deletedDate"] = json!(d.deleted);
     out["scheduledPurgeDate"] = json!(d.purge);
@@ -719,6 +836,16 @@ async fn recover(
     let Some(d) = s.deleted_certs.lock().unwrap().remove(&name) else {
         return err(404, "CertificateNotFound");
     };
+    let secret = take_managed(&mut s.deleted.lock().unwrap(), &name, |d| d.secret.managed);
+    if let Some(d) = secret {
+        s.secrets.lock().unwrap().insert(name.clone(), d.secret);
+    }
+    let key = take_managed(&mut s.deleted_keys.lock().unwrap(), &name, |d| {
+        d.key.managed
+    });
+    if let Some(d) = key {
+        s.keys.lock().unwrap().insert(name.clone(), d.key);
+    }
     s.certs.lock().unwrap().insert(name, d.cert);
     json_response(StatusCode::OK, json!({}))
 }
@@ -734,6 +861,10 @@ async fn purge(
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
         );
     }
+    take_managed(&mut s.deleted.lock().unwrap(), &name, |d| d.secret.managed);
+    take_managed(&mut s.deleted_keys.lock().unwrap(), &name, |d| {
+        d.key.managed
+    });
     match s.deleted_certs.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "CertificateNotFound"),

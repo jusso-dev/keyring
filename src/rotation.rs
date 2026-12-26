@@ -56,6 +56,9 @@ pub(crate) struct Rotation {
     /// The last attempt's date (UTC) as shown elsewhere, or "unknown".
     pub last: String,
     pub status: Status,
+    /// A rotator has said something about when or how. Without that, the
+    /// `rotation` tag may be anything, such as "quarterly".
+    pub reported: bool,
 }
 
 impl Rotation {
@@ -78,6 +81,7 @@ impl Rotation {
                 .map(dates::format_date)
                 .unwrap_or_else(|| "unknown".into()),
             status: Status::parse(status),
+            reported: last.is_some() || status.is_some(),
         })
     }
 
@@ -179,9 +183,17 @@ mod tests {
             Rotation {
                 by: "unknown".into(),
                 last: "unknown".into(),
-                status: Status::Unknown
+                status: Status::Unknown,
+                reported: true,
             }
         );
+        // Only a rotator says when or how it went. "Quarterly" isn't one.
+        let only = Rotation::from_tags(&tags(&[("rotation", "quarterly")])).unwrap();
+        assert!(!only.reported);
+        for one in [("rotation-last", "2026-11-02"), ("rotation-status", "ok")] {
+            let r = Rotation::from_tags(&tags(&[("rotation", "bot"), one])).unwrap();
+            assert!(r.reported, "{one:?}");
+        }
         let f = |s| {
             Rotation::from_tags(&tags(&[("rotation-status", s)]))
                 .unwrap()
@@ -195,6 +207,8 @@ mod tests {
     fn names_are_cleaned_and_cut() {
         assert_eq!(clean("a\u{0}b\u{1b}[31m\u{202E}c\n"), "ab[31mc");
         let long = "x".repeat(500);
+        let most = "x".repeat(MAX_NAME_CHARS);
+        assert_eq!(clean(&most), most, "just fits, so no ellipsis");
         let c = clean(&long);
         assert_eq!(c.chars().count(), MAX_NAME_CHARS + 1);
         assert!(c.ends_with('…'));

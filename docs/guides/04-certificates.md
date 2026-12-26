@@ -22,11 +22,11 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 1. Select **Certificates**.
 
-   The list shows each certificate's status, description, owner, expiry and thumbprint; open a certificate to see its tags. Links above it count the expired ones and those expiring within 30 and 90 days.
+   The list shows each certificate's status, description, owner, expiry and thumbprint. A narrow window leaves out the thumbprint and the description. Open a certificate to see those and its tags. Links above it count the expired ones, those expired or expiring within 30 and 90 days, and the disabled ones.
 
    ![The certificates list.](../images/screenshots/certificates-list.png)
 
-2. Filter with **Search** (a name, tag, owner or thumbprint), **Tag**, **Status** and **Owned by me**, then press Enter or select **Apply**.
+2. Filter with **Search** (a name, tag, owner, description or thumbprint), **Tag**, **Status** and **Owned by me**, then press Enter or select **Apply**.
 
 ### Create a certificate
 
@@ -44,11 +44,11 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
    - **Allow the private key to be downloaded**: needed if the certificate will be installed outside Azure. Untick to keep the key in Key Vault for good.
    - **Stored as**: PFX or PEM.
    - **Near expiry**: **Renew automatically**, **Email the vault's certificate contacts** or **Do nothing**, and **Days before expiry**.
-   - The **Tags** rows.
+   - **Ownership and notes**: who looks after it, what it's for, and the **Tags** rows.
 
 8. Select **Create certificate**.
 
-   A self-signed certificate is usually ready in a few seconds: Keyring says "Creating" and the name, "This usually takes a few seconds." One from an issuer says "It appears once the issuer signs it." Its page shows **Certificate request:** and the status, with **Check again** and **Cancel this request**.
+   A self-signed certificate is usually ready in a few seconds: Keyring says "Creating" and the name, "This usually takes a few seconds." One from an issuer says "It appears once the issuer signs it." Its page shows **Certificate request:** and the status, with **Check again** and **Cancel this request**. Until it is issued, the list shows it as **Not issued yet**.
 
 ### Upload a certificate
 
@@ -58,7 +58,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 11. Select **Check the file**.
 
-    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file. "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry.
+    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file. "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. It also says when the upload ends automatic renewal, or changes whether apps can read the private key.
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
@@ -79,7 +79,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 15. On the certificate's page:
 
     - **Download .cer** or **Download PEM (public)** for the public certificate. Each version in **Versions** also has a `.cer` link.
-    - **Download with private key**, shown only when the policy allows the key to be downloaded.
+    - **Download with private key**, shown only when the policy allows the key to be downloaded, the certificate is enabled and it has no reveal limit. None of these show until it is issued.
 
     ![A certificate's page.](../images/screenshots/certificate-detail.png)
 
@@ -87,9 +87,9 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 ### Edit details, disable, delete
 
-17. Select **Edit details** to change the description, owner, notify and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
+17. Select **Edit details** to change the description, owner, notify, reveal limit and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
 
-18. **Disable**, **Enable**, **Delete**, **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it.
+18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it. **Deleted secrets** and **Deleted keys** show them as **Managed by a certificate**, with no **Recover**: recover the certificate, and both come back.
 
 ## What Keyring checks
 
@@ -102,8 +102,10 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | The file can't be read | "Keyring can't show what's in this file, but Key Vault may still accept it." Key Vault checks it on upload |
 | The `.pfx` has a password | "This .pfx is protected by its password, so Keyring can't show what's inside without opening it." Key Vault says if the password is wrong |
 | The certificate has already expired | "This certificate has already expired." on the preview |
+| The certificate starts later | "This certificate isn't valid yet", and from when, on the preview. Until then its page says **Not active yet** |
 | The key stays in Key Vault | **The private key can't be downloaded**: "You can still download the public certificate." |
 | Not issued yet | **No certificate yet**: "Check the pending request on its page." |
+| A request for the name hasn't finished | "A request for" the name "hasn't finished, and Key Vault takes nothing else for that name until it has." Wait for it, or cancel it on the certificate's page |
 | A deleted certificate has the name | "A deleted certificate called" the name "is still being kept. Recover it from deleted certificates, or pick another name." |
 | Your Keyring asks for a reason or a fresh sign-in before a private key download | As for a secret's value, see [02 Secrets](02-secrets.md) |
 
@@ -125,7 +127,10 @@ Downloading the public certificate writes no event. A private key download shows
 | Problem | What to do |
 | --- | --- |
 | Only **Self (self-signed)** is offered | You need Key Vault Certificates Officer to list issuers, or the vault has none |
-| A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Cancel this request** and try again |
+| A self-signed certificate stays "Being created" | Select **Check again**. If it failed, the notice says so; select **Remove this request** and try again |
+| A request is "Waiting to be signed" | Its issuer is `Unknown`, so Key Vault asks nobody to sign it. Take its signing request to a certificate authority and merge the signed certificate with the Azure portal or CLI. Keyring can't do either |
+| "That request has ended" | The certificate has a newer request than the one your page showed. Nothing was cancelled |
+| "This certificate's request hasn't finished" | Keyring holds a certificate for a request that it made, until the request finishes or an hour has passed. Try the change again then, or cancel the request on the certificate's page if you don't need it |
 | Upload refused: password probably wrong | Start again and type the password. Key Vault's own message shows after "Key Vault said:" |
 | A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`) |
 

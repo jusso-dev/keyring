@@ -7,6 +7,8 @@
 
 pub(crate) mod handlers;
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -14,6 +16,8 @@ use axum::response::{IntoResponse, Response};
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
+use crate::azure::secrets::Attributes;
+use crate::azure::soft_delete::DeletedItem;
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::confirm::{self, ConfirmForm, ConfirmView};
@@ -22,7 +26,7 @@ use crate::routes::flash;
 use crate::routes::hints::{Action, Hints};
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{azure_problem, vault_path};
+use crate::routes::vault_ctx::{vault_path, write_problem};
 
 /// What kind of item, for wording and URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +42,16 @@ impl Kind {
             Self::Secret => "secret",
             Self::Certificate => "certificate",
             Self::Key => "key",
+        }
+    }
+
+    /// What somebody does to read one, after "when somebody". Empty for a
+    /// key, whose private part never leaves Key Vault.
+    pub(crate) fn read_in_words(self) -> &'static str {
+        match self {
+            Self::Secret => "shows or copies the value",
+            Self::Certificate => "downloads the private key",
+            Self::Key => "",
         }
     }
 
@@ -120,7 +134,7 @@ impl Kind {
     fn disable_effect(self) -> &'static str {
         match self {
             Self::Secret => {
-                "Key Vault will refuse to hand out its value. Apps that read this secret will start failing on their next read."
+                "Key Vault will refuse to hand out the current version's value. Apps that read this secret will start failing on their next read."
             }
             Self::Certificate => {
                 "Key Vault will refuse to hand out the current version. Apps that read this certificate, or its key or secret, can start failing on their next read."
@@ -139,7 +153,8 @@ struct ConfirmPage {
     confirm: ConfirmView,
 }
 
-pub(crate) fn confirm_page(shell: Shell, confirm: ConfirmView, status: StatusCode) -> Response {
+pub(crate) fn confirm_page(shell: Shell, confirm: ConfirmView) -> Response {
+    let status = status_of(&confirm);
     (status, render(&ConfirmPage { shell, confirm })).into_response()
 }
 
@@ -157,12 +172,22 @@ pub(crate) fn delete_page(
     confirm: ConfirmView,
     used_by: crate::routes::used_by::UsedBy,
 ) -> Response {
-    render(&DeleteConfirmPage {
+    let status = status_of(&confirm);
+    let page = DeleteConfirmPage {
         shell,
         confirm,
         used_by,
-    })
-    .into_response()
+    };
+    (status, render(&page)).into_response()
+}
+
+/// A confirmation shown again to somebody who mistyped the name is a 422.
+fn status_of(confirm: &ConfirmView) -> StatusCode {
+    if confirm.error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    }
 }
 
 #[derive(Template)]
@@ -173,7 +198,10 @@ struct DisablePage<'a> {
     kind: Kind,
     name: &'a str,
     effect: &'static str,
+    about: About,
     used_by: crate::routes::used_by::UsedBy,
+    /// The one the page is about, for the form to say.
+    version: String,
 }
 
 /// The confirmation before a disable. Disabling can break apps as fast as
@@ -184,6 +212,8 @@ pub(crate) fn disable_page(
     vault: &str,
     kind: Kind,
     name: &str,
+    version: String,
+    about: About,
     used_by: crate::routes::used_by::UsedBy,
 ) -> Response {
     render(&DisablePage {
@@ -192,7 +222,9 @@ pub(crate) fn disable_page(
         kind,
         name,
         effect: kind.disable_effect(),
+        about,
         used_by,
+        version,
     })
     .into_response()
 }
@@ -217,7 +249,11 @@ impl Recovery {
     /// <https://learn.microsoft.com/rest/api/keyvault/secrets/get-secret/get-secret#deletionrecoverylevel>.
     /// An unknown level is treated as purgeable, and Key Vault has the final
     /// say.
-    pub(crate) fn new(level: Option<&str>, days: Option<u32>) -> Self {
+    pub(crate) fn of(a: &Attributes) -> Self {
+        Self::new(a.recovery_level.as_deref(), a.recoverable_days)
+    }
+
+    fn new(level: Option<&str>, days: Option<u32>) -> Self {
         Self {
             // 0 means soft delete is off, which Key Vault no longer allows.
             // Don't promise a figure we can't trust.
@@ -226,13 +262,21 @@ impl Recovery {
         }
     }
 
-    /// Finishes "You can recover it ...".
+    /// Finishes "You can recover it ..." before a delete.
     pub(crate) fn period(&self) -> String {
+        let left = self.left();
         match self.days {
-            Some(1) => "for 1 day after it's deleted".into(),
-            Some(d) => format!("for {d} days after it's deleted"),
-            None => "until the vault's retention period ends. Each vault sets its own, from 7 to 90 days".into(),
+            Some(_) => format!("{left} after it's deleted"),
+            None => format!("{left}. Each vault sets its own, from 7 to 90 days"),
         }
+    }
+
+    /// The same, just after one.
+    pub(crate) fn left(&self) -> String {
+        self.days.map_or_else(
+            || "until the vault's retention period ends".into(),
+            |d| format!("for {}", crate::text::days(d)),
+        )
     }
 
     /// One sentence for a detail page about what happens on delete.
@@ -260,25 +304,50 @@ impl Recovery {
     }
 }
 
-pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
-    delete_view_for(kind, vault, name, Recovery::default())
+/// What an item says of itself, for the pages that ask before it is deleted or
+/// disabled: that is where "ask this team first" has to be read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct About {
+    pub note: String,
+    pub owner: crate::owner::Display,
 }
 
-/// The delete confirmation, with the vault's real retention period when
-/// the caller has read it from the item.
-pub(crate) fn delete_view_for(
-    kind: Kind,
-    vault: &str,
-    name: &str,
-    recovery: Recovery,
-) -> ConfirmView {
+impl About {
+    pub(crate) fn of(tags: &BTreeMap<String, String>) -> Self {
+        Self {
+            note: crate::description::of(tags).unwrap_or_default().to_owned(),
+            owner: crate::owner::OfItem::of(tags).owner_shown(),
+        }
+    }
+}
+
+/// What a check before a delete found out from the item.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Checked {
+    pub recovery: Recovery,
+    pub about: About,
+}
+
+impl Checked {
+    pub(crate) fn of(attributes: &Attributes, tags: Option<&BTreeMap<String, String>>) -> Self {
+        Self {
+            recovery: Recovery::of(attributes),
+            about: tags.map(About::of).unwrap_or_default(),
+        }
+    }
+}
+
+/// The delete confirmation, with what the item says of itself and the vault's
+/// real retention period.
+pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
     ConfirmView {
-        heading: format!("Delete {name}?"),
+        heading: format!("Delete {name} in {vault}?"),
+        about: found.about,
         warning: format!(
-            "{name} will move to deleted {} in {vault}. {} You can recover it {}.",
+            "{name} will move to deleted {}. {} You can recover it {}.",
             kind.plural(),
             kind.delete_effect(),
-            recovery.period()
+            found.recovery.period()
         ),
         expected: name.to_owned(),
         action: format!("{}/delete", kind.item_url(vault, name)),
@@ -292,6 +361,7 @@ pub(crate) fn delete_view_for(
 
 pub(crate) fn purge_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
     ConfirmView {
+        about: About::default(),
         heading: format!("Permanently delete {name}?"),
         warning: format!(
             "This permanently deletes {name} and every version of it from {vault}. It can't be recovered by you, Keyring or Microsoft."
@@ -310,28 +380,26 @@ pub(crate) fn purge_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
     }
 }
 
-/// Check the form token and typed name. On a mismatch, show the confirm
-/// page again saying nothing was deleted. Delete and purge both delete, so
-/// the one verb fits both.
+/// Check the form token and typed name. For a mistyped one, gives what to say
+/// on the confirmation when it is shown again. Delete and purge both delete,
+/// so the one verb fits both.
 pub(crate) fn verify(
     session: &CurrentSession,
     vault: &str,
     form: &ConfirmForm,
     expected: &str,
     shell: Shell,
-    view: ConfirmView,
-) -> Result<Shell, Halt> {
+) -> Result<(Shell, Option<String>), Halt> {
     match confirm::verify(&session.0, vault, form, expected) {
-        Ok(()) => Ok(shell),
+        Ok(()) => Ok((shell, None)),
         Err(confirm::ConfirmError::StaleForm) => Err(PageError::new(
             shell,
             crate::routes::vault_ctx::stale_form_for(&session.0, vault, &form.csrf),
         )
         .into()),
-        Err(e) => {
-            let mut view = view;
-            view.error = Some(e.problem(expected, "deleted").message);
-            Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into())
+        Err(confirm::ConfirmError::NameMismatch) => {
+            let said = confirm::ConfirmError::mismatch(expected, "deleted");
+            Ok((shell, Some(said)))
         }
     }
 }
@@ -361,7 +429,7 @@ pub(crate) fn purge_allowed(state: &AppState, shell: Shell, kind: Kind) -> Resul
 }
 
 /// The page for a purge the vault won't allow.
-pub(crate) fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Problem {
+fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Problem {
     Problem::new(
         StatusCode::FORBIDDEN,
         "This vault has purge protection",
@@ -370,23 +438,7 @@ pub(crate) fn purge_protected_problem(kind: Kind, vault: &str, name: &str) -> Pr
             kind.plural()
         ),
     )
-    .returning_to(&kind.deleted_url(vault, name))
-}
-
-/// Refuse a purge early when the deleted item says the vault has purge
-/// protection.
-pub(crate) fn purge_not_protected(
-    shell: Shell,
-    kind: Kind,
-    vault: &str,
-    name: &str,
-    recovery: Recovery,
-) -> Result<Shell, Halt> {
-    if recovery.purge_protected {
-        Err(PageError::new(shell, purge_protected_problem(kind, vault, name)).into())
-    } else {
-        Ok(shell)
-    }
+    .leading_to(&kind.deleted_url(vault, name), "Back to its details")
 }
 
 /// Whether a failed purge was refused because of purge protection. Key
@@ -399,6 +451,32 @@ fn is_purge_protection_error(err: &AzureError) -> bool {
         AzureError::Status { status: 403, message: Some(m), .. }
             if m.to_ascii_lowercase().contains("purge protection")
     )
+}
+
+/// The page for a deleted secret or key that belongs to a certificate. Key
+/// Vault deleted it with the certificate, and brings it back or destroys it
+/// the same way.
+fn deleted_with_certificate(shell: Shell, kind: Kind, vault: &str, name: &str) -> Halt {
+    crate::audit::refuse(crate::audit::Refusal::ManagedItem);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::FORBIDDEN,
+            match kind {
+                Kind::Key => "This key belongs to a certificate",
+                _ => "This secret belongs to a certificate",
+            },
+            format!(
+                "It was deleted with the certificate {name}. Recover or permanently delete the certificate, and Key Vault does the same to this {}.",
+                kind.noun()
+            ),
+        )
+        .leading_to(
+            &Kind::Certificate.deleted_url(vault, name),
+            "Open the deleted certificate",
+        ),
+    )
+    .into()
 }
 
 /// Turn a failed purge into a page, naming purge protection when that's
@@ -414,7 +492,13 @@ pub(crate) fn purge_problem(
     if is_purge_protection_error(err) {
         PageError::new(shell, purge_protected_problem(kind, vault, name)).into()
     } else {
-        azure_problem(shell, err, need, &kind.deleted_url(vault, name))
+        write_problem(
+            shell,
+            err,
+            need,
+            &kind.deleted_url(vault, name),
+            &kind.deleted_list_url(vault),
+        )
     }
 }
 
@@ -428,35 +512,27 @@ pub(crate) struct DeletedRow {
     pub content_type: String,
     /// What the vault allows, from the deleted item's own attributes.
     pub recovery: Recovery,
+    /// The secret or key behind a certificate.
+    pub managed: bool,
 }
 
 impl DeletedRow {
-    pub(crate) fn new(name: &str, deleted: Option<i64>, purge: Option<i64>, now: i64) -> Self {
+    pub(crate) fn of(item: &DeletedItem, now: i64) -> Self {
+        let purge = item.scheduled_purge_date;
         Self {
-            name: name.to_owned(),
-            deleted: deleted.map(dates::format_datetime).unwrap_or_default(),
+            name: item.name.clone(),
+            deleted: item
+                .deleted_date
+                .map(dates::format_datetime)
+                .unwrap_or_default(),
             purge: purge.map(dates::format_date).unwrap_or_default(),
             purge_note: purge
                 .map(|p| dates::relative_days(p, now))
                 .unwrap_or_default(),
-            content_type: String::new(),
-            recovery: Recovery::default(),
+            content_type: item.content_type.clone().unwrap_or_default(),
+            recovery: Recovery::of(&item.attributes),
+            managed: item.managed,
         }
-    }
-
-    /// Take the retention and purge protection from the deleted item's
-    /// attributes.
-    pub(crate) fn with_recovery(mut self, attributes: &crate::azure::secrets::Attributes) -> Self {
-        self.recovery = Recovery::new(
-            attributes.recovery_level.as_deref(),
-            attributes.recoverable_days,
-        );
-        self
-    }
-
-    pub(crate) fn with_content_type(mut self, content_type: Option<&str>) -> Self {
-        self.content_type = content_type.unwrap_or_default().to_owned();
-        self
     }
 }
 
@@ -468,6 +544,7 @@ struct DeletedList {
     kind: Kind,
     rows: Vec<DeletedRow>,
     pager: Pager,
+    hints: Hints,
 }
 
 /// The deleted list, one page of it.
@@ -477,6 +554,7 @@ pub(crate) fn deleted_list(
     kind: Kind,
     rows: Vec<DeletedRow>,
     page: Option<usize>,
+    hints: Hints,
 ) -> Response {
     let (rows, pager) = deleted_page(kind, &vault, rows, page);
     render(&DeletedList {
@@ -485,6 +563,7 @@ pub(crate) fn deleted_list(
         kind,
         rows,
         pager,
+        hints,
     })
     .into_response()
 }
@@ -549,6 +628,60 @@ pub(crate) fn deleted_detail(
     .into_response()
 }
 
+/// Why Key Vault answered 409 to making something with a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotFree {
+    /// A deleted one is still kept.
+    Deleted,
+    Recovering,
+    Deleting,
+    /// A certificate request for the name is still in progress.
+    Requested,
+    /// Anything else, such as a secret or key a new certificate would need
+    /// the name of.
+    Busy,
+}
+
+impl NotFree {
+    pub(crate) fn of(err: &AzureError) -> Self {
+        if crate::routes::error::is_deleted_name(err) {
+            return Self::Deleted;
+        }
+        let AzureError::Status { code: Some(c), .. } = err else {
+            return Self::Busy;
+        };
+        match c.to_ascii_lowercase().as_str() {
+            "objectisbeingrecovered" => Self::Recovering,
+            "objectisbeingdeleted" => Self::Deleting,
+            _ => Self::Busy,
+        }
+    }
+
+    pub(crate) fn says(self, kind: Kind, name: &str) -> String {
+        let (noun, plural) = (kind.noun(), kind.plural());
+        match self {
+            Self::Deleted => format!(
+                "A deleted {noun} called {name} is still being kept. Recover it from deleted {plural}, or pick another name."
+            ),
+            Self::Recovering => format!(
+                "A deleted {noun} called {name} is being recovered. Wait a few seconds, then open it from the list of {plural}."
+            ),
+            Self::Deleting => format!(
+                "A {noun} called {name} is being deleted. Wait a minute and try again, or pick another name."
+            ),
+            Self::Requested => format!(
+                "A request for {name} hasn't finished, and Key Vault takes nothing else for that name until it has. Wait for it, or cancel it on the certificate's page."
+            ),
+            Self::Busy if kind == Kind::Certificate => format!(
+                "Key Vault won't take the name {name} now. A certificate needs a secret and a key of the same name, so one of those may have it already, or it may be changing. Pick another name, or try again in a moment."
+            ),
+            Self::Busy => format!(
+                "Key Vault is busy with a {noun} called {name}. Wait a moment and try again, or pick another name."
+            ),
+        }
+    }
+}
+
 pub(crate) fn redirect_with(state: &AppState, to: &str, message: String) -> Response {
     flash::redirect_success(state, to, message)
 }
@@ -575,6 +708,53 @@ pub(crate) fn recovered(state: &AppState, kind: Kind, vault: &str, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_isnt_free_says_why() {
+        let conflict = |code: Option<&str>| AzureError::Status {
+            status: 409,
+            code: code.map(str::to_owned),
+            message: None,
+        };
+        for (code, why, says) in [
+            (
+                Some("ObjectIsDeletedButRecoverable"),
+                NotFree::Deleted,
+                "A deleted key called k is still being kept. Recover it from deleted keys, or pick another name.",
+            ),
+            (
+                Some("ObjectIsBeingRecovered"),
+                NotFree::Recovering,
+                "is being recovered",
+            ),
+            (
+                Some("ObjectIsBeingDeleted"),
+                NotFree::Deleting,
+                "is being deleted",
+            ),
+            (
+                Some("Conflict"),
+                NotFree::Busy,
+                "Key Vault is busy with a key called k",
+            ),
+            (None, NotFree::Busy, "try again"),
+        ] {
+            assert_eq!(NotFree::of(&conflict(code)), why, "{code:?}");
+            let said = why.says(Kind::Key, "k");
+            assert!(said.contains(says), "{said}");
+        }
+        let old = AzureError::Status {
+            status: 409,
+            code: Some("Conflict".into()),
+            message: Some("Secret x is currently in a deleted but recoverable state".into()),
+        };
+        assert_eq!(NotFree::of(&old), NotFree::Deleted, "no inner code");
+        assert!(
+            NotFree::Requested
+                .says(Kind::Certificate, "c")
+                .starts_with("A request for c hasn't finished")
+        );
+    }
 
     #[test]
     fn recovery_levels() {
@@ -604,7 +784,11 @@ mod tests {
         let unknown = Recovery::new(None, Some(0));
         assert_eq!(unknown.days, None);
         assert!(unknown.period().contains("7 to 90 days"));
-        let view = delete_view_for(Kind::Secret, "kv", "db", seven);
+        let found = Checked {
+            recovery: seven,
+            ..Checked::default()
+        };
+        let view = delete_view(Kind::Secret, "kv", "db", found);
         assert!(view.warning.contains("for 7 days"), "{}", view.warning);
         assert!(!view.warning.contains("usually 90"));
         let s = Recovery::new(Some("Recoverable"), Some(90)).sentence(Kind::Key);

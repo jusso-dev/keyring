@@ -8,17 +8,17 @@ Keyring runs as one container on Azure App Service or Azure Container Apps, depl
 
 ## Hosting paths
 
-Nothing in the repository deploys anything by itself. A deployer runs each step (`docs/deploy.md`), and CI only runs `az bicep build` on every template and example parameter file.
+Nothing in the repository deploys anything by itself. A deployer runs each step (`docs/deploy.md`), and CI only builds every template and example parameter file, and works the deployment templates out on the runner (`tools/bicep/check.py`), with no sign-in.
 
 | | App Service | Container Apps |
 |---|---|---|
 | Template | `infra/app-service/main.bicep` | `infra/container-apps/main.bicep` |
 | Runs on | App Service plan `<name>-plan` (default `P0v3`) and web app `<name>` | Log Analytics workspace `<name>-logs`, environment `<name>-env`, container app `<name>` |
-| Ingress | Public, HTTPS only; or a private endpoint (`inboundPrivateEndpointSubnetId`) | `external` or `internal` (private address in the VNet), with optional private DNS for the default domain |
+| Ingress, HTTPS only | A private endpoint (`inboundPrivateEndpointSubnetId`), or only the ranges in `allowedIpRanges` | `internal` (private address in the VNet), with optional private DNS for the default domain, or `external` with only the ranges in `allowedIpRanges` |
 | Outbound to private vaults | VNet integration with "route all" (`vnetIntegrationSubnetId`) | Environment in a VNet subnet (`infrastructureSubnetId`) |
 | Logs | `logAnalyticsWorkspaceId`, or 7 days on the app's own storage | Always to the workspace it creates |
 | Deploy runs | One; the app reports unhealthy until the secrets are set | Two: `configOnly=true`, set the secrets, then the app |
-| Copies | One | `replicas`; above 1 turns on sticky sessions |
+| Copies | `replicas`; above 1 turns on session affinity and needs `writeLockAccount` | `replicas`; above 1 turns on sticky sessions and needs `writeLockAccount` |
 
 Both run the same image on port 3000 with `/healthz` probes. The image is used by digest. Each version tag's image is built by the release workflow from a commit on `main` whose CI passed, with signed build provenance and an SBOM; publishing to `ghcr.io` is off until the repository variable is set.
 
@@ -36,7 +36,7 @@ Both run the same image on port 3000 with `/healthz` probes. The image is used b
 
 ## Settings
 
-Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Template parameters map to settings: `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops` (default `1`), `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `staleAfterDays`, `allowPurge`, `auditWorkspaceId`, `auditRequired`, `notifyTypes`, `notifyAdmins`, `notifyAllowedDomains`, `eventGridSubscriptions` (default the deployment's own subscription, set as `KEYRING_EVENTGRID_SUBSCRIPTIONS` when `expiry` is in `notifyTypes`) and `useFederatedCredential`. The templates have no parameter for `KEYRING_NOTIFY_OWNER_ON_READ`, `KEYRING_SHARING` or `KEYRING_SHARE_MAX_DAYS`; a deployment that wants them needs them added to the template, since a setting added by hand is removed by the next deployment. Sharing also needs the two delegated Graph permissions consented on the app registration (section 7.2). Appendix A lists every setting the code reads. Secrets are set after deployment with `az keyvault secret set`, never in a template, parameter file or deployment history, and filled-in parameter files are kept out of git.
+Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Template parameters map to settings: `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops` (default `1`), `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `staleAfterDays`, `expiryWarnDays`, `sharing`, `shareMaxDays`, `notifyOwnerOnRead`, `allowPurge`, `auditWorkspaceId`, `auditRequired`, `notifyTypes`, `notifyAdmins`, `notifyAllowedDomains`, and `useFederatedCredential`. The templates refuse `expiry` in `notifyTypes`, so they never set the Event Grid settings. Sharing also needs the two delegated Graph permissions consented on the app registration (section 7.2). Appendix A lists every setting the code reads. Secrets are set after deployment with `az keyvault secret set`, never in a template, parameter file or deployment history, and filled-in parameter files are kept out of git.
 
 ## Alerts and Sentinel content
 
@@ -55,7 +55,7 @@ Two Sentinel rules compare Keyring's table with Key Vault's log and need Keyring
 :::
 
 - Private vaults need Keyring inside a network that reaches their private endpoints, with `privatelink.vaultcore.azure.net` resolving for each vault. Keyring still calls each vault as the person; the network only decides whether the call can arrive.
-- Outbound on port 443 to `login.microsoftonline.com`, `management.azure.com`, `api.loganalytics.io`, public `<vault>.vault.azure.net`, the ingestion endpoint (with the audit sink), the ACS endpoint (with email) and the container registry.
+- Outbound on port 443 to `login.microsoftonline.com`, `management.azure.com`, `api.loganalytics.io`, public `<vault>.vault.azure.net`, the ingestion endpoint (with the audit sink), the ACS endpoint (with email), `graph.microsoft.com` (with sharing), `<account>.blob.core.windows.net` (with `writeLockAccount`: every change stops if it can't be reached) and the container registry.
 - Outbound proxies are honoured through `HTTPS_PROXY` and `NO_PROXY`; a private CA through `SSL_CERT_FILE`.
 - The webhook needs Keyring reachable from Event Grid at its public address. A Keyring that only takes private traffic can't receive expiry events.
 - On a network with no route to public Azure Monitor endpoints, an Azure Monitor Private Link Scope with a data collection endpoint is Microsoft's guidance for the Logs Ingestion API. The templates don't do this, and it hasn't been tried against a real tenant.

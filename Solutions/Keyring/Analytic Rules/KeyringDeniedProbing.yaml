@@ -1,15 +1,15 @@
 id: 3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b03
 name: 'Keyring: one person denied in several vaults'
 description: |
-  Identifies when Azure Key Vault denies one person through Keyring at least 5 times across 3 or more distinct vaults within 60 minutes, indicating possible access probing.
+  Identifies when Azure denies one person through Keyring, for want of a role or an access policy, at least 5 times across 3 or more distinct vaults within 60 minutes, indicating possible access probing. Counts reads of a value, downloads, changes and shares, not refused page views, and not one press of "Set across environments".
 severity: Medium
 status: Available
 requiredDataConnectors:
   - connectorId: CustomLogsAma
     dataTypes:
       - KeyringAudit_CL
-queryFrequency: 1h
-queryPeriod: 70m
+queryFrequency: 15m
+queryPeriod: 85m
 triggerOperator: gt
 triggerThreshold: 0
 tactics:
@@ -20,20 +20,38 @@ relevantTechniques:
 query: |
   let window = 60m;
   let delay = 10m;
+  let step = 15m;
   let probingVaults = 3;
   let probingDenied = 5;
   // One person denied by Key Vault in several vaults: probing for access.
-  // Looks back window + delay for late rows; alerts only when a row counted
-  // arrived in the last window.
-  // Set by main.bicep: window, delay, probingVaults, probingDenied
+  // Counts what Keyring records: reads of a value, downloads, changes and shares.
+  // A page that lists a vault or shows an item writes no event, so somebody only
+  // opening vaults they have no role on isn't seen here. Key Vault logs those
+  // refusals itself (HTTP 403): infra/alerts/access.bicep alerts on them.
+  // Only refusals for want of a role or an access policy, by Key Vault or, for a
+  // share, by Azure Resource Manager: a vault's firewall, a disabled item or a
+  // sign-in policy says nothing of the person.
+  // One press of "Set across environments" sets one name in up to 8 vaults within
+  // a minute or so, as secret.create where it isn't there yet, and is denied in
+  // each. That is somebody without a role, not somebody looking for one. Nothing
+  // else that is as quick is left out.
+  // Runs every step, so that no burst is split between two runs. Looks back
+  // window + delay + step for late rows, and alerts only when a row counted
+  // arrived since the last run.
+  // Set by main.bicep: window, delay, step, probingVaults, probingDenied
   KeyringAudit_CL
-  | where TimeGenerated > ago(window + delay)
+  | where TimeGenerated > ago(window + delay + step)
   | where Outcome == "denied" and isnotempty(Vault)
-  | summarize Denied = count(), VaultCount = dcount(Vault), Vaults = make_set(Vault, 20),
+  | where ReasonCode in ("ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied", "Forbidden", "AuthorizationFailed", "InsufficientPermissions")
+  | summarize Denied = dcount(EventId), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
       Actions = make_set(Action, 10), ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
-      TimeGenerated = max(TimeGenerated), LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
+      NotSets = countif(Action !in ("secret.set", "secret.create")), Names = dcount(tolower(ItemName)),
+      FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
+      LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
       by ActorObjectId
-  | where VaultCount >= probingVaults and Denied >= probingDenied and LastArrived > ago(window)
+  | where VaultCount >= probingVaults and Denied >= probingDenied and LastArrived > ago(step)
+  | where NotSets > 0 or Names > 1 or LastTime - FirstTime > 2m or VaultCount > 8
+  | project-away NotSets, Names
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -47,5 +65,14 @@ entityMappings:
         columnName: ClientIp
 eventGroupingSettings:
   aggregationKind: AlertPerResult
-version: 1.0.0
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+version: 1.1.0
 kind: Scheduled

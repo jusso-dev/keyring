@@ -3,7 +3,6 @@
 use crate::support;
 
 use axum::http::StatusCode;
-use support::keyvault::BASE_TIME;
 
 const DAY: i64 = 86_400;
 
@@ -64,7 +63,7 @@ async fn marks_expired_expiring_disabled_and_not_yet_active() {
     assert!(html.contains("badge-error\">Expires within 30 days"));
     assert!(html.contains(">Disabled<"));
     assert!(html.contains("Not active yet"));
-    assert!(html.contains("in 3 days") || html.contains("in 2 days"));
+    assert!(!html.contains("in 3 days"), "the badge says it is soon");
 }
 
 #[tokio::test]
@@ -91,7 +90,7 @@ async fn search_and_filters() {
     // Live filtering text includes tags.
     assert!(html.contains("data-live-filter=\"secret-table\""));
     let (_, html) = w.page("/v/kv-test/secrets").await;
-    assert!(html.contains("data-filter-text=\"db-password team=data\""));
+    assert!(html.contains("data-filter-text=\"db-password\nteam=data\""));
 }
 
 #[tokio::test]
@@ -161,10 +160,9 @@ async fn detail_shows_current_version_without_value() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains(&v2), "shows the newest version");
     assert!(html.contains("text/plain") && html.contains("env=prod"));
-    assert!(html.contains("The value is hidden"));
+    assert!(html.contains("only when you ask"));
     assert!(!html.contains("first-value") && !html.contains("second-value"));
     assert!(w.kv.state.value_reads().is_empty());
-    let _ = BASE_TIME;
 }
 
 #[tokio::test]
@@ -228,11 +226,11 @@ async fn expiring_count_and_link_agree() {
 #[tokio::test]
 async fn a_bad_query_string_gets_the_error_page() {
     let w = support::world().await;
-    let (status, html) = w.page("/v/kv-test/secrets?page=abc").await;
+    let (status, html) = w.page("/v/kv-test/secrets?page=not-a-number").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(html.contains("Keyring couldn&#39;t read that"), "{html}");
     assert!(html.contains("<nav"), "the normal page layout");
-    assert!(!html.contains("abc"), "the query isn't echoed");
+    assert!(!html.contains("not-a-number"), "the query isn't echoed");
 }
 
 #[tokio::test]
@@ -276,4 +274,26 @@ async fn missing_checkpoint_redirects_to_a_repeatable_page() {
         w.cookie.clone_from(&session_cookie);
         assert!(html.contains(">s0100<") && !html.contains(">s0200<"));
     }
+}
+
+/// A filter reads the whole list, which takes a while in a large vault. One
+/// typed over it meanwhile doesn't wait for the first to end.
+#[tokio::test]
+async fn a_new_filter_doesnt_wait_for_the_last_one() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    w.kv.state.put("api-key", "x");
+    w.kv.state.put("db-password", "x");
+    *w.kv.state.fault.lock().unwrap() = Some(Fault::every_request(Broken::Hang));
+    let first = w.get("/v/kv-test/secrets?q=api");
+    tokio::pin!(first);
+    let slow = tokio::time::timeout(std::time::Duration::from_millis(300), &mut first).await;
+    assert!(slow.is_err(), "the first one is still being read");
+    *w.kv.state.fault.lock().unwrap() = None;
+    let second = w.page("/v/kv-test/secrets?q=db");
+    let (status, html) = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("the second one has its answer");
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(">db-password<"), "{html}");
 }

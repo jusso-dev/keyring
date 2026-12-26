@@ -1,7 +1,7 @@
-//! Keyring's own audit events (`src/audit.rs`): every audited route writes
+//! Keyring's own audit events (`src/audit/mod.rs`): every audited route writes
 //! exactly one, for every outcome, and the JSON field names are pinned.
 //!
-//! Not Key Vault's audit log, which `tests/audit.rs` covers.
+//! Not Key Vault's audit log, which `tests/integration/audit.rs` covers.
 //!
 //! One test in its own binary, like `no_secrets_in_logs`: `tracing` caches
 //! whether a line is wanted, and tests running alongside without a
@@ -63,7 +63,7 @@ const EXEMPT: &[(&str, &str)] = &[
 /// tests.
 const SELF_AUDITED: &[(&str, &str)] = &[(
     "/hooks/eventgrid",
-    "notify.webhook, one per request that reaches the token check (bounded for bad tokens), written by the handler (no session, no form token); tests/eventgrid_webhook.rs and tests/no_secrets_in_logs.rs",
+    "notify.webhook, one per request that reaches the token check (bounded for bad tokens), written by the handler (no session, no form token); tests/integration/eventgrid_webhook.rs and tests/no_secrets_in_logs.rs",
 )];
 
 /// One route in `src/routes/mod.rs` that takes a POST.
@@ -645,6 +645,37 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(unique.len(), sent.len(), "a new ID per call");
     assert!(sent.iter().all(|s| s.len() == 36));
 
+    // Keyring looks again after it has read an older version or a private key.
+    // The event still has the ID of the read itself, which is what an
+    // investigator joins to Key Vault's own log.
+    let older = w.kv.state.current("db-password").unwrap().version;
+    w.kv.state.put("db-password", "a newer value");
+    for (path, fields, read) in [
+        (
+            "/v/kv-test/secrets/db-password/reveal",
+            &[("version", older.as_str())][..],
+            format!("/secrets/db-password/{older}"),
+        ),
+        (
+            "/v/kv-test/certificates/web-tls/download-key",
+            &[("confirm_name", "web-tls")],
+            "/secrets/web-tls/".to_owned(),
+        ),
+    ] {
+        let status = post(&w, path, &w.csrf, fields, &[SAME_SITE]).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let ev = capture.one_event(path);
+        let log = w.kv.state.log.lock().unwrap();
+        let at = log
+            .iter()
+            .rposition(|l| l.starts_with("GET ") && l.contains(&read) && !l.ends_with("/versions"))
+            .unwrap_or_else(|| panic!("no read of {read}: {log:?}"));
+        assert!(at + 1 < log.len(), "{path}: it looks again");
+        let sent = w.kv.state.client_request_ids.lock().unwrap();
+        assert_eq!(sent.len(), log.len());
+        assert_eq!(ev["kv_request_id"], sent[at].as_str(), "{path}");
+    }
+
     // --- A denied reveal (Key Vault 403) ----------------------------------
     *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
     let status = post(
@@ -809,6 +840,7 @@ async fn audited_routes_write_exactly_one_event() {
             (401, "InvalidAuthenticationToken", "denied"),
             (400, "ActiveDurationTooShort", "failed"),
             (409, "RoleAssignmentRequestExists", "failed"),
+            // PIM may have done it, so the event doesn't read like a no.
             (500, "InternalServerError", "failed"),
         ] {
             w.arm.state.authz.lock().unwrap().pim.reply = Some((
@@ -826,6 +858,11 @@ async fn audited_routes_write_exactly_one_event() {
             let ev = capture.one_event("refused deactivate");
             assert_eq!(ev["action"], "role.deactivate", "{http}");
             assert_eq!(ev["outcome"], outcome, "{http} {code}");
+            let code = if http == 500 {
+                keyring::audit::OUTCOME_UNKNOWN
+            } else {
+                code
+            };
             assert_eq!(ev["reason_code"], code, "{http}");
             assert_eq!(ev["role_scope"], rg);
         }
@@ -852,7 +889,7 @@ async fn audited_routes_write_exactly_one_event() {
         let ev = capture.one_event("failed activate");
         assert_eq!(ev["action"], "role.activate");
         assert_eq!(ev["outcome"], "failed");
-        assert_eq!(ev["reason_code"], "InternalServerError");
+        assert_eq!(ev["reason_code"], keyring::audit::OUTCOME_UNKNOWN);
         w.arm.state.authz.lock().unwrap().pim = Default::default();
     }
 
@@ -1009,6 +1046,31 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(whole["outcome"], "failed");
     assert_eq!(whole["reason_code"], "partly_changed");
     assert!(!format!("{events:?}").contains("private detail"));
+    // The same form sent twice, as a reload of its answer does.
+    for (sent, outcome, code) in [
+        ("first", "success", None),
+        ("again", "refused", Some("invalid_request")),
+    ] {
+        post(
+            &w,
+            "/v/kv-test/secrets/-/bulk/apply",
+            &w.csrf,
+            &[
+                ("once", "5b1e3f0a-6c1d-4a86-9a51-0d2f6a7b8c9d"),
+                ("item", "bulk-a"),
+                ("op", "tag_set"),
+                ("tag_name", "rota"),
+                ("tag_value", "days"),
+            ],
+            &[SAME_SITE],
+        )
+        .await;
+        let events = capture.take_events();
+        let whole = events.iter().find(|e| e.get("item_name").is_none());
+        assert_eq!(whole.unwrap()["outcome"], outcome, "{sent}");
+        assert_eq!(whole.unwrap()["reason_code"].as_str(), code, "{sent}");
+        assert_eq!(events.len(), if code.is_none() { 2 } else { 1 }, "{sent}");
+    }
     // Disable without the count typed: one refused event, nothing sent.
     let kv_calls = w.kv.state.log.lock().unwrap().len();
     let status = post(
@@ -1048,6 +1110,16 @@ async fn audited_routes_write_exactly_one_event() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let ev = capture.one_event("managed");
+    assert_eq!(ev["reason_code"], "managed_item");
+
+    // Nor can a deleted one be recovered without its certificate.
+    w.kv.state.soft_delete("managed-one");
+    let recover = "/v/kv-test/secrets/-/deleted/managed-one/recover";
+    let status = post(&w, recover, &w.csrf, &[], &[SAME_SITE]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let ev = capture.one_event("managed, deleted");
+    assert_eq!(ev["action"], "secret.recover");
+    assert_eq!(ev["outcome"], "refused");
     assert_eq!(ev["reason_code"], "managed_item");
 
     // --- A cross-site post ----------------------------------------------
@@ -1105,12 +1177,14 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(ev["reason_code"], "purge_disabled");
 
     // --- Sign-in, a failed sign-in and session expiry --------------------
-    let w = support::world().await;
+    let w = support::world_with(&[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;
     capture.take_events();
     let get = |path: String, cookie: Option<String>| {
         let app = w.app.clone();
         async move {
-            let mut req = Request::get(path);
+            let mut req = Request::get(path)
+                .header("user-agent", "TestBrowser/2.0")
+                .header("x-forwarded-for", "203.0.113.9");
             if let Some(c) = cookie {
                 req = req.header("cookie", c);
             }
@@ -1144,6 +1218,46 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(ev["outcome"], "success");
     assert_eq!(ev["actor_oid"], OID);
     assert!(ev["session_ref"].is_string());
+    // Again in the same browser, as a step-up does: a new session, and the
+    // event of the one that it takes the place of.
+    let cookie = |res: &axum::response::Response, name: &str| {
+        res.headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .find(|c| c.starts_with(name) && !c.ends_with('='))
+            .unwrap()
+    };
+    let first = cookie(&res, "keyring_session=");
+    let old_ref = ev["session_ref"].clone();
+    let res = get("/auth/start?return_to=%2F".into(), Some(first.clone())).await;
+    let url = url::Url::parse(&support::location(&res)).unwrap();
+    let q = |k: &str| {
+        url.query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+            .unwrap()
+    };
+    let login = cookie(&res, "keyring_login=");
+    *w.idp.state.nonce.lock().unwrap() = Some(q("nonce"));
+    let back = format!("/auth/callback?code=abc&state={}", q("state"));
+    let res = get(back, Some(format!("{login}; {first}"))).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let events = capture.take_events();
+    let of = |action: &str| {
+        let mut found = events.iter().filter(|e| e["action"] == action);
+        let one = found.next().unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(found.next().is_none(), "{events:#?}");
+        one
+    };
+    let ended = of("session.expired");
+    assert_eq!(ended["reason_code"], "replaced");
+    assert_eq!(ended["session_ref"], old_ref);
+    assert_eq!(ended["actor_oid"], OID);
+    // It was this browser's own session, so its details are on the event.
+    assert_eq!(ended["user_agent"], "TestBrowser/2.0");
+    assert_eq!(ended["client_ip"], "203.0.113.9");
+    assert_ne!(of("session.sign_in")["session_ref"], old_ref);
     let res = get("/auth/callback?code=abc&state=forged".into(), None).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let ev = capture.one_event("sign in failed");
@@ -1165,6 +1279,45 @@ async fn audited_routes_write_exactly_one_event() {
     assert_eq!(expired.len(), 1, "{expired:#?}");
     assert_eq!(expired[0]["action"], "session.expired");
     assert_eq!(expired[0]["actor_oid"], OID);
+    assert!(expired[0].get("reason_code").is_none(), "it ran out");
+    assert!(
+        expired[0].get("user_agent").is_none(),
+        "nobody's browser was there: {expired:#?}"
+    );
+    // One more than a person may have: the one idle the longest makes room.
+    let person = keyring::auth::session::User {
+        name: "Alex Example".into(),
+        username: None,
+        subject: keyring::auth::session::UserId {
+            sub: "sub".into(),
+            oid: Some(OID.into()),
+            tid: None,
+        },
+    };
+    let tokens = || keyring::auth::session::UserTokens {
+        access_token: keyring::secret::Secret::new("x"),
+        expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        refresh_token: None,
+    };
+    for _ in 0..=keyring::auth::session::MAX_SESSIONS_PER_USER {
+        w.state.sessions.create(person.clone(), tokens());
+    }
+    let made_room = capture.one_event("too many sessions");
+    assert_eq!(made_room["action"], "session.expired");
+    assert_eq!(made_room["reason_code"], "too_many_sessions");
+    // Expiry, found by the next sign-in: each of them has its event.
+    let later = std::time::Instant::now() + keyring::auth::session::IDLE_TIMEOUT;
+    w.state.sessions.create_at(person.clone(), tokens(), later);
+    let ran_out = capture.take_events();
+    assert_eq!(
+        ran_out.len(),
+        keyring::auth::session::MAX_SESSIONS_PER_USER,
+        "{ran_out:#?}"
+    );
+    for e in &ran_out {
+        assert_eq!(e["action"], "session.expired");
+        assert!(e.get("reason_code").is_none(), "it ran out: {e}");
+    }
 
     // --- Step-up: a sensitive action sent off to confirm it's you ------
     let w = seeded(&[("KEYRING_STEP_UP_AUTH_CONTEXT", "c1")]).await;
@@ -1238,6 +1391,7 @@ async fn audited_routes_write_exactly_one_event() {
         ev["actor_oid"], OID,
         "the ID token was verified, so who is known"
     );
+    assert_eq!(ev["actor_upn"], "alex@example.com");
 
     // --- The client's address behind a trusted proxy --------------------
     let w = seeded(&[("KEYRING_TRUSTED_PROXY_HOPS", "1")]).await;
@@ -1323,7 +1477,14 @@ async fn an_accepted_certificate_create_is_a_success() {
     assert_eq!(ev["item_name"], "web-tls");
     assert!(ev["kv_request_id"].is_string());
 
-    // Turned down by Keyring's own form check: Key Vault is never called.
+    // Turned down by Keyring's own form check: Key Vault is never asked to
+    // make it. The page reads the issuers, which this person may not.
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::GET,
+        "/certificates/issuers".into(),
+        403,
+        "ForbiddenByRbac",
+    ));
     let status = post(
         &w,
         "/v/kv-test/certificates/-/new",
@@ -1334,6 +1495,7 @@ async fn an_accepted_certificate_create_is_a_success() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(w.kv.state.creates.lock().unwrap().len(), 1);
+    // Being refused the issuers isn't why nothing was made.
     let ev = capture.one_event("certificate create, bad form");
     assert_eq!(ev["outcome"], "refused");
     assert_eq!(ev["reason_code"], "invalid_request");

@@ -83,10 +83,11 @@ module "audit_sink" {
   source = "../../modules/audit-sink"
 
   workspace_id                = var.audit_workspace_id
-  workspace_resource_group_id = var.audit_workspace_resource_group_id != "" ? var.audit_workspace_resource_group_id : data.azurerm_resource_group.this.id
-  location                    = var.audit_workspace_location != "" ? var.audit_workspace_location : local.location
+  workspace_resource_group_id = var.audit_workspace_resource_group_id
+  location                    = var.audit_workspace_location
   rule_name                   = "${var.name}-audit"
   identity_principal_id       = module.config_vault.identity_principal_id
+  create_table                = var.create_audit_table
   retention_in_days           = var.audit_retention_in_days
   tags                        = var.tags
 }
@@ -100,6 +101,7 @@ module "notify" {
   name                  = var.name
   notify_domain         = var.notify_domain
   data_location         = var.notify_data_location
+  domain_verified       = var.notify_domain_verified
   identity_principal_id = module.config_vault.identity_principal_id
   tags                  = var.tags
 }
@@ -128,6 +130,19 @@ resource "azurerm_container_app_environment" "this" {
   zone_redundancy_enabled        = var.infrastructure_subnet_id != "" ? var.zone_redundant : null
   tags                           = var.tags
 
+  # With a subnet, a workload profiles environment, as in the Bicep template:
+  # a /27 delegated to Microsoft.App/environments. Without a profile Azure
+  # makes a Consumption-only environment, which wants an undelegated /23. A
+  # profile can't be added to an environment made without one, so with no
+  # subnet none is declared, and such an environment isn't replaced for this.
+  dynamic "workload_profile" {
+    for_each = var.infrastructure_subnet_id != "" ? [1] : []
+    content {
+      name                  = "Consumption"
+      workload_profile_type = "Consumption"
+    }
+  }
+
   lifecycle {
     precondition {
       condition     = local.use_audit_sink || !var.audit_required
@@ -154,6 +169,14 @@ resource "azurerm_container_app_environment" "this" {
       error_message = "zone_redundant requires infrastructure_subnet_id."
     }
     precondition {
+      condition     = var.config_vault_private_endpoint_subnet_id == "" || (var.infrastructure_subnet_id != "" && var.vault_private_dns_zone_id != "")
+      error_message = "A private config vault requires infrastructure_subnet_id and vault_private_dns_zone_id, or the app can't reach its own secrets."
+    }
+    precondition {
+      condition     = var.private_dns_vnet_id == "" || var.ingress == "internal"
+      error_message = "private_dns_vnet_id is only used with internal ingress."
+    }
+    precondition {
       condition     = var.ingress == "internal" || length(var.allowed_ip_ranges) > 0
       error_message = "Keyring must not be reachable from the whole internet. Use ingress = \"internal\", or set allowed_ip_ranges to the trusted ranges."
     }
@@ -171,7 +194,9 @@ resource "azurerm_container_app" "this" {
   container_app_environment_id = azurerm_container_app_environment.this[0].id
   resource_group_name          = data.azurerm_resource_group.this.name
   revision_mode                = "Single"
-  tags                         = var.tags
+  # Named when the environment has the profile, or each plan shows a change.
+  workload_profile_name = var.infrastructure_subnet_id != "" ? "Consumption" : null
+  tags                  = var.tags
 
   identity {
     type         = "UserAssigned"
@@ -193,7 +218,7 @@ resource "azurerm_container_app" "this" {
   }
 
   dynamic "secret" {
-    for_each = var.use_federated_credential ? [] : [1]
+    for_each = var.use_federated_credential && !var.keep_client_secret_entry ? [] : [1]
     content {
       name                = "entra-client-secret"
       key_vault_secret_id = "${module.config_vault.vault_uri}secrets/entra-client-secret"

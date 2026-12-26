@@ -35,6 +35,34 @@
 </div>
 {%- endmacro -%}
 
+{#- A vault's environment. Production is the one to notice. -#}
+{%- macro env(name, production) -%}
+{% if production %}<span class="badge badge-warn">{{ name }}</span>{% else %}{{ name }}{% endif %}
+{%- endmacro -%}
+
+{#- When things expire, as upright bars in the Expiry page's groups. Each is
+    a link to its group on a page, but not in a file. -#}
+{%- macro expiry_bars(s, linked) -%}
+<ul class="horizon">
+  {% for b in s.horizon %}
+  <li>{% if linked %}<a href="{{ b.href }}">{% else %}<div>{% endif %}<svg viewBox="{{ b.x }} 28 42 116" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="{{ b.css_class }}" x="{{ b.x }}" y="{{ b.y }}" width="42" height="{{ b.height }}"/></svg><strong>{{ s.tally(b.count) }}</strong> <span>{{ b.label }}</span>{% if linked %}</a>{% else %}</div>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% if s.disabled > 0 %}<p class="muted small">{{ crate::text::count(s.disabled, "disabled item") }} left out.</p>{% endif %}
+{%- endmacro -%}
+
+{#- How many pass each security control, as Home and the report show it. -#}
+{%- macro control_bars(controls) -%}
+<ul class="hbar-list">
+  {% for c in controls.iter() %}
+  <li>
+    <div class="hbar-meta"><span>{{ c.shown_as }}</span> <span>{{ c.of() }}</span></div>
+    <svg class="hbar-svg" viewBox="0 0 220 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-track" x="0" y="0" width="220" height="8"/><rect class="{{ c.css_class }}" x="0" y="0" width="{{ c.bar_width }}" height="8"/></svg>
+  </li>
+  {% endfor %}
+</ul>
+{%- endmacro -%}
+
 {#- Status badges for a secret, certificate or key. "Active" when nothing
     else applies. Each badge has a CSS glyph and a label, so colour is never
     the only signal. -#}
@@ -65,7 +93,7 @@
     summary that opens to the whole text. Reachable by keyboard, pointer
     and touch, with no script. -#}
 {%- macro clip_more(text, size, limit, what) -%}
-{%- if text.chars().count() <= limit %}{{ text }}{% else %}<details class="cell-more"><summary><span class="clip clip-{{ size }}">{{ text }}</span><span class="visually-hidden"> Show the whole {{ what }}</span></summary><p>{{ text }}</p></details>{% endif -%}
+{%- if text.chars().count() <= limit %}<span class="clip clip-{{ size }}">{{ text }}</span>{% else %}<details class="cell-more"><summary><span class="clip clip-{{ size }}">{{ text }}</span><span class="visually-hidden"> Show the whole {{ what }}</span></summary><p>{{ text }}</p></details>{% endif -%}
 {%- endmacro -%}
 
 {#- A time from a log (a dates::LogTime): compact to show, the ISO time
@@ -78,7 +106,7 @@
 {#- Keyring activity's Who: the person, or "Keyring" with a muted System
     badge when no one was signed in. -#}
 {%- macro keyring_who(r) -%}
-{%- if r.system %}<span class="nowrap">Keyring <span class="badge badge-muted">System</span></span>{% else %}<span class="clip clip-lg">{{ r.who }}</span>{% endif -%}
+{%- if r.system %}<span class="nowrap">Keyring <span class="badge badge-muted">System</span></span>{% else %}{% call clip_more(r.who, "lg", 18, "name") %}{% endcall %}{% endif -%}
 {%- endmacro -%}
 
 {#- Search and Tag filter pills shared by vault item lists. -#}
@@ -131,6 +159,13 @@
 {%- if !text.is_empty() %}<p class="item-note">{{ text }}</p>{% endif -%}
 {%- endmacro -%}
 
+{#- What an item says of itself, on a page that asks before it is deleted or
+    disabled. `a` is a lifecycle::About. -#}
+{%- macro about_item(a) -%}
+{% call note(a.note) %}{% endcall %}
+{%- if !a.owner.is_empty() %}<p>Owner: {% call owner_value(a.owner) %}{% endcall %}</p>{% endif -%}
+{%- endmacro -%}
+
 {#- A value, or a muted "None" so an empty cell doesn't read as a fault. -#}
 {%- macro or_none(text) -%}
 {%- if text.is_empty() %}<span class="muted">None</span>{% else %}{{ text }}{% endif -%}
@@ -143,9 +178,10 @@
 
 {#- When the value last changed, with how long ago and, past the
     KEYRING_STALE_AFTER_DAYS threshold, a warn badge. A muted "None" when
-    Key Vault gave no date. -#}
-{%- macro changed(date, note = "", stale = "") -%}
-{%- if date.is_empty() %}<span class="muted">None</span>{% else %}{{ date }}{% if !note.is_empty() %} <span class="muted">({{ note }})</span>{% endif %}{% if !stale.is_empty() %} <span class="badge badge-warn">{{ stale }}</span>{% endif %}{% endif -%}
+    Key Vault gave no date. A narrow table keeps the date and drops the
+    note, so that names stay readable. -#}
+{%- macro changed(date, note = "", stale = "", badge = "badge badge-warn") -%}
+{%- if date.is_empty() %}<span class="muted">None</span>{% else %}{{ date }}{% if !note.is_empty() %} <span class="muted col-p3">({{ note }})</span>{% endif %}{% if !stale.is_empty() %} <span class="{{ badge }}">{{ stale }}</span>{% endif %}{% endif -%}
 {%- endmacro -%}
 
 {#- The name field on every create form. The same rule holds for secrets,
@@ -154,7 +190,7 @@
 {%- let field_name = "name" %}
   <label for="name">Name</label>
   <p class="field-help" id="name-help">Letters, numbers and hyphens, up to 127 characters. You can't rename a {{ noun }} later.</p>
-  <input id="name" name="name" type="text" value="{{ value }}" required maxlength="127" pattern="[A-Za-z0-9-]+"{% call ident() %}{% endcall %}{% call aria("name", "name-help") %}{% endcall %}>
+  <input id="name" name="name" type="text" value="{{ value }}" required maxlength="127" pattern="[A-Za-z0-9\-]+"{% call ident() %}{% endcall %}{% call aria("name", "name-help") %}{% endcall %}>
   {% include "_field_error.html" %}
 {%- endmacro -%}
 
@@ -163,10 +199,10 @@
     checks it again. The count line is filled in by the script, and says
     the limit without it. Not a live region, so typing isn't read out; it
     is read with the field. -#}
-{%- macro description_field(value, noun) -%}
+{%- macro description_field(value, noun, editing = false) -%}
 {%- let field_name = "description" %}
   <label for="description">Description <span class="muted">(optional)</span></label>
-  <p class="field-help" id="description-help">What this {{ noun }} is for. It's saved as the {{ noun }}'s <span class="mono">description</span> tag, so anyone who can see its tags can read it. Don't put secrets, passwords or personal details here. Leave it empty to remove it.</p>
+  <p class="field-help" id="description-help">What this {{ noun }} is for. Anyone who can see its tags can read this, so don't put secrets, passwords or personal details here.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   <textarea id="description" name="description" rows="3" maxlength="256"{% call ident() %}{% endcall %}{% call aria("description", "description-help description-count") %}{% endcall %}>{{ value }}</textarea>
   <p class="field-help" id="description-count" data-count-for="description">Up to 256 characters.</p>
   {% include "_field_error.html" %}
@@ -176,11 +212,13 @@
     an owner::Fields, `owners` the owner addresses used in the vault. Plain
     text inputs, so a value set elsewhere comes back as it was shown. A
     value Keyring wouldn't write is shown as it is with a note, and kept
-    unless it is changed. -#}
-{%- macro owner_fields(v, owners) -%}
+    unless it is changed. `kind` is the item's lifecycle::Kind: nobody is
+    emailed about a key. `editing`: leaving one empty removes it. -#}
+{%- macro owner_fields(v, owners, kind, editing = false) -%}
+{%- let read = kind.read_in_words() %}
 {%- let field_name = "owner" %}
   <label for="owner">Owner{% if !shell.require_owner %} <span class="muted">(optional)</span>{% endif %}</label>
-  <p class="field-help" id="owner-help">The email address of the person or team who looks after this, such as alex@example.com. One address, saved as the <span class="mono">owner</span> tag, so anyone who can see the tags can read it.{% if shell.require_owner %} Keyring is set to need one.{% else %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="owner-help">One email address: the person or team who looks after this.{% if shell.owner_emailed && !read.is_empty() %} Keyring emails it when somebody {{ read }}.{% endif %} Saved as the <span class="mono">owner</span> tag.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.owner_odd %}
   <p class="field-help" id="owner-note">This owner was set outside Keyring and isn't one plain address. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -189,7 +227,7 @@
   {% include "_field_error.html" %}
 {%- let field_name = "notify" %}
   <label for="notify">Notify <span class="muted">(optional)</span></label>
-  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses to tell about this, separated by commas. Saved as the <span class="mono">notify</span> tag. Leave it empty to remove it.</p>
+  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses, separated by commas. {% if read.is_empty() %}Keyring doesn't email them about a key.{% elif shell.reads_emailed %}Keyring emails them when somebody {{ read }}, not about expiry.{% else %}This Keyring doesn't email them.{% endif %} Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.notify_odd %}
   <p class="field-help" id="notify-note">This list was set outside Keyring and isn't plain addresses separated by commas. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -202,32 +240,32 @@
     reveal_limit::Field. Loosening it needs step-up and, when reasons are
     asked for before a reveal, a reason: those fields show here unless the
     form already asks for a reason for every change. -#}
-{%- macro reveal_field(r, noun) -%}
+{%- macro reveal_field(r, noun, blank = "No limit") -%}
 {%- let field_name = "reveal" %}
   <label for="reveal">Reveal limit</label>
-  <p class="field-help" id="reveal-help">How far Keyring will go with this {{ noun }}'s {% if noun == "certificate" %}private key{% else %}value{% endif %}. Copy only hides the value on screen but still sends it to the browser for Copy. No reveal refuses showing, copying and downloading it in Keyring. Saved as the <span class="mono">keyring-reveal</span> tag. It is a Keyring control: the Azure CLI and portal aren't limited by it. Loosening it asks you to confirm it's you, and is recorded.</p>
+  <p class="field-help" id="reveal-help">{% if noun == "certificate" %}For its private key, which either limit stops being downloaded in Keyring.{% else %}<strong>Copy only</strong> keeps the value off the screen, though Copy still sends it to the browser. <strong>No reveal</strong> refuses to show or copy it.{% endif %} The Azure CLI and portal aren't limited. Saved as the <span class="mono">keyring-reveal</span> tag.{% if r.limited %} Loosening it is recorded{% if shell.step_up %}, and asks you to confirm it's you first: then you come back to this form and fill it in again{% endif %}.{% endif %}</p>
   {%- if let Some(odd) = r.odd %}
   <p class="field-help" id="reveal-note">This limit was set outside Keyring as <span class="mono">{{ odd }}</span>, which Keyring doesn't know, so it treats it as No reveal. It's kept as it is unless you choose another.</p>
   {%- endif %}
   <select id="reveal" name="reveal"{% if r.odd.is_some() %}{% call aria("reveal", "reveal-help reveal-note") %}{% endcall %}{% else %}{% call aria("reveal", "reveal-help") %}{% endcall %}{% endif %}>
     {% if r.odd.is_some() %}<option value="keep"{% if r.is("keep") %} selected{% endif %}>Keep as set elsewhere (treated as no reveal)</option>{% endif %}
-    <option value=""{% if r.is("") %} selected{% endif %}>No limit</option>
+    <option value=""{% if r.is("") %} selected{% endif %}>{{ blank }}</option>
     <option value="copy-only"{% if r.is("copy-only") %} selected{% endif %}>Copy only{% if noun == "certificate" %} (no private key download){% endif %}</option>
     <option value="none"{% if r.is("none") %} selected{% endif %}>No reveal</option>
   </select>
   {% include "_field_error.html" %}
   {%- if shell.asks_reason_to_reveal() && !shell.asks_reason_to_change() && r.limited %}
-  <p class="field-help">If you loosen the limit, give a reason. Otherwise leave it empty.</p>
-  {% call reason_fields("") %}{% endcall %}
+  {% call reason_fields("", "", "", errors.error_for("reason").unwrap_or_default(), errors.error_for("ticket").unwrap_or_default(), false, !errors.is_empty()) %}{% endcall %}
   {%- endif %}
 {%- endmacro -%}
 
-{#- An owner in a list cell. One short entry is shown as it is. Anything
-    longer, or more than one entry, is one line in a <details> summary
-    that opens to every entry with its link, so no address is out of
-    reach. -#}
+{#- An owner in a list cell. One short entry is shown as it is, and the
+    item's own page says when it isn't a plain address. Anything longer, or
+    more than one entry, is one line in a <details> summary that opens to
+    every entry with its link, so no address is out of reach. -#}
 {%- macro owner_cell(d) -%}
-{%- if d.fits(28) %}<span class="clip clip-lg">{% call owner_value(d) %}{% endcall %}</span>
+{%- if d.is_empty() %}<span class="muted">None</span>
+{%- elif d.fits(28) %}<span class="clip clip-lg">{% if let Some(href) = d.entries[0].mailto() %}<a href="{{ href }}">{{ d.entries[0].text() }}</a>{% else %}{{ d.entries[0].text() }}{% endif %}</span>
 {%- else %}<details class="cell-more"><summary><span class="clip clip-lg">{{ d.entries[0].text() }}</span>{% if d.entries.len() > 1 %} <span class="muted small">+{{ d.entries.len() - 1 }} more</span>{% endif %}<span class="visually-hidden"> Show every owner</span></summary><p>{% call owner_value(d) %}{% endcall %}</p></details>
 {%- endif -%}
 {%- endmacro -%}
@@ -246,15 +284,15 @@
     datalists suggest names and values from the vault's own lists, with no
     script; static/tags.js swaps a row's value list when its name changes,
     and adds and removes rows. Tags a row can't show are listed and kept. -#}
-{%- macro tag_field(t, help) -%}
+{%- macro tag_field(t, help, editing = false) -%}
 {%- let field_name = "tags" %}
-  <fieldset class="tag-rows" id="tags" data-tag-rows data-tag-max="{{ crate::routes::tag_rows::MAX_ROWS }}"{% call aria("tags", "tags-help") %}{% endcall %}>
+  <fieldset class="tag-rows" id="tags" data-tag-rows data-tag-max="{{ crate::routes::tag_rows::MAX_ROWS }}"{% if t.locked.is_empty() %}{% call aria("tags", "tags-help") %}{% endcall %}{% else %}{% call aria("tags", "tags-help tags-locked") %}{% endcall %}{% endif %}>
     <legend>Tags <span class="muted">(optional)</span></legend>
     <input type="hidden" name="tag-rows" value="1">
-    <p class="field-help" id="tags-help">{{ help }} Clear a row's name and value to remove that tag.</p>
+    <p class="field-help" id="tags-help">{{ help }}{% if editing %} Clear a row's name and value to remove that tag.{% endif %}</p>
     {% include "_field_error.html" %}
     {%- if !t.locked.is_empty() %}
-    <p class="field-help">This form can't show these tags, because they have a line break in them. They're kept as they are. Change them in the Azure portal or the Azure CLI.</p>
+    <p class="field-help" id="tags-locked">This form can't show these tags, because they have a line break in them. They're kept as they are. Change them in the Azure portal or the Azure CLI.</p>
     <ul class="tag-locked">{% for (k, v) in t.locked %}<li class="mono">{{ k }}: {{ v }}</li>{% endfor %}</ul>
     {%- endif %}
     {%- for r in t.rows %}
@@ -297,18 +335,14 @@
 {%- if list.is_empty() %}<span class="muted">None</span>{% else %}<ul class="tag-list">{% for (k, v) in list.iter() %}<li>{% if let Some(href) = crate::routes::tag_rows::filter_href(base, k, v) %}<a class="tag" href="{{ href }}">{{ k }}{% if !v.is_empty() %}={{ v }}{% endif %}</a>{% else %}<span class="tag">{{ k }}{% if !v.is_empty() %}={{ v }}{% endif %}</span>{% endif %}</li>{% endfor %}</ul>{% endif -%}
 {%- endmacro -%}
 
-{#- Said once at the top of each form, so "(optional)" is the only marker. -#}
-{%- macro optional_note() -%}
-<p class="muted">Every field is needed unless it says optional.</p>
-{%- endmacro -%}
-
 {#- Permission hints (src/routes/hints.rs). `needs` is the role to name, or
     None to leave the control as it is. A control the person can't use stays
     visible: a link becomes a real disabled button, with the role as visible
-    text tied to it by aria-describedby. Key Vault still decides. -#}
+    text tied to it by aria-describedby. It links to My access, where the role can
+    be turned on or asked for. Key Vault still decides. -#}
 {%- macro link_button(needs, id, href, class, label) -%}
 {%- if let Some(role) = needs -%}
-<span class="needs"><button type="button" class="{{ class }}" disabled aria-describedby="{{ id }}-needs">{{ label }}</button> <span class="needs-role" id="{{ id }}-needs">Needs {{ role }}</span></span>
+<span class="needs"><button type="button" class="{{ class }}" disabled aria-describedby="{{ id }}-needs">{{ label }}</button> <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.my_access_path() }}">{{ role }}<span class="visually-hidden">: see My access</span></a></span></span>
 {%- else -%}
 <a class="{{ class }}" href="{{ href }}">{{ label }}</a>
 {%- endif -%}
@@ -321,21 +355,22 @@
 {%- endmacro -%}
 
 {%- macro needs_note(needs, id) -%}
-{%- if let Some(role) = needs %} <span class="needs-role" id="{{ id }}-needs">Needs {{ role }}</span>{% endif -%}
+{%- if let Some(role) = needs %} <span class="needs-role" id="{{ id }}-needs">Needs <a href="{{ shell.my_access_path() }}">{{ role }}<span class="visually-hidden">: see My access</span></a></span>{% endif -%}
 {%- endmacro -%}
 
 {#- Reason and ticket fields (KEYRING_REQUIRE_REASON). `id` keeps the ids
     unique when a page has more than one form. Never filled in from a
-    previous post, except on the reason page itself. -#}
-{%- macro reason_fields(id, reason = "", ticket = "", reason_error = "", ticket_error = "") -%}
+    previous post, except on the reason page itself. `again` is for a form
+    shown a second time for something else: it says that they are gone. -#}
+{%- macro reason_fields(id, reason = "", ticket = "", reason_error = "", ticket_error = "", required = true, again = false) -%}
 <label for="reason{{ id }}">Reason</label>
-<p class="field-help" id="reason{{ id }}-help">Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
-<input id="reason{{ id }}" name="reason" type="text" required minlength="5" maxlength="200" value="{{ reason }}" autocomplete="off" aria-describedby="reason{{ id }}-help{% if !reason_error.is_empty() %} reason{{ id }}-error{% endif %}"{% if !reason_error.is_empty() %} aria-invalid="true"{% endif %}>
+<p class="field-help" id="reason{{ id }}-help">{% if !required %}Only if you loosen the reveal limit; otherwise leave it empty. {% endif %}{% if again && reason.is_empty() && reason_error.is_empty() %}<strong>Type it again</strong>: a reason isn't kept from one try to the next. {% endif %}Why you need to do this, in 5 to 200 characters. It's recorded in Keyring's log with your name. Don't type secrets, passwords or personal details here.</p>
+<input id="reason{{ id }}" name="reason" type="text"{% if required %} required{% endif %} minlength="5" maxlength="200" value="{{ reason }}" autocomplete="off" aria-describedby="reason{{ id }}-help{% if !reason_error.is_empty() %} reason{{ id }}-error{% endif %}"{% if !reason_error.is_empty() %} aria-invalid="true"{% endif %}>
 {%- if !reason_error.is_empty() %}<p class="field-error" id="reason{{ id }}-error">{{ reason_error }}</p>{% endif %}
 {%- if !shell.ticket_pattern().is_empty() %}
 <label for="ticket{{ id }}">Ticket</label>
-<p class="field-help" id="ticket{{ id }}-help">The change or incident ticket this is for. It must match <span class="mono">{{ shell.ticket_pattern() }}</span>.</p>
-<input id="ticket{{ id }}" name="ticket" type="text" required maxlength="64" value="{{ ticket }}"{% call ident() %}{% endcall %} aria-describedby="ticket{{ id }}-help{% if !ticket_error.is_empty() %} ticket{{ id }}-error{% endif %}"{% if !ticket_error.is_empty() %} aria-invalid="true"{% endif %}>
+<p class="field-help" id="ticket{{ id }}-help">{% if again && ticket.is_empty() && ticket_error.is_empty() %}<strong>Type it again.</strong> {% endif %}The change or incident ticket this is for. It must match <span class="mono">{{ shell.ticket_pattern() }}</span>.</p>
+<input id="ticket{{ id }}" name="ticket" type="text"{% if required %} required{% endif %} maxlength="64" value="{{ ticket }}"{% call ident() %}{% endcall %} aria-describedby="ticket{{ id }}-help{% if !ticket_error.is_empty() %} ticket{{ id }}-error{% endif %}"{% if !ticket_error.is_empty() %} aria-invalid="true"{% endif %}>
 {%- if !ticket_error.is_empty() %}<p class="field-error" id="ticket{{ id }}-error">{{ ticket_error }}</p>{% endif %}
 {%- endif %}
 {%- endmacro -%}
@@ -419,13 +454,13 @@
     already exists, or an anchor on the item's own page. `current` is
     "overview", "versions" or "used"; `used_kind` is the audit page's
     `from` (secret, certificate or key). `sharing` is true when the page
-    shows a Shared with section beside Access. -#}
+    shows a Shared with section beside Access, if KEYRING_SHARING is on. -#}
 {%- macro item_tabs(name, item_url, versions_url, used_kind, sharing, current) -%}
 <nav class="tabs" aria-label="{{ name }}"><ul>
 <li><a href="{{ item_url }}"{% if current == "overview" %} aria-current="page"{% endif %}>Overview</a></li>
 <li><a href="{{ versions_url }}"{% if current == "versions" %} aria-current="page"{% endif %}>Versions</a></li>
-<li>{% if current == "used" %}<span aria-current="page">Who used it</span>{% else %}<a href="{{ shell.vault_prefix() }}/audit?item={{ name }}&amp;range=30d&amp;from={{ used_kind }}">Who used it</a>{% endif %}</li>
-<li><a href="{% if current == "overview" %}{% else %}{{ item_url }}{% endif %}#access-and-sharing">{% if sharing %}Access and sharing{% else %}Access{% endif %}</a></li>
+<li>{% if current == "used" %}<span aria-current="page">Who used it</span>{% else %}<a href="{{ shell.vault_prefix() }}/audit?item={{ name }}&amp;range=31d&amp;from={{ used_kind }}">Who used it</a>{% endif %}</li>
+<li><a href="{% if current == "overview" %}{% else %}{{ item_url }}{% endif %}#access-and-sharing">{% if sharing && shell.sharing %}Access and sharing{% else %}Access{% endif %}</a></li>
 </ul></nav>
 {%- endmacro -%}
 

@@ -70,7 +70,7 @@ async fn write_guard_retains_claim_on_ambiguous_5xx_and_releases_on_4xx() {
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-    // Clear 403; next edit must NOT get 503 (claim was released).
+    // Clear 403; next edit must NOT get 409 (claim was released).
     *w.kv.state.fail.lock().unwrap() = None;
     *w.kv.state.fail_method.lock().unwrap() = None;
     let res = w
@@ -107,7 +107,7 @@ async fn write_guard_retains_claim_on_ambiguous_5xx_and_releases_on_4xx() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 
     // Clear Key Vault error: subsequent writes to the same item must be refused
-    // with 503 (WriteCoordinationUnavailable), while another item still writes.
+    // with 409 (WriteInProgress), while another item still writes.
     *w.kv.state.fail.lock().unwrap() = None;
     *w.kv.state.fail_method.lock().unwrap() = None;
     let res = w
@@ -116,7 +116,7 @@ async fn write_guard_retains_claim_on_ambiguous_5xx_and_releases_on_4xx() {
             &[("confirm_name", "db-password")],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res.status(), StatusCode::CONFLICT);
 
     w.kv.state.put("other-secret", "v1");
     let res = w
@@ -135,11 +135,11 @@ async fn write_guard_serializes_key_rotation_policy_and_cert_renewal_saves() {
     w.kv.state.add_cert("web-tls", false, "x");
 
     // Hold a claim on `app-key` by triggering an ambiguous 500 on rotate, then
-    // prove `save_rotation` respects the write guard (returns 503 instead of
+    // prove `save_rotation` respects the write guard (returns 409 instead of
     // racing a policy update onto a claimed key).
     *w.kv.state.fail_method.lock().unwrap() = Some(Method::POST);
     *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
-    let res = w.post("/v/kv-test/keys/app-key/rotate", &[]).await;
+    let res = w.post_seen("/v/kv-test/keys/app-key/rotate", &[]).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
     *w.kv.state.fail.lock().unwrap() = None;
     *w.kv.state.fail_method.lock().unwrap() = None;
@@ -156,12 +156,12 @@ async fn write_guard_serializes_key_rotation_policy_and_cert_renewal_saves() {
         .await;
     assert_eq!(
         res.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::CONFLICT,
         "key rotation policy save must respect write_guard"
     );
 
     // Same for certificate renewal policy save: an ambiguous 500 on toggle
-    // locks `web-tls`, and `renewal::save` must refuse with 503 rather than
+    // locks `web-tls`, and `renewal::save` must refuse with 409 rather than
     // mutating policy concurrently.
     *w.kv.state.fail_method.lock().unwrap() = Some(Method::PATCH);
     *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
@@ -183,7 +183,7 @@ async fn write_guard_serializes_key_rotation_policy_and_cert_renewal_saves() {
         .await;
     assert_eq!(
         res.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::CONFLICT,
         "certificate renewal policy save must respect write_guard"
     );
 }
@@ -629,14 +629,16 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
 
     // Source has 15 ordinary tags; target already has `keyring-reveal=copy-only`.
     // Copying with `tags=on` would create 16 tags -> must refuse with 422 before writing!
-    w.kv.state.put("full-tags", "val");
-    {
+    // The last of them comes after the review, which would refuse it itself.
+    let tag_source = |from: usize, to: usize| {
         let mut secrets = w.kv.state.secrets.lock().unwrap();
         let tags = &mut secrets.get_mut("full-tags").unwrap().versions[0].tags;
-        for i in 0..15 {
+        for i in from..to {
             tags.insert(format!("t{i}"), "x".into());
         }
-    }
+    };
+    w.kv.state.put("full-tags", "val");
+    tag_source(0, 14);
     dst.put("full-tags", "existing");
     dst.secrets
         .lock()
@@ -651,6 +653,7 @@ async fn copy_carries_tied_reveal_limit_and_refuses_tag_overflow() {
         .page("/v/kv-test/secrets/full-tags/copy/review?to_vault=kv-dst&to_name=full-tags&tags=on&enabled=on")
         .await;
     let seen = support::hidden_value(&html, "seen").unwrap();
+    tag_source(14, 15);
     let res = w
         .post(
             "/v/kv-test/secrets/full-tags/copy",
@@ -1124,8 +1127,11 @@ fn rbac_boundaries_and_wildcard_data_actions() {
     let def = |actions: &[&str], not_actions: &[&str]| RoleDefinition {
         name: "11111111-1111-1111-1111-111111111111".into(),
         role_name: "Custom".into(),
-        data_actions: actions.iter().map(|s| (*s).to_owned()).collect(),
-        not_data_actions: not_actions.iter().map(|s| (*s).to_owned()).collect(),
+        sets: vec![PermissionSet {
+            data_actions: actions.iter().map(|s| (*s).to_owned()).collect(),
+            not_data_actions: not_actions.iter().map(|s| (*s).to_owned()).collect(),
+            ..PermissionSet::default()
+        }],
     };
     for wildcard in [
         "*",
@@ -1150,6 +1156,16 @@ fn rbac_boundaries_and_wildcard_data_actions() {
         assert!(
             !def(&[unrelated], &[]).has_key_vault_data_actions(),
             "unrelated {unrelated:?} must not match Key Vault"
+        );
+    }
+    // One of many is enough, wherever it is in the list.
+    let storage = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read";
+    let read = "Microsoft.KeyVault/vaults/secrets/getSecret/action";
+    for both in [[storage, read], [read, storage]] {
+        assert!(def(&both, &[]).has_key_vault_data_actions(), "{both:?}");
+        assert!(
+            !def(&both, &[read]).has_key_vault_data_actions(),
+            "{both:?}"
         );
     }
     // Wildcard role whose Key Vault access is completely excluded by notDataActions
@@ -1266,20 +1282,20 @@ async fn cert_mutation_reconciles_completed_pending_claim_without_revisiting_det
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 
-    // While issuance is still inProgress, saving renewal MUST fail closed with 503.
+    // While issuance is still inProgress, saving renewal MUST fail closed with 409.
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/live-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "21")],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res.status(), StatusCode::CONFLICT);
 
     // Once Key Vault finishes issuance, mutating directly WITHOUT revisiting
     // GET /certificates/live-tls reconciles the pending claim and succeeds.
     *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/certificates/live-tls/renewal",
             &[("renewal", "auto"), ("renew_days", "21")],
         )

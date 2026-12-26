@@ -203,12 +203,30 @@ async fn a_name_deleted_after_the_preview_is_reported_as_blocked() {
     assert!(html.contains("Blocked by a deleted secret"), "{html}");
 }
 
+/// The page of results came from the form, so reloading it sends the form
+/// again. The file has been imported: "choose it again" would do so twice.
+#[tokio::test]
+async fn results_that_are_reloaded_say_that_the_import_was_done() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"A=1\n", ".env").await;
+    let (status, results) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(results.contains("Imported 1 secret"), "{results}");
+    let (status, again) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(again.contains("This form was sent already"), "{again}");
+    assert!(again.contains("href=\"/v/kv-test/secrets\">See the secrets</a>"));
+    assert!(!again.contains("Choose the file again"), "{again}");
+    assert_eq!(w.kv.state.version_count("A"), 1);
+}
+
 #[tokio::test]
 async fn start_again_forgets_the_file() {
     let w = support::world().await;
     let (_, html) = preview(&w, b"A=1\n", ".env").await;
     let res = w.post("/v/kv-test/secrets/-/import/cancel", &[]).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert!(w.landed(res).await.contains("Nothing was imported."));
     let (status, _) = confirm(&w, &html).await;
     assert_eq!(status, StatusCode::GONE);
     assert!(w.kv.state.current("A").is_none());
@@ -272,6 +290,21 @@ async fn an_older_preview_form_leaves_the_newer_import_waiting() {
     assert!(w.kv.state.current("A").is_none());
 }
 
+/// "Start again", on a check page that was left open, says that nothing was
+/// imported only when nothing was.
+#[tokio::test]
+async fn starting_again_after_an_import_does_not_deny_it() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"A=1\n", ".env").await;
+    let (status, _) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(w.kv.state.current("A").is_some());
+    let res = w.post("/v/kv-test/secrets/-/import/cancel", &[]).await;
+    let said = w.landed(res).await;
+    assert!(!said.contains("Nothing was imported."), "{said}");
+    assert!(said.contains("look for the secrets in the list"), "{said}");
+}
+
 #[tokio::test]
 async fn start_again_during_a_preview_means_it_is_not_kept() {
     let w = support::world().await;
@@ -304,9 +337,30 @@ async fn confirm_preserves_creations_and_replacements_since_preview() {
     w.kv.state.put("existing", "replacement");
     let (status, result) = confirm(&w, &html).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(result.matches("changed since the preview").count(), 2);
     assert_eq!(w.kv.state.current("new").unwrap().value, "concurrent");
     assert_eq!(w.kv.state.current("existing").unwrap().value, "replacement");
+}
+
+/// A preview is of one vault. Confirmed at another's address, with that
+/// vault's own form token, nothing is written.
+#[tokio::test]
+async fn a_preview_is_confirmed_only_at_its_own_vault() {
+    let mut w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = ["kv-test", "kv-other"]
+        .iter()
+        .map(|n| support::vault_row(n, "sub-a", true))
+        .collect();
+    let (_, html) = preview(&w, b"new=fromfile\n", "values.env").await;
+    let id = hidden_value(&html, "import_id").unwrap();
+    // Not the import page: opening that drops the file.
+    let (_, other) = w.page("/v/kv-other/secrets/-/new").await;
+    w.csrf = hidden_value(&other, "csrf").unwrap();
+    assert!(w.csrf.starts_with("kv-other."));
+    let to = "/v/kv-other/secrets/-/import/confirm";
+    let res = w.post(to, &[("import_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::GONE);
+    assert!(w.kv.state.current("new").is_none(), "written");
 }
 
 #[tokio::test]
@@ -328,7 +382,7 @@ async fn confirm_refuses_same_version_policy_and_managed_state_changes() {
         secrets.get_mut("managed").unwrap().managed = true;
     }
     let (_, result) = confirm(&w, &html).await;
-    assert_eq!(result.matches("changed after preview").count(), 2);
+    assert_eq!(result.matches("changed since the preview").count(), 2);
     assert_eq!(w.kv.state.version_count("policy"), 1);
     assert_eq!(w.kv.state.version_count("managed"), 1);
 }
@@ -348,6 +402,7 @@ async fn importing_over_a_secret_keeps_what_the_file_leaves_blank() {
     let file = "name,value,tags\nDB_PASSWORD,new,env=test\n";
     let (_, html) = preview(&w, file.as_bytes(), "secrets.csv").await;
     assert!(html.contains("keeps what the secret has now"), "{html}");
+    assert!(html.contains("disabled now, and stays disabled."), "{html}");
     let (_, html) = confirm(&w, &html).await;
     assert!(html.contains("Imported 1 secret"), "{html}");
     let v = w.kv.state.current("DB-PASSWORD").unwrap();
@@ -357,4 +412,138 @@ async fn importing_over_a_secret_keeps_what_the_file_leaves_blank() {
     assert!(!v.enabled, "a disabled secret isn't turned back on");
     assert_eq!(v.tags["owner"], "sam@example.com");
     assert_eq!(v.tags["env"], "test", "what the file says wins");
+}
+
+/// Key Vault gave no clear answer to one write, and refused another. Only
+/// the refused one is said not to have been written.
+#[tokio::test]
+async fn a_write_with_no_clear_answer_is_unknown_not_failed() {
+    let w = support::world().await;
+    for (name, status, code) in [
+        ("/secrets/unsure$", 503, "ServiceUnavailable"),
+        ("/secrets/bad$", 400, "BadParameter"),
+    ] {
+        w.kv.state.fail_each.lock().unwrap().push((
+            axum::http::Method::PUT,
+            name.into(),
+            status,
+            code,
+        ));
+    }
+    let (_, html) = preview(&w, b"unsure=a\nbad=b\ngood=c\n", ".env").await;
+    let (status, html) = confirm(&w, &html).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Imported 1 secret "), "{html}");
+    assert!(html.contains("1 secret wasn't written"), "{html}");
+    assert!(
+        html.contains("Keyring can't tell whether 1 secret was written"),
+        "{html}"
+    );
+    assert!(html.contains(">Unknown<") && html.contains(">Failed<"));
+    assert!(
+        html.contains("<a href=\"/v/kv-test/secrets/unsure\">unsure</a>"),
+        "a link to check it: {html}"
+    );
+    assert!(!html.contains("private detail"));
+}
+
+/// A date that doesn't fit one the secret already has stops that row, and
+/// says why, since the file alone looks right.
+#[tokio::test]
+async fn a_date_that_clashes_with_one_kept_there_is_explained() {
+    let w = support::world().await;
+    w.kv.state
+        .put_with("later", "old", |v| v.nbf = Some(2_208_988_800));
+    let file = "name,value,expires\nlater,new,2030-06-30\n";
+    let (status, html) = preview(&w, file.as_bytes(), "a.csv").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let (_, html) = confirm(&w, &html).await;
+    assert!(
+        html.contains("The start date would be on or after the expiry date"),
+        "{html}"
+    );
+    assert_eq!(w.kv.state.current("later").unwrap().value, "old");
+}
+
+/// A file has one plain value, while whatever reads a Login or a Database
+/// secret expects its fields. The row says what becomes of it.
+#[tokio::test]
+async fn the_preview_says_when_a_typed_secret_becomes_a_plain_one() {
+    let w = support::world().await;
+    w.kv.state.put_with("SITE", "{}", |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+        v.enabled = false;
+    });
+    w.kv.state.put("PLAIN", "old");
+    let (_, html) = preview(&w, b"SITE=new\nPLAIN=new\n", ".env").await;
+    let says = "This is a Login secret now. The import makes it a plain one, without its fields. It&#39;s disabled now, and stays disabled.";
+    assert!(html.contains(says), "{html}");
+    assert_eq!(html.matches("The import makes it").count(), 1, "{html}");
+    let (_, _) = confirm(&w, &html).await;
+    let now = w.kv.state.current("SITE").unwrap();
+    assert_eq!((now.content_type, now.enabled), (None, false));
+}
+
+/// A row with nothing for a name isn't told that its characters are wrong.
+#[tokio::test]
+async fn a_row_with_no_name_is_told_apart_from_one_with_a_bad_name() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, b"name,value\n,x\n", "a.csv").await;
+    assert!(html.contains("It has no name."), "{html}");
+    let (_, html) = preview(&w, b"name,value\n***,x\n", "a.csv").await;
+    assert!(!html.contains("It has no name."), "{html}");
+}
+
+/// A file is read whole, however many pieces it arrives in.
+#[tokio::test]
+async fn a_file_that_comes_in_pieces_is_read_whole() {
+    let w = support::world().await;
+    let file: String = (0..400)
+        .map(|n| format!("NAME_{n}=value-{n}-{}\n", "x".repeat(40)))
+        .collect();
+    assert!(file.len() > 20_000);
+    let (status, html) = preview(&w, file.as_bytes(), ".env").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Import 400 secrets"), "{html}");
+    confirm(&w, &html).await;
+    for n in [0, 199, 399] {
+        let now = w.kv.state.current(&format!("NAME-{n}")).unwrap();
+        assert_eq!(now.value, format!("value-{n}-{}", "x".repeat(40)));
+    }
+}
+
+/// A secret deleted and purged since the preview has changed: nothing is
+/// there to recover, and the row doesn't say so.
+#[tokio::test]
+async fn a_name_purged_after_the_preview_isnt_called_deleted() {
+    let w = support::world().await;
+    w.kv.state.put("late", "x");
+    let (_, html) = preview(&w, b"late=new\n", ".env").await;
+    w.kv.state.secrets.lock().unwrap().remove("late");
+    let (_, html) = confirm(&w, &html).await;
+    assert!(!html.contains("Blocked by a deleted secret"), "{html}");
+    assert!(
+        html.contains("The secret has changed since the preview."),
+        "{html}"
+    );
+    assert!(w.kv.state.current("late").is_none());
+}
+
+/// A row whose tags have no room beside the ones the secret keeps isn't
+/// written, and says why. The rest of the file is.
+#[tokio::test]
+async fn a_row_with_too_many_tags_to_keep_is_left_out() {
+    let w = support::world().await;
+    w.kv.state.put_with("full", "old", |v| {
+        v.tags = (0..15).map(|i| (format!("t{i}"), "v".into())).collect();
+    });
+    let file = b"name,value,tags\nfull,new,one-more=v\nfine,new,one-more=v\n";
+    let (_, html) = preview(&w, file, "s.csv").await;
+    let (_, html) = confirm(&w, &html).await;
+    assert!(
+        html.contains("would pass Key Vault&#39;s 15 tags"),
+        "{html}"
+    );
+    assert_eq!(w.kv.state.current("full").unwrap().value, "old");
+    assert_eq!(w.kv.state.current("fine").unwrap().value, "new");
 }

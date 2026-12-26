@@ -15,7 +15,7 @@
 //
 // Each rule runs its query as its own system-assigned identity, which needs
 // Log Analytics Reader on the workspace (see docs/alerts.md). The column and
-// operation names match src/azure/audit.rs; tests/alert_queries.rs checks.
+// operation names match src/azure/audit.rs; tests/integration/alert_queries.rs checks.
 //
 // Off by default: deploy it per vault only if you want it. Remove it by
 // deleting the resources it made (see docs/alerts.md).
@@ -49,7 +49,7 @@ param alertOnPurge bool = true
 @minValue(0)
 param refusedThreshold int = 10
 
-@description('How often the read and purge rules run, and the window each run looks at.')
+@description('How often the read and purge rules run. Each run takes what reached the workspace since the last.')
 @allowed([
   'PT5M'
   'PT10M'
@@ -83,26 +83,43 @@ var namesLiteral = 'dynamic(${string(watchedSecretNames)})'
 // OperationName, Item, ResultSignature, CallerIpAddress, plus Status (the
 // HTTP status code) for refusals. AzureDiagnostics only has a column once
 // data with it has arrived, so every optional column goes through
-// column_ifexists, as in src/azure/audit.rs.
+// column_ifexists, as in src/azure/audit.rs. In a workspace whose table has
+// its 500 columns already, the rest of the caller is in AdditionalFields.
+//
+// Key Vault's log usually takes 3 to 10 minutes to reach the workspace, and
+// sometimes longer. A rule that looked at the last 5 minutes by event time
+// would miss most of it. So each looks back 2 hours and takes the rows that
+// arrived (ingestion_time) in its own last few minutes: once each, however
+// late. ARRIVED is a timespan literal, since a log alert's ago() takes no
+// variable.
+var lookBack = 'PT2H'
 var diagnosticsSource = '''
 AzureDiagnostics
+| where ingestion_time() > ago(ARRIVED)
 | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'
 | where Resource =~ vaultName
-| extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])
+| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path))
+| extend More = parse_json(tostring(column_ifexists('AdditionalFields', '')))
 | extend Who = coalesce(
     tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),
+    tostring(More['identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn']),
     tostring(column_ifexists('identity_claim_upn_s', '')),
+    tostring(More['identity_claim_upn']),
     tostring(column_ifexists('identity_claim_appid_g', '')),
+    tostring(More['identity_claim_appid']),
     tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),
-    tostring(column_ifexists('identity_claim_oid_g', '')))
+    tostring(More['identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier']),
+    tostring(column_ifexists('identity_claim_oid_g', '')),
+    tostring(More['identity_claim_oid']))
 | extend Client = tostring(column_ifexists('CallerIPAddress', ''))
 | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))
 '''
 
 var resourceSpecificSource = '''
 AZKVAuditLogs
+| where ingestion_time() > ago(ARRIVED)
 | where _ResourceId endswith strcat('/vaults/', tolower(vaultName))
-| extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])
+| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(column_ifexists('RequestUri', '')).Path))
 | extend Claims = column_ifexists('Identity', dynamic(null)).claim
 | extend Who = coalesce(
     tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),
@@ -114,21 +131,36 @@ AZKVAuditLogs
 | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))
 '''
 
-var source = 'let vaultName = ${vaultLiteral};\n${table == 'AzureDiagnostics' ? diagnosticsSource : resourceSpecificSource}| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists(\'ResultSignature\', \'\')), CallerIpAddress = Client, Status\n'
+var tableSource = table == 'AzureDiagnostics' ? diagnosticsSource : resourceSpecificSource
+var vaultLet = 'let vaultName = ${vaultLiteral};\n'
+var columns = '| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists(\'ResultSignature\', \'\')), CallerIpAddress = Client, Status\n'
 
+// PT5M as the literal 5m, PT1H as 1h.
+var sinceLastRunSpan = toLower(replace(evaluationFrequency, 'PT', ''))
+var sinceLastRun = '${vaultLet}${replace(tableSource, 'ARRIVED', sinceLastRunSpan)}${columns}'
+var lastQuarterHour = '${vaultLet}${replace(tableSource, 'ARRIVED', '15m')}${columns}'
+
+// An Azure SDK's first request carries no token: the 401 it gets says where to
+// sign in, and the read follows. It isn't one itself, and names nobody.
 var readsQuery = '''
 | where OperationName in ('SecretGet', 'CertificateGet')
 | where Item in~ (watched)
+| where isnotempty(Who) or Status != 401
 | summarize Count = count() by Who, OperationName, Item, ResultSignature, CallerIpAddress
 '''
 
 var purgeQuery = '''
 | where OperationName in ('SecretPurge', 'CertificatePurge', 'KeyPurge')
+| where isnotempty(Who) or Status != 401
 | summarize Count = count() by Who, OperationName, Item, ResultSignature, CallerIpAddress
 '''
 
+// Keyring's pages list a vault's secrets, certificates and keys for whoever
+// opens them, so somebody with no role there is refused those three on each
+// page. That is looking, and not trying names.
 var refusedQuery = '''
 | where Status == 403
+| where OperationName !in ('SecretList', 'CertificateList', 'KeyList')
 | extend Caller = iff(isempty(Who), CallerIpAddress, Who)
 | summarize Refused = count(), Operations = strcat_array(make_set(OperationName, 10), ', '), Addresses = strcat_array(make_set(CallerIpAddress, 10), ', ') by Caller
 '''
@@ -155,12 +187,11 @@ var rules = filter(
       enabled: !empty(watchedSecretNames)
       key: 'reads'
       displayName: 'Watched secret read in ${vaultName}'
-      description: 'A watched secret or certificate in ${vaultName} was read (SecretGet or CertificateGet).'
+      description: 'A watched secret or certificate in ${vaultName} was read (SecretGet or CertificateGet), or somebody was refused it: ResultSignature says which.'
       severity: 2
-      query: 'let watched = ${namesLiteral};\n${source}${readsQuery}'
+      query: 'let watched = ${namesLiteral};\n${sinceLastRun}${readsQuery}'
       measure: 'Count'
       threshold: 0
-      window: evaluationFrequency
       frequency: evaluationFrequency
       dimensions: eventDimensions
     }
@@ -168,12 +199,11 @@ var rules = filter(
       enabled: alertOnPurge
       key: 'purges'
       displayName: 'Purge in ${vaultName}'
-      description: 'A secret, certificate or key in ${vaultName} was purged (permanently deleted).'
+      description: 'A secret, certificate or key in ${vaultName} was purged (permanently deleted), or a purge was refused: ResultSignature says which.'
       severity: 1
-      query: '${source}${purgeQuery}'
+      query: '${sinceLastRun}${purgeQuery}'
       measure: 'Count'
       threshold: 0
-      window: evaluationFrequency
       frequency: evaluationFrequency
       dimensions: eventDimensions
     }
@@ -181,12 +211,11 @@ var rules = filter(
       enabled: refusedThreshold > 0
       key: 'refusals'
       displayName: 'Repeated refusals in ${vaultName}'
-      description: 'One caller was refused (HTTP 403) by ${vaultName} more than ${refusedThreshold} times in 15 minutes.'
+      description: 'One caller was refused (HTTP 403) by ${vaultName} more than ${refusedThreshold} times in about 15 minutes.'
       severity: 2
-      query: '${source}${refusedQuery}'
+      query: '${lastQuarterHour}${refusedQuery}'
       measure: 'Refused'
       threshold: refusedThreshold
-      window: 'PT15M'
       frequency: 'PT5M'
       dimensions: refusalDimensions
     }
@@ -238,7 +267,7 @@ resource alerts 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = [
         workspaceId
       ]
       evaluationFrequency: rule.frequency
-      windowSize: rule.window
+      windowSize: lookBack
       // Every match notifies. A log alert has no "resolved" state worth sending.
       autoMitigate: false
       criteria: {

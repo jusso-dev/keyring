@@ -5,12 +5,17 @@
 <div class="panel narrow">
   <h1>Rotate <span class="item-name">{{ name }}</span> in {{ vault }}?</h1>
   <p>Key Vault will make a <strong>new version</strong> of the key, and it becomes current. Anything that asks for the key by name starts using the new version.</p>
+  {% if enabled %}
   <p class="muted">Older versions stay, so data encrypted or signed with them can still be decrypted or verified.</p>
+  {% else %}
+  <p class="notice notice-warn"><strong>This key is disabled now.</strong> The version you have stays disabled, so what it encrypted or signed can't be decrypted or verified until you enable that version again, with the Azure portal or CLI. The new version may be enabled, which turns the key back on for whatever asks for it by name.</p>
+  {% endif %}
   <form method="post" action="{{ shell.vault_prefix() }}/keys/{{ name }}/rotate">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+    <input type="hidden" name="seen" value="{{ seen }}">
     {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
     <div class="actions"><button type="submit">Make a new version</button><a href="{{ shell.vault_prefix() }}/keys/{{ name }}">Cancel</a></div>
   </form>
 </div>
-{% include "_used_by.html" %}
+{% let changing = true %}{% include "_used_by.html" %}
 {% endblock %}

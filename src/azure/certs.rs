@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
-use crate::azure::secrets::{Attributes, Timestamp};
+use crate::azure::secrets::Attributes;
+use crate::azure::soft_delete::SoftDelete;
 use crate::azure::{AzureClient, AzureError, Resource};
 
 pub use crate::azure::paging::API_VERSION;
@@ -42,6 +43,13 @@ impl CertItem {
 
     pub fn tags(&self) -> &BTreeMap<String, String> {
         self.tags.as_ref().unwrap_or(&EMPTY_TAGS)
+    }
+
+    /// It has a request, and no certificate yet. Key Vault has one like that
+    /// disabled, with no thumbprint and no dates.
+    pub fn unissued(&self) -> bool {
+        let a = &self.attributes;
+        !a.is_enabled() && a.expires.is_none() && self.x5t.as_deref().unwrap_or_default().is_empty()
     }
 
     /// Thumbprint as upper-case hex, the way Windows and the portal show it.
@@ -126,6 +134,12 @@ pub struct LifetimeAction {
     pub action: LifetimeActionType,
 }
 
+impl LifetimeAction {
+    fn renews(&self) -> bool {
+        self.action.action_type.eq_ignore_ascii_case("AutoRenew")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 /// Key Vault's certificate policy. Its JSON uses snake_case field names
 /// (`key_props`, `key_size`, `x509_props`), except `secret_props.contentType`.
@@ -140,6 +154,9 @@ pub struct Policy {
     pub lifetime_actions: Vec<LifetimeAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<IssuerProps>,
+    /// When it was made and last changed. Key Vault's to set, never sent.
+    #[serde(default, skip_serializing)]
+    pub attributes: Option<Attributes>,
 }
 
 impl Policy {
@@ -170,15 +187,48 @@ impl Policy {
             return "Nothing happens automatically".into();
         };
         let when = match (a.trigger.days_before_expiry, a.trigger.lifetime_percentage) {
-            (Some(d), _) => format!("{d} days before it expires"),
+            (Some(d), _) => format!("{} before it expires", crate::text::days(d)),
             (_, Some(p)) => format!("at {p}% of its lifetime"),
             _ => "near expiry".into(),
         };
         match a.action.action_type.as_str() {
+            "AutoRenew" if self.issuer_name() == "Unknown" => {
+                "Set to renew automatically, which Key Vault can't do for a certificate that it didn't request".into()
+            }
             "AutoRenew" => format!("Renews automatically {when}"),
             "EmailContacts" => format!("Emails the vault's contacts {when}"),
             other => format!("{other} {when}"),
         }
+    }
+
+    /// Key Vault renews it before it expires, with nobody asking.
+    pub fn renews_itself(&self) -> bool {
+        self.issuer_name() != "Unknown" && self.lifetime_actions.iter().any(LifetimeAction::renews)
+    }
+
+    /// The day a version with these attributes was to renew by itself, when it
+    /// has gone by. Given a day's grace, as Key Vault doesn't say at what hour
+    /// it looks, from that day or from the policy's last change if that came
+    /// after: a renewal turned on late isn't one that was missed. `None` for
+    /// one that doesn't renew by itself, or is disabled.
+    pub fn renewal_missed(&self, of: &Attributes, now: i64) -> Option<i64> {
+        const DAY: i64 = 86_400;
+        if !self.renews_itself() || !of.is_enabled() {
+            return None;
+        }
+        let a = self.lifetime_actions.iter().find(|a| a.renews())?;
+        let ends = of.expires?;
+        let due = match (a.trigger.days_before_expiry, a.trigger.lifetime_percentage) {
+            (Some(d), _) => ends - i64::from(d) * DAY,
+            (_, Some(p)) => {
+                let starts = of.not_before?;
+                starts + (ends - starts) / 100 * i64::from(p)
+            }
+            _ => return None,
+        };
+        let changed = self.attributes.as_ref().and_then(|a| a.updated);
+        let from = changed.map_or(due, |at| due.max(at));
+        (from + DAY <= now).then_some(due)
     }
 }
 
@@ -204,6 +254,11 @@ pub struct CertBundle {
 }
 
 impl CertBundle {
+    /// As [`CertItem::unissued`].
+    pub fn unissued(&self) -> bool {
+        !self.attributes.is_enabled() && self.attributes.expires.is_none() && self.cer.is_none()
+    }
+
     pub fn der(&self) -> Option<Vec<u8>> {
         self.cer.as_deref().and_then(|c| STANDARD.decode(c).ok())
     }
@@ -229,12 +284,75 @@ pub struct Operation {
 }
 
 impl Operation {
+    fn is_any(&self, of: &[&str]) -> bool {
+        self.status
+            .as_deref()
+            .is_some_and(|status| of.iter().any(|s| status.eq_ignore_ascii_case(s)))
+    }
+
+    pub(crate) fn completed(&self) -> bool {
+        self.is_any(&["completed"])
+    }
+
+    /// Ended, one way or another.
     pub(crate) fn terminal(&self) -> bool {
-        self.status.as_deref().is_some_and(|status| {
-            ["completed", "failed", "canceled", "cancelled"]
-                .iter()
-                .any(|s| status.eq_ignore_ascii_case(s))
-        })
+        self.is_any(&["completed", "failed", "canceled", "cancelled"])
+    }
+
+    fn issuer_is(&self, name: &str) -> bool {
+        self.issuer
+            .as_ref()
+            .and_then(|i| i.name.as_deref())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn is_self_signed(&self) -> bool {
+        self.issuer_is("Self")
+    }
+
+    /// Key Vault asks nobody to sign it: somebody takes its signing request
+    /// to a certificate authority, and merges what comes back.
+    pub(crate) fn is_signed_by_hand(&self) -> bool {
+        self.issuer_is("Unknown")
+    }
+
+    /// Its ID, or empty when Key Vault gave none.
+    pub(crate) fn id(&self) -> &str {
+        self.request_id.as_deref().unwrap_or_default()
+    }
+}
+
+/// What became of a request that was to be cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cancelled {
+    /// Stopped and removed. An issuer may still go through with it: Key
+    /// Vault can only ask, and won't be given the certificate.
+    /// `confirmed`: Key Vault said that it removed the request too.
+    Stopped { by_issuer: bool, confirmed: bool },
+    /// It had failed or been cancelled already, and is removed.
+    Cleared,
+    /// The certificate was issued: there was nothing to cancel.
+    Issued,
+    /// There is no such request, or not any more.
+    Gone,
+    /// It has ended, and another request is there now. That one is left alone.
+    Replaced,
+}
+
+impl Cancelled {
+    /// Whether Key Vault's answer settles what became of the request, so the
+    /// claim on the certificate can go. One that has gone may have been
+    /// replaced.
+    pub(crate) fn settled(self) -> bool {
+        !matches!(
+            self,
+            Self::Gone
+                | Self::Replaced
+                | Self::Stopped {
+                    confirmed: false,
+                    ..
+                }
+        )
     }
 }
 
@@ -260,24 +378,6 @@ impl IssuerItem {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeletedCertItem {
-    pub id: String,
-    #[serde(default)]
-    pub deleted_date: Option<Timestamp>,
-    #[serde(default)]
-    pub scheduled_purge_date: Option<Timestamp>,
-    #[serde(default)]
-    pub attributes: Attributes,
-}
-
-impl DeletedCertItem {
-    pub fn name(&self) -> &str {
-        id_part(&self.id, "certificates", 0)
-    }
-}
-
 pub struct CertsApi<'a> {
     pub azure: &'a AzureClient,
     pub session: &'a Session,
@@ -297,6 +397,20 @@ impl CertsApi<'_> {
         self.client()
             .list_sorted("/certificates", CertItem::name)
             .await
+    }
+
+    /// The list with the certificates that have never been issued as well,
+    /// which Key Vault leaves out of it unless asked: "certificates which are
+    /// not completely provisioned".
+    /// <https://learn.microsoft.com/rest/api/keyvault/certificates/get-certificates/get-certificates>
+    pub async fn list_with_pending(&self) -> Result<Vec<CertItem>, AzureError> {
+        let first = format!(
+            "{}&includePending=true&maxresults={MAX_RESULTS}",
+            self.client().url("/certificates")
+        );
+        let mut items: Vec<CertItem> = self.client().collect(first).await?;
+        items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
+        Ok(items)
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<CertItem>, AzureError> {
@@ -353,24 +467,49 @@ impl CertsApi<'_> {
         Ok(items)
     }
 
-    /// Ask Key Vault to stop a pending request, then remove the request.
+    /// Ask Key Vault to stop the pending request with this ID, then remove
+    /// it. A certificate has one request at a time, so the one there may have
+    /// taken the place of the one somebody was looking at. `id` is empty for
+    /// a request that Key Vault gave no ID.
     /// Key Vault's reference: "Update Certificate Operation" (PATCH with
     /// `cancellation_requested`) and "Delete Certificate Operation".
-    pub async fn cancel_pending(&self, name: &str) -> Result<bool, AzureError> {
-        let path = format!("/certificates/{name}/pending");
-        let op: Operation = self
-            .client()
-            .send(
+    ///
+    /// It answers 400 to the first for a request that isn't in progress any
+    /// more. One that failed or was cancelled is then removed all the same;
+    /// one that was completed is left alone, as the certificate is there.
+    pub async fn cancel_pending(&self, name: &str, id: &str) -> Result<Cancelled, AzureError> {
+        let mut url =
+            reqwest::Url::parse(&self.client().url(&format!("/certificates/{name}/pending")))
+                .map_err(|_| AzureError::Unreadable)?;
+        if !id.is_empty() {
+            url.query_pairs_mut().append_pair("request_id", id);
+        }
+        let asked: Result<Operation, _> = self
+            .azure
+            .send_json(
+                self.session,
+                Resource::KeyVault,
                 Method::PATCH,
-                &path,
+                url.as_str(),
                 &serde_json::json!({ "cancellation_requested": true }),
             )
-            .await?;
-        let mut url =
-            reqwest::Url::parse(&self.client().url(&path)).map_err(|_| AzureError::Unreadable)?;
-        if let Some(id) = op.request_id {
-            url.query_pairs_mut().append_pair("request_id", &id);
-        }
+            .await;
+        let done = match asked {
+            Ok(op) => Cancelled::Stopped {
+                by_issuer: !op.is_self_signed() && !op.is_signed_by_hand(),
+                confirmed: true,
+            },
+            Err(AzureError::Status { status: 404, .. }) => return Ok(Cancelled::Gone),
+            // Key Vault changed nothing, whatever becomes of asking why.
+            Err(e @ AzureError::Status { status: 400, .. }) => match self.pending(name).await {
+                Ok(None) => return Ok(Cancelled::Gone),
+                Ok(Some(op)) if op.id() != id => return Ok(Cancelled::Replaced),
+                Ok(Some(op)) if op.completed() => return Ok(Cancelled::Issued),
+                Ok(Some(op)) if op.terminal() => Cancelled::Cleared,
+                Ok(Some(_)) | Err(_) => return Err(e),
+            },
+            Err(e) => return Err(e),
+        };
         match self
             .azure
             .send(
@@ -382,9 +521,15 @@ impl CertsApi<'_> {
             )
             .await
         {
-            Ok(_) => Ok(true),
-            // Already gone is fine for the UI, but cannot confirm this write's outcome.
-            Err(AzureError::Status { status: 404, .. }) => Ok(false),
+            Ok(_) => Ok(done),
+            Err(AzureError::Status { status: 404, .. }) => Ok(match done {
+                // It went between the two calls, and may have been replaced.
+                Cancelled::Stopped { by_issuer, .. } => Cancelled::Stopped {
+                    by_issuer,
+                    confirmed: false,
+                },
+                other => other,
+            }),
             Err(err) => Err(err),
         }
     }
@@ -440,26 +585,9 @@ impl CertsApi<'_> {
             .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.client().delete("certificates", name).await
-    }
-
-    pub async fn list_deleted(&self) -> Result<Vec<DeletedCertItem>, AzureError> {
-        self.client()
-            .list_sorted("/deletedcertificates", DeletedCertItem::name)
-            .await
-    }
-
-    pub async fn get_deleted(&self, name: &str) -> Result<DeletedCertItem, AzureError> {
-        self.client().get_deleted("deletedcertificates", name).await
-    }
-
-    pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.client().recover("deletedcertificates", name).await
-    }
-
-    pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.client().purge("deletedcertificates", name).await
+    /// Delete, and what can happen after it.
+    pub fn soft_delete(&self) -> SoftDelete<'_> {
+        SoftDelete::new(self.azure, self.session, &self.vault_url, "certificates")
     }
 }
 
@@ -558,6 +686,107 @@ mod tests {
     }
 
     #[test]
+    fn a_renewal_that_didnt_happen_is_noticed_a_day_late() {
+        const DAY: i64 = 86_400;
+        let now = 1_800_000_000;
+        // Valid for 100 days, with `left` of them to go.
+        let of = |left: i64| Attributes {
+            enabled: Some(true),
+            not_before: Some(now - (100 - left) * DAY),
+            expires: Some(now + left * DAY),
+            ..Attributes::default()
+        };
+        let policy = |action: &str, days: Option<u32>, percentage: Option<u32>| Policy {
+            issuer: Some(IssuerProps {
+                name: Some("Self".into()),
+            }),
+            lifetime_actions: vec![LifetimeAction {
+                trigger: LifetimeTrigger {
+                    days_before_expiry: days,
+                    lifetime_percentage: percentage,
+                },
+                action: LifetimeActionType {
+                    action_type: action.into(),
+                },
+            }],
+            ..Policy::default()
+        };
+        let by_days = policy("AutoRenew", Some(30), None);
+        assert_eq!(by_days.renewal_missed(&of(31), now), None);
+        assert_eq!(by_days.renewal_missed(&of(30), now), None, "due today");
+        assert_eq!(by_days.renewal_missed(&of(29), now), Some(now - DAY));
+        assert_eq!(by_days.renewal_missed(&of(-5), now), Some(now - 35 * DAY));
+        // At 80 of its 100 days there are 20 left.
+        let by_share = policy("AutoRenew", None, Some(80));
+        assert_eq!(by_share.renewal_missed(&of(20), now), None);
+        assert_eq!(by_share.renewal_missed(&of(19), now), Some(now - DAY));
+        // Nothing was to renew it, or nothing says when.
+        let emails = policy("EmailContacts", Some(30), None);
+        assert_eq!(emails.renewal_missed(&of(1), now), None);
+        assert_eq!(Policy::default().renewal_missed(&of(1), now), None);
+        let mut off = of(1);
+        off.enabled = Some(false);
+        assert_eq!(by_days.renewal_missed(&off, now), None);
+        let dateless = Attributes::default();
+        assert_eq!(by_days.renewal_missed(&dateless, now), None);
+        // An email that goes first says nothing of when it renews.
+        let mut both = policy("EmailContacts", Some(60), None);
+        both.lifetime_actions
+            .extend(by_days.lifetime_actions.clone());
+        assert_eq!(both.renewal_missed(&of(45), now), None);
+        assert_eq!(both.renewal_missed(&of(29), now), Some(now - DAY));
+        // Key Vault didn't request it, so it can't have missed renewing it.
+        let mut by_hand = by_days.clone();
+        by_hand.issuer.as_mut().unwrap().name = Some("Unknown".into());
+        assert_eq!(by_hand.renewal_missed(&of(1), now), None);
+        assert!(by_hand.renewal().contains("which Key Vault can't do"));
+        // Turned on after that day: it has a day from then.
+        let mut late = by_days.clone();
+        for (hours, want) in [(1, None), (23, None), (24, Some(now - DAY))] {
+            late.attributes = Some(Attributes {
+                updated: Some(now - hours * 3_600),
+                ..Attributes::default()
+            });
+            assert_eq!(late.renewal_missed(&of(29), now), want, "{hours} hours");
+        }
+        let sent = serde_json::to_value(&late).unwrap();
+        assert!(sent.get("attributes").is_none(), "{sent}");
+    }
+
+    #[test]
+    fn renewal_in_words() {
+        for (action, trigger, says) in [
+            (
+                "AutoRenew",
+                serde_json::json!({"lifetime_percentage": 80}),
+                "Renews automatically at 80% of its lifetime",
+            ),
+            (
+                "EmailContacts",
+                serde_json::json!({"days_before_expiry": 1}),
+                "Emails the vault's contacts 1 day before it expires",
+            ),
+            (
+                "EmailContacts",
+                serde_json::json!({}),
+                "Emails the vault's contacts near expiry",
+            ),
+            (
+                "Archive",
+                serde_json::json!({"days_before_expiry": 9}),
+                "Archive 9 days before it expires",
+            ),
+        ] {
+            let p: Policy = serde_json::from_value(serde_json::json!({
+                "issuer": {"name": "Self"},
+                "lifetime_actions": [{"trigger": trigger, "action": {"action_type": action}}]
+            }))
+            .unwrap();
+            assert_eq!(p.renewal(), says);
+        }
+    }
+
+    #[test]
     fn policy_uses_key_vault_field_names() {
         let p = Policy {
             key_props: Some(KeyProps {
@@ -586,6 +815,7 @@ mod tests {
                 },
             }],
             issuer: None,
+            ..Policy::default()
         };
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(j["key_props"]["key_size"], 2048);

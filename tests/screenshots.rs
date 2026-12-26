@@ -9,7 +9,8 @@
 //!
 //! It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a
 //! line `KEYRING_DEMO_COOKIE=keyring_session=...` once it is ready. Nothing
-//! here talks to Azure. Every value is fake.
+//! here talks to Azure. Every value is fake. With `KEYRING_DEMO_SHARING` set,
+//! sharing is on, which the screenshots go without.
 
 mod support;
 
@@ -23,7 +24,7 @@ const DAY: i64 = 86_400;
 
 /// A throwaway self-signed certificate, `CN=payments-api.demo.example`.
 const DEMO_CERT_PEM: &str = include_str!("fixtures/demo-cert.pem");
-/// A throwaway self-signed certificate that ends on 25 Nov 2026.
+/// Another, for the certificate that is about to expire.
 const DEMO_CERT_SOON_PEM: &str = include_str!("fixtures/demo-cert-soon.pem");
 
 const PAYMENTS: &str = "kv-payments-prod";
@@ -46,10 +47,6 @@ fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect()
-}
-
-fn der(pem: &str) -> Option<Vec<u8>> {
-    support::pem_first_cert(pem)
 }
 
 /// The vault the main screenshots use.
@@ -155,7 +152,7 @@ fn seed_payments(kv: &KvState) {
     };
     let version = kv.add_cert_version(
         "payments-api-tls",
-        der(DEMO_CERT_PEM),
+        support::dated_cert(DEMO_CERT_PEM, n - 12 * DAY, n + 353 * DAY),
         policy(
             "CN=payments-api.demo.example",
             true,
@@ -168,15 +165,11 @@ fn seed_payments(kv: &KvState) {
             v.tags = tags(&[("owner", "payments-team")]);
         },
     );
-    kv.put_with("payments-api-tls", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "payments-api-tls");
+    behind(kv, "payments-api-tls", &version);
 
     let version = kv.add_cert_version(
         "internal-gateway",
-        der(DEMO_CERT_SOON_PEM),
+        support::dated_cert(DEMO_CERT_SOON_PEM, n - 353 * DAY, n + 12 * DAY),
         policy(
             "CN=internal-gateway.demo.example",
             false,
@@ -189,11 +182,7 @@ fn seed_payments(kv: &KvState) {
             v.tags = tags(&[("owner", "platform")]);
         },
     );
-    kv.put_with("internal-gateway", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "internal-gateway");
+    behind(kv, "internal-gateway", &version);
 
     // Keys: RSA with a rotation policy, EC, and one about to expire.
     kv.add_key_with("payments-signing", "RSA", |v| {
@@ -252,12 +241,18 @@ fn seed_payments(kv: &KvState) {
     }
 }
 
-/// Make the secret and key Key Vault keeps behind a certificate read as
-/// managed, as they do for real.
-fn mark_managed(kv: &KvState, name: &str) {
-    if let Some(s) = kv.secrets.lock().unwrap().get_mut(name) {
-        s.managed = true;
-    }
+/// The secret and key that Key Vault keeps behind a certificate version, with
+/// its dates and tags.
+fn behind(kv: &KvState, name: &str, version: &str) {
+    let kind = "application/x-pkcs12".into();
+    kv.add_backing_secret(name, version, "demo-pfx-placeholder", kind);
+    let tags = kv.certs.lock().unwrap()[name]
+        .versions
+        .last()
+        .unwrap()
+        .tags
+        .clone();
+    kv.copy_cert_tags(name, version, &tags);
 }
 
 fn seed_payments_dev(kv: &KvState) {
@@ -383,7 +378,7 @@ fn seed_identity(kv: &KvState) {
     });
     let version = kv.add_cert_version(
         "sso-signing",
-        der(DEMO_CERT_PEM),
+        support::dated_cert(DEMO_CERT_PEM, n - 40 * DAY, n + 50 * DAY),
         support::certs::default_policy(false, false),
         |v| {
             v.created = n - 40 * DAY;
@@ -391,11 +386,7 @@ fn seed_identity(kv: &KvState) {
             v.exp = Some(n + 50 * DAY);
         },
     );
-    kv.put_with("sso-signing", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "sso-signing");
+    behind(kv, "sso-signing", &version);
 }
 
 fn vault_row(name: &str, sub: &str, env: &str, location: &str) -> serde_json::Value {
@@ -642,7 +633,7 @@ async fn serve_demo_for_screenshots() {
 
     *arm.state.keyring_rows.lock().unwrap() = keyring_rows();
 
-    let env: std::collections::HashMap<&str, String> = std::collections::HashMap::from([
+    let mut env: std::collections::HashMap<&str, String> = std::collections::HashMap::from([
         ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE.to_owned()),
         ("ENTRA_TENANT_ID", support::TENANT.to_owned()),
         ("ENTRA_CLIENT_ID", support::CLIENT_ID.to_owned()),
@@ -657,8 +648,28 @@ async fn serve_demo_for_screenshots() {
             "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
         ),
     ]);
-    let config =
-        keyring::config::Config::from_lookup(|k| env.get(k).cloned()).expect("demo config");
+    let graph = support::share::start_graph().await;
+    if std::env::var_os("KEYRING_DEMO_SHARING").is_some() {
+        env.insert("KEYRING_SHARING", "true".to_owned());
+        env.insert("KEYRING_TEST_GRAPH_URL", graph.url());
+        for (n, name, group) in [
+            (1, "Jordan Lee", false),
+            (2, "Joanna Marsh", false),
+            (3, "Payments on call", true),
+        ] {
+            let at = name.to_lowercase().replace(' ', ".");
+            graph.add(support::share::Person {
+                id: format!("00000000-0000-4000-8000-00000000000{n}"),
+                name: name.to_owned(),
+                mail: Some(format!("{at}@demo.example")),
+                upn: format!("{at}@demo.example"),
+                group,
+                security: group,
+            });
+        }
+    }
+    let lookup = |k: &str| env.get(k).cloned().or_else(|| support::nowhere(k));
+    let config = keyring::config::Config::from_lookup(lookup).expect("demo config");
 
     use keyring::auth::session::{User, UserId, UserTokens};
     let state = keyring::AppState::new(config);

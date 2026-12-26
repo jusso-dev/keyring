@@ -11,6 +11,8 @@
 (function () {
   // Letters typed closer together than this build one search.
   var TYPE_MS = 500;
+  // A form sent less than this ago isn't sent again.
+  var SEND_MS = 5000;
 
   function list(nodes) {
     return Array.prototype.slice.call(nodes);
@@ -251,11 +253,46 @@
     return { refresh: refresh, close: close };
   }
 
+  // A table wrapper is a tab stop, for keyboard scrolling, only while its
+  // table is wider than the box; without this script every one is. The style
+  // sheet fades the right edge while there is more past it (data-more).
+  function tableStops(wraps) {
+    var resizing = null;
+    function mark(w, name, value, on) { if (on) w.setAttribute(name, value); else w.removeAttribute(name); }
+    function edge(w) { mark(w, "data-more", "", w.scrollLeft + w.clientWidth < w.scrollWidth - 1); }
+    function fit() {
+      wraps.forEach(function (w) {
+        mark(w, "tabindex", "0", w.scrollWidth > w.clientWidth);
+        edge(w);
+      });
+    }
+    fit();
+    wraps.forEach(function (w) { w.addEventListener("scroll", function () { edge(w); }, { passive: true }); });
+    window.addEventListener("resize", function () {
+      clearTimeout(resizing);
+      resizing = setTimeout(fit, 150);
+    });
+  }
+
+  // Of two quick presses the browser shows the answer to the second, which
+  // can only be that the first is still being made. So it isn't sent.
+  function sendOnce(form) {
+    var sent = -SEND_MS;
+    form.addEventListener("submit", function (e) {
+      if (Date.now() - sent < SEND_MS) e.preventDefault();
+      else sent = Date.now();
+    });
+    window.addEventListener("pageshow", function () { sent = -SEND_MS; });
+  }
+
   window.KeyringBehaviors = { recover: recover, combobox: combobox, menu: menu };
 
   try {
     list(document.querySelectorAll("details[data-behavior=\"menu\"]")).forEach(menu);
+    tableStops(list(document.querySelectorAll("[data-table-wrap]")));
+    list(document.querySelectorAll("form[method=\"post\"]")).forEach(sendOnce);
   } catch (e) {
-    // The menus work without it: they are <details> elements.
+    // Menus are <details> elements and wrappers start as tab stops, so both
+    // work without it.
   }
 })();

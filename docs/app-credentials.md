@@ -4,7 +4,7 @@ Keyring doesn't show or manage the client secrets and certificates on Entra app 
 
 ## Why not
 
-Those credentials live in Microsoft Entra ID, not in Key Vault. Reading them needs a Microsoft Graph permission (`Application.Read.All`, which needs admin consent). Keyring asks for no Graph permission at all: it signs in as you and only calls Resource Manager (with Resource Graph), Key Vault and Log Analytics. Adding Graph would widen what Keyring can read across the whole tenant, for every person who uses it, so it is left out on purpose. See the threat model in [architecture.md](architecture.md).
+Those credentials live in Microsoft Entra ID, not in Key Vault. Reading them needs a Microsoft Graph permission (`Application.Read.All`, which needs admin consent). Keyring asks for no Graph permission that can read app registrations: it signs in as you and calls Resource Manager (with Resource Graph), Key Vault and Log Analytics. Only sharing, which is off by default, uses Graph, to find people and groups by name. Adding `Application.Read.All` would widen what Keyring can read across the whole tenant, for every person who uses it, so it is left out on purpose. See the threat model in [architecture.md](architecture.md).
 
 ## What to use instead
 

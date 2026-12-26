@@ -45,10 +45,7 @@ fn rows_of(html: &str) -> &str {
 fn assert_row_and_option(html: &str, a: keyring::audit::Action) {
     let rows = rows_of(html);
     assert!(
-        rows.contains(&format!(
-            "<th scope=\"row\" class=\"cell-text\">{}<data",
-            a.label()
-        )),
+        rows.contains(&format!("<th scope=\"row\">{}<data", a.label())),
         "no {a} row"
     );
     let select = &html[html.find("<select id=\"action\"").unwrap()..];
@@ -93,6 +90,134 @@ async fn shows_keyring_events_read_as_the_person() {
     assert!(q.contains("\nKeyringAudit_CL\n") && q.ends_with("| take 500"));
 }
 
+/// The file has what the page shows, with the reason and the ticket in columns
+/// of their own, and says what it covers.
+#[tokio::test]
+async fn the_csv_has_each_event_and_says_what_it_covers() {
+    let w = world().await;
+    let mut refused = event("kv-test", "secret.purge", "refused");
+    refused.push(("ReasonCode", json!("purge_disabled")));
+    let mut asked = event("kv-test", "role.activate", "success");
+    asked.push(("ReasonCode", json!("PendingApproval")));
+    asked.push(("Reason", json!("=HYPERLINK(\"x\"), for INC-4")));
+    asked.push(("Ticket", json!("INC-4")));
+    *w.arm.state.keyring_rows.lock().unwrap() = vec![refused, asked];
+    let page = "/v/kv-test/audit/keyring?range=7d&person=alex&until=2026-11-30";
+    let (_, html) = w.page(page).await;
+    let link = html
+        .split("/audit/keyring.csv?")
+        .nth(1)
+        .expect("a CSV link");
+    let link = link.split('"').next().unwrap().replace("&#38;", "&");
+    let res = w.get(&format!("/v/kv-test/audit/keyring.csv?{link}")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let file = res.headers()["content-disposition"].to_str().unwrap();
+    assert!(file.contains("keyring-activity-kv-test.csv"), "{file}");
+    let csv = support::body_text(res).await;
+    let lines: Vec<&str> = csv.lines().collect();
+    let oid = "11111111-1111-1111-1111-111111111111";
+    let start = format!("2026-11-17T01:02:03.456Z,alex@example.com,{oid}");
+    assert_eq!(
+        lines[1],
+        format!(
+            "{start},Purge secret,secret.purge,db-password,Refused by Keyring,purge_disabled,,,203.0.113.5"
+        )
+    );
+    // What a person typed can't be a formula.
+    assert!(
+        lines[2].starts_with(&format!("{start},Turn on role,role.activate,")),
+        "{csv}"
+    );
+    assert!(
+        lines[2].contains(",Needs approval,PendingApproval,\"'=HYPERLINK("),
+        "{csv}"
+    );
+    assert!(lines[2].ends_with(",INC-4,203.0.113.5"), "{csv}");
+    assert_eq!(
+        lines[3],
+        "PERIOD,\"Keyring's own log of kv-test from 24 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, person alex\",,,,,,,,,"
+    );
+    // Each row has as many cells as the header.
+    let cells = |l: &str| {
+        let mut quoted = false;
+        1 + l
+            .chars()
+            .filter(|c| {
+                quoted ^= *c == '"';
+                *c == ',' && !quoted
+            })
+            .count()
+    };
+    assert!(lines.iter().all(|l| cells(l) == cells(lines[0])), "{csv}");
+    for (path, status) in [("until=x", 422), ("action=nothing", 422)] {
+        let res = w.get(&format!("/v/kv-test/audit/keyring.csv?{path}")).await;
+        assert_eq!(res.status().as_u16(), status, "{path}");
+    }
+    *w.arm.state.audit_forbidden.lock().unwrap() = true;
+    let res = w.get("/v/kv-test/audit/keyring.csv").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Log Analytics Reader role")
+    );
+}
+
+/// "Failed" is only for what certainly wasn't done. A change Azure gave no
+/// clear answer to is recorded as failed with a reason code that says so.
+/// "Done" isn't for what still waits for an approval.
+#[tokio::test]
+async fn the_result_says_what_the_reason_code_adds() {
+    for (outcome, code, badge) in [
+        ("failed", "outcome_unknown", "badge-warn\">Unknown"),
+        ("failed", "cancelled", "badge-warn\">Unknown"),
+        ("failed", "item_busy", "badge-muted\">Failed"),
+        ("failed", "ForbiddenByRbac", "badge-muted\">Failed"),
+        ("success", "PendingApproval", "badge-warn\">Needs approval"),
+        ("success", "no_change", "badge-ok\">Done"),
+    ] {
+        let w = world().await;
+        let mut e = event("kv-test", "secret.set", outcome);
+        e.push(("ReasonCode", json!(code)));
+        *w.arm.state.keyring_rows.lock().unwrap() = vec![e];
+        let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+        let rows = rows_of(&html);
+        assert!(
+            rows.contains(badge) && rows.contains(code),
+            "{code}: {rows}"
+        );
+        assert_eq!(rows.matches("class=\"badge").count(), 1, "{code}");
+    }
+}
+
+/// Only an event with nobody on it is Keyring's own. One with just an
+/// object ID, or just a sign-in name, is a person's.
+#[tokio::test]
+async fn an_event_is_keyrings_own_only_when_nobody_is_on_it() {
+    let oid = "11111111-1111-1111-1111-111111111111";
+    for (upn, id, who, system) in [
+        ("alex@example.com", oid, "alex@example.com", false),
+        ("alex@example.com", "", "alex@example.com", false),
+        ("", oid, oid, false),
+        ("", "", "Keyring <span", true),
+    ] {
+        let w = world().await;
+        let mut e = event("kv-test", "secret.reveal", "success");
+        for (k, v) in &mut e {
+            match *k {
+                "ActorUpn" => *v = json!(upn),
+                "ActorObjectId" => *v = json!(id),
+                _ => {}
+            }
+        }
+        *w.arm.state.keyring_rows.lock().unwrap() = vec![e];
+        let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+        let rows = rows_of(&html);
+        assert!(rows.contains(who), "{upn:?} {id:?}: {rows}");
+        assert_eq!(rows.contains(">System<"), system, "{upn:?} {id:?}: {rows}");
+    }
+}
+
 #[tokio::test]
 async fn reason_and_ticket_are_shown_as_text() {
     let w = world().await;
@@ -122,16 +247,17 @@ async fn filters_go_in_as_literals_and_bad_input_is_refused() {
     assert!(q.contains("let itemName = \"db-password\";"));
     assert!(q.contains("let act = \"secret.reveal\";"));
     assert!(q.contains("let who = \"alex@example.com\";"));
-    assert!(q.contains("ago(30d)"));
+    assert!(q.contains("ago(31d)"));
 
-    for bad in [
-        "/v/kv-test/audit/keyring?item=x%22%20%7C%20union%20*",
-        "/v/kv-test/audit/keyring?person=a%22%3B%20AzureActivity",
-        "/v/kv-test/audit/keyring?action=SecretGet",
-        "/v/kv-test/audit/keyring?action=secret.reveal%22%20or%201%3D%3D1",
+    for (bad, says) in [
+        ("item=x%22%20%7C%20union%20*", "Item names use letters"),
+        ("person=a%22%3B%20AzureActivity", "Search for a person by"),
+        ("action=SecretGet", "Pick an action from the list."),
+        ("action=secret.reveal%22%20or%201%3D%3D1", "Pick an action"),
     ] {
-        let (status, _) = w.page(bad).await;
+        let (status, html) = w.page(&format!("/v/kv-test/audit/keyring?{bad}")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(html.contains(says), "{bad}: {html}");
     }
     assert_eq!(
         w.arm.state.audit_queries.lock().unwrap().len(),
@@ -154,15 +280,37 @@ async fn explains_when_the_workspace_cant_be_read() {
 async fn caps_at_500_rows() {
     let w = world().await;
     *w.arm.state.keyring_rows.lock().unwrap() = (0..600)
-        .map(|_| event("kv-test", "secret.reveal", "success"))
+        .map(|n| {
+            let mut e = event("kv-test", "secret.reveal", "success");
+            let at = keyring::dates::rfc3339(1_790_000_000 - n);
+            e.iter_mut().find(|(k, _)| *k == "TimeGenerated").unwrap().1 = at.into();
+            e
+        })
         .collect();
-    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    let (_, html) = w.page("/v/kv-test/audit/keyring?person=alex").await;
     assert!(html.contains("Showing the 500 most recent events"));
-    assert_eq!(
-        html.matches("<th scope=\"row\" class=\"cell-text\">")
-            .count(),
-        500
+    assert_eq!(html.matches("<th scope=\"row\">").count(), 500);
+    let older = html.split("\">Older events</a>").next().unwrap();
+    let older = older
+        .rsplit("href=\"")
+        .next()
+        .unwrap()
+        .replace("&#38;", "&");
+    assert!(older.contains("person=alex"), "{older}");
+    let (_, html) = w.page(&older).await;
+    assert_eq!(html.matches("<th scope=\"row\">").count(), 101);
+    // The other log keeps the filters that it has as well.
+    let csv = support::body_text(w.get("/v/kv-test/audit/keyring.csv").await).await;
+    assert_eq!(csv.lines().count(), 503, "{csv}");
+    assert!(
+        csv.contains("NOT READ,\"Only the newest 500 events"),
+        "{csv}"
     );
+    let (_, html) = w
+        .page("/v/kv-test/audit/keyring?item=db&range=7d&until=2026-11-30&action=secret.reveal")
+        .await;
+    let vaults = "href=\"/v/kv-test/audit?range=7d&#38;item=db&#38;until=2026-11-30\"";
+    assert!(html.contains(vaults), "{html}");
 }
 
 #[tokio::test]
@@ -221,6 +369,13 @@ fn the_query_reads_only_table_columns() {
         assert!(COLUMNS.iter().any(|k| k.name == c));
         assert!(q.contains(c));
     }
+    // A batch whose answer was lost is sent again, with the same IDs. Each
+    // event counts once, and before the row limit is applied.
+    let once = q
+        .find("| summarize take_any(*) by EventId, TimeGenerated")
+        .unwrap();
+    assert!(once < q.find("| take ").unwrap());
+    assert!(COLUMNS.iter().any(|k| k.name == "EventId"));
 }
 
 #[tokio::test]

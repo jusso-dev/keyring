@@ -90,8 +90,57 @@ const SLASHES: [char; 7] = [
 ///   it (`word.tld`, `www.x`, `10.0.0.1`, `example。com`);
 /// - no colon, or a look-alike, with anything but white space after it
 ///   (`https:`, `mailto:x`, `host:8080`);
-/// - no two slashes or backslashes in a row (`//host`, `\\server`).
+/// - no two slashes or backslashes in a row (`//host`, `\\server`);
+/// - no phone number, which a phone's mail app dials when tapped.
 pub fn is_quotable(text: &str) -> bool {
+    no_address(text) && !has_phone_number(text)
+}
+
+/// Fewest digits together that a mail app may take for a phone number.
+const PHONE_DIGITS: usize = 7;
+
+/// Seven digits or more with nothing but a phone number's punctuation between
+/// them. Not a date as Keyring writes it, nor digits that run on from a
+/// letter, as in `INC0012345`.
+fn has_phone_number(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let is_digit = |i: usize| chars.get(i).is_some_and(|c| c.is_numeric());
+    let is_date = |i: usize| {
+        let shape = [4, 7].iter().all(|n| chars.get(i + n) == Some(&'-'));
+        let digits = [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|n| is_digit(i + n));
+        shape && digits && !is_digit(i + 10)
+    };
+    let mut together = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_numeric() {
+            let starts = i == 0 || !chars[i - 1].is_numeric();
+            if starts && is_date(i) {
+                (together, i) = (0, i + 10);
+                continue;
+            }
+            if starts && i > 0 && chars[i - 1].is_alphabetic() {
+                // Part of a word: pass over all of it.
+                together = 0;
+                while is_digit(i) {
+                    i += 1;
+                }
+                continue;
+            }
+            together += 1;
+            if together >= PHONE_DIGITS {
+                return true;
+            }
+        } else if c.is_alphabetic() {
+            together = 0;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn no_address(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     for (i, c) in chars.iter().enumerate() {
         let next = chars.get(i + 1).copied();
@@ -114,18 +163,18 @@ pub fn is_quotable(text: &str) -> bool {
 /// True when a ticket can be quoted. With `KEYRING_REASON_TICKET_PATTERN`
 /// set, the ticket has already matched it; otherwise it must be 1 to
 /// [`MAX_PLAIN_TICKET`] of letters, digits, `-`, `_`, `#` and `/`. Either
-/// way it must also pass [`is_quotable`], so a loose pattern such as `.*`
-/// can't put a link in an email.
+/// way it must hold no address, as for [`is_quotable`], so a loose pattern such
+/// as `.*` can't put a link in an email. A ticket may be a long number.
 pub fn ticket_is_quotable(ticket: &str, pattern_set: bool) -> bool {
     let shape = pattern_set
         || ((1..=MAX_PLAIN_TICKET).contains(&ticket.len())
             && ticket
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'/')));
-    shape && is_quotable(ticket)
+    shape && no_address(ticket)
 }
 
-const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The vault's owners are asked, and the person who asked gets their own copy. Keyring never puts a secret value in an email.";
+const ACCESS_FOOTER: &str = "Sent by Keyring (access-requests notices). The person who asked gets their own copy. Keyring never puts a secret value in an email.";
 
 /// What an access request email is about. Every field must already be
 /// checked: see the module notes.
@@ -151,22 +200,65 @@ pub struct Request<'a> {
     pub vault_id: Option<&'a str>,
     /// `APP_BASE_URL`.
     pub base_url: &'a str,
+    /// Why whoever gets it does.
+    pub sent_to: SentTo,
 }
 
+/// Who an access request goes to, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentTo {
+    /// The people the vault's `keyring-owners` tag names.
+    Owners,
+    /// The admins: the tag names nobody Keyring may email.
+    AdminsNoOwner,
+    /// The admins: the tag couldn't be read, so it may name someone.
+    AdminsNotRead,
+}
+
+impl SentTo {
+    fn why(self) -> &'static str {
+        match self {
+            Self::Owners => "You get this because the vault's keyring-owners tag names you.",
+            Self::AdminsNoOwner => {
+                "You get this because you are one of Keyring's admins, and the vault's keyring-owners tag names nobody that Keyring may email."
+            }
+            Self::AdminsNotRead => {
+                "You get this because you are one of Keyring's admins, and Keyring couldn't read the vault's keyring-owners tag as this person. It may name an owner: check with them before you grant anything."
+            }
+        }
+    }
+}
+
+/// The role that reads a certificate's private key.
+pub const CERTIFICATE_USER: &str = "Key Vault Certificate User";
+
 /// Said in place of a reason or ticket that isn't quoted.
-const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person at the time above.";
+const WITHHELD: &str = "Given, but not shown here because it holds something a mail client could turn into a link. Read it in Keyring's audit log, on the access.request event from this person, at the time shown under When.";
 
 /// Build the access request notice for the vault's owners (or admins).
 pub fn notice(r: &Request<'_>) -> super::Notice {
+    let grant = match r.item {
+        // The vault's own page can only give the role on everything in it.
+        Some((kind, _)) => format!(
+            "Keyring can't grant access itself and keeps no request. If the request is right, grant the role on this {kind} alone: in the Azure portal, open the {kind} from its vault, and add the role on the {kind}'s own Access control (IAM) page. The vault's Access control (IAM) page would give the role on everything in the vault. If the request isn't right, there is nothing to do."
+        ),
+        None => "Keyring can't grant access itself and keeps no request. If the request is right, grant the role on the vault's Access control (IAM) page in the Azure portal. That gives it on everything in the vault: if one item will do, give it on that item's own Access control (IAM) page. If the request isn't right, there is nothing to do.".to_owned(),
+    };
     let mut n = super::Notice::plain("Someone asked for access to a vault")
-        .line("A person was refused by Key Vault in Keyring and asked for the role below. You get this because the vault's keyring-owners tag names you, or, when it names nobody, because you are one of Keyring's admins.")
-        .line("Keyring can't grant access itself and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope below or the smallest scope that will do. If it isn't, there is nothing to do.")
+        .line("A person asked in Keyring for the role below.")
+        .line(r.sent_to.why())
+        .line(&grant)
         .fact("Asked by", clean_line(r.requester, 254))
         .fact("Role", r.role)
         .fact("Vault", r.vault)
         .fact(
             "Scope",
             match r.item {
+                // Where its private key is read, which a role on the
+                // certificate alone may not reach.
+                Some((kind, name)) if r.role == CERTIFICATE_USER => format!(
+                    "{kind} {name} (its private key is in the secret of the same name, so the role may be needed there too)"
+                ),
                 Some((kind, name)) => format!("{kind} {name}"),
                 None => "The whole vault".to_owned(),
             },
@@ -191,15 +283,26 @@ pub fn notice(r: &Request<'_>) -> super::Notice {
             },
         );
     }
-    let portal = match r.vault_id {
-        Some(id) => format!("{PORTAL}/#resource{id}/users"),
-        None => PORTAL_VAULTS.to_owned(),
+    let (portal, open) = match (r.vault_id, r.item) {
+        (Some(id), Some((kind, _))) => (
+            format!("{PORTAL}/#resource{id}/{kind}s"),
+            match kind {
+                "secret" => "Open the vault's secrets in the Azure portal",
+                "certificate" => "Open the vault's certificates in the Azure portal",
+                _ => "Open the vault's keys in the Azure portal",
+            },
+        ),
+        (Some(id), None) => (
+            format!("{PORTAL}/#resource{id}/users"),
+            "Open the vault's Access control in the Azure portal",
+        ),
+        (None, _) => (
+            PORTAL_VAULTS.to_owned(),
+            "Open your vaults in the Azure portal",
+        ),
     };
     n.fact("When", clean_line(r.when, 64))
-        .link(
-            portal,
-            "Open the vault's Access control in the Azure portal",
-        )
+        .link(portal, open)
         .link(
             format!("{}/v/{}/access", r.base_url, r.vault),
             "See who has access in Keyring",
@@ -243,6 +346,18 @@ fn dec_person(per_person: &mut HashMap<String, usize>, key: &str) {
     }
 }
 
+/// What came of asking for a request to be let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    Yes,
+    /// The same person asked for the same role on the same vault.
+    Already,
+    /// This person has [`MAX_PER_PERSON`] live.
+    TooMany,
+    /// Everybody's together are as many as the map holds.
+    Full,
+}
+
 /// One request per person, vault and role in [`WINDOW`], in memory, and at
 /// most [`MAX_PER_PERSON`] for one person. A key is `person|vault|role`,
 /// the vault in lower case. A restart resets it. The map is bounded: when
@@ -272,13 +387,13 @@ impl RequestLimit {
         }
     }
 
-    /// Take the one request for `key`. False when it was taken within the
-    /// window, or the map is full.
-    pub fn take(&self, key: &str) -> bool {
+    /// Take the one request for `key`, unless it was taken within the window,
+    /// or this person or everybody has as many live as there can be.
+    pub fn take(&self, key: &str) -> Taken {
         self.take_at(key, Instant::now())
     }
 
-    pub fn take_at(&self, key: &str, now: Instant) -> bool {
+    pub fn take_at(&self, key: &str, now: Instant) -> Taken {
         let mut st = self
             .state
             .lock()
@@ -287,20 +402,20 @@ impl RequestLimit {
         seen.expire(now, self.window, |k, ()| dec_person(per_person, k));
         if let Some((t, ())) = seen.get(key) {
             if now.saturating_duration_since(*t) < self.window {
-                return false;
+                return Taken::Already;
             }
             seen.remove(key);
             dec_person(per_person, key);
         } else if seen.is_full() {
-            return false;
+            return Taken::Full;
         }
         let person = person_of(key);
         if per_person.get(person).copied().unwrap_or(0) >= MAX_PER_PERSON {
-            return false;
+            return Taken::TooMany;
         }
         seen.insert(key.to_owned(), now, ());
         *per_person.entry(person.to_owned()).or_insert(0) += 1;
-        true
+        Taken::Yes
     }
 
     /// Give a request back, when nothing was sent for it.
@@ -338,6 +453,10 @@ mod tests {
             "Rotating after the incident. Then closing it",
             "日本語のテスト",
             "ticket #42 / step 3",
+            "everything under app/",
+            "INC0012345 and CHG0031234, for 12 people",
+            "From 2026-12-26 to 2027-01-02",
+            "Port 8080 on 3 hosts, error 500100",
         ] {
             assert!(is_quotable(ok), "{ok}");
         }
@@ -376,6 +495,14 @@ mod tests {
             "evil\u{2488}com",
             "x\u{33C7}uk",
             "evil\u{2026}com",
+            "Call me on +61 400 000 000 before you grant this",
+            "ring (02) 5550-1234",
+            "5551234",
+            "0400\u{a0}000\u{a0}000",
+            "\u{ff10}\u{ff14}00 000 000",
+            "x0400000000 0400000000",
+            "2026-12-26 0400 000 000",
+            "2026-12-2612345678",
         ] {
             assert!(!is_quotable(bad), "{bad} should be withheld");
         }
@@ -383,7 +510,14 @@ mod tests {
 
     #[test]
     fn tickets_are_quoted_only_when_plain() {
-        for ok in ["INC0012345", "CHG-42", "JIRA_7", "#42", "ops/42"] {
+        for ok in [
+            "INC0012345",
+            "CHG-42",
+            "JIRA_7",
+            "#42",
+            "ops/42",
+            "100045678",
+        ] {
             assert!(ticket_is_quotable(ok, false), "{ok}");
         }
         for bad in [
@@ -419,6 +553,7 @@ mod tests {
                 "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test",
             ),
             base_url: "https://keyring.example.com",
+            sent_to: SentTo::Owners,
         }
     }
 
@@ -428,6 +563,7 @@ mod tests {
                 kind: super::super::NotifyType::AccessRequests,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap()
     }
@@ -441,12 +577,44 @@ mod tests {
             assert!(part.contains("secret db-password"));
             assert!(part.contains("CHG-42"));
             assert!(part.contains("grant access itself"));
-            assert!(part.contains("https://portal.azure.com/#resource/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test/users"));
+            assert!(part.contains("https://portal.azure.com/#resource/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test/secrets"));
             assert!(part.contains("https://keyring.example.com/v/kv-test/access"));
         }
         assert!(b.text.contains("Fixing INC-42 <b>now</b>"));
         assert!(b.html.contains("Fixing INC-42 &#60;b&#62;now&#60;/b&#62;"));
         assert!(!b.html.contains("<b>now"));
+    }
+
+    /// A role given on the vault's own page reaches everything in it, so a
+    /// request for one item leads to that item.
+    #[test]
+    fn a_request_for_one_item_leads_to_that_item() {
+        for (kind, menu) in [
+            (Some("secret"), "/secrets"),
+            (Some("certificate"), "/certificates"),
+            (Some("key"), "/keys"),
+            (None, "/users"),
+        ] {
+            let mut r = request("Fixing it", None);
+            r.item = kind.map(|k| (k, "app"));
+            let text = body(&r).text;
+            let id = r.vault_id.unwrap();
+            assert!(
+                text.contains(&format!("{PORTAL}/#resource{id}{menu}\n")),
+                "{text}"
+            );
+            assert_eq!(
+                text.contains("grant the role on the vault's Access control"),
+                kind.is_none(),
+                "{text}"
+            );
+            if let Some(k) = kind {
+                let says = format!("grant the role on this {k} alone");
+                assert!(text.contains(&says), "{text}");
+            }
+            // Whoever asks from My access wasn't refused anything.
+            assert!(!text.contains("refused"), "{text}");
+        }
     }
 
     #[test]
@@ -470,12 +638,12 @@ mod tests {
     fn one_request_per_key_an_hour() {
         let l = RequestLimit::new(Duration::from_secs(3600), 100);
         let t0 = Instant::now();
-        assert!(l.take_at("a", t0));
-        assert!(!l.take_at("a", t0 + Duration::from_secs(3599)));
-        assert!(l.take_at("b", t0));
-        assert!(l.take_at("a", t0 + Duration::from_secs(3600)));
+        assert_eq!(l.take_at("a", t0), Taken::Yes);
+        assert_ne!(l.take_at("a", t0 + Duration::from_secs(3599)), Taken::Yes);
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
+        assert_eq!(l.take_at("a", t0 + Duration::from_secs(3600)), Taken::Yes);
         l.release("b");
-        assert!(l.take_at("b", t0));
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
     }
 
     #[test]
@@ -483,28 +651,31 @@ mod tests {
         let l = RequestLimit::new(Duration::from_secs(3600), 1000);
         let t0 = Instant::now();
         for i in 0..MAX_PER_PERSON {
-            assert!(l.take_at(&format!("alex|kv-{i}|r"), t0));
+            assert_eq!(l.take_at(&format!("alex|kv-{i}|r"), t0), Taken::Yes);
         }
-        assert!(!l.take_at("alex|kv-more|r", t0));
+        assert_ne!(l.take_at("alex|kv-more|r", t0), Taken::Yes);
         // Someone else is not held by it.
-        assert!(l.take_at("sam|kv-0|r", t0));
-        assert!(l.take_at("alex|kv-more|r", t0 + Duration::from_secs(3600)));
+        assert_eq!(l.take_at("sam|kv-0|r", t0), Taken::Yes);
+        assert_eq!(
+            l.take_at("alex|kv-more|r", t0 + Duration::from_secs(3600)),
+            Taken::Yes
+        );
     }
 
     #[test]
     fn a_full_map_refuses_new_keys_and_never_forgets_a_live_one() {
         let l = RequestLimit::new(Duration::from_secs(3600), 2);
         let t0 = Instant::now();
-        assert!(l.take_at("a", t0));
-        assert!(l.take_at("b", t0));
+        assert_eq!(l.take_at("a", t0), Taken::Yes);
+        assert_eq!(l.take_at("b", t0), Taken::Yes);
         // Full of live entries: a new key is refused, and the old ones
         // are still limited.
-        assert!(!l.take_at("c", t0));
-        assert!(!l.take_at("a", t0));
+        assert_ne!(l.take_at("c", t0), Taken::Yes);
+        assert_ne!(l.take_at("a", t0), Taken::Yes);
         assert_eq!(l.tracked(), 2);
         // Once their windows pass, room is made.
         let later = t0 + Duration::from_secs(3600);
-        assert!(l.take_at("c", later));
+        assert_eq!(l.take_at("c", later), Taken::Yes);
         assert_eq!(l.tracked(), 1);
     }
 }

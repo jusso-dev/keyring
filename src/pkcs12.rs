@@ -174,7 +174,7 @@ fn content_octets<'a>(t: &Tlv<'a>) -> Option<&'a [u8]> {
     (octets.tag == OCTET_STRING).then_some(octets.value)
 }
 
-/// CertBag ::= SEQUENCE { certId OID, certValue [0] EXPLICIT OCTET STRING }
+/// `CertBag ::= SEQUENCE { certId OID, certValue [0] EXPLICIT OCTET STRING }`
 fn cert_from_bag(value: &Tlv<'_>) -> Option<Vec<u8>> {
     if value.tag != CONTEXT_0 {
         return None;
@@ -187,6 +187,7 @@ fn cert_from_bag(value: &Tlv<'_>) -> Option<Vec<u8>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_rng::Rng;
 
     const PFX_PLAIN: &[u8] = include_bytes!("../tests/fixtures/test-plain.pfx");
     const PFX_ENCRYPTED: &[u8] = include_bytes!("../tests/fixtures/test-encrypted.pfx");
@@ -229,9 +230,39 @@ pub(crate) mod tests {
         assert!(!looks_like_pfx(&pem_cert[0]), "a certificate isn't a PFX");
     }
 
+    /// A PFX signed with a public key wraps its contents in SignedData, not
+    /// plain data. Keyring can't read inside, and doesn't guess.
+    #[test]
+    fn other_wrappings_are_not_read() {
+        const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+        let r = &mut Rng(1);
+        let contents = tlv(r, SEQUENCE, &[]);
+        let contents = tlv(r, OCTET_STRING, &contents);
+        let mut file = |kind: &[u8]| {
+            let body = [vec![INTEGER, 1, 3], typed(r, kind, &contents)].concat();
+            tlv(r, SEQUENCE, &body)
+        };
+        assert_eq!(inspect(&file(OID_DATA)), Some(PfxInfo::default()));
+        let signed = file(SIGNED_DATA);
+        assert_eq!(inspect(&signed), None);
+        assert!(looks_like_pfx(&signed), "still worth sending to Key Vault");
+    }
+
     #[test]
     fn rejects_other_files() {
         assert!(inspect(b"").is_none());
+        // Lengths that say more than is there, or are longer than any file.
+        for not_one in [
+            &b""[..],
+            &[0x30],
+            &[0x31, 0x03, 0x02, 0x01, 0x03],
+            &[0x30, 0x82, 0x01],
+            &[0x30, 0x85, 0, 0, 0, 0, 5, 0x02, 0x01, 0x03],
+            &[0x30, 0x03, 0x02, 0x01, 0x04],
+        ] {
+            assert!(!looks_like_pfx(not_one), "{not_one:x?}");
+        }
+        assert!(looks_like_pfx(&[0x30, 0x84, 0, 0, 0, 3, 0x02, 0x01, 0x03]));
         assert!(inspect(b"-----BEGIN CERTIFICATE-----").is_none());
         assert!(inspect(&[0x30, 0x03, 0x02, 0x01, 0x01]).is_none());
         let pem_cert = crate::x509::pem_blocks(crate::x509::tests::TEST_CERT_PEM, "CERTIFICATE");
@@ -242,6 +273,117 @@ pub(crate) mod tests {
         // Truncated input never panics.
         for n in 0..PFX_PLAIN.len().min(200) {
             let _ = inspect(&PFX_PLAIN[..n]);
+        }
+    }
+
+    /// One TLV, its length written any way BER allows: short, or long with
+    /// spare leading zeros.
+    fn tlv(r: &mut Rng, tag: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let shortest = value
+            .len()
+            .to_be_bytes()
+            .iter()
+            .skip_while(|b| **b == 0)
+            .count();
+        if value.len() < 0x80 && r.next(3) > 0 {
+            out.push(value.len() as u8);
+        } else {
+            let n = shortest.max(1) + r.next(5 - shortest.max(1));
+            out.push(0x80 | n as u8);
+            out.extend_from_slice(&(value.len() as u32).to_be_bytes()[4 - n..]);
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    /// `SEQUENCE { oid, [0] { inner } }`, the shape of every layer of a PFX.
+    fn typed(r: &mut Rng, oid: &[u8], inner: &[u8]) -> Vec<u8> {
+        let body = [tlv(r, OID, oid), tlv(r, CONTEXT_0, inner)].concat();
+        tlv(r, SEQUENCE, &body)
+    }
+
+    /// Any PFX a tool could write, by its structure, is read back as what
+    /// went into it: which parts are encrypted, whether there's a key, and
+    /// every certificate in order.
+    #[test]
+    fn prop_a_generated_pfx_reads_back() {
+        const CERT: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x16, 0x01];
+        const CRL_BAG: &[u8] = &[
+            0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x04,
+        ];
+        for seed in 0..2_000 {
+            let r = &mut Rng(seed);
+            let mut want = PfxInfo::default();
+            let mut infos = Vec::new();
+            for _ in 0..r.next(4) {
+                if r.next(3) == 0 {
+                    want.has_encrypted_part = true;
+                    let junk = r.bytes(40);
+                    infos.extend(typed(r, OID_ENCRYPTED_DATA, &junk));
+                    continue;
+                }
+                let mut bags = Vec::new();
+                for _ in 0..r.next(4) {
+                    let bytes = r.bytes(200);
+                    let octets = tlv(r, OCTET_STRING, &bytes);
+                    let bag = match r.next(4) {
+                        0 => {
+                            want.has_key = true;
+                            typed(r, OID_KEY_BAG, &octets)
+                        }
+                        1 => {
+                            want.has_key = true;
+                            typed(r, OID_SHROUDED_KEY_BAG, &octets)
+                        }
+                        2 => {
+                            want.certs.push(bytes);
+                            let cert_bag = typed(r, CERT, &octets);
+                            typed(r, OID_CERT_BAG, &cert_bag)
+                        }
+                        _ => typed(r, CRL_BAG, &octets),
+                    };
+                    bags.extend(bag);
+                }
+                let bags = tlv(r, SEQUENCE, &bags);
+                let octets = tlv(r, OCTET_STRING, &bags);
+                infos.extend(typed(r, OID_DATA, &octets));
+            }
+            let safe = tlv(r, SEQUENCE, &infos);
+            let safe = tlv(r, OCTET_STRING, &safe);
+            let mut body = vec![INTEGER, 1, 3];
+            body.extend(typed(r, OID_DATA, &safe));
+            if r.next(2) == 0 {
+                // MacData, which says nothing about the contents.
+                let mac = r.bytes(60);
+                body.extend(tlv(r, SEQUENCE, &mac));
+            }
+            let file = tlv(r, SEQUENCE, &body);
+            assert_eq!(inspect(&file).as_ref(), Some(&want), "seed {seed}");
+            assert!(looks_like_pfx(&file), "seed {seed}");
+            // One byte more or less and it isn't a whole file.
+            assert!(inspect(&[&file[..], &[0]].concat()).is_none());
+            assert!(inspect(&file[..file.len() - 1]).is_none());
+        }
+    }
+
+    /// Damaged files of every kind: an answer or none, never a panic, and
+    /// never a certificate that isn't in the file.
+    #[test]
+    fn prop_damaged_files_never_panic() {
+        let ber = ber_pfx();
+        for seed in 0..5_000 {
+            let r = &mut Rng(seed);
+            let good = r.pick(&[PFX_PLAIN, PFX_ENCRYPTED, &ber[..]]);
+            let bad = r.damaged(good);
+            let _ = looks_like_pfx(&bad);
+            for cert in inspect(&bad).map(|i| i.certs).unwrap_or_default() {
+                assert!(
+                    cert.is_empty() || bad.windows(cert.len()).any(|w| w == cert),
+                    "seed {seed}"
+                );
+                let _ = crate::x509::summarise(&cert);
+            }
         }
     }
 }

@@ -1,25 +1,25 @@
 //! Delete, deleted list, recover and purge handlers, written once for every
-//! kind of item. Each kind gives its Azure calls and checks through
-//! [`Lifecycle`], and the router names it, as in `delete::<Keys>`.
+//! kind of item. Key Vault's calls are the same for all of them
+//! ([`SoftDelete`]); what a kind adds is in [`Lifecycle`], and the router
+//! names it, as in `delete::<Keys>`.
 
 use std::future::Future;
 
 use axum::Form;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::AzureError;
 use crate::azure::secrets::now_ts;
+use crate::azure::soft_delete::SoftDelete;
 use crate::routes::confirm::ConfirmForm;
-use crate::routes::error::{Halt, Need, PageResult};
+use crate::routes::error::{Halt, Need, PageError, PageResult};
 use crate::routes::forms::CsrfForm;
 use crate::routes::paging::PageQuery;
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name};
+use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, write_problem};
 
-use super::{DeletedRow, Kind, Recovery};
+use super::{Checked, DeletedRow, Kind, Recovery};
 
 /// Where a delete check runs: showing the confirm form, or acting on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,35 +28,17 @@ pub(crate) enum Stage {
     Submit,
 }
 
-/// One kind of item's part in delete, recover and purge.
+/// What one kind of item adds to delete, recover and purge.
 pub(crate) trait Lifecycle: Send + Sync + 'static {
     const KIND: Kind;
+    /// What seeing deleted items needs: Key Vault asks only for what listing
+    /// the others does.
+    const READ: Need;
     /// What delete, recover and purge need.
     const MANAGE: Need;
 
-    fn delete(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> impl Future<Output = Result<(), AzureError>> + Send;
-
-    fn recover(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> impl Future<Output = Result<(), AzureError>> + Send;
-
-    fn purge(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-    ) -> impl Future<Output = Result<(), AzureError>> + Send;
-
     /// Checks before a delete, such as refusing an item that belongs to a
-    /// certificate. Gives what the item says about recovery, when it says.
+    /// certificate. Gives what the item says of itself, when it was read.
     fn check_delete(
         state: &AppState,
         session: &CurrentSession,
@@ -64,46 +46,41 @@ pub(crate) trait Lifecycle: Send + Sync + 'static {
         name: &str,
         shell: Shell,
         stage: Stage,
-    ) -> impl Future<Output = Result<(Shell, Recovery), Halt>> + Send;
-
-    /// Checks before a purge, on the form and on submit. None by default:
-    /// Key Vault has the final say.
-    fn check_purge(
-        _state: &AppState,
-        _session: &CurrentSession,
-        _vault: &str,
-        _name: &str,
-        shell: Shell,
-    ) -> impl Future<Output = Result<Shell, Halt>> + Send {
-        async { Ok(shell) }
-    }
-
-    /// The message after a delete.
-    fn deleted_message(name: &str, _recovery: Recovery) -> String {
-        format!(
-            "Deleted {name}. You can recover it from deleted {}.",
-            Self::KIND.plural()
-        )
-    }
+    ) -> impl Future<Output = Result<(Shell, Checked), Halt>> + Send;
 }
 
-/// The deleted list and deleted item page, for kinds that use the shared
-/// templates.
-pub(crate) trait DeletedPages: Lifecycle {
-    fn list_deleted(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        now: i64,
-    ) -> impl Future<Output = Result<Vec<DeletedRow>, AzureError>> + Send;
+/// Key Vault's calls for a kind of item in the vault at `vault_url`.
+fn calls<'a, L: Lifecycle>(
+    state: &'a AppState,
+    session: &'a CurrentSession,
+    vault_url: &'a str,
+) -> SoftDelete<'a> {
+    SoftDelete::new(&state.azure, &session.0, vault_url, L::KIND.plural())
+}
 
-    fn get_deleted(
-        state: &AppState,
-        session: &CurrentSession,
-        vault: &str,
-        name: &str,
-        now: i64,
-    ) -> impl Future<Output = Result<DeletedRow, AzureError>> + Send;
+/// Refuse a purge, on the form and on submit, when the deleted item says the
+/// vault has purge protection or that it belongs to a certificate.
+async fn check_purge<L: Lifecycle>(
+    calls: &SoftDelete<'_>,
+    vault: &str,
+    name: &str,
+    shell: Shell,
+) -> Result<Shell, Halt> {
+    match calls.get(name).await {
+        Ok(item) if item.managed => {
+            Err(super::deleted_with_certificate(shell, L::KIND, vault, name))
+        }
+        Ok(item) if Recovery::of(&item.attributes).purge_protected => {
+            Err(PageError::new(shell, super::purge_protected_problem(L::KIND, vault, name)).into())
+        }
+        Ok(_) => Ok(shell),
+        Err(e) => Err(azure_problem(
+            shell,
+            &e,
+            L::MANAGE,
+            &L::KIND.deleted_list_url(vault),
+        )),
+    }
 }
 
 fn current_vault<L: Lifecycle>(
@@ -122,19 +99,29 @@ pub(crate) async fn delete_form<L: Lifecycle>(
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
+    ask_to_delete::<L>(&state, &session, shell, &vault, &name, None).await
+}
+
+/// The delete confirmation, the first time or, with an `error`, again.
+async fn ask_to_delete<L: Lifecycle>(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    name: &str,
+    error: Option<String>,
+) -> PageResult {
     // Check first, so a missing item gets its own page before the name is
     // asked for, and the warning can give the vault's real retention.
     // Who used it loads beside the check, within its own time limit.
     let (checked, used_by) = tokio::join!(
-        L::check_delete(&state, &session, &vault, &name, shell, Stage::Form),
-        crate::routes::used_by::for_item(&state, &session, &vault, L::KIND, &name),
+        L::check_delete(state, session, vault, name, shell, Stage::Form),
+        crate::routes::used_by::for_item(state, session, vault, L::KIND, name),
     );
-    let (shell, recovery) = checked?;
-    Ok(super::delete_page(
-        shell,
-        super::delete_view_for(L::KIND, &vault, &name, recovery),
-        used_by,
-    ))
+    let (shell, found) = checked?;
+    let mut view = super::delete_view(L::KIND, vault, name, found);
+    view.error = error;
+    Ok(super::delete_page(shell, view, used_by))
 }
 
 pub(crate) async fn delete<L: Lifecycle>(
@@ -146,41 +133,38 @@ pub(crate) async fn delete<L: Lifecycle>(
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = super::verify(
-        &session,
-        &vault,
-        &form,
-        &name,
-        shell,
-        super::delete_view(L::KIND, &vault, &name),
-    )?;
-    let guard = if L::KIND == crate::routes::lifecycle::Kind::Certificate {
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?
-    } else {
-        crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?
-    };
-    let (shell, recovery) =
+    let (shell, mistyped) = super::verify(&session, &vault, &form, &name, shell)?;
+    if mistyped.is_some() {
+        return ask_to_delete::<L>(&state, &session, shell, &vault, &name, mistyped).await;
+    }
+    let check = L::KIND.list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
+    let (shell, found) =
         L::check_delete(&state, &session, &vault, &name, shell, Stage::Submit).await?;
-    match guard
-        .write(L::delete(&state, &session, &vault, &name))
-        .await
-    {
+    let url = state.config.vault_url(&vault);
+    let calls = calls::<L>(&state, &session, &url);
+    match guard.write(calls.delete(&name)).await {
         Ok(()) => Ok(super::redirect_with(
             &state,
             &L::KIND.list_url(&vault),
-            L::deleted_message(&name, recovery),
+            format!(
+                "Deleted {name}. You can recover it from deleted {} {}.",
+                L::KIND.plural(),
+                found.recovery.left()
+            ),
         )),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             L::MANAGE,
             &L::KIND.item_url(&vault, &name),
+            &L::KIND.list_url(&vault),
         )),
     }
 }
 
-pub(crate) async fn list_deleted<L: DeletedPages>(
+pub(crate) async fn list_deleted<L: Lifecycle>(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
@@ -188,18 +172,35 @@ pub(crate) async fn list_deleted<L: DeletedPages>(
     Query(query): Query<PageQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
-    match L::list_deleted(&state, &session, &vault, now_ts()).await {
-        Ok(rows) => Ok(super::deleted_list(shell, vault, L::KIND, rows, query.page)),
+    let url = state.config.vault_url(&vault);
+    let calls = calls::<L>(&state, &session, &url);
+    let (items, hints) = tokio::join!(
+        calls.list(),
+        crate::routes::hints::for_vault(&state, &session, &vault),
+    );
+    match items {
+        Ok(items) => {
+            let now = now_ts();
+            let rows = items.iter().map(|d| DeletedRow::of(d, now)).collect();
+            Ok(super::deleted_list(
+                shell,
+                vault,
+                L::KIND,
+                rows,
+                query.page,
+                hints,
+            ))
+        }
         Err(e) => Err(azure_problem(
             shell,
             &e,
-            L::MANAGE,
+            L::READ,
             &L::KIND.deleted_list_url(&vault),
         )),
     }
 }
 
-pub(crate) async fn deleted_detail<L: DeletedPages>(
+pub(crate) async fn deleted_detail<L: Lifecycle>(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
@@ -209,23 +210,25 @@ pub(crate) async fn deleted_detail<L: DeletedPages>(
     let (name, shell) = checked_name(&name, shell)?;
     // Asked at the item's scope like the other item pages, never only at
     // the vault's: an item-level role may still apply to a deleted item.
-    let (row, hints) = tokio::join!(
-        L::get_deleted(&state, &session, &vault, &name, now_ts()),
+    let url = state.config.vault_url(&vault);
+    let calls = calls::<L>(&state, &session, &url);
+    let (item, hints) = tokio::join!(
+        calls.get(&name),
         crate::routes::hints::for_item(&state, &session, &vault, L::KIND, &name),
     );
-    match row {
-        Ok(row) => Ok(super::deleted_detail(
+    match item {
+        Ok(item) => Ok(super::deleted_detail(
             &state,
             shell,
             vault,
             L::KIND,
-            &row,
+            &DeletedRow::of(&item, now_ts()),
             hints,
         )),
         Err(e) => Err(azure_problem(
             shell,
             &e,
-            L::MANAGE,
+            L::READ,
             &L::KIND.deleted_list_url(&vault),
         )),
     }
@@ -241,22 +244,29 @@ pub(crate) async fn recover<L: Lifecycle>(
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &form.csrf, shell)?;
-    let guard = if L::KIND == crate::routes::lifecycle::Kind::Certificate {
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?
-    } else {
-        crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?
-    };
-    match guard
-        .write(L::recover(&state, &session, &vault, &name))
-        .await
-    {
+    let check = L::KIND.deleted_list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
+    let url = state.config.vault_url(&vault);
+    let calls = calls::<L>(&state, &session, &url);
+    // A certificate's own secret or key only comes back with it. When the
+    // read fails, Key Vault has the final say.
+    if calls.get(&name).await.is_ok_and(|item| item.managed) {
+        return Err(super::deleted_with_certificate(
+            shell,
+            L::KIND,
+            &vault,
+            &name,
+        ));
+    }
+    match guard.write(calls.recover(&name)).await {
         Ok(()) => Ok(super::recovered(&state, L::KIND, &vault, &name)),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             L::MANAGE,
             &L::KIND.deleted_url(&vault, &name),
+            &L::KIND.deleted_list_url(&vault),
         )),
     }
 }
@@ -289,11 +299,11 @@ pub(crate) async fn purge_form<L: Lifecycle>(
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
-    let shell = L::check_purge(&state, &session, &vault, &name, shell).await?;
+    let url = state.config.vault_url(&vault);
+    let shell = check_purge::<L>(&calls::<L>(&state, &session, &url), &vault, &name, shell).await?;
     Ok(super::confirm_page(
         shell,
         super::purge_view(L::KIND, &vault, &name),
-        StatusCode::OK,
     ))
 }
 
@@ -307,23 +317,20 @@ pub(crate) async fn purge<L: Lifecycle>(
     let shell = super::purge_allowed(&state, shell, L::KIND)?;
     let (vault, shell) = current_vault::<L>(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = super::verify(
-        &session,
-        &vault,
-        &form,
-        &name,
-        shell,
-        super::purge_view(L::KIND, &vault, &name),
-    )?;
+    let (shell, mistyped) = super::verify(&session, &vault, &form, &name, shell)?;
+    if mistyped.is_some() {
+        let mut view = super::purge_view(L::KIND, &vault, &name);
+        view.error = mistyped;
+        return Ok(super::confirm_page(shell, view));
+    }
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
-    let guard = if L::KIND == crate::routes::lifecycle::Kind::Certificate {
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?
-    } else {
-        crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?
-    };
-    let shell = L::check_purge(&state, &session, &vault, &name, shell).await?;
-    match guard.write(L::purge(&state, &session, &vault, &name)).await {
+    let check = L::KIND.deleted_list_url(&vault);
+    let guard =
+        vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
+    let url = state.config.vault_url(&vault);
+    let calls = calls::<L>(&state, &session, &url);
+    let shell = check_purge::<L>(&calls, &vault, &name, shell).await?;
+    match guard.write(calls.purge(&name)).await {
         Ok(()) => Ok(super::redirect_with(
             &state,
             &L::KIND.deleted_list_url(&vault),

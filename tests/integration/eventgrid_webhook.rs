@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use support::acs::{self, MockAcs};
+use support::acs::{self, Answer, MockAcs};
 use support::eventgrid::{self as eg, SIX};
 use tower::ServiceExt;
 
@@ -465,6 +465,82 @@ async fn a_full_queue_is_503_and_the_retry_sends() {
     assert!(r.acs.state.attempts().is_empty());
 }
 
+/// Answered 200, Event Grid never sends an event again. So one whose email the
+/// email service refuses is answered 503, and goes out once it can.
+#[tokio::test]
+async fn an_event_is_taken_only_when_its_email_is() {
+    let r = rig().await;
+    let token = good_token(&r);
+    let hook = r.w.state.expiry_hook.clone().unwrap();
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    // More tries than one address may have emails in an hour.
+    for _ in 0..25 {
+        let refusals = [Answer::Status(403, None), Answer::Status(403, None)];
+        r.acs.state.script.lock().unwrap().extend(refusals);
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(hook.dedupe_len(), 0, "a retry isn't taken for a repeat");
+    }
+    let tried = r.acs.state.attempts().len();
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r.acs.state.attempts().len(), tried + 1);
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK, "a repeat now");
+    settle().await;
+    assert_eq!(r.acs.state.attempts().len(), tried + 1);
+}
+
+/// In an outage nobody can tell what became of an email. One that comes twice
+/// is better than one that never does.
+#[tokio::test]
+async fn an_event_outlives_an_outage_of_the_email_service() {
+    let r = rig_with(&[], |c| {
+        let n = c.notify.as_mut().unwrap();
+        n.tuning.give_up_after = Duration::from_millis(60);
+    })
+    .await;
+    let token = good_token(&r);
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    let outage = (0..200).map(|_| Answer::Status(500, None));
+    r.acs.state.script.lock().unwrap().extend(outage);
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    r.acs.state.script.lock().unwrap().clear();
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r.w.state.notifier.as_ref().unwrap().health().unknown >= 2);
+}
+
+/// One whose email is still being tried isn't taken yet, nor sent twice.
+#[tokio::test]
+async fn an_event_whose_email_is_on_its_way_is_not_taken_yet() {
+    let r = rig_with(&[], |c| {
+        let n = c.notify.as_mut().unwrap();
+        n.hook_tuning.wait_for_email = Duration::from_millis(50);
+        n.tuning.backoff_first = Duration::from_millis(400);
+    })
+    .await;
+    let token = good_token(&r);
+    let body = one("SecretNearExpiry", "Secret", "db-password");
+    let slow = Answer::Status(500, None);
+    r.acs.state.script.lock().unwrap().push_back(slow);
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&token), &body, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    until("the second try", || r.acs.state.attempts().len() == 2).await;
+    settle().await;
+    let (s, _) = send(&r, Some(&token), &body, &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    settle().await;
+    let a = r.acs.state.attempts();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].body, a[1].body, "one email, tried twice");
+}
+
 #[tokio::test]
 async fn a_full_dedupe_map_is_503_and_never_repeats() {
     let r = rig_with(&[], |c| {
@@ -544,16 +620,12 @@ async fn limits_on_size_count_type_and_method() {
     let fifty = Value::Array((0..50).map(|_| ev.clone()).collect());
     let (s, _) = send(&r, Some(&token), &fifty, &[]).await;
     assert_eq!(s, StatusCode::OK, "50 events");
-    // Over 1 MB, refused by Content-Length before it is read.
-    let big = format!("[{}]", " ".repeat(1024 * 1024 + 1));
-    let (s, _) = send_raw(
-        &r,
-        "POST",
-        Some(&token),
-        big.clone(),
-        &[("content-length", &big.len().to_string())],
-    )
-    .await;
+    // Over 1 MB by its Content-Length, refused before it is read: what comes
+    // is short, and would have been taken for what it is.
+    let said = (1024 * 1024 + 1).to_string();
+    let one = json!([ev]).to_string();
+    let long = [("content-length", said.as_str())];
+    let (s, _) = send_raw(&r, "POST", Some(&token), one, &long).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     // JSON only.
     let mut req = Request::post(HOOK)
@@ -576,9 +648,29 @@ async fn limits_on_size_count_type_and_method() {
         .unwrap();
     let res = r.w.app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    // A big body without a token is refused 401 before it is read.
-    let (s, _) = send_raw(&r, "POST", None, big.clone(), &[]).await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Without a token it is refused before any of the body is read.
+    use http_body_util::BodyExt;
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for (auth, status) in [
+        ("Bearer x".to_owned(), StatusCode::UNAUTHORIZED),
+        (format!("Bearer {token}"), StatusCode::OK),
+    ] {
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst));
+        let seen = read.clone();
+        let body = Body::from(json!([ev]).to_string()).map_frame(move |f| {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            f
+        });
+        let req = Request::post(HOOK)
+            .header("authorization", auth)
+            .header("content-type", "application/json")
+            .header("aeg-event-type", "Notification")
+            .body(Body::new(body))
+            .unwrap();
+        let res = r.w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), status);
+    }
+    assert!(read.load(std::sync::atomic::Ordering::SeqCst), "with one");
 }
 
 #[tokio::test]
@@ -1157,5 +1249,121 @@ fn a_bad_subscription_list_stops_start_up() {
         let err = load(bad).unwrap_err().to_string();
         assert!(err.contains("KEYRING_EVENTGRID_SUBSCRIPTIONS"), "{err}");
         assert!(!err.contains("SUBLISTLEAK"), "{err}");
+    }
+}
+
+/// Keyring couldn't fetch the signing keys, so it can't say the token is
+/// bad. A 401 would make Event Grid drop the delivery; a 503 is retried.
+#[tokio::test]
+async fn a_delivery_is_asked_for_again_when_the_keys_cannot_be_fetched() {
+    let r = rig().await;
+    *r.w.idp.state.discovery_down.lock().unwrap() = true;
+    let event = one("SecretNearExpiry", "Secret", "a");
+    let (s, _) = send(&r, Some(&good_token(&r)), &event, &[]).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    settle().await;
+    assert!(r.acs.state.attempts().is_empty());
+    // A token that fails its claims needs no keys to be refused.
+    let mut c = eg::claims_v1(&r.w.idp);
+    c.insert("aud".into(), json!("api://other"));
+    let (s, _) = send(&r, Some(&eg::sign(&r.w.idp, &c)), &event, &[]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // The same when the keys are known, but the refetch for a new one fails.
+    let r = rig().await;
+    let (s, _) = send(&r, Some(&good_token(&r)), &event, &[]).await;
+    assert_eq!(s, StatusCode::OK, "keys cached");
+    *r.w.idp.state.rolled_over.lock().unwrap() = true;
+    *r.w.idp.state.discovery_down.lock().unwrap() = true;
+    let next = one("SecretNearExpiry", "Secret", "b");
+    for _ in 0..2 {
+        let (s, _) = send(&r, Some(&good_token(&r)), &next, &[]).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+/// A delivery that is turned away leaves an event that says why.
+#[tokio::test]
+async fn a_delivery_turned_away_leaves_an_event_with_the_reason() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with(&sink, |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    let token = good_token(&r);
+    let big = " ".repeat(1024 * 1024 + 1);
+    let length = big.len().to_string();
+    let json = "application/json";
+    for (kind, length, body, status, code) in [
+        ("text/plain", None, "[]", 415, "not_json"),
+        (json, Some(&length), &big[..], 413, "too_large"),
+        // With no length given, it is found out by reading it.
+        (json, None, &big[..], 413, "too_large"),
+        (json, None, "{not json", 400, "not_events"),
+    ] {
+        let skip = ingest.state.rows().len();
+        let mut req = Request::post(HOOK)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", kind);
+        if let Some(n) = length {
+            req = req.header("content-length", n);
+        }
+        let req = req.body(Body::from(body.to_owned())).unwrap();
+        let res = r.w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().as_u16(), status, "{code}");
+        let rows = crate::audit_truth::events(&r.w, &ingest, skip, 1).await;
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert_eq!(rows[0]["Action"], "notify.webhook", "{rows:#?}");
+        assert_eq!(rows[0]["Outcome"], "refused", "{rows:#?}");
+        assert_eq!(rows[0]["ReasonCode"], code, "{rows:#?}");
+    }
+}
+
+/// So does one that Keyring couldn't take just then, and one that it took.
+/// Event Grid sends the first kind again, so only the log says that it is
+/// happening.
+#[tokio::test]
+async fn a_delivery_leaves_an_event_with_what_became_of_it() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for (what, status, outcome, code, count) in [
+        ("keys down", 503, "failed", "keys_unavailable", None),
+        ("busy route", 429, "refused", "rate_limited", None),
+        ("full queue", 503, "failed", "queue_full", Some(1)),
+        ("taken", 200, "success", "queued", Some(1)),
+        ("again", 200, "success", "repeat", Some(1)),
+    ] {
+        let r = rig_with(&sink, |c| {
+            c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+            let n = c.notify.as_mut().unwrap();
+            match what {
+                "busy route" => n.hook_tuning.per_minute = 0,
+                "full queue" => n.tuning.queue_capacity = 0,
+                _ => {}
+            }
+        })
+        .await;
+        *r.w.idp.state.discovery_down.lock().unwrap() = what == "keys down";
+        let (token, event) = (good_token(&r), one("SecretNearExpiry", "Secret", "a"));
+        if what == "again" {
+            send(&r, Some(&token), &event, &[]).await;
+        }
+        let (got, _) = send(&r, Some(&token), &event, &[]).await;
+        assert_eq!(got.as_u16(), status, "{what}");
+        r.w.state.audit_sink.as_ref().unwrap().shutdown().await;
+        let rows = ingest.state.rows();
+        let mine: Vec<_> = rows
+            .iter()
+            .filter(|r| r["Action"] == "notify.webhook")
+            .collect();
+        let last = mine.last().expect("an event");
+        assert_eq!(last["Outcome"], outcome, "{what}: {last}");
+        assert_eq!(last["ReasonCode"], code, "{what}: {last}");
+        assert_eq!(last["NotifyEventCount"].as_u64(), count, "{what}: {last}");
     }
 }

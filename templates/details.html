@@ -10,21 +10,20 @@
 <p class="page-desc">Changes the description, owner, notify list and tags of the current version. Nothing else about the {{ kind.noun() }} changes, and no new version is made.</p>
 </div>
 {% call ui::error_summary(errors) %}{% endcall %}
-{% call ui::optional_note() %}{% endcall %}
 <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/{{ name }}/details" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="version" value="{{ version }}">
   <input type="hidden" name="updated" value="{{ updated }}">
 
-  {% call ui::description_field(description, kind.noun()) %}{% endcall %}
+  {% call ui::description_field(description, kind.noun(), true) %}{% endcall %}
 
-  {% call ui::owner_fields(owners, tags.suggest.owners) %}{% endcall %}
+  {% call ui::owner_fields(owners, tags.suggest.owners, kind, true) %}{% endcall %}
 
   {% if let Some(r) = reveal %}{% call ui::reveal_field(r, "certificate") %}{% endcall %}{% endif %}
 
-  {% call ui::tag_field(tags, "A name and a value for each tag. Up to 15 with the description, owner and notify, each name used once.") %}{% endcall %}
+  {% call ui::tag_field(tags, "Up to 15 in all, with the description, owner and notify.", true) %}{% endcall %}
 
-  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
+  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty()) %}{% endcall %}{% endif %}
   <div class="actions">
     <button type="submit">Save changes</button>
     <a href="{{ kind.item_url(vault, name) }}">Cancel</a>

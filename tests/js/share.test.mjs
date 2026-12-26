@@ -78,6 +78,36 @@ test("a pick cancels the search still waiting, so the list stays closed", async 
   assert.match(status.textContent, /Picked Blair/);
 });
 
+test("Escape cancels a search still waiting or on its way", async () => {
+  const found = { status: 200, json: () => Promise.resolve({ results: [{ id: BLAIR, name: "Blair", mail: "", upn: "", type: "Person" }] }) };
+  for (const onItsWay of [false, true]) {
+    let answerNow;
+    const p = page(
+      (h) => [
+        h("form", { "data-share-picker": "/v/kv-test/share/people" }, [
+          h("input", { type: "hidden", "data-share-principal": "" }),
+          h("input", { id: "who", "data-share-query": "" }),
+          h("p", { "data-share-status": "" }),
+          h("ul", { "data-share-results": "", hidden: true }),
+        ]),
+      ],
+      { script: ["behaviors.js", "share.js"], fetch: () => new Promise((r) => (answerNow = () => r(found))) },
+    );
+    const { input, list, status } = parts(p.main);
+    input.value = "bla";
+    input.dispatch("input");
+    if (onItsWay) p.clock.advance(400);
+    input.dispatch("keydown", { key: "Escape", preventDefault() {} });
+    p.clock.advance(400);
+    if (onItsWay) answerNow();
+    await settle();
+    assert.equal(p.fetches.length, onItsWay ? 1 : 0);
+    assert.equal(input.value, "");
+    assert.equal(list.hidden, true, `on its way: ${onItsWay}`);
+    assert.equal(status.textContent, "");
+  }
+});
+
 test("short queries, emails and object IDs don't search, and typing drops a pick", async () => {
   const { main, clock, fetches } = form(answer({ results: [] }));
   const { hidden } = parts(main);
@@ -103,6 +133,30 @@ test("rows that aren't the five expected fields in their shapes are dropped", as
   const buttons = parts(main).list.querySelectorAll("button");
   assert.equal(buttons.length, 1);
   assert.ok(buttons[0].textContent.startsWith("Blair (Group)"));
+});
+
+test("someone without a name goes by the next thing there is", async () => {
+  const people = [
+    [{ mail: "b@example.com", upn: "b@corp.example" }, "b@example.com"],
+    [{ upn: "b@corp.example" }, "b@corp.example"],
+    [{}, BLAIR],
+  ];
+  for (const [who, shown] of people) {
+    // An entry that isn't a person at all is left out, not an error.
+    const { main, clock, doc } = form(answer({ results: [null, "x", 7, { id: 5 }, { id: BLAIR, type: "Guest", ...who }] }));
+    type(main, clock, "bl");
+    await settle();
+    const { list, input, hidden, status } = parts(main);
+    const buttons = list.querySelectorAll("button");
+    assert.equal(buttons.length, 1);
+    const detail = who.mail || who.upn || "";
+    assert.equal(buttons[0].textContent, `${BLAIR} (Guest) ${detail}`);
+    assert.equal(status.textContent, "1 found. Pick one.");
+    buttons[0].click();
+    assert.equal(input.value, shown);
+    assert.equal(hidden.value, BLAIR);
+    assert.equal(doc.activeElement, input);
+  }
 });
 
 test("the server's message is shown, and a failed search says what to do", async () => {

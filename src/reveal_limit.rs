@@ -62,6 +62,20 @@ impl Limit {
         }
     }
 
+    /// As a page says it in a sentence, and nothing for no limit.
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Self::Open => "",
+            Self::CopyOnly => "copy only",
+            Self::NoReveal => "no reveal",
+        }
+    }
+
+    /// Any limit at all: Keyring gives nobody else access to the value.
+    pub fn is_on(self) -> bool {
+        self != Self::Open
+    }
+
     pub fn copy_only(self) -> bool {
         self == Self::CopyOnly
     }
@@ -166,7 +180,7 @@ pub fn carry(
 }
 
 /// Said when a tag row or a bulk tag change names the limit.
-pub const IS_A_FIELD: &str = "The keyring-reveal tag is set with the Reveal limit control on the item's Edit details, so loosening it is checked and recorded. Leave it out of Tags.";
+pub const IS_A_FIELD: &str = "The keyring-reveal tag is set with the Reveal limit control on a secret's or certificate's Edit details, so loosening it is checked and recorded. A key has no value to show, and no limit. Leave it out of Tags.";
 
 /// The tags from a form with the posted limit merged in. `tags` has no
 /// limit tag; `current` is the item's tags as they are. Not posted, or
@@ -186,17 +200,22 @@ pub fn merge_posted(
         }
         out
     };
-    let wanted = match posted.map(str::trim) {
-        None | Some(KEEP) => return keep(),
-        Some("") => Limit::Open,
-        Some(COPY_ONLY) => Limit::CopyOnly,
-        Some(NONE) => Limit::NoReveal,
+    let mut out = match posted.map(str::trim) {
+        None | Some(KEEP) => keep(),
+        Some("") => with(tags, Limit::Open),
+        Some(COPY_ONLY) => with(tags, Limit::CopyOnly),
+        Some(NONE) => with(tags, Limit::NoReveal),
         Some(_) => {
             errors.push("reveal", "Choose a reveal limit from the list.");
             return keep();
         }
     };
-    let out = with(tags, wanted);
+    // As in `with_fields`: an empty note, which the form shows as none, makes
+    // way for a tag that needs its place.
+    let note = crate::description::TAG;
+    if out.len() > crate::description::MAX_TAGS && out.get(note).is_some_and(String::is_empty) {
+        out.remove(note);
+    }
     if out.len() > crate::description::MAX_TAGS {
         errors.push(
             "reveal",
@@ -307,6 +326,27 @@ mod tests {
         assert!(!is_tag("keyring-reveals"));
     }
 
+    /// The audit event names a limit only when Keyring wrote it, and never
+    /// quotes what someone else put there.
+    #[test]
+    fn the_audit_word_is_from_a_fixed_set() {
+        for (pairs, want) in [
+            (&[][..], "unset"),
+            (&[("env", "prod")], "unset"),
+            (&[("keyring-reveal", "copy-only")], "copy-only"),
+            (&[("keyring-reveal", "none"), ("env", "prod")], "none"),
+            (&[("keyring-reveal", "maybe")], "other"),
+            (&[("Keyring-Reveal", "copy-only")], "other"),
+            (&[("Keyring-Reveal", "none")], "other"),
+            (
+                &[("keyring-reveal", "none"), ("KEYRING-REVEAL", "none")],
+                "other",
+            ),
+        ] {
+            assert_eq!(word(&tags(pairs)), want, "{pairs:?}");
+        }
+    }
+
     #[test]
     fn strictest_of_versions() {
         let cur = tags(&[("keyring-reveal", "none")]);
@@ -360,6 +400,40 @@ mod tests {
         assert!(e.is_empty());
         assert_eq!(merge_posted(&base, &cur, Some("open"), &mut e), cur);
         assert!(e.error_for("reveal").is_some());
+    }
+
+    /// The limit counts towards Key Vault's 15 tags however it is given.
+    #[test]
+    fn a_kept_limit_counts_towards_the_tag_limit() {
+        let cur = tags(&[("Keyring-Reveal", "maybe")]);
+        let full: BTreeMap<String, String> = (0..crate::description::MAX_TAGS)
+            .map(|i| (format!("t{i:02}"), "v".to_owned()))
+            .collect();
+        let mut one_less = full.clone();
+        one_less.pop_last();
+        for posted in [None, Some(KEEP), Some("none")] {
+            let mut e = FieldErrors::new();
+            merge_posted(&one_less, &cur, posted, &mut e);
+            assert!(e.is_empty(), "{posted:?}");
+            merge_posted(&full, &cur, posted, &mut e);
+            assert!(e.error_for("reveal").is_some(), "{posted:?}");
+        }
+        // Taking the limit off leaves room.
+        let mut e = FieldErrors::new();
+        merge_posted(&full, &cur, Some(""), &mut e);
+        assert!(e.is_empty());
+        // So does an empty description, which the form shows as none. One that
+        // says something doesn't.
+        let note = crate::description::TAG.to_owned();
+        for (says, fits) in [("", true), ("Ask us first", false)] {
+            let mut noted = one_less.clone();
+            noted.insert(note.clone(), says.to_owned());
+            let mut e = FieldErrors::new();
+            let out = merge_posted(&noted, &tags(&[]), Some("none"), &mut e);
+            assert_eq!(e.is_empty(), fits, "{says:?}");
+            assert_eq!(out.contains_key(TAG), fits, "{says:?}");
+            assert_eq!(out.contains_key(&note), !fits, "{says:?}");
+        }
     }
 
     #[test]

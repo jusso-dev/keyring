@@ -162,7 +162,7 @@ variable "step_up_auth_context" {
 variable "step_up_max_age" {
   type        = number
   default     = 0
-  description = "Minutes since sign-in allowed before sensitive actions (0 disables)."
+  description = "Minutes since sign-in allowed before a sensitive action (showing, copying or sharing a secret, a private key download, a rollback, a PIM role, a purge) (0 disables)."
 }
 
 variable "require_reason" {
@@ -216,7 +216,7 @@ variable "expiry_warn_days" {
 variable "log_analytics_workspace_id" {
   type        = string
   default     = ""
-  description = "Log Analytics workspace ID for AppServiceConsoleLogs and AppServiceHTTPLogs."
+  description = "Log Analytics workspace ID for AppServiceConsoleLogs, the container's output."
 }
 
 variable "audit_workspace_id" {
@@ -228,13 +228,19 @@ variable "audit_workspace_id" {
 variable "audit_workspace_resource_group_id" {
   type        = string
   default     = ""
-  description = "Resource group ID containing audit_workspace_id."
+  description = "Resource group ID for the audit data collection rule. Leave empty for the one audit_workspace_id is in."
 }
 
 variable "audit_workspace_location" {
   type        = string
   default     = ""
-  description = "Azure region of audit_workspace_id."
+  description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
+}
+
+variable "create_audit_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table in the audit workspace. False when another Keyring's stack, or the Bicep templates, made it there already."
 }
 
 variable "audit_retention_in_days" {
@@ -246,7 +252,7 @@ variable "audit_retention_in_days" {
 variable "audit_required" {
   type        = bool
   default     = false
-  description = "Fail closed on reveals/private key downloads while the audit sink is degraded."
+  description = "Refuse to show, copy or share a secret or download a private key while the audit sink is degraded."
 }
 
 variable "notify_domain" {
@@ -261,10 +267,16 @@ variable "notify_data_location" {
   description = "ACS data residency location."
 }
 
+variable "notify_domain_verified" {
+  type        = bool
+  default     = true
+  description = "Only for your own domain in notify_domain: false for the first apply. Azure refuses to link a domain before its DNS records are verified, and that apply makes the domain. Verify it, then apply again with true."
+}
+
 variable "notify_types" {
   type        = string
   default     = ""
-  description = "Comma-separated notification types."
+  description = "Comma-separated: access-requests, watched-reads, destructive, role-use, shares, health."
 }
 
 variable "notify_admins" {

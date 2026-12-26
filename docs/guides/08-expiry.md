@@ -19,13 +19,13 @@ Nothing. Both pages read names and dates only, never values.
 
 1. Select **Expiry**.
 
-   Secrets, certificates and keys across your vaults are grouped by when they expire: **Expired**, **Next 7 days**, **8 to 30 days**, **31 to 90 days**, **More than 90 days** and **No expiry set**. The counts at the top link to each group.
+   Secrets, certificates and keys across your vaults are grouped by when they expire: **Expired**, **Next 7 days**, **8 to 30 days**, **31 to 90 days**, **More than 90 days** and **No expiry set**. A group with more than 100 items shows the first 100: select **Show all** to see that group on its own, 100 to a page, and **Show every group** to come back. The counts at the top link to each group.
 
    ![The expiry dashboard.](../images/screenshots/expiry.png)
 
 2. Narrow it with **Vault**, **Type** and **Tag**, then press Enter or select **Apply**.
 
-3. Select **Open** on a row to go to the item. Set a new value, renew, or rotate it there.
+3. Select an item's name to go to it. Set a new value, renew, or rotate it there.
 
 4. If any secret's `rotation-status` tag says `failed`, a **Rotation failed** section comes first, with who rotated it and when. "This is what the tags say, not something Keyring checked."
 
@@ -35,7 +35,7 @@ Nothing. Both pages read names and dates only, never values.
 
 6. On **Expiry**, select **By time since the value changed**.
 
-   The **Age** page groups items by how long since their value last changed: **Under 90 days**, **90 to 180 days**, **180 to 365 days** and **Over a year**. "Secrets and keys that belong to a certificate change with it, so only the certificate is listed, by its own current version."
+   This view groups items by how long since their value last changed: **Under 90 days**, **90 to 180 days**, **180 to 365 days** and **Over a year**. "Secrets and keys that belong to a certificate change with it, so only the certificate is listed, by its own current version."
 
    ![The age view.](../images/screenshots/credential-age.png)
 
@@ -48,7 +48,7 @@ Nothing. Both pages read names and dates only, never values.
 Keyring's expiry dashboard is something you look at. To be told without looking, whoever runs Keyring can set up email:
 
 - Azure Monitor alerts (an action group) email the addresses they choose when Key Vault raises a near-expiry or expired event. Keyring isn't involved.
-- Expiry emails from Keyring, where Key Vault's events go to Keyring and Keyring sends the email itself. The subject is like `[Keyring] Expiry: secret db-password in kv-prod`, with a line saying when it expires, the version, the expiry time, **Open it in Keyring** and **Expiry dashboard** links, and "Keyring never puts a secret value in an email."
+- Expiry emails from Keyring, where Key Vault's events go to Keyring and Keyring sends the email itself. The subject is like `[Keyring] Expiry: secret db-password in kv-prod`, with a line saying when it expires, the version, the expiry time, links to open it in Keyring and to the Expiry page, and "Keyring never puts a secret value in an email."
 
 Who gets Keyring's expiry email is set by whoever runs Keyring, for each vault's event subscription, or the Keyring admins. The item's own **Owner** and **Notify** tags aren't used for it: reading them needs vault access, which Keyring's own identity doesn't have. See [12 Notifications people receive](12-notifications.md).
 

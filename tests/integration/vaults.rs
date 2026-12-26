@@ -202,3 +202,219 @@ async fn picking_a_vault_not_in_the_list_is_refused() {
         "nothing was stored"
     );
 }
+
+/// A role on what is in a vault doesn't let Azure list the vault, so it can
+/// be opened by its name, with an empty list and beside a full one.
+#[tokio::test]
+async fn a_vault_that_isnt_listed_opens_by_its_name() {
+    let w = support::world().await;
+    for listed in [false, true] {
+        if listed {
+            *w.arm.state.vaults.lock().unwrap() =
+                vec![support::vault_row("kv-other", "sub-a", true)];
+        }
+        let (status, html) = w.page("/vaults").await;
+        assert_eq!(status, StatusCode::OK);
+        crate::accessibility::page_basics(&html, "/vaults");
+        assert_eq!(html.matches("name=\"open\"").count(), 1, "{html}");
+        assert!(!html.contains("id=\"open-error\""));
+
+        let res = w.get("/vaults?open=+KV-Test+").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(support::location(&res), "/v/kv-test/secrets");
+
+        for bad in [
+            "kv--x",
+            "9lives",
+            "ab",
+            "%2F%2Fevil.example",
+            "kv.evil.example",
+        ] {
+            let (status, html) = w.page(&format!("/vaults?open={bad}")).await;
+            assert_eq!(status, StatusCode::OK, "{bad}");
+            assert!(html.contains("id=\"open-error\""), "{bad}");
+            crate::accessibility::page_basics(&html, "/vaults");
+        }
+    }
+}
+
+/// The names come from a query of their own. Without one the ID stands in, in
+/// the filter as in the list.
+#[tokio::test]
+async fn a_subscription_without_a_name_is_offered_by_its_id() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![
+        support::vault_row("kv-named", "sub-a", true),
+        support::vault_row("kv-other", "sub-b", true),
+    ];
+    *w.arm.state.subscriptions.lock().unwrap() = vec![
+        json!({"id": "/subscriptions/sub-a", "subscriptionId": "sub-a", "name": "Production"}),
+    ];
+    let (_, html) = w.page("/vaults").await;
+    for (id, shown) in [("sub-a", "Production"), ("sub-b", "sub-b")] {
+        let option = html
+            .split("<option value=\"")
+            .find(|o| o.starts_with(&format!("{id}\"")))
+            .unwrap_or_else(|| panic!("{id}: {html}"));
+        assert!(option.contains(&format!(">{shown}</option>")), "{option}");
+    }
+}
+
+/// How often Azure has been asked for the vaults.
+fn asked(w: &support::World) -> usize {
+    let requests = w.arm.state.requests.lock().unwrap();
+    let list = keyring::azure::vaults::VAULTS_QUERY;
+    requests.iter().filter(|r| r["query"] == list).count()
+}
+
+async fn three_vaults() -> support::World {
+    let kv = |name| {
+        let state = std::sync::Arc::new(support::keyvault::KvState::default());
+        state.put("db-password", "x");
+        (name, state)
+    };
+    support::world_of_vaults_with(vec![kv("kv-one"), kv("kv-two"), kv("kv-new")], &[]).await
+}
+
+/// Azure answers each person 15 queries in five seconds, so going from page
+/// to page mustn't list the vaults for each. The pages about the vaults
+/// themselves ask every time, and what they were told is what the rest use.
+#[tokio::test]
+async fn going_from_page_to_page_lists_the_vaults_once() {
+    let w = three_vaults().await;
+    let browse = [
+        "/",
+        "/search?q=db",
+        "/expiry",
+        "/expiry/age",
+        "/v/kv-one/secrets",
+        "/v/kv-one/secrets/db-password",
+        "/v/kv-two/secrets/db-password",
+        "/v/kv-two/keys",
+        "/v/kv-two/access",
+        "/audit?report=refused",
+    ];
+    for path in browse.iter().chain(&browse) {
+        let (status, _) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    assert_eq!(asked(&w), 1);
+    for (n, path) in ["/vaults", "/vault-health", "/reports/executive", "/vaults"]
+        .iter()
+        .enumerate()
+    {
+        w.page(path).await;
+        assert_eq!(asked(&w), 2 + n, "{path}");
+    }
+    w.page("/search?q=db").await;
+    assert_eq!(asked(&w), 5, "what /vaults was told is used");
+    // A role turned on may show more vaults. My access is where that's seen.
+    w.page("/v/kv-one/my-access").await;
+    let before = asked(&w);
+    w.page("/search?q=db").await;
+    assert!(asked(&w) == before && before > 5, "{before}");
+}
+
+/// A vault that Azure lists only now can be used at once where it is named,
+/// and everywhere once somebody looks at the list of vaults.
+#[tokio::test]
+async fn a_new_vault_is_found_before_the_kept_list_is_old() {
+    let w = three_vaults().await;
+    let all = w.arm.state.vaults.lock().unwrap().clone();
+    let hide = |all: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        all.iter()
+            .filter(|v| v["name"] != "kv-new")
+            .cloned()
+            .collect()
+    };
+    let finds_it = |html: &str| html.contains("href=\"/v/kv-new/secrets/db-password\"");
+    *w.arm.state.vaults.lock().unwrap() = hide(&all);
+    assert!(!finds_it(&w.page("/search?q=db").await.1));
+    *w.arm.state.vaults.lock().unwrap() = all;
+    // By name, it is there. The search across all of them is as it was.
+    let (_, html) = w.page("/search?q=db&vault=kv-new").await;
+    assert!(finds_it(&html), "{html}");
+    assert!(
+        finds_it(&w.page("/search?q=db").await.1),
+        "and kept from then on"
+    );
+}
+
+/// Nothing that is less than the whole answer is kept.
+#[tokio::test]
+async fn only_a_good_list_of_vaults_is_kept() {
+    let w = three_vaults().await;
+    let all = w.arm.state.vaults.lock().unwrap().clone();
+    // Refused, and then none at all: a role given just now changes both.
+    *w.arm.state.fail.lock().unwrap() = Some((403, "AuthorizationFailed"));
+    let (status, _) = w.page("/search?q=db").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    *w.arm.state.fail.lock().unwrap() = None;
+    w.arm.state.vaults.lock().unwrap().clear();
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(!html.contains("db-password</a>"), "{html}");
+    *w.arm.state.vaults.lock().unwrap() = all;
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(
+        html.contains("href=\"/v/kv-one/secrets/db-password\""),
+        "{html}"
+    );
+}
+
+/// Somebody with a role on a secret and none on its vault, as a share gives:
+/// Azure lists them no such vault. Its page wants the list for several things,
+/// and asks once for them all.
+#[tokio::test]
+async fn a_page_of_a_vault_azure_doesnt_list_asks_for_the_list_once() {
+    for listed in [vec![], vec![support::vault_row("kv-two", "sub-a", true)]] {
+        let w = support::world_with(&[("KEYRING_SHARING", "true")]).await;
+        w.kv.state.put("db-password", "x");
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        w.kv.state.add_key_with("app-key", "RSA", |_| {});
+        *w.arm.state.vaults.lock().unwrap() = listed;
+        *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(50);
+        for (n, path) in [
+            "/v/kv-test/secrets/db-password",
+            "/v/kv-test/certificates/web-tls",
+            "/v/kv-test/keys/app-key",
+            "/v/kv-test/secrets",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (status, _) = w.page(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(asked(&w), n + 1, "{path}");
+        }
+    }
+}
+
+/// Opened together with nothing kept yet, pages that each want the list for
+/// several things ask for it once between them.
+#[tokio::test]
+async fn pages_opened_together_list_the_vaults_once() {
+    let w = three_vaults().await;
+    *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(150);
+    let page = |path: &'static str| w.page(path);
+    let (a, b, c, d) = tokio::join!(
+        page("/v/kv-one/secrets/db-password"),
+        page("/v/kv-two/secrets/db-password"),
+        page("/v/kv-new/secrets/db-password"),
+        page("/search?q=db"),
+    );
+    for (status, html) in [a, b, c, d] {
+        assert_eq!(status, StatusCode::OK, "{html}");
+    }
+    assert_eq!(asked(&w), 1);
+    // The one that asked got no answer: the others ask for themselves, and
+    // not one after another.
+    let w = three_vaults().await;
+    *w.arm.state.graph_delay.lock().unwrap() = std::time::Duration::from_millis(150);
+    *w.arm.state.fail.lock().unwrap() = Some((403, "AuthorizationFailed"));
+    let started = std::time::Instant::now();
+    let search = || w.page("/search?q=db");
+    let _ = tokio::join!(search(), search(), search(), search(), search());
+    assert_eq!(asked(&w), 5);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(700), "{took:?}");
+}

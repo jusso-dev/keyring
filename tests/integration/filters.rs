@@ -1,0 +1,98 @@
+//! What every page with a filter form promises: the filter you set is still
+//! there on the page you get, nothing else in the form has changed, and
+//! **Clear** is offered when there is something to clear, and clears it.
+
+use axum::http::StatusCode;
+
+use crate::bug_history_props::Rng;
+use crate::route_sweep::{fill, routes};
+use crate::support::{self, browser};
+
+const TYPED: &str = "zz9";
+const WORKSPACE: &str = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/law";
+
+/// Where the page's **Clear** link goes.
+fn clear(html: &str) -> Option<String> {
+    let end = html.find(">Clear</a>")?;
+    let from = html[..end].rfind("href=\"").unwrap() + 6;
+    Some(html[from..end - 1].replace("&#38;", "&"))
+}
+
+#[tokio::test]
+async fn a_filter_stays_in_its_form_until_cleared() {
+    let w = support::world_with(&[
+        ("KEYRING_SHARING", "true"),
+        ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE),
+    ])
+    .await;
+    let w = crate::hardening::seed(w).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let (mut pages, mut tried) = (0, 0);
+    for (pattern, get, _) in routes() {
+        // Not a page, and not text either.
+        let file = pattern.ends_with("/cer");
+        if !get || file {
+            continue;
+        }
+        let page = fill(&mut Rng::from_env(1), &pattern, true);
+        let (status, html) = w.page(&page).await;
+        if status != StatusCode::OK {
+            continue;
+        }
+        for form in browser::filter_forms(&html, TYPED) {
+            pages += 1;
+            let browser::FilterForm {
+                action,
+                fields,
+                now: before,
+            } = form;
+            let filled = |html: &str| {
+                browser::filter_forms(html, TYPED)
+                    .into_iter()
+                    .find(|f| f.action == action)
+                    .unwrap_or_else(|| panic!("{action} lost its filters"))
+                    .now
+            };
+            assert_eq!(clear(&html), None, "{page}: nothing to clear");
+            let mut has_clear = None;
+            for (name, picks) in &fields {
+                for pick in picks {
+                    let same = (name.clone(), pick.clone());
+                    if before.contains(&same) {
+                        continue;
+                    }
+                    tried += 1;
+                    let query = body_of(&[(name, pick)]);
+                    let url = format!("{action}?{query}");
+                    let (status, html) = w.page(&url).await;
+                    assert_eq!(status, StatusCode::OK, "{url}");
+                    let after = filled(&html);
+                    assert!(after.contains(&same), "{url} lost it: {after:?}");
+                    let others = |all: &[(String, String)]| -> Vec<(String, String)> {
+                        all.iter().filter(|(k, _)| k != name).cloned().collect()
+                    };
+                    assert_eq!(others(&after), others(&before), "{url}: the rest");
+                    let link = clear(&html);
+                    assert_eq!(
+                        *has_clear.get_or_insert(link.is_some()),
+                        link.is_some(),
+                        "{url}: Clear for some filters only"
+                    );
+                    if let Some(link) = link {
+                        let (_, html) = w.page(&link).await;
+                        let cleared = filled(&html);
+                        assert_eq!(cleared, before, "{url}: Clear goes to {link}");
+                    }
+                }
+            }
+        }
+    }
+    println!("{pages} forms, {tried} filters");
+    assert!(pages >= 12 && tried >= 60, "{pages} forms, {tried} filters");
+}
+
+fn body_of(pairs: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish()
+}

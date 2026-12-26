@@ -15,7 +15,7 @@ The diagram is drawn by `tools/docs/build-threat-model.py`. Run it again after c
 | Secret values, private keys and certificates | In Key Vault. Values pass through Keyring's memory on the way to the browser and are never stored, cached or logged | The reason Keyring exists |
 | People's Entra tokens | In Keyring's server memory, per session. Never in the browser | Each one can act as that person against Key Vault, ARM, Log Analytics and, with sharing on, Graph |
 | Keyring's own secrets | The session secret, and the Entra client secret where a managed identity isn't used, in Keyring's own config vault | They seal sign-in state and prove Keyring is the app |
-| Keyring's managed identity | Azure | It can act as the app registration, add audit rows, send email and maintain write claims in the configured lock container. It has no role on any vault or workspace |
+| Keyring's managed identity | Azure | It can act as the app registration, add audit rows, send email and maintain write claims in the configured lock container. It can read Keyring's own secrets in the config vault (the row above). It has no role on any vault people use, or on any workspace |
 | The audit trail | Standard output, and optionally `KeyringAudit_CL`. Key Vault keeps its own diagnostic log | Shows who did what, including what Keyring refused |
 
 ## Trust boundaries
@@ -42,19 +42,19 @@ STRIDE categories: **S** spoofing, **T** tampering, **R** repudiation, **I** inf
 
 | ID | STRIDE | Threat | What stops it | What is left |
 | --- | --- | --- | --- | --- |
-| T1 | E | Keyring used to reach vaults a person can't | C1, C2: every data call carries the person's own on-behalf-of token; Keyring has no app-only token with vault access | Nothing beyond the person's own access |
+| T1 | E | Keyring used to reach vaults a person can't | C1, C2: every data call carries the person's own on-behalf-of token; Keyring has no app-only token with access to any vault people use | Nothing beyond the person's own access |
 | T2 | S, E | Stolen session cookie | C4, C10: random 256-bit ID, http-only, `__Host-`, 1 hour idle and 12 hours absolute, server-side sign-out; optional step-up with a maximum sign-in age | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
-| T3 | E | Managed identity used to act as the app with nobody signed in | C2: delegated-only app registration; on-behalf-of needs a person's token | Holds only while the registration has no application permissions |
-| T4 | S | Forged or replayed sign-in | C3: PKCE, state, nonce, full ID token checks, sealed state cookie | None known |
-| T5 | T | Cross-site request forgery | C5: vault-bound form token and Origin check on every mutating route | The webhook is exempt and checks a token instead (C15) |
-| T6 | T, R | Made-up audit rows with a stolen identity token | C13: append-only role on one rule; can't read, change or delete rows | Check a row that matters against Key Vault's own log |
+| T3 | E, I | Managed identity's token stolen and used to act as the app with nobody signed in, or to read the config vault | C2: delegated-only app registration; on-behalf-of needs a person's token; the config vault holds nothing but Keyring's own secrets, and its audit log shows who read them | Holds only while the registration has no application permissions. Without the federated credential, a token that lasts hours yields a client secret that lasts months: use the federated credential, and rotate both secrets after any suspicion |
+| T4 | S | Forged or replayed sign-in | C3: PKCE, state, nonce, full ID token checks, sealed state cookie | Anyone can start a sign-in and come back with made-up codes. Each is a question to Entra, which refuses it: limit `/auth/callback` in the proxy in front if that matters |
+| T5 | T | Cross-site request forgery | C5: form token and Origin check on every mutating route, the token bound to the vault wherever the route has one | The webhook is exempt and checks a token instead (C15) |
+| T6 | T, R | Made-up audit rows with a stolen identity token | C13: append-only role on one rule; can't read, change or delete rows | Check a row that matters against Key Vault's own log, by `KvRequestId` once your vault is confirmed to record it (docs/sentinel.md) |
 | T7 | S, I | Stolen identity token used to send email | C2, C14: two-action role on one ACS resource, no keys | Mail from Keyring's domain outside Keyring's own allow-list and rate limit; ACS limits, ACS logs and the Activity Log remain |
 | T8 | I | Email used to leak values | C14: fixed text and checked names only, tested at TRACE | None known |
 | T9 | D, S | Email used to mail-bomb or phish | C14, C24, C25: strict addresses, allow-list, per-recipient limits | Repeated notices within the limits |
 | T10 | S | Webhook used without a session | C15: app-only token checked first, subscriber role, size and event limits | Whoever can change the subscription can trigger notices, within limits |
 | T11 | S, T | Made-up expiry events through Event Grid | C15: `topic` check, subscription allow-list, recipient limits, dedupe | Role holders can subscribe a vault they control in a listed subscription |
-| T12 | I | Values or tokens in logs | C8: redacting wrappers, zeroised, tested at TRACE in text and JSON | Copies inside upstream HTTP and JSON crates aren't zeroised |
-| T13 | I | Values cached, left on screen or on the clipboard | C6, C21: `no-store`; hidden until asked, wiped after 30 seconds; clipboard cleared | A browser can refuse the clipboard clear |
+| T12 | I | Values or tokens in logs | C8: redacting wrappers, zeroised, tested at TRACE in text and JSON | Copies inside upstream HTTP and JSON crates, in request bodies and in a page while it is sent aren't zeroised. A log of the platform's own, such as App Service's HTTP log or a gateway's access log, can hold query strings: the templates leave it off |
+| T13 | I | Values cached, left on screen or on the clipboard | C6, C21: `no-store`; hidden until asked, wiped after 30 seconds unless the person asks for longer; clipboard cleared | A browser can refuse the clipboard clear. With JavaScript off, a value stays on the page until it is left |
 | T14 | T, I | Cross-site scripting | C6: escaping, `default-src 'none'` CSP, no inline code, no `innerHTML` | None known |
 | T15 | T | Query injection in the audit views | C7: strict patterns, escaped `let` literals, fixed KQL | None known |
 | T16 | T | CSV injection in exports | C7: formula guard on every text field | None known |
@@ -64,10 +64,10 @@ STRIDE categories: **S** spoofing, **T** tampering, **R** repudiation, **I** inf
 | T20 | R | Actions with no trace | C12: one event per audited request, refusals included, coverage tested | Read-only pages log a request line, not an event |
 | T21 | D | Large, slow or many requests | C18: header and request timeouts, body limits, connection cap and age | A front-end proxy covers the rest |
 | T22 | T | Tampered pinned list or a shared browser | C21: entries rebuilt from checked names; cleared on sign-out | Names stay if the browser closes without sign-out |
-| T23 | T, E | Supply chain or container tampering | C19, C20: pinned toolchain, crates, actions and digests; `cargo deny` and `cargo audit`; distroless, non-root, read-only | Trust in crates and base images that pass the checks |
+| T23 | T, E | Supply chain or container tampering | C19, C20: pinned toolchain, crates, actions and digests; `cargo deny` and `cargo audit`; distroless, non-root; a read-only filesystem and no capabilities on a VM and in the `docker run` examples | App Service and Container Apps don't offer those two, so there the container's own files can be written until it restarts. Trust in crates and base images that pass the checks |
 | T24 | I | Description or owner text exposing sensitive data | C8, C16: never logged; invisible characters refused; the form warns | Tags are readable by anyone who can read the item |
 | T25 | S, D | Access requests used to phish or flood owners | C24, C14: fixed roles, owners or admins only, per-person limits | Owners can get fixed-form requests within the limits |
-| T26 | I | Watched-read emails telling the wrong people | C25, C14: allow-list, IP only with the allow-list set, per-item cap | Set the allow-list before turning watched reads on |
+| T26 | I | Watched-read emails telling the wrong people | C25, C14: allow-list, IP only with the allow-list set, per-item cap | Set the allow-list before turning watched reads on. Whoever can change an item's tags can take a watcher off before reading it: the log alerts in `infra/alerts` don't depend on tags |
 | T27 | D | Activity emails used to mail-bomb | C25, C14: one email per request, per-item and per-mailbox caps | One email per delete, purge or role use |
 | T28 | I | A value shown that its owner meant to limit | C23: reveal limit checked before and after the read; stricter wins | Keyring's own control: the CLI and portal aren't limited |
 | T29 | E, S | Stolen session used to share secrets | C26, C1, C5, C12: shares made with the person's own token; `share.grant` event; Sentinel rule | Step-up and the reason gate are off by default. Turn them on with sharing |
@@ -76,7 +76,7 @@ STRIDE categories: **S** spoofing, **T** tampering, **R** repudiation, **I** inf
 | T32 | R | A guest share recorded as a member | C26, C12: guests told by `#EXT#` in the sign-in name | A renamed guest isn't caught |
 | T33 | S | Share emails used to phish | C14, C26: only to the recipient's Graph mail and the sharer; fixed text | Within the per-mailbox limit |
 | T34 | E | Sharing used to step round PIM settings | C26: a PIM refusal refuses the share | Nothing beyond what the sharer can do in Azure |
-| T35 | I | A non-production value reused in production | C28: in-memory duplicate check, never logged | An operator can confirm a shared credential on purpose |
+| T35 | I | A non-production value reused in production | C28: in-memory check of the values typed into one form, never logged | An operator can confirm a shared credential on purpose, or save the same value in two goes: Keyring doesn't read what is stored to compare |
 | T36 | T | A multi-environment write weakening a reveal limit | C23, C28: the stricter limit is carried to every target | A narrow race with a concurrent admin change |
 | T37 | T | Script, links or formulas in a Defender alert's text | C29: cleaned, escaped, formula-guarded; Azure portal links only | The text still reads as the attacker wrote it |
 | T38 | R | A real Defender alert hidden by a cap or failed read | C29: open alerts first; a cap or failure shows Unknown | Without Security Reader, the check shows Unknown |

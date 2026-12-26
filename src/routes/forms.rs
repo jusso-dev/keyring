@@ -5,11 +5,62 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+use crate::auth::CurrentSession;
+use crate::azure::authz::is_guid;
+use crate::routes::error::{Halt, PageError, Problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::reveal::no_store;
+use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::is_valid_object_name;
+
+/// The one-use ID for a form that is answered with a page of its own, not a
+/// redirect. A browser sends such a form again on a reload of that page, and
+/// Safari on Back to it, and it would do its work again, over what others have
+/// changed since. A form shown again with an error is still the same one, so
+/// it keeps the ID it was `posted` with, unless that is spent.
+pub(crate) fn once_id(session: &CurrentSession, posted: &str) -> String {
+    if is_guid(posted) && !session.0.form_is_spent(posted) {
+        posted.to_owned()
+    } else {
+        crate::audit::new_uuid()
+    }
+}
+
+/// Spend the ID a form was `posted` with, just before the first thing it
+/// changes. When it is spent already, the page says so and leads to `see`, a
+/// path and what to call it. One that changed nothing gives it back with
+/// [`Session::release_form`]. A post with no ID came from no page of
+/// Keyring's, so no page will send it again.
+///
+/// [`Session::release_form`]: crate::auth::session::Session::release_form
+pub(crate) fn spend_once(
+    session: &CurrentSession,
+    posted: &str,
+    shell: Shell,
+    see: (&str, &'static str),
+) -> Result<Shell, Halt> {
+    if !is_guid(posted) || session.0.take_form(posted) {
+        return Ok(shell);
+    }
+    Err(sent_already(shell, see))
+}
+
+/// The page for a form that Keyring took once before.
+pub(crate) fn sent_already(shell: Shell, see: (&str, &'static str)) -> Halt {
+    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::CONFLICT,
+            "This form was sent already",
+            "Keyring took it the first time, and did nothing now. Not everything it asked for may have been done, so see how things are before you open it again.",
+        )
+        .leading_to(see.0, see.1),
+    )
+    .into()
+}
 
 /// Outcome of reading a bounded secret multipart file part (such as a `.env`,
 /// JSON, `.pfx` or `.pem` upload). The buffer is wiped on drop and across
@@ -28,10 +79,13 @@ pub(crate) async fn read_bounded_secret_part(
     let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     let mut too_big = false;
     while let Some(chunk) = field.chunk().await? {
-        if too_big || buf.len() + chunk.len() > max_bytes {
+        if too_big {
+            continue;
+        }
+        if buf.len() + chunk.len() > max_bytes {
             too_big = true;
-            buf.zeroize();
-            buf.clear();
+            // Wiped, and let go of, once.
+            buf = Zeroizing::new(Vec::new());
             continue;
         }
         if buf.capacity() < buf.len() + chunk.len() {
@@ -69,7 +123,7 @@ pub(crate) fn csv_response(filename: &str, body: String) -> Response {
     no_store(res)
 }
 
-/// A form that posts only its token, such as recover, rotate or cancel.
+/// A form that posts only its token, such as recover or cancel.
 #[derive(Deserialize)]
 pub(crate) struct CsrfForm {
     #[serde(default)]
@@ -84,6 +138,9 @@ pub(crate) struct ToggleForm {
     /// `on` or `off`.
     #[serde(default)]
     pub state: String,
+    /// The version on the page the button was on. Empty isn't checked.
+    #[serde(default)]
+    pub version: String,
 }
 
 impl ToggleForm {
@@ -96,6 +153,31 @@ impl ToggleForm {
             _ => None,
         }
     }
+}
+
+/// A fingerprint of something a form was filled in from, for a hidden field.
+/// The save compares it with a fresh read, so one person's form can't undo
+/// a change someone else saved after it was opened.
+pub(crate) fn stamp(shown: &impl serde::Serialize) -> String {
+    use base64::Engine;
+    let bytes = serde_json::to_vec(shown).expect("a policy is serializable");
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// The page for a save whose [`stamp`] doesn't match any more.
+pub(crate) fn policy_changed(shell: Shell, what: &str, path: &str) -> Halt {
+    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::CONFLICT,
+            "This setting changed since you opened it",
+            format!("Someone changed {what} after you opened the form, so nothing was saved. Open the form again to see it as it is now, then make your change."),
+        )
+        .returning_to(path),
+    )
+    .into()
 }
 
 /// One problem with one field, in words for the person filling it in.
@@ -126,6 +208,10 @@ impl FieldErrors {
             field,
             message: message.into(),
         });
+    }
+
+    pub fn extend(&mut self, more: Self) {
+        self.0.extend(more.0);
     }
 
     /// The first message for `field`, if there is one.
@@ -247,6 +333,7 @@ mod tests {
         let t = |s: &str| ToggleForm {
             csrf: String::new(),
             state: s.into(),
+            version: String::new(),
         };
         assert_eq!(t("on").enable(), Some(true));
         assert_eq!(t("off").enable(), Some(false));

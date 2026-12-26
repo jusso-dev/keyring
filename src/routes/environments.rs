@@ -8,6 +8,7 @@
 //! [`super::every_vault`]; values are never read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use askama::Template;
 use axum::body::Bytes;
@@ -20,8 +21,10 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, now_ts};
+use crate::azure::fanout::{self, Limits, Skipped};
+use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
+use crate::azure::write_lock::NoClaim;
 use crate::dates;
 use crate::description;
 use crate::environments::{
@@ -34,14 +37,18 @@ use crate::routes::assets::render;
 use crate::routes::batch;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
-use crate::routes::forms::{FieldErrors, name_problem};
-use crate::routes::lifecycle::Kind;
+use crate::routes::forms::{FieldErrors, name_problem, once_id, spend_once};
+use crate::routes::lifecycle::{Kind, NotFree};
+use crate::routes::paging::{Pager, paginate};
+use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{
-    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, value_len,
+    DATES_CLASH, MAX_CONTENT_TYPE, MAX_TAGS, MAX_VALUE_UNITS, Properties, normalise_newlines,
+    value_len,
 };
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
+use crate::routes::used_by::TIME_LIMIT;
 use crate::secret::Secret;
 
 /// Query parameters for `/environments` and `/environments.csv`.
@@ -53,7 +60,8 @@ pub(super) struct EnvQuery {
     /// Comma-separated list of vault names (2 to 8). Overrides `group`.
     #[serde(default)]
     pub vaults: String,
-    /// Repeated `v=<vault>` checkboxes from the custom vault picker form.
+    /// Text in the secret's name. (The vault picker's repeated `v=<vault>`
+    /// boxes are read from the address by [`repeated_vaults`].)
     #[serde(default)]
     pub q: String,
     #[serde(default)]
@@ -64,9 +72,26 @@ pub(super) struct EnvQuery {
     /// "Owned by me" filter (`1`).
     #[serde(default)]
     pub mine: String,
+    #[serde(default)]
+    pub page: Option<usize>,
 }
 
 impl EnvQuery {
+    /// The comparison `asked` for with these filters, and `parity` picked.
+    /// Never the page: a changed filter starts at the first.
+    fn link(&self, path: &str, asked: &Asked, parity: &str) -> String {
+        let enc = crate::auth::return_to::encode;
+        let link = asked.link(path);
+        let more = if link.contains('?') { '&' } else { '?' };
+        format!(
+            "{link}{more}q={}&tag={}&parity={}{}",
+            enc(&self.q),
+            enc(&self.tag),
+            enc(parity),
+            if self.mine_on() { "&mine=1" } else { "" }
+        )
+    }
+
     pub(super) fn mine_on(&self) -> bool {
         owner::mine_on(&self.mine)
     }
@@ -78,18 +103,28 @@ impl EnvQuery {
             || self.mine_on()
     }
 
+    /// The filters but for the parity picked.
     fn matches(&self, row: &MatrixRow, upn: Option<&str>) -> bool {
         if self.mine_on() && !row.owned_by(upn) {
             return false;
         }
-        if !self.parity.is_empty() && row.parity.slug() != self.parity {
-            return false;
-        }
-        let q = self.q.trim().to_ascii_lowercase();
+        let q = self.q.trim().to_lowercase();
         if !q.is_empty() && !row.filter_text.contains(&q) {
             return false;
         }
         row.has_tag(&self.tag)
+    }
+
+    /// Keep the rows that match, and count them for the tiles before the
+    /// parity picked is applied: a tile's link keeps the other filters, so
+    /// its number is how many rows it opens.
+    fn apply(&self, rows: &mut Vec<MatrixRow>, upn: Option<&str>) -> MatrixCounts {
+        rows.retain(|r| self.matches(r, upn));
+        let counts = MatrixCounts::of(rows);
+        if !self.parity.is_empty() {
+            rows.retain(|r| r.parity.slug() == self.parity);
+        }
+        counts
     }
 }
 
@@ -111,9 +146,17 @@ struct Selection {
     all_vaults: Vec<EnvVault>,
     selected: Vec<EnvVault>,
     active_group: Option<String>,
-    /// True when the requested selection had more than `MAX_COMPARE_VAULTS`.
-    capped: bool,
+    /// How to ask for the same comparison again.
+    asked: Asked,
+    /// Vaults asked for but not in `selected`, and why, so a comparison
+    /// never looks whole without them.
+    left_out: Vec<(String, &'static str)>,
 }
+
+const NOT_VISIBLE: &str = "Not one of the vaults you can see";
+const NO_GROUP: &str =
+    "No group of this name among the vaults you can see now. A group needs two vaults";
+const PAST_THE_CAP: &str = "Past the 8 vaults one comparison holds";
 
 fn select_vaults(
     all: Vec<Vault>,
@@ -138,23 +181,27 @@ fn select_vaults(
         Vec::new()
     };
 
-    let mut capped = false;
+    let mut left_out = Vec::new();
+    let mut asked = Asked::default();
     let (mut selected, active_group) = if !requested.is_empty() {
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
+        asked.param = "vaults";
         for name in requested {
-            if let Some(ev) = all_vaults
+            if !is_valid_vault_name(&name) || !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            if !asked.value.is_empty() {
+                asked.value.push(',');
+            }
+            asked.value.push_str(&name);
+            match all_vaults
                 .iter()
                 .find(|v| v.vault.name.eq_ignore_ascii_case(&name))
-                && seen.insert(ev.vault.name.to_ascii_lowercase())
             {
-                matched.push(ev.clone());
+                Some(ev) => matched.push(ev.clone()),
+                None => left_out.push((name, NOT_VISIBLE)),
             }
-        }
-        environments::sort_env_vaults(&mut matched);
-        if matched.len() > MAX_COMPARE_VAULTS {
-            matched.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
         }
         (matched, None)
     } else if !group_param.trim().is_empty() {
@@ -162,38 +209,61 @@ fn select_vaults(
             .iter()
             .find(|g| g.name.eq_ignore_ascii_case(group_param.trim()))
         {
-            let mut v = g.vaults.clone();
-            if v.len() > MAX_COMPARE_VAULTS {
-                v.truncate(MAX_COMPARE_VAULTS);
-                capped = true;
-            }
-            (v, Some(g.name.clone()))
+            asked = Asked {
+                param: "group",
+                value: g.name.clone(),
+            };
+            (g.vaults.clone(), Some(g.name.clone()))
         } else {
+            left_out.push((group_param.trim().to_owned(), NO_GROUP));
             (Vec::new(), None)
         }
     } else if let Some(first) = groups.first() {
-        let mut v = first.vaults.clone();
-        if v.len() > MAX_COMPARE_VAULTS {
-            v.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
-        }
-        (v, Some(first.name.clone()))
+        asked = Asked {
+            param: "group",
+            value: first.name.clone(),
+        };
+        (first.vaults.clone(), Some(first.name.clone()))
     } else {
-        let mut v = all_vaults.clone();
-        if v.len() > MAX_COMPARE_VAULTS {
-            v.truncate(MAX_COMPARE_VAULTS);
-            capped = true;
-        }
-        (v, None)
+        (all_vaults.clone(), None)
     };
 
     environments::sort_env_vaults(&mut selected);
+    if selected.len() > MAX_COMPARE_VAULTS {
+        let past = selected.split_off(MAX_COMPARE_VAULTS);
+        left_out.extend(past.into_iter().map(|v| (v.vault.name, PAST_THE_CAP)));
+    }
     Selection {
         groups,
         all_vaults,
         selected,
         active_group,
-        capped,
+        asked,
+        left_out,
+    }
+}
+
+/// The vaults a comparison was asked for, as a link or form asks for them
+/// again: by name, by group, or neither for the first group. It is what was
+/// asked, not what is shown, so a page's links and its CSV still say which
+/// vaults were left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Asked {
+    param: &'static str,
+    value: String,
+}
+
+impl Asked {
+    /// `path?vaults=a,b`, and `path` alone when nothing was asked.
+    fn link(&self, path: &str) -> String {
+        if self.param.is_empty() {
+            return path.to_owned();
+        }
+        format!(
+            "{path}?{}={}",
+            self.param,
+            crate::auth::return_to::encode(&self.value)
+        )
     }
 }
 
@@ -226,10 +296,20 @@ struct MatrixPage {
     vault_picks: Vec<VaultPick>,
     columns: Vec<MatrixColumn>,
     rows: Vec<MatrixRow>,
+    pager: Pager,
     counts: MatrixCounts,
+    /// There is no secret in what was read, whatever the filters.
+    none_found: bool,
     query: EnvQuery,
     vaults_csv: String,
-    capped: bool,
+    asked: Asked,
+    /// Vaults past `MAX_COMPARE_VAULTS`: the last in environment order, so
+    /// production can be among them.
+    past_the_cap: Vec<String>,
+    /// Vaults asked for that the person can't see.
+    not_visible: Vec<String>,
+    /// The group asked for, when there is none of that name now.
+    no_group: Option<String>,
     max_vaults: usize,
     tag_options: Vec<String>,
     csv_url: String,
@@ -239,27 +319,13 @@ struct MatrixPage {
 }
 
 impl MatrixPage {
-    fn parity_options(&self) -> [(&'static str, &'static str, bool); 5] {
-        let p = self.query.parity.as_str();
-        [
-            ("", "All", p.is_empty()),
-            ("missing", "Missing in an environment", p == "missing"),
-            ("attention", "Needs attention", p == "attention"),
-            ("drift", "Metadata differs", p == "drift"),
-            ("complete", "In sync", p == "complete"),
-        ]
+    /// Every vault in the comparison was read, so an empty one is empty.
+    fn all_read(&self) -> bool {
+        self.columns.iter().all(|c| c.read_error.is_none())
     }
 
     fn filter_url(&self, parity: &str) -> String {
-        let enc = crate::auth::return_to::encode;
-        format!(
-            "/environments?vaults={}&q={}&tag={}&parity={}{}",
-            enc(&self.vaults_csv),
-            enc(&self.query.q),
-            enc(&self.query.tag),
-            enc(parity),
-            if self.query.mine_on() { "&mine=1" } else { "" }
-        )
+        self.query.link("/environments", &self.asked, parity)
     }
 
     fn create_href(&self, vault: &str, name: &str, type_slug: &str) -> String {
@@ -275,6 +341,21 @@ impl MatrixPage {
         }
     }
 
+    /// `vault` by its environment, when no other column has the same one.
+    fn short_name<'a>(&'a self, vault: &'a str) -> &'a str {
+        let env = |v: &str| {
+            let of = self.columns.iter().find(|c| c.vault == v);
+            of.map_or("", |c| c.env.name.as_str())
+        };
+        let name = env(vault);
+        let same = self.columns.iter().filter(|c| c.env.name == name).count();
+        if name.is_empty() || same > 1 {
+            vault
+        } else {
+            name
+        }
+    }
+
     fn copy_href(&self, src_vault: &str, name: &str, to_vault: &str) -> String {
         let enc = crate::auth::return_to::encode;
         format!(
@@ -285,60 +366,65 @@ impl MatrixPage {
     }
 
     fn set_secret_href(&self, name: &str) -> String {
-        let enc = crate::auth::return_to::encode;
-        format!(
-            "/environments/set?vaults={}&name={}",
-            enc(&self.vaults_csv),
-            enc(name)
-        )
+        set_url(&self.vaults_csv, name)
     }
 }
 
-async fn load_matrix_filtered(
+async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
+    let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
+    let fanned = every_vault::read_secrets(state, session, wanted).await;
+    let read = fanned.read.into_iter().map(|(v, i)| (v, (*i).clone()));
+    matrix_of(state, selected, read.collect(), fanned.skipped)
+}
+
+/// The one row for the secret `name`.
+async fn load_row(
     state: &AppState,
     session: &CurrentSession,
     selected: &[EnvVault],
-    only_secret: Option<&str>,
+    name: &str,
+    fresh: bool,
+    limits: Limits,
 ) -> Matrix {
-    let wanted: Vec<String> = selected.iter().map(|v| v.vault.name.clone()).collect();
-    let fanned = every_vault::read_secrets(state, session, wanted).await;
-    let skipped_map: BTreeMap<String, String> = fanned
-        .skipped
+    let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
+    let fanned = every_vault::read_secret(state, session, wanted, name, fresh, limits).await;
+    matrix_of(
+        state,
+        selected,
+        fanned.read.into_iter().collect(),
+        fanned.skipped,
+    )
+}
+
+/// For what a page shows beside its own content: no more than `left` of
+/// [`TIME_LIMIT`], however long a whole comparison may take.
+fn beside_a_page(whole: Limits, left: Duration) -> Limits {
+    Limits {
+        concurrency: whole.concurrency,
+        vault_timeout: whole.vault_timeout.min(left),
+        deadline: whole.deadline.min(left),
+    }
+}
+
+fn matrix_of(
+    state: &AppState,
+    selected: &[EnvVault],
+    items: BTreeMap<String, Vec<crate::expiry::Item>>,
+    skipped: Vec<Skipped>,
+) -> Matrix {
+    let skipped: BTreeMap<String, String> = skipped
         .into_iter()
         .map(|s| (s.vault.to_ascii_lowercase(), s.reason))
         .collect();
-    let items_map: BTreeMap<String, Vec<crate::expiry::Item>> = fanned
-        .read
-        .into_iter()
-        .map(|(v, items)| {
-            let kept = match only_secret {
-                Some(target) => items
-                    .iter()
-                    .filter(|i| i.name.eq_ignore_ascii_case(target))
-                    .cloned()
-                    .collect(),
-                None => (*items).clone(),
-            };
-            (v, kept)
-        })
-        .collect();
-
     let columns: Vec<MatrixColumn> = selected
         .iter()
         .map(|ev| MatrixColumn {
             vault: ev.vault.name.clone(),
             env: ev.env.clone(),
-            read_error: skipped_map
-                .get(&ev.vault.name.to_ascii_lowercase())
-                .cloned(),
+            read_error: skipped.get(&ev.vault.name.to_ascii_lowercase()).cloned(),
         })
         .collect();
-
-    Matrix::build(columns, &items_map, now_ts(), state.config.stale_after_days)
-}
-
-async fn load_matrix(state: &AppState, session: &CurrentSession, selected: &[EnvVault]) -> Matrix {
-    load_matrix_filtered(state, session, selected, None).await
+    Matrix::build(columns, &items, now_ts(), state.config.stale_after_days)
 }
 
 pub(super) async fn page(
@@ -365,11 +451,7 @@ pub(super) async fn page(
     let sel = select_vaults(all, &query.group, &query.vaults, &picked);
     let vaults_csv = vaults_param(&sel.selected);
     let matrix = if sel.selected.is_empty() {
-        Matrix {
-            columns: Vec::new(),
-            rows: Vec::new(),
-            counts: MatrixCounts::default(),
-        }
+        Matrix::empty()
     } else {
         load_matrix(&state, &session, &sel.selected).await
     };
@@ -391,12 +473,9 @@ pub(super) async fn page(
         .filter_options()
     };
 
-    let upn = session.0.user.username.clone();
-    let rows: Vec<MatrixRow> = matrix
-        .rows
-        .into_iter()
-        .filter(|r| query.matches(r, upn.as_deref()))
-        .collect();
+    let none_found = matrix.rows.is_empty();
+    let mut rows = matrix.rows;
+    let counts = query.apply(&mut rows, session.0.user.username.as_deref());
 
     let enc = crate::auth::return_to::encode;
     let groups: Vec<GroupTab> = sel
@@ -428,35 +507,37 @@ pub(super) async fn page(
         })
         .collect();
 
-    let csv_url = format!(
-        "/environments.csv?vaults={}&q={}&tag={}&parity={}{}",
-        enc(&vaults_csv),
-        enc(&query.q),
-        enc(&query.tag),
-        enc(&query.parity),
-        if query.mine_on() { "&mine=1" } else { "" }
-    );
+    let csv_url = query.link("/environments.csv", &sel.asked, &query.parity);
+    let here = query.link("/environments", &sel.asked, &query.parity);
+    let (rows, pager) = paginate(rows, query.page, "secrets", |p| format!("{here}&page={p}"));
     let set_url = if vaults_csv.is_empty() {
         "/environments/set".to_owned()
     } else {
         format!("/environments/set?vaults={}", enc(&vaults_csv))
     };
-    let clear_url = if vaults_csv.is_empty() {
-        "/environments".to_owned()
-    } else {
-        format!("/environments?vaults={}", enc(&vaults_csv))
-    };
+    let clear_url = sel.asked.link("/environments");
 
+    let left_out = |because: &str| -> Vec<String> {
+        let these = sel.left_out.iter().filter(|(_, why)| *why == because);
+        these.map(|(name, _)| name.clone()).collect()
+    };
+    let (no_group, not_visible) = (left_out(NO_GROUP).pop(), left_out(NOT_VISIBLE));
+    let past_the_cap = left_out(PAST_THE_CAP);
     Ok(render(&MatrixPage {
         shell,
         groups,
         vault_picks,
         columns: matrix.columns,
         rows,
-        counts: matrix.counts,
+        pager,
+        counts,
+        none_found,
         query,
         vaults_csv,
-        capped: sel.capped,
+        asked: sel.asked,
+        past_the_cap,
+        not_visible,
+        no_group,
         max_vaults: MAX_COMPARE_VAULTS,
         tag_options,
         csv_url,
@@ -489,12 +570,11 @@ pub(super) async fn csv(
     let picked = repeated_vaults(uri.query());
     let sel = select_vaults(all, &query.group, &query.vaults, &picked);
     let mut matrix = load_matrix(&state, &session, &sel.selected).await;
-    let upn = session.0.user.username.clone();
-    matrix.rows.retain(|r| query.matches(r, upn.as_deref()));
+    query.apply(&mut matrix.rows, session.0.user.username.as_deref());
 
     Ok(crate::routes::forms::csv_response(
         "keyring-environments.csv",
-        matrix.to_csv(),
+        matrix.to_csv(&sel.left_out),
     ))
 }
 
@@ -514,6 +594,29 @@ pub(crate) struct SiblingsView {
 }
 
 impl SiblingsView {
+    /// A vault by its environment, or by its name when another has the same
+    /// one or it has none.
+    pub(crate) fn short_name<'a>(&self, of: &'a SiblingEnv) -> &'a str {
+        let same = self.rows.iter().filter(|r| r.env.name == of.env.name);
+        if of.env.name.is_empty() || same.count() > 1 {
+            &of.vault
+        } else {
+            &of.env.name
+        }
+    }
+
+    /// With what the links need to know of the secret itself.
+    pub(crate) fn of_item(mut self, content_type: &str, can_copy_from_here: bool) -> Self {
+        let content_type = (!content_type.is_empty()).then_some(content_type);
+        if let crate::secret_types::ContentKind::Typed(t) =
+            crate::secret_types::classify(content_type)
+        {
+            self.type_slug = t.slug().to_owned();
+        }
+        self.can_copy_from_here = can_copy_from_here;
+        self
+    }
+
     pub(crate) fn create_href(&self, target_vault: &str, name: &str) -> String {
         let enc = crate::auth::return_to::encode;
         if self.type_slug.is_empty() {
@@ -537,19 +640,19 @@ impl SiblingsView {
     }
 }
 
-/// Look up sibling environments for `vault` and `name`. Never fails the detail
-/// page: if vaults can't be listed, returns `None`.
+/// Look up sibling environments for `vault` and `name`, within [`TIME_LIMIT`].
+/// Never fails the detail page: if vaults can't be listed, returns `None`. Run
+/// it beside the page's own reads, then see [`SiblingsView::of_item`].
 pub(crate) async fn siblings_for_secret(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
     name: &str,
-    content_type: &str,
-    can_copy_from_here: bool,
 ) -> Option<SiblingsView> {
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url)
-        .await
-        .ok()?;
+    let start = tokio::time::Instant::now();
+    let url = &state.config.management_url;
+    let all = vaults::recent_vaults(&state.azure, &session.0, url, vault);
+    let all = tokio::time::timeout(TIME_LIMIT, all).await.ok()?.ok()?;
     let group = environments::group_for_vault(&all, vault)?;
     let mut env_vaults = group.vaults;
     if env_vaults.len() < 2 {
@@ -577,7 +680,8 @@ pub(crate) async fn siblings_for_secret(
         env_vaults = kept;
     }
 
-    let matrix = load_matrix_filtered(state, session, &env_vaults, Some(name)).await;
+    let limits = beside_a_page(state.fanout, TIME_LIMIT.saturating_sub(start.elapsed()));
+    let matrix = load_row(state, session, &env_vaults, name, false, limits).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -589,6 +693,8 @@ pub(crate) async fn siblings_for_secret(
             CellState::NotRead
         } else if let Some(r) = matched_row {
             r.cells[idx].clone()
+        } else if matrix.is_managed(name, idx) {
+            CellState::Managed
         } else {
             CellState::Missing
         };
@@ -602,19 +708,13 @@ pub(crate) async fn siblings_for_secret(
 
     let enc = crate::auth::return_to::encode;
     let csv = vaults_param(&env_vaults);
-    let type_slug =
-        match crate::secret_types::classify((!content_type.is_empty()).then_some(content_type)) {
-            crate::secret_types::ContentKind::Typed(t) => t.slug().to_owned(),
-            _ => String::new(),
-        };
-
     Some(SiblingsView {
         group_name: group.name,
         rows,
         compare_url: format!("/environments?vaults={}&q={}", enc(&csv), enc(name)),
         set_url: format!("/environments/set?vaults={}&name={}", enc(&csv), enc(name)),
-        type_slug,
-        can_copy_from_here,
+        type_slug: String::new(),
+        can_copy_from_here: false,
     })
 }
 
@@ -658,18 +758,82 @@ const ENV_VAULT_IDS: [&str; MAX_COMPARE_VAULTS] = [
     "env-vault-8",
 ];
 
+const ENV_SAW_IDS: [&str; MAX_COMPARE_VAULTS] = [
+    "env-saw-1",
+    "env-saw-2",
+    "env-saw-3",
+    "env-saw-4",
+    "env-saw-5",
+    "env-saw-6",
+    "env-saw-7",
+    "env-saw-8",
+];
+
 /// One target vault row shown on the multi-environment set form.
 struct EnvTargetRow {
     vault: String,
     env: EnvLabel,
-    /// Short note about the current state of `name` in this vault, if known.
-    status_note: String,
+    /// What the vault has under `name`, if known.
+    has: Has,
     /// Static input id and name (`env-val-1` .. `env-val-8`).
     field_id: &'static str,
     /// Static hidden vault-name field (`env-vault-1` .. `env-vault-8`).
     vault_field_id: &'static str,
+    /// Static hidden field for [`Has::saw`] (`env-saw-1` .. `env-saw-8`).
+    saw_field_id: &'static str,
     /// `aria-describedby` help IDs for this environment's input.
     help_ids: String,
+}
+
+/// What the form says that one vault has under the name, and the same for the
+/// write to check, in the hidden `env-saw-N` field.
+#[derive(Default)]
+struct Has {
+    note: String,
+    saw: String,
+}
+
+/// What the form showed of one vault's secret when it was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saw {
+    /// Nothing, as the name was typed there, or it couldn't be read.
+    Nothing,
+    NotThere,
+    /// A version made then.
+    Made(i64),
+}
+
+impl Saw {
+    fn field(self) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::NotThere => "none".to_owned(),
+            Self::Made(at) => at.to_string(),
+        }
+    }
+
+    fn of_field(posted: &str) -> Self {
+        match posted {
+            "none" => Self::NotThere,
+            at => at.parse().map_or(Self::Nothing, Self::Made),
+        }
+    }
+
+    /// Why a value for what the form showed isn't for what is there now.
+    fn differs(self, now: Option<&crate::azure::secrets::SecretItem>) -> Option<&'static str> {
+        match (self, now) {
+            (Self::NotThere, Some(_)) => {
+                Some("Somebody created it here after you opened the form, so it was left as it is.")
+            }
+            (Self::Made(_), None) => {
+                Some("It was here when you opened the form, and isn't now. Nothing was written.")
+            }
+            (Self::Made(at), Some(i)) if i.attributes.created != Some(at) => Some(
+                "Somebody set a new value here after you opened the form, so it was left as it is.",
+            ),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -684,21 +848,41 @@ struct SetFormView {
     tags: TagField,
     enabled: bool,
     allow_duplicate: bool,
+    /// As typed, after the reason gate refused them. Empty otherwise.
+    reason: String,
+    ticket: String,
 }
 
 #[derive(Template)]
 #[template(path = "environments/set.html")]
 struct SetPage {
     shell: Shell,
+    /// See [`once_id`].
+    once: String,
     targets: Vec<EnvTargetRow>,
     vaults_csv: String,
+    /// The name that the notes on `targets` are about.
+    saw_name: String,
     form: SetFormView,
     errors: FieldErrors,
+    /// Where the form posts to: its own address, so that it opens on the same
+    /// vaults again after a sign-in.
+    action: String,
     /// True when a duplicate value was detected so the confirmation checkbox
     /// is shown prominently.
     show_duplicate_confirm: bool,
     back_url: String,
     owner_options: Vec<String>,
+}
+
+/// The form's address for these vaults and, when it could be one, this name.
+fn set_url(vaults: &str, name: &str) -> String {
+    let enc = crate::auth::return_to::encode;
+    let mut url = format!("/environments/set?vaults={}", enc(vaults));
+    if crate::routes::vault_ctx::is_valid_object_name(name) {
+        url = format!("{url}&name={}", enc(name));
+    }
+    url
 }
 
 impl SetPage {
@@ -713,7 +897,7 @@ impl SetPage {
     }
 }
 
-fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Vec<EnvTargetRow> {
+fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, Has>) -> Vec<EnvTargetRow> {
     selected
         .iter()
         .enumerate()
@@ -721,8 +905,8 @@ fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Ve
         .map(|(i, ev)| {
             let field_id = ENV_VAL_IDS[i];
             let vault_field_id = ENV_VAULT_IDS[i];
-            let status_note = notes.remove(&ev.vault.name).unwrap_or_default();
-            let help_ids = if status_note.is_empty() {
+            let has = notes.remove(&ev.vault.name).unwrap_or_default();
+            let help_ids = if has.note.is_empty() {
                 "env-values-help".to_owned()
             } else {
                 format!("env-values-help {field_id}-note")
@@ -730,8 +914,9 @@ fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Ve
             EnvTargetRow {
                 field_id,
                 vault_field_id,
+                saw_field_id: ENV_SAW_IDS[i],
                 help_ids,
-                status_note,
+                has,
                 vault: ev.vault.name.clone(),
                 env: ev.env.clone(),
             }
@@ -748,31 +933,89 @@ fn render_set_page(page: SetPage) -> Response {
     no_store((status, render(&page)).into_response())
 }
 
+/// Not one of Keyring's own typed secrets, which this form can't write.
+fn is_plain(content_type: &str) -> bool {
+    crate::secret_types::classify((!content_type.is_empty()).then_some(content_type))
+        == crate::secret_types::ContentKind::Plain
+}
+
+/// Of the vaults in `writing`, those where `name` would be saved with no
+/// owner when the form gives none: it isn't there yet, or has none to keep.
+/// A vault that can't be read isn't one of them; its write checks again.
+async fn without_owner(
+    state: &AppState,
+    session: &CurrentSession,
+    writing: &[&EnvVault],
+    name: &str,
+) -> Vec<String> {
+    let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
+    // Before any write, so it can't take the time that those have.
+    let limits = beside_a_page(state.fanout, TIME_LIMIT);
+    let matrix = load_row(state, session, &writing, name, false, limits).await;
+    let row = matrix
+        .rows
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name));
+    let ownerless = |idx: usize| match row.map(|r| &r.cells[idx]) {
+        Some(CellState::Present(p)) => {
+            let tags: BTreeMap<String, String> = p.tags.iter().cloned().collect();
+            owner::owner_of(&tags).is_none()
+        }
+        Some(CellState::NotRead | CellState::Managed) => false,
+        Some(CellState::Missing) | None => !matrix.is_managed(name, idx),
+    };
+    matrix
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(idx, col)| col.read_error.is_none() && ownerless(*idx))
+        .map(|(_, col)| col.vault.clone())
+        .collect()
+}
+
 /// What each vault has under `name` now, for the note above its value, and
-/// tag suggestions from those secrets. Names and properties only, from the
-/// cached lists where they are fresh. Nothing when `name` is empty.
+/// tag suggestions from those secrets. Names and properties only, and not from
+/// a kept list: the write is held to what this says. Nothing when `name` is
+/// empty.
 async fn existing_notes(
     state: &AppState,
     session: &CurrentSession,
     selected: &[EnvVault],
     name: &str,
-) -> (BTreeMap<String, String>, Suggestions) {
+) -> (BTreeMap<String, Has>, Suggestions) {
     let mut notes = BTreeMap::new();
     if name.is_empty() {
         return (notes, Suggestions::default());
     }
-    let matrix = load_matrix_filtered(state, session, selected, Some(name)).await;
+    let matrix = load_row(
+        state,
+        session,
+        selected,
+        name,
+        true,
+        beside_a_page(state.fanout, TIME_LIMIT),
+    )
+    .await;
     let row = matrix
         .rows
         .iter()
         .find(|r| r.name.eq_ignore_ascii_case(name));
     let mut all_tags = Vec::new();
     for (idx, col) in matrix.columns.iter().enumerate() {
+        let mut saw = Saw::Nothing;
         let note = match row.map(|r| &r.cells[idx]) {
             _ if col.read_error.is_some() => "Couldn't check current state".to_owned(),
+            _ if matrix.is_managed(name, idx) => {
+                "Belongs to a certificate, so it can't be set here. Leave this blank".to_owned()
+            }
             Some(CellState::NotRead) => "Couldn't check current state".to_owned(),
+            Some(CellState::Present(p)) if !is_plain(&p.content_type) => format!(
+                "Exists as a {} secret, which has fields of its own, so it can't be set here. Leave this blank, and use Set a new value in that vault",
+                p.type_shown
+            ),
             Some(CellState::Present(p)) => {
                 all_tags.push(p.tags.clone());
+                saw = p.created.map_or(Saw::Nothing, Saw::Made);
                 if p.changed.is_empty() {
                     "Exists (will add a new version)".to_owned()
                 } else {
@@ -782,9 +1025,13 @@ async fn existing_notes(
                     )
                 }
             }
-            Some(CellState::Missing) | None => "Not in this vault yet (will create)".to_owned(),
+            Some(CellState::Missing | CellState::Managed) | None => {
+                saw = Saw::NotThere;
+                "Not in this vault yet (will create)".to_owned()
+            }
         };
-        notes.insert(col.vault.clone(), note);
+        let saw = saw.field();
+        notes.insert(col.vault.clone(), Has { note, saw });
     }
     let suggest = Suggestions::from_sets(
         all_tags
@@ -848,8 +1095,11 @@ pub(super) async fn set_form(
 
     Ok(render_set_page(SetPage {
         shell,
+        once: once_id(&session, ""),
         targets,
+        action: set_url(&vaults_csv, &safe_name),
         vaults_csv,
+        saw_name: safe_name.clone(),
         form: SetFormView {
             name: safe_name,
             enabled: true,
@@ -872,8 +1122,13 @@ pub(super) enum EnvWriteStatus {
     BlockedManaged,
     BlockedDeleted,
     BlockedTyped,
+    /// Not as the form showed it.
+    Changed,
     Denied,
     Failed,
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
+    Unknown,
 }
 
 struct EnvResultRow {
@@ -882,6 +1137,8 @@ struct EnvResultRow {
     status: EnvWriteStatus,
     version: String,
     why: String,
+    /// The secret is there, so far as Keyring could see.
+    there: bool,
 }
 
 #[derive(Template)]
@@ -892,12 +1149,12 @@ struct ResultsPage {
     rows: Vec<EnvResultRow>,
     written: usize,
     failed: usize,
+    /// Vaults that may or may not have been written.
+    unknown: usize,
     compare_url: String,
-}
-
-/// Normalise CRLF/CR line breaks to LF as browsers send CRLF.
-fn normalise_lf(raw: &str) -> String {
-    raw.replace("\r\n", "\n").replace('\r', "\n")
+    /// The form with the vaults that failed and nothing typed, when this one
+    /// is spent.
+    again_url: Option<String>,
 }
 
 /// How one vault's write ended, short of an Azure error.
@@ -908,15 +1165,19 @@ enum Wrote {
 
 /// The step of one vault's write that failed.
 enum WriteError {
-    Claim,
+    Claim(NoClaim),
     /// The existing secret couldn't be read, so nothing was sent.
     Check(AzureError),
-    Write(AzureError),
+    Write {
+        e: AzureError,
+        /// The secret was there, for a new version.
+        there: bool,
+    },
 }
 
 impl WriteError {
-    /// What the results page says. Never Azure's message.
-    fn words(&self) -> (EnvWriteStatus, String) {
+    /// What the results page says of `name`. Never Azure's message.
+    fn words(&self, name: &str) -> (EnvWriteStatus, String) {
         let denied = |e: &AzureError| {
             matches!(
                 e,
@@ -927,32 +1188,42 @@ impl WriteError {
             )
         };
         match self {
-            Self::Claim => (
-                EnvWriteStatus::Failed,
-                "Could not claim this item for writing. Try again.".to_owned(),
-            ),
+            Self::Claim(why) => (EnvWriteStatus::Failed, why.says().to_owned()),
+            Self::Check(AzureError::Token(t)) | Self::Write { e: AzureError::Token(t), .. } => {
+                (EnvWriteStatus::Failed, format!("{}.", t.in_short()))
+            }
+            Self::Check(e) | Self::Write { e, .. } if e.blocked_by_network() => {
+                (EnvWriteStatus::Failed, fanout::FIREWALL.to_owned())
+            }
             Self::Check(e) if denied(e) => (
                 EnvWriteStatus::Denied,
-                "Needs Key Vault Secrets Officer on this vault (couldn't verify existing secret metadata).".to_owned(),
+                "Needs Key Vault Secrets Officer on this vault, or an access policy that allows it (couldn't verify existing secret metadata).".to_owned(),
             ),
             Self::Check(_) => (
                 EnvWriteStatus::Failed,
                 "Couldn't verify existing secret metadata in Key Vault, so this vault wasn't written.".to_owned(),
             ),
-            Self::Write(e) if denied(e) => (
-                EnvWriteStatus::Denied,
-                "Needs Key Vault Secrets Officer on this vault.".to_owned(),
-            ),
-            Self::Write(AzureError::Status {
-                status: 409,
-                code: Some(c),
-                ..
-            }) if c.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
-                || c.eq_ignore_ascii_case("Conflict") =>
-            {
-                (EnvWriteStatus::Failed, STILL_DELETED.to_owned())
+            Self::Write { e, .. } if e.may_have_applied() => {
+                (EnvWriteStatus::Unknown, batch::in_doubt("secret"))
             }
-            Self::Write(AzureError::Status { status, code, .. }) => (
+            Self::Write { e, .. } if denied(e) => (
+                EnvWriteStatus::Denied,
+                "Needs Key Vault Secrets Officer on this vault, or an access policy that allows it.".to_owned(),
+            ),
+            // It was free when it was looked at, or that couldn't be seen.
+            Self::Write { e: e @ AzureError::Status { status: 409, .. }, .. } => {
+                let why = NotFree::of(e);
+                let status = match why {
+                    NotFree::Deleted => EnvWriteStatus::BlockedDeleted,
+                    _ => EnvWriteStatus::Failed,
+                };
+                (status, why.says(Kind::Secret, name))
+            }
+            Self::Write { e: AzureError::Status { status: 429, .. }, .. } => (
+                EnvWriteStatus::Failed,
+                "Key Vault was too busy. Set this vault again later.".to_owned(),
+            ),
+            Self::Write { e: AzureError::Status { status, code, .. }, .. } => (
                 EnvWriteStatus::Failed,
                 match code.as_deref() {
                     Some(c) if !c.is_empty() => {
@@ -961,16 +1232,13 @@ impl WriteError {
                     _ => format!("Key Vault returned HTTP {status}."),
                 },
             ),
-            Self::Write(_) => (
+            Self::Write { .. } => (
                 EnvWriteStatus::Failed,
                 "Couldn't reach Key Vault.".to_owned(),
             ),
         }
     }
 }
-
-const STILL_DELETED: &str =
-    "A deleted secret with this name is still kept in this vault. Recover it first.";
 
 /// Set `name` in one vault, inside its own audit event. The secret there is
 /// read first (properties only) and the write fails closed: a certificate's
@@ -981,7 +1249,9 @@ async fn write_one(
     api: &SecretsApi<'_>,
     name: &str,
     value: Secret,
+    saw: Saw,
     props: Properties,
+    require_owner: bool,
 ) -> Result<Wrote, WriteError> {
     let block = |status, why: Refusal, words: &str| {
         crate::audit::refuse(why);
@@ -990,17 +1260,16 @@ async fn write_one(
     let guard = state
         .azure
         .writes
-        .acquire(&api.vault_url, name)
+        .acquire(&api.session.who(), &api.vault_url, name)
         .await
-        .inspect_err(crate::audit::note_azure_error)
-        .map_err(|_| WriteError::Claim)?;
+        .map_err(|e| WriteError::Claim(NoClaim::of(&e).unwrap_or(NoClaim::Unreachable)))?;
     let versions = match api.versions(name).await {
         Ok(v) => v,
         Err(AzureError::Status { status: 404, .. }) => Vec::new(),
         Err(e) => return Err(WriteError::Check(e)),
     };
     if let Some(cur) = versions.first() {
-        if versions.iter().any(|v| v.managed == Some(true)) {
+        if is_managed(&versions) {
             return block(
                 EnvWriteStatus::BlockedManaged,
                 Refusal::ManagedItem,
@@ -1018,17 +1287,28 @@ async fn write_one(
         }
     } else {
         crate::audit::set_action(Action::SecretCreate);
-        if api.get_deleted(name).await.is_ok() {
+        if api.soft_delete().get(name).await.is_ok() {
             return block(
                 EnvWriteStatus::BlockedDeleted,
                 Refusal::InvalidRequest,
-                STILL_DELETED,
+                &NotFree::Deleted.says(Kind::Secret, name),
             );
         }
+    }
+    if let Some(words) = saw.differs(versions.first()) {
+        return block(EnvWriteStatus::Changed, Refusal::InvalidRequest, words);
     }
     let props = props.over(&versions, now_ts());
     if props.dates_clash(&versions) {
         return block(EnvWriteStatus::Failed, Refusal::InvalidRequest, DATES_CLASH);
+    }
+    // The form checked this from the list, which may be a minute old.
+    if require_owner && owner::owner_of(&props.tags).is_none() {
+        return block(
+            EnvWriteStatus::Failed,
+            Refusal::OwnerRequired,
+            "It has no owner to keep, and Keyring is set to need one. Give an owner and set it again.",
+        );
     }
     if props.tags.len() > MAX_TAGS {
         return block(
@@ -1048,7 +1328,10 @@ async fn write_one(
     let item = guard
         .write(api.set(name, &body))
         .await
-        .map_err(WriteError::Write)?;
+        .map_err(|e| WriteError::Write {
+            e,
+            there: !versions.is_empty(),
+        })?;
     crate::audit::note_version(item.version());
     Ok(Wrote::Version {
         version: item.version().to_owned(),
@@ -1063,11 +1346,37 @@ pub(super) async fn apply(
     shell: Shell,
     body: Bytes,
 ) -> PageResult {
+    check_and_write(state, session, shell, body, ReasonAsked::default()).await
+}
+
+/// The form again, for [`ReasonAsked`]. It
+/// always has a problem to show, so it stops before the first write.
+pub(super) async fn again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    body: Bytes,
+    mut asked: ReasonAsked,
+) -> PageResult {
+    if asked.errors.is_empty() {
+        asked.errors.push("reason", "Give a reason.");
+    }
+    check_and_write(state.clone(), session.clone(), shell, body, asked).await
+}
+
+async fn check_and_write(
+    state: AppState,
+    session: CurrentSession,
+    shell: Shell,
+    body: Bytes,
+    asked: ReasonAsked,
+) -> PageResult {
     let shell = shell.at(Section::Environments);
 
     // Parse URL-encoded body manually so per-vault secret values go straight
     // into `Secret` and never sit in a debuggable map.
     let mut csrf = String::new();
+    let mut once = String::new();
     let mut vaults_csv = String::new();
     let mut name = String::new();
     let mut content_type = String::new();
@@ -1082,14 +1391,18 @@ pub(super) async fn apply(
     let mut tag_post = TagPost::default();
     let mut values_by_id: BTreeMap<String, Secret> = BTreeMap::new();
     let mut vaults_by_id: BTreeMap<String, String> = BTreeMap::new();
+    let mut saw_name = String::new();
+    let mut saw_by_id: BTreeMap<String, Saw> = BTreeMap::new();
 
     for (k, v) in url::form_urlencoded::parse(&body) {
         let key = k.as_ref();
-        if tag_post.take(key, v.to_string()) {
+        if tag_rows::is_tag_field(key) {
+            tag_post.take(key, v.into_owned());
             continue;
         }
         match key {
             "csrf" => csrf = v.into_owned(),
+            "once" => once = v.into_owned(),
             "vaults" => vaults_csv = v.into_owned(),
             "name" => name = v.into_owned(),
             "content_type" => content_type = v.into_owned(),
@@ -1102,10 +1415,14 @@ pub(super) async fn apply(
             "enabled" => enabled = true,
             "allow_duplicate" => allow_duplicate = true,
             other if ENV_VAL_IDS.contains(&other) => {
-                values_by_id.insert(other.to_owned(), Secret::new(normalise_lf(&v)));
+                values_by_id.insert(other.to_owned(), Secret::new(normalise_newlines(&v)));
             }
             other if ENV_VAULT_IDS.contains(&other) => {
                 vaults_by_id.insert(other.to_owned(), v.trim().to_owned());
+            }
+            "saw_name" => saw_name = v.into_owned(),
+            other if ENV_SAW_IDS.contains(&other) => {
+                saw_by_id.insert(other.to_owned(), Saw::of_field(&v));
             }
             _ => {}
         }
@@ -1144,7 +1461,7 @@ pub(super) async fn apply(
     }
 
     let trimmed_name = name.trim().to_owned();
-    let mut errors = FieldErrors::new();
+    let mut errors = asked.errors;
     let mut refusal_code: Option<Refusal> = None;
 
     if let Some(msg) = name_problem(Kind::Secret, &trimmed_name) {
@@ -1214,18 +1531,20 @@ pub(super) async fn apply(
         Err(msg) => errors.push("description", msg),
     }
     let owner_rules = owner::Rules::of(&state.config);
-    match owner::clean_owner(&owner_raw, owner_rules) {
+    let mut keep_owners = false;
+    match owner::clean_owner(
+        &owner_raw,
+        owner::Rules {
+            require: false,
+            ..owner_rules
+        },
+    ) {
         Ok(Some(o)) => {
             base_tags.insert(owner::OWNER_TAG.to_owned(), o);
         }
-        Ok(None) if owner_rules.require => {
-            refusal_code.get_or_insert(Refusal::OwnerRequired);
-            errors.push(
-                "owner",
-                "Give an owner email address. Keyring is set to need an owner on every secret.",
-            );
-        }
-        Ok(None) => {}
+        // Each vault's own owner is kept, so this is checked below, once
+        // it's known which vaults are being written.
+        Ok(None) => keep_owners = true,
         Err(msg) => errors.push("owner", msg),
     }
     match owner::clean_notify(&notify_raw, owner_rules) {
@@ -1267,6 +1586,9 @@ pub(super) async fn apply(
         .take(MAX_COMPARE_VAULTS)
         .map(|(idx, ev)| (ev.vault.name.to_ascii_lowercase(), (idx, ev)))
         .collect();
+    // What the form showed was of the name that it was opened with.
+    let same_name = saw_name.eq_ignore_ascii_case(&trimmed_name);
+    let mut saw_by_vault: BTreeMap<String, Saw> = BTreeMap::new();
     let mut values_by_vault: BTreeMap<String, Secret> = BTreeMap::new();
     let mut non_empty_vaults: Vec<&EnvVault> = Vec::new();
     for i in 0..MAX_COMPARE_VAULTS {
@@ -1324,11 +1646,38 @@ pub(super) async fn apply(
             refusal_code.get_or_insert(Refusal::PasswordPolicy);
             errors.push(err_field, problem);
         }
+        if crate::secret_types::lost_line_breaks(sec.expose()) {
+            refusal_code.get_or_insert(Refusal::InvalidRequest);
+            errors.push(
+                err_field,
+                format!(
+                    "The value for {} looks like a PEM key or certificate that lost its line breaks: this box holds one line. Use Create a secret or Set a new value in that vault instead.",
+                    ev.vault.name
+                ),
+            );
+        }
+        if let Some(saw) = saw_by_id.remove(ENV_SAW_IDS[i]).filter(|_| same_name) {
+            saw_by_vault.insert(key.clone(), saw);
+        }
         values_by_vault.insert(key, sec);
         non_empty_vaults.push(ev);
     }
 
-    if non_empty_vaults.is_empty() && errors.is_empty() {
+    if keep_owners && owner_rules.require && name_problem(Kind::Secret, &trimmed_name).is_none() {
+        let none = without_owner(&state, &session, &non_empty_vaults, &trimmed_name).await;
+        if !none.is_empty() {
+            refusal_code.get_or_insert(Refusal::OwnerRequired);
+            errors.push(
+                "owner",
+                format!(
+                    "Give an owner email address. Keyring is set to need an owner on every secret, and {trimmed_name} has none to keep in {}.",
+                    none.join(", ")
+                ),
+            );
+        }
+    }
+
+    if non_empty_vaults.is_empty() && !ENV_VAL_IDS.iter().any(|id| errors.error_for(id).is_some()) {
         errors.push(
             ENV_VAL_IDS[0],
             "Enter a value for at least one environment.",
@@ -1379,8 +1728,11 @@ pub(super) async fn apply(
         tags.suggest = suggest;
         return Ok(render_set_page(SetPage {
             shell,
+            once: once_id(&session, &once),
             targets,
+            action: set_url(&selected_csv, known),
             vaults_csv: selected_csv,
+            saw_name: known.to_owned(),
             form: SetFormView {
                 name: trimmed_name,
                 content_type: ct,
@@ -1401,6 +1753,8 @@ pub(super) async fn apply(
                 tags,
                 enabled,
                 allow_duplicate,
+                reason: asked.reason,
+                ticket: asked.ticket,
             },
             errors,
             show_duplicate_confirm,
@@ -1408,6 +1762,13 @@ pub(super) async fn apply(
             owner_options: Vec::new(),
         }));
     }
+
+    let shell = spend_once(
+        &session,
+        &once,
+        shell,
+        (&back_url, "Compare the environments"),
+    )?;
 
     // Write each target vault, each inside its own audit event so Keyring's
     // audit table tracks every vault separately. No vault is started late
@@ -1439,16 +1800,20 @@ pub(super) async fn apply(
             status: EnvWriteStatus::SkippedBlank,
             version: String::new(),
             why: "Left blank".to_owned(),
+            there: false,
         };
         let Some(value) = values_by_vault.remove(&vault_name.to_ascii_lowercase()) else {
             rows.push(row);
             continue;
         };
+        let saw = saw_by_vault
+            .remove(&vault_name.to_ascii_lowercase())
+            .unwrap_or(Saw::Nothing);
         tried += 1;
-        if started.elapsed() >= batch::START_DEADLINE {
+        if started.elapsed() >= batch::START_DEADLINE || state.stopping.has_begun() {
             all_denied = false;
             row.status = EnvWriteStatus::Failed;
-            row.why = "Not sent: Keyring ran out of time. Set this vault again on its own.".into();
+            row.why = "Not sent: Keyring ran out of time, or is restarting. Set this vault again on its own.".into();
             rows.push(row);
             continue;
         }
@@ -1463,7 +1828,15 @@ pub(super) async fn apply(
             .in_vault(vault_name);
         let work = events.run(
             &trimmed_name,
-            write_one(&state, &api, &trimmed_name, value, props.clone()),
+            write_one(
+                &state,
+                &api,
+                &trimmed_name,
+                value,
+                saw,
+                props.clone(),
+                owner_rules.require,
+            ),
         );
         let ran = tokio::time::timeout_at(started + batch::STOP_DEADLINE, work).await;
         session.0.forget_list(vault_name);
@@ -1480,9 +1853,12 @@ pub(super) async fn apply(
                 (status, String::new())
             }
             Ok(Ok(Wrote::Blocked(status, why))) => (status, why),
-            Ok(Err(e)) => e.words(),
+            Ok(Err(e)) => {
+                row.there = matches!(e, WriteError::Write { there: true, .. });
+                e.words(&trimmed_name)
+            }
             Err(_) => (
-                EnvWriteStatus::Failed,
+                EnvWriteStatus::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written."
                     .to_owned(),
             ),
@@ -1491,27 +1867,46 @@ pub(super) async fn apply(
         rows.push(row);
     }
 
+    let unknown = rows
+        .iter()
+        .filter(|r| r.status == EnvWriteStatus::Unknown)
+        .count();
     if written < tried {
         let outcome = if written == 0 && all_denied {
             Outcome::Denied
         } else {
             Outcome::Failed
         };
-        let code = if written == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if written + unknown == 0 {
             "none_written"
         } else {
             "partly_written"
         };
         crate::audit::end(outcome, code);
     }
+    if written + unknown == 0 {
+        session.0.release_form(&once);
+    }
 
-    let failed = tried - written;
+    let failed = tried - written - unknown;
+    // These can go again: from a new form when this one is spent, or shows
+    // what isn't so any more.
+    let changed = rows.iter().any(|r| r.status == EnvWriteStatus::Changed);
+    let again: Vec<&str> = rows
+        .iter()
+        .filter(|r| matches!(r.status, EnvWriteStatus::Failed | EnvWriteStatus::Changed))
+        .map(|r| r.vault.as_str())
+        .collect();
+    let again_url = (!again.is_empty() && (changed || written + unknown > 0))
+        .then(|| set_url(&again.join(","), &trimmed_name));
     let compare_url = format!(
         "/environments?vaults={}&q={}",
         enc(&selected_csv),
         enc(&trimmed_name)
     );
 
+    let shell = shell.coming_back_to(again_url.clone().unwrap_or_else(|| compare_url.clone()));
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -1519,7 +1914,9 @@ pub(super) async fn apply(
             rows,
             written,
             failed,
+            unknown,
             compare_url,
+            again_url,
         })
         .into_response(),
     ))

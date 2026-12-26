@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use super::audit::{BadFilter, MAX_ROWS, Range, is_person, kql_string};
+use super::audit::{BadFilter, MAX_ROWS, Period, is_person, kql_string};
 use crate::audit::Action;
 use crate::auth::session::Session;
 use crate::azure::{AzureClient, AzureError};
@@ -22,7 +22,7 @@ use crate::azure::{AzureClient, AzureError};
 pub const TABLE: &str = "KeyringAudit_CL";
 
 /// The columns the query reads, all from `crate::audit::sink::COLUMNS`
-/// (`tests/audit_keyring.rs` checks).
+/// (`tests/integration/audit_keyring.rs` checks).
 pub const COLUMNS_READ: [&str; 11] = [
     "TimeGenerated",
     "Action",
@@ -41,7 +41,7 @@ pub const COLUMNS_READ: [&str; 11] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyringQuery {
     pub vault: String,
-    pub range: Range,
+    pub period: Period,
     /// Item name, exact match (ignoring case).
     pub item: Option<String>,
     /// One of Keyring's own action names, from [`Action::ALL`] only.
@@ -53,7 +53,7 @@ pub struct KeyringQuery {
 impl KeyringQuery {
     pub fn new(
         vault: &str,
-        range: Range,
+        period: impl Into<Period>,
         item: &str,
         action: &str,
         person: &str,
@@ -76,14 +76,16 @@ impl KeyringQuery {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         Ok(Self {
             vault: vault.to_owned(),
-            range,
+            period: period.into(),
             item: some(item),
             action: some(action),
             person: some(person),
         })
     }
 
-    /// The KQL. Values only appear as escaped string literals in `let`
+    /// The KQL. A batch that Azure took, but whose answer was lost, is sent
+    /// again, so an event can be in the table twice: `EventId` tells. Values
+    /// only appear as escaped string literals in `let`
     /// lines; the rest is fixed text.
     pub fn kql(&self) -> String {
         let lit = |v: &Option<String>| kql_string(v.as_deref().unwrap_or(""));
@@ -93,11 +95,12 @@ impl KeyringQuery {
              let act = {action};\n\
              let who = {person};\n\
              {TABLE}\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}{to}\n\
              | where Vault =~ vaultName\n\
              | where isempty(itemName) or ItemName =~ itemName\n\
              | where isempty(act) or Action == act\n\
              | where isempty(who) or ActorUpn contains who or ActorObjectId =~ who\n\
+             | summarize take_any(*) by EventId, TimeGenerated\n\
              | project {columns}\n\
              | order by TimeGenerated desc\n\
              | take {MAX_ROWS}",
@@ -105,7 +108,11 @@ impl KeyringQuery {
             item = lit(&self.item),
             action = lit(&self.action),
             person = lit(&self.person),
-            range = self.range.kql(),
+            from = self.period.start_kql(),
+            to = self.period.last().map_or_else(String::new, |t| format!(
+                " and TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )),
             columns = COLUMNS_READ.join(", "),
         )
     }
@@ -170,7 +177,7 @@ pub async fn query(
         loganalytics_url,
         workspace_id,
         q.kql(),
-        q.range.iso(),
+        &q.period.iso(),
     )
     .await?;
     let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
@@ -183,6 +190,7 @@ pub async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::audit::Range;
 
     #[test]
     fn checks_every_filter() {

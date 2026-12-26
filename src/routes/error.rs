@@ -136,9 +136,23 @@ pub struct Problem {
     pub pim_need: Option<Need>,
     /// "Activate" for that role, when the person is eligible for it.
     pub offer: Option<Offer>,
+    pub open: Option<OpenByName>,
     /// "Request access" for that role, when no PIM eligibility is offered
     /// and access requests are on (#258): the form, a local path.
     pub request: Option<Offer>,
+}
+
+/// "Open it by its name", on the page for a list that can't be read. A role
+/// can be on a single item, such as a secret someone shared, and then the
+/// list is refused and the item isn't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenByName {
+    /// `secret`, `certificate` or `key`.
+    pub noun: &'static str,
+    /// The list itself, which sends a name on to its item.
+    pub action: String,
+    /// What was typed isn't a name Key Vault allows.
+    pub bad_name: bool,
 }
 
 /// An offer to turn on an eligible PIM role, shown beside "What to ask for".
@@ -162,6 +176,7 @@ impl Problem {
             also: None,
             pim_need: None,
             offer: None,
+            open: None,
             request: None,
         }
     }
@@ -190,6 +205,14 @@ impl Problem {
         self
     }
 
+    /// Say what to open next, when trying again would end the same way.
+    pub fn leading_to(self, path: &str, label: &'static str) -> Self {
+        self.with_next(NextStep::Go {
+            url: return_to::sanitise(Some(path)),
+            label,
+        })
+    }
+
     /// Point "Try again" or "Sign in again" back at this path. A
     /// [`NextStep::Go`] link is kept as it is.
     pub fn returning_to(mut self, path: &str) -> Self {
@@ -208,6 +231,24 @@ impl Problem {
             "Page not found",
             "There's nothing at this address. Check the link, or start again from the home page.",
         )
+    }
+
+    /// The page needs the vault's own entry in Azure, and Resource Graph
+    /// doesn't list it for this person. That isn't "it doesn't exist": Key
+    /// Vault Secrets User, for one, gives no right to read the vault itself.
+    pub fn vault_not_listed(vault: &str) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "Azure doesn't list this vault for you",
+            format!(
+                "This page has to look {vault} up in Azure, and your account can't see it there. You may have a role on what's in it and none on the vault itself, or there may be no such vault."
+            ),
+        )
+        .with_role_hint("Ask your admin for the Reader role on the vault, its resource group or its subscription. Reader doesn't give access to anything in the vault.")
+        .with_next(NextStep::Go {
+            url: format!("/v/{vault}/secrets"),
+            label: "Open its secrets",
+        })
     }
 
     /// The form's hidden token didn't match the session, or was rendered
@@ -232,6 +273,22 @@ impl Problem {
         )
     }
 
+    /// A change was sent and Key Vault gave no clear answer (see
+    /// [`AzureError::may_have_applied`]). It may have worked, so this sends
+    /// the person to `check`, a local path that shows whether it did, and
+    /// never back to the form to do it twice.
+    pub fn in_doubt(check: &str) -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "Keyring can't tell if that worked",
+            "Key Vault didn't give a clear answer, so the change may or may not have been made. Check before you try again. If nothing changed, you may need to wait up to 5 minutes, because Keyring holds the item in case the first change is still going through.",
+        )
+        .with_next(NextStep::Go {
+            url: return_to::sanitise(Some(check)),
+            label: "Check it now",
+        })
+    }
+
     /// Map a failed Azure call. `need` says what the person was doing, so a
     /// 403 can name the missing role.
     pub fn from_azure(err: &AzureError, need: Need) -> Self {
@@ -254,7 +311,7 @@ impl Problem {
             AzureError::Network(_) if need.uses_vault_rbac() => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Can't reach this vault",
-                "Keyring couldn't connect to the vault. It may only accept connections from a private network, and Keyring isn't on that network.",
+                "Keyring couldn't connect to the vault. There may be no vault with this name, or it may only accept connections from a private network that Keyring isn't on.",
             )
             .with_hint("Ask your admin whether the vault has public access turned off. If so, Keyring needs to run in a network that can reach the vault's private endpoint, with private DNS for privatelink.vaultcore.azure.net. Keyring's private vault guide explains the setup.")
             .with_next(NextStep::Retry("/".into()))
@@ -276,7 +333,7 @@ impl Problem {
 
     pub fn from_token(err: &TokenError) -> Self {
         match err {
-            TokenError::SignInAgain => Self::new(
+            TokenError::SignInAgain | TokenError::WantsMore { .. } => Self::new(
                 StatusCode::UNAUTHORIZED,
                 "Please sign in again",
                 "Your organisation wants you to sign in again before carrying on, for example to check a second factor.",
@@ -290,7 +347,7 @@ impl Problem {
                 "Keyring asked Microsoft for multi-factor authentication when you signed in, but Entra ID still won't let Keyring reach Azure for you. Signing in again here won't change that.",
             )
             .with_hint(format!(
-                "Sign in to the Azure portal (portal.azure.com) once with multi-factor authentication, then come back. If that doesn't help, ask your admin to check the Conditional Access policy for Azure management. Entra ID gave the code {code}."
+                "Sign in to the Azure portal (portal.azure.com) once with multi-factor authentication, then come back. If that doesn't help, ask your admin to check the Conditional Access policy for Azure management. Microsoft gave the code {code}."
             ))
             // A fixed link home: `returning_to` would turn `Home` into
             // "Try again" on the page that just failed.
@@ -304,6 +361,19 @@ impl Problem {
                 "Keyring isn't allowed to reach Azure for you yet.",
             )
             .with_hint("Ask your admin to grant admin consent for the Keyring app registration in Entra ID."),
+            // As the sign-in page says it.
+            TokenError::PolicyNotMet { code } => Self::new(
+                StatusCode::FORBIDDEN,
+                "Your organisation's sign-in rules weren't met",
+                "Entra ID didn't let Keyring reach Azure for you, for example because of the device or place you're signing in from. Signing in again won't change that.",
+            )
+            .with_hint(format!(
+                "Ask your admin which Conditional Access policy applies. Entra ID gave the code {code}."
+            ))
+            .with_next(NextStep::Go {
+                url: "/".into(),
+                label: "Back to home",
+            }),
             TokenError::Refused { code } => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Microsoft sign-in said no",
@@ -312,6 +382,13 @@ impl Problem {
             .with_hint(format!(
                 "Ask your admin to check the Keyring app registration. Entra ID gave the code {code}."
             )),
+            TokenError::OwnIdentity(_) => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "Keyring couldn't sign in as itself",
+                "Keyring proves who it is to Entra ID with a managed identity, and couldn't get its token. Nothing is wrong with your sign-in.",
+            )
+            .with_hint("Let whoever runs Keyring know. The identity named in KEYRING_MANAGED_IDENTITY_CLIENT_ID has to be assigned to it.")
+            .with_next(NextStep::Retry("/".into())),
             TokenError::Unreachable(_) => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Can't reach Microsoft sign-in",
@@ -326,7 +403,15 @@ impl Problem {
     fn from_status(status: u16, code: Option<&str>, message: Option<&str>, need: Need) -> Self {
         let code = code.unwrap_or_default();
         match status {
-            401 => Self::from_token(&TokenError::SignInAgain),
+            // The client has asked once more with a new token by now, and one
+            // that wants more of the sign-in says so with a challenge.
+            401 => Self::new(
+                StatusCode::UNAUTHORIZED,
+                "Azure didn't accept your sign-in",
+                "Keyring asked again with a new token and got the same answer. Signing in again may help. If it doesn't, the vault may belong to another organisation than the one you sign in to, and Keyring can't open it.",
+            )
+            .with_next(NextStep::SignIn("/".into()))
+            .with_also(NextStep::other_vault()),
             403 if code == "SecretDisabled" || code == "KeyDisabled" || code == "CertificateDisabled" => Self::new(
                 StatusCode::FORBIDDEN,
                 "This item is disabled",
@@ -379,7 +464,11 @@ impl Problem {
             429 => Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Azure asked Keyring to slow down",
-                "Too many requests went to this vault at once. Wait a few seconds and try again.",
+                if need.uses_vault_rbac() {
+                    "Too many requests went to this vault at once. Wait a few seconds and try again."
+                } else {
+                    "Azure had too many requests at once. Wait a few seconds and try again."
+                },
             )
             .with_next(NextStep::Retry("/".into())),
             500..=599 => Self::new(
@@ -432,6 +521,15 @@ pub fn rejection_message(err: &AzureError) -> Option<String> {
 /// currently in a deleted but recoverable state". Other conflicts, such as
 /// an item that is still being deleted or recovered, use other wording.
 /// <https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview>
+/// A 409 because a deleted item of that name is still kept.
+pub(crate) fn is_deleted_name(err: &AzureError) -> bool {
+    matches!(
+        err,
+        AzureError::Status { code: Some(code), message, .. }
+            if is_deleted_but_recoverable(code, message.as_deref())
+    )
+}
+
 fn is_deleted_but_recoverable(code: &str, message: Option<&str>) -> bool {
     code.eq_ignore_ascii_case("ObjectIsDeletedButRecoverable")
         || (code.eq_ignore_ascii_case("Conflict")

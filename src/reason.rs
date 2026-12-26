@@ -284,6 +284,17 @@ pub fn clean_reason(raw: &str) -> Option<String> {
         .then_some(out)
 }
 
+/// What someone typed, to fill a form back in after a problem: line breaks
+/// as spaces, unsafe characters left out, and at most `max` characters, but
+/// otherwise as it was, even when it's the thing that was wrong.
+pub fn typed(raw: &str, max: usize) -> String {
+    raw.chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !is_unsafe(*c))
+        .take(max)
+        .collect()
+}
+
 /// The ticket, trimmed. `None` when empty, too long, or holding anything
 /// unsafe, before the pattern is tried.
 fn clean_ticket(raw: &str) -> Option<String> {
@@ -394,6 +405,15 @@ mod tests {
     }
 
     #[test]
+    fn a_form_gets_back_what_was_typed() {
+        assert_eq!(typed("why", 200), "why", "too short, but theirs");
+        assert_eq!(typed("a\r\nb\tc", 200), "a  b c");
+        assert_eq!(typed("a\u{1b}[31m\u{202E}b", 200), "a[31mb");
+        assert_eq!(typed(&"é".repeat(300), 200).chars().count(), 200);
+        assert_eq!(typed("", 5), "");
+    }
+
+    #[test]
     fn ticket_pattern_is_whole_and_checked() {
         let p = policy(RequireReason::Reveal, Some("(INC|CHG)[0-9]{7}"));
         let ok = p
@@ -432,6 +452,10 @@ mod tests {
         let p = policy(RequireReason::All, Some("^CHG-[0-9]+$"));
         assert!(p.check("Changing things", "CHG-42").is_ok());
         assert!(p.check("Changing things", "CHG-42-x").is_err());
+        // The longest pattern accepted, counted in characters.
+        let longest = "é".repeat(MAX_PATTERN_CHARS);
+        assert!(TicketPattern::new(&longest).is_ok());
+        assert!(TicketPattern::new(&format!("{longest}é")).is_err());
         // Too long, whatever the pattern.
         let p = policy(RequireReason::All, Some(".*"));
         assert!(p.check("Changing things", &"a".repeat(64)).is_ok());

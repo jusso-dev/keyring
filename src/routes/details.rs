@@ -1,5 +1,6 @@
 //! "Edit details" for a certificate or a key: its description and tags.
-//! Secrets have their own, fuller form (`secrets::edit`).
+//! Secrets have their own, fuller form (`secrets::edit`). Turning the
+//! current version on or off is here too, for all three.
 //!
 //! Read, merge, write. The current version is read as the person, the form
 //! is checked against it, and only `tags` is sent back, with
@@ -31,13 +32,15 @@ use crate::azure::secrets::{Attributes, UpdateProperties};
 use crate::description;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, ToggleForm};
 use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, TagField, TagPost};
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    self, azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 /// What the form posts.
 #[derive(Deserialize, Default)]
@@ -206,7 +209,8 @@ fn changed_problem(shell: Shell, vault: &str, kind: Kind, name: &str) -> Halt {
             StatusCode::CONFLICT,
             match kind {
                 Kind::Certificate => "This certificate changed since you opened it",
-                _ => "This key changed since you opened it",
+                Kind::Secret => "This secret changed since you opened it",
+                Kind::Key => "This key changed since you opened it",
             },
             format!(
                 "Someone saved a change to {name} after you opened the form, so nothing was saved. Open the form again to see the latest details, then make your change."
@@ -217,7 +221,7 @@ fn changed_problem(shell: Shell, vault: &str, kind: Kind, name: &str) -> Halt {
     .into()
 }
 
-/// One kind of item: how to read its current version and write its tags.
+/// One kind of item: how to read its current version and change it.
 pub(crate) trait Editable: Send + Sync + 'static {
     const KIND: Kind;
     const READ: Need;
@@ -230,26 +234,59 @@ pub(crate) trait Editable: Send + Sync + 'static {
         name: &str,
         shell: Shell,
     ) -> impl Future<Output = Result<(Current, Shell), Halt>> + Send;
-    /// `PATCH` the version with `tags` and nothing else.
+    /// `PATCH` the version with `body` and nothing else.
     fn write(
         state: &AppState,
         session: &CurrentSession,
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> impl Future<Output = Result<(), AzureError>> + Send;
 }
 
-fn only_tags(tags: BTreeMap<String, String>) -> UpdateProperties {
-    UpdateProperties {
-        tags: Some(tags),
-        ..UpdateProperties::default()
-    }
-}
-
+pub(crate) struct Secrets;
 pub(crate) struct Certificates;
 pub(crate) struct Keys;
+
+impl Editable for Secrets {
+    const KIND: Kind = Kind::Secret;
+    const READ: Need = Need::ReadSecrets;
+    const WRITE: Need = Need::ManageSecrets;
+
+    async fn current(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        shell: Shell,
+    ) -> Result<(Current, Shell), Halt> {
+        // A certificate's backing secret is refused.
+        let (shell, item) = super::secrets::edit::fetch(state, session, shell, vault, name).await?;
+        Ok((
+            Current {
+                version: item.version().to_owned(),
+                attributes: item.attributes,
+                tags: item.tags.unwrap_or_default(),
+            },
+            shell,
+        ))
+    }
+
+    async fn write(
+        state: &AppState,
+        session: &CurrentSession,
+        vault: &str,
+        name: &str,
+        version: &str,
+        body: &UpdateProperties,
+    ) -> Result<(), AzureError> {
+        super::secrets::api(state, session, vault)
+            .update(name, version, body)
+            .await
+            .map(|_| ())
+    }
+}
 
 impl Editable for Certificates {
     const KIND: Kind = Kind::Certificate;
@@ -287,10 +324,10 @@ impl Editable for Certificates {
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> Result<(), AzureError> {
         certs_api(state, session, vault)
-            .update(name, version, &only_tags(tags))
+            .update(name, version, body)
             .await
             .map(|_| ())
     }
@@ -326,10 +363,10 @@ impl Editable for Keys {
         vault: &str,
         name: &str,
         version: &str,
-        tags: BTreeMap<String, String>,
+        body: &UpdateProperties,
     ) -> Result<(), AzureError> {
         keys_api(state, session, vault)
-            .update(name, version, &only_tags(tags))
+            .update(name, version, body)
             .await
             .map(|_| ())
     }
@@ -361,6 +398,67 @@ fn place<E: Editable>(
     let (vault, shell) = vault_ctx::path_vault(session, shell, E::KIND.section(), vault)?;
     let (name, shell) = checked_name(name, shell)?;
     Ok((vault, name, shell))
+}
+
+/// Ask before disabling. Reads the item first, so a missing one, or one
+/// that belongs to a certificate, gets its own page.
+pub(crate) async fn disable_form<E: Editable>(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    shell: Shell,
+    Path((vault, name)): Path<(String, String)>,
+) -> PageResult {
+    let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
+    let (current, used_by) = tokio::join!(
+        E::current(&state, &session, &vault, &name, shell),
+        super::used_by::for_item(&state, &session, &vault, E::KIND, &name),
+    );
+    let (current, shell) = current?;
+    Ok(super::lifecycle::disable_page(
+        shell,
+        &vault,
+        E::KIND,
+        &name,
+        current.version,
+        super::lifecycle::About::of(&current.tags),
+        used_by,
+    ))
+}
+
+/// Enable or disable the current version. Only `enabled` is sent, and Key
+/// Vault keeps everything else.
+pub(crate) async fn set_enabled<E: Editable>(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    shell: Shell,
+    Path((vault, name)): Path<(String, String)>,
+    Form(f): Form<ToggleForm>,
+) -> PageResult {
+    let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
+    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let Some(enable) = f.enable() else {
+        return Err(PageError::new(shell, Problem::not_found()).into());
+    };
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, E::KIND, &vault, &name)
+            .await?;
+    let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
+    // Each version is on or off by itself. A newer one than the page showed
+    // isn't the one that was meant.
+    if !f.version.is_empty() && f.version != current.version {
+        return Err(changed_problem(shell, &vault, E::KIND, &name));
+    }
+    crate::audit::note_version(&current.version);
+    let body = UpdateProperties::enabled(enable);
+    let write = E::write(&state, &session, &vault, &name, &current.version, &body);
+    let item = E::KIND.item_url(&vault, &name);
+    match guard.write(write).await {
+        Ok(()) => {
+            let done = if enable { "Enabled" } else { "Disabled" };
+            Ok(redirect_with(&state, &item, format!("{done} {name}.")))
+        }
+        Err(e) => Err(write_problem(shell, &e, E::WRITE, &item, &item)),
+    }
 }
 
 pub(crate) async fn form<E: Editable>(
@@ -397,12 +495,9 @@ pub(crate) async fn save<E: Editable>(
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = if E::KIND == Kind::Certificate {
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?
-    } else {
-        crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?
-    };
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, E::KIND, &vault, &name)
+            .await?;
     let (current, shell) = E::current(&state, &session, &vault, &name, shell).await?;
     if f.version != current.version || f.updated != current.updated() {
         return Err(changed_problem(shell, &vault, E::KIND, &name));
@@ -415,9 +510,15 @@ pub(crate) async fn save<E: Editable>(
     if E::KIND != Kind::Certificate {
         f.reveal = None;
     }
-    let tags = match new_tags(&f, &current.tags, crate::owner::Rules::of(&state.config)) {
+    let mut long = FieldErrors::new();
+    if E::KIND == Kind::Key {
+        tag_rows::check_key_names(&f.tag_rows, &mut long);
+    }
+    let tags = new_tags(&f, &current.tags, crate::owner::Rules::of(&state.config));
+    let tags = match tags.and_then(|t| if long.is_empty() { Ok(t) } else { Err(long) }) {
         Ok(Some(t)) => t,
         Ok(None) => {
+            crate::audit::end(crate::audit::Outcome::Success, crate::audit::NO_CHANGE);
             return Ok(redirect_with(
                 &state,
                 &item,
@@ -465,27 +566,23 @@ pub(crate) async fn save<E: Editable>(
             suggest,
         ));
     }
-    match guard
-        .write(E::write(
-            &state,
-            &session,
-            &vault,
-            &name,
-            &current.version,
-            tags,
-        ))
-        .await
-    {
+    let body = UpdateProperties {
+        tags: Some(tags),
+        ..UpdateProperties::default()
+    };
+    let write = E::write(&state, &session, &vault, &name, &current.version, &body);
+    match guard.write(write).await {
         Ok(()) => Ok(redirect_with(
             &state,
             &item,
             format!("Saved changes to {name}."),
         )),
-        Err(e) => Err(azure_problem(
+        Err(e) => Err(write_problem(
             shell,
             &e,
             E::WRITE,
             &vault_path(&vault, &format!("{}/{name}/details", E::KIND.base())),
+            &item,
         )),
     }
 }

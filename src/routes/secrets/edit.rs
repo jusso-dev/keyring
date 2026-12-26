@@ -11,16 +11,17 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{SecretItem, SecretsApi, UpdateSecret, now_ts};
+use crate::azure::secrets::{SecretItem, SecretsApi, UpdateSecret, is_managed, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::forms::{FieldErrors, ToggleForm};
-use crate::routes::lifecycle::Kind;
+use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::{Kind, NotFree};
+use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{self, SecretForm};
 use crate::routes::secrets::reveal::no_store;
-use crate::routes::secrets::{api, azure_problem, checked_name, current_vault};
+use crate::routes::secrets::{api, azure_problem, checked_name, current_vault, write_problem};
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField};
 use crate::routes::used_by::{self, UsedBy};
@@ -58,9 +59,19 @@ pub(crate) struct FormView {
     /// A typed secret: one input per field in place of the value box.
     /// Field values are never put back into the form.
     pub secret_type: Option<SecretType>,
+    /// The reason and ticket as typed, after the reason gate refused them.
+    /// Empty otherwise: they are never filled in from an earlier post.
+    pub reason: String,
+    pub ticket: String,
 }
 
 impl FormView {
+    fn asked(mut self, asked: &ReasonAsked) -> Self {
+        self.reason.clone_from(&asked.reason);
+        self.ticket.clone_from(&asked.ticket);
+        self
+    }
+
     /// The form as posted. `current` is the item's tags, for the ones a
     /// row can't show.
     fn from_form(f: &SecretForm, current: &BTreeMap<String, String>) -> Self {
@@ -77,6 +88,8 @@ impl FormView {
             version: f.version.clone(),
             updated: f.updated.clone(),
             secret_type: f.chosen_type().ok().flatten(),
+            reason: String::new(),
+            ticket: String::new(),
         }
     }
 
@@ -110,6 +123,8 @@ impl FormView {
             version: item.version().to_owned(),
             updated: updated_stamp(item),
             secret_type: None,
+            reason: String::new(),
+            ticket: String::new(),
         }
         .typed_as(item)
     }
@@ -362,9 +377,110 @@ pub(crate) async fn new_form(
     ))
 }
 
+/// The create form again, for [`ReasonAsked`].
+/// Nothing here can write.
+pub(crate) async fn create_again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    f: &SecretForm,
+    asked: ReasonAsked,
+) -> PageResult {
+    let view = FormView::from_form(f, &BTreeMap::new()).asked(&asked);
+    // Whatever else is wrong is said at the same time.
+    let mut errors = form::for_create(
+        f,
+        now_ts(),
+        &state.config.password_policy,
+        crate::owner::Rules::of(&state.config),
+    )
+    .err()
+    .unwrap_or_default();
+    let name = f.name.trim();
+    if errors.error_for("name").is_none()
+        && let Ok(v) = api(state, session, vault).versions(name).await
+        && !v.is_empty()
+    {
+        errors.push("name", taken(name, &v));
+    }
+    errors.extend(asked.errors);
+    let suggest = tag_rows::for_vault(state, session, vault).await;
+    Ok(form_page(
+        shell,
+        vault.to_owned(),
+        Mode::Create,
+        view.suggesting(suggest),
+        errors,
+        None,
+    ))
+}
+
+/// The "Set a new value" form again, as [`create_again`].
+pub(crate) async fn value_again(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    vault: &str,
+    name: &str,
+    mut f: SecretForm,
+    asked: ReasonAsked,
+) -> PageResult {
+    let (shell, item) = fetch_for_value(state, session, shell, vault, name).await?;
+    // A form that can't be saved isn't worth typing a value into again.
+    if is_reviewed(&f) && !is_current(&f, &item) {
+        return Err(changed_problem(shell, vault, name, "value"));
+    }
+    name.clone_into(&mut f.name);
+    let mut errors = form::for_new_value(
+        &f,
+        &item,
+        now_ts(),
+        &state.config.password_policy,
+        crate::owner::Rules::of(&state.config),
+    )
+    .err()
+    .unwrap_or_default();
+    errors.extend(asked.errors.clone());
+    let suggest = tag_rows::for_vault(state, session, vault).await;
+    Ok(form_page(
+        shell,
+        vault.to_owned(),
+        Mode::NewValue,
+        FormView::from_form(&f, item.tags())
+            .typed_as(&item)
+            .asked(&asked)
+            .suggesting(suggest),
+        errors,
+        None,
+    ))
+}
+
+/// What's wrong with a new secret's name that `versions` have already.
+fn taken(name: &str, versions: &[SecretItem]) -> String {
+    if is_managed(versions) {
+        return format!(
+            "The certificate {name} keeps its private key in a secret with this name. Pick another name."
+        );
+    }
+    format!(
+        "There's already a secret called {name}. Pick another name, or open it and set a new value."
+    )
+}
+
+/// Does the form say which version it was opened on? Older ones don't.
+fn is_reviewed(f: &SecretForm) -> bool {
+    !f.version.is_empty() || !f.updated.is_empty()
+}
+
+/// Is that still the current one, as it was?
+fn is_current(f: &SecretForm, item: &SecretItem) -> bool {
+    f.version == item.version() && f.updated == updated_stamp(item)
+}
+
 /// Is there a soft-deleted secret with this name?
 async fn is_soft_deleted(api: &SecretsApi<'_>, name: &str) -> bool {
-    api.get_deleted(name).await.is_ok()
+    api.soft_delete().get(name).await.is_ok()
 }
 
 pub(crate) async fn create(
@@ -398,7 +514,15 @@ pub(crate) async fn create(
             ));
         }
     };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let api = api(&state, &session, &vault);
 
     // Setting a value on an existing name would silently add a version.
@@ -407,13 +531,8 @@ pub(crate) async fn create(
     // list, and Keyring also takes a 404 to mean the name is free.
     match api.versions(&name).await {
         Ok(v) if v.is_empty() => {}
-        Ok(_) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "There's already a secret called {name}. Pick another name, or open it and set a new value."
-                ),
-            );
+        Ok(v) => {
+            let errors = FieldErrors::one("name", taken(&name, &v));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             return Ok(form_page(
                 shell,
@@ -441,29 +560,43 @@ pub(crate) async fn create(
             &vault_path(&vault, &format!("/secrets/{name}")),
             format!("Created {name}."),
         )),
-        Err(AzureError::Status { status: 409, .. }) if is_soft_deleted(&api, &name).await => {
+        // Not a new secret, and not an error page either: that would lose
+        // what was typed.
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let mut why = NotFree::of(&e);
+            if why == NotFree::Busy && crate::audit::aside(is_soft_deleted(&api, &name)).await {
+                why = NotFree::Deleted;
+            }
+            let (errors, clash) = match why {
+                NotFree::Deleted => (FieldErrors::new(), Some(name)),
+                _ => (
+                    FieldErrors::one("name", why.says(Kind::Secret, &name)),
+                    None,
+                ),
+            };
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             Ok(form_page(
                 shell,
                 vault,
                 Mode::Create,
                 FormView::from_form(&f, &BTreeMap::new()).suggesting(suggest),
-                FieldErrors::new(),
-                Some(name),
+                errors,
+                clash,
             ))
         }
-        Err(err) => Err(azure_problem(
+        Err(err) => Err(write_problem(
             shell,
             &err,
             Need::ManageSecrets,
             &vault_path(&vault, "/secrets/-/new"),
+            &vault_path(&vault, &format!("/secrets/{name}")),
         )),
     }
 }
 
 /// The current version's properties, refusing a certificate's backing
 /// secret. `vault` and `name` are already checked.
-async fn fetch(
+pub(crate) async fn fetch(
     state: &AppState,
     session: &CurrentSession,
     shell: Shell,
@@ -509,7 +642,7 @@ async fn fetch_for_value(
     let Some(mut item) = versions.first().cloned() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
-    if versions.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&versions) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, vault, name,
         ));
@@ -559,10 +692,18 @@ pub(crate) async fn set_value(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     // Refuse a certificate's backing secret, and refuse if we can't tell.
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, item) = fetch_for_value(&state, &session, shell, &vault, &name).await?;
-    let reviewed = !f.version.is_empty() || !f.updated.is_empty();
-    if reviewed && (f.version != item.version() || f.updated != updated_stamp(&item)) {
+    let reviewed = is_reviewed(&f);
+    if reviewed && !is_current(&f, &item) {
         return Err(changed_problem(shell, &vault, &name, "value"));
     }
     f.name = name.clone();
@@ -631,11 +772,12 @@ pub(crate) async fn set_value(
             &vault_path(&vault, &format!("/secrets/{name}")),
             format!("Saved a new version of {name}. The old value is still in its versions."),
         )),
-        Err(err) => Err(azure_problem(
+        Err(err) => Err(write_problem(
             shell,
             &err,
             Need::ManageSecrets,
             &vault_path(&vault, &format!("/secrets/{name}/value")),
+            &vault_path(&vault, &format!("/secrets/{name}/versions")),
         )),
     }
 }
@@ -674,11 +816,20 @@ pub(crate) async fn update(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
+    crate::audit::note_version(item.version());
     // The whole form is written back, so refuse if someone else saved a
     // new version or changed this one since the form was opened.
-    if f.version != item.version() || f.updated != updated_stamp(&item) {
+    if !is_current(&f, &item) {
         return Err(changed_problem(shell, &vault, &name, "edit"));
     }
     f.name = item.name().to_owned();
@@ -765,69 +916,7 @@ async fn update_current(
         .await
         .map(|_| ())
         .map_err(|err| {
-            azure_problem(
-                shell,
-                &err,
-                Need::ManageSecrets,
-                &vault_path(vault, &format!("/secrets/{name}")),
-            )
+            let path = vault_path(vault, &format!("/secrets/{name}"));
+            write_problem(shell, &err, Need::ManageSecrets, &path, &path)
         })
-}
-
-/// Ask before disabling. Reads the secret first, so a missing or managed
-/// secret gets the same page as the detail view would give.
-pub(crate) async fn disable_form(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let (fetched, used_by) = tokio::join!(
-        fetch(&state, &session, shell, &vault, &name),
-        used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
-    );
-    let (shell, item) = fetched?;
-    Ok(crate::routes::lifecycle::disable_page(
-        shell,
-        &vault,
-        Kind::Secret,
-        item.name(),
-        used_by,
-    ))
-}
-
-pub(crate) async fn toggle(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<ToggleForm>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(enable) = f.enable() else {
-        return Err(PageError::new(shell, Problem::not_found()).into());
-    };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (shell, item) = fetch(&state, &session, shell, &vault, &name).await?;
-    // Only `enabled` is sent. Key Vault keeps everything else.
-    let body = UpdateSecret {
-        content_type: None,
-        attributes: crate::azure::secrets::UpdateAttributes {
-            enabled: Some(enable),
-            ..Default::default()
-        },
-        tags: None,
-    };
-    update_current(guard, &state, &session, shell, &vault, &item, &body).await?;
-    let name = item.name();
-    let done = if enable { "Enabled" } else { "Disabled" };
-    Ok(saved(
-        &state,
-        &vault_path(&vault, &format!("/secrets/{name}")),
-        format!("{done} {name}."),
-    ))
 }

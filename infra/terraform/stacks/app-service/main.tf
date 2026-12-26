@@ -101,10 +101,11 @@ module "audit_sink" {
   source = "../../modules/audit-sink"
 
   workspace_id                = var.audit_workspace_id
-  workspace_resource_group_id = var.audit_workspace_resource_group_id != "" ? var.audit_workspace_resource_group_id : data.azurerm_resource_group.this.id
-  location                    = var.audit_workspace_location != "" ? var.audit_workspace_location : local.location
+  workspace_resource_group_id = var.audit_workspace_resource_group_id
+  location                    = var.audit_workspace_location
   rule_name                   = "${var.name}-audit"
   identity_principal_id       = module.config_vault.identity_principal_id
+  create_table                = var.create_audit_table
   retention_in_days           = var.audit_retention_in_days
   tags                        = var.tags
 }
@@ -118,6 +119,7 @@ module "notify" {
   name                  = var.name
   notify_domain         = var.notify_domain
   data_location         = var.notify_data_location
+  domain_verified       = var.notify_domain_verified
   identity_principal_id = module.config_vault.identity_principal_id
   tags                  = var.tags
 }
@@ -243,12 +245,11 @@ resource "azurerm_monitor_diagnostic_setting" "app_logs" {
   target_resource_id         = azurerm_linux_web_app.this.id
   log_analytics_workspace_id = var.log_analytics_workspace_id
 
+  # Not AppServiceHTTPLogs, the front end's own request log: it records query
+  # strings, which hold search text and names people looked up, and has a column
+  # for cookies. Keyring logs each request without them.
   enabled_log {
     category = "AppServiceConsoleLogs"
-  }
-
-  enabled_log {
-    category = "AppServiceHTTPLogs"
   }
 }
 

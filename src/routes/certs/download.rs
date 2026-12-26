@@ -108,6 +108,7 @@ pub(crate) async fn cer(
 fn pfx_view(vault: &str, name: &str, pem: bool) -> ConfirmView {
     let what = if pem { "a PEM file" } else { "a .pfx file" };
     ConfirmView {
+        about: Default::default(),
         heading: format!("Download {name} with its private key?"),
         warning: format!(
             "You'll get {what} holding the private key from {vault}. Anyone with the file can pretend to be this certificate's owner. Keep it somewhere safe and delete it when you're done."
@@ -183,11 +184,7 @@ pub(crate) async fn pfx_form(
         .policy
         .as_ref()
         .is_some_and(|p| p.content_type() == "application/x-pem-file");
-    Ok(confirm_page(
-        shell,
-        pfx_view(&vault, &name, pem),
-        StatusCode::OK,
-    ))
+    Ok(confirm_page(shell, pfx_view(&vault, &name, pem)))
 }
 
 /// Step-up before a private key download. Comes back to the download's
@@ -209,7 +206,8 @@ fn pfx_step_up(
 }
 
 /// True when `sid` is `{vault}/secrets/{name}/{version}` on this vault:
-/// same origin (host in any case), the exact name, and a hex version.
+/// same origin (host in any case), this name (Key Vault ignores its case,
+/// so an address may differ from what the vault has) and a hex version.
 pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool {
     if !crate::azure::paging::same_vault(vault_url, sid) {
         return false;
@@ -232,7 +230,9 @@ pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool 
         .strip_prefix("/secrets/")
         .map(|r| r.split('/').collect::<Vec<_>>())
     {
-        Some(parts) => matches!(parts.as_slice(), [n, v] if *n == name && is_valid_version(v)),
+        Some(parts) => {
+            matches!(parts.as_slice(), [n, v] if n.eq_ignore_ascii_case(name) && is_valid_version(v))
+        }
         None => false,
     }
 }
@@ -272,11 +272,12 @@ pub(crate) async fn pfx(
         crate::audit::refuse(crate::audit::Refusal::TypedNameMismatch);
         let mut view = pfx_view(&vault, &name, pem);
         view.error = Some(confirm::ConfirmError::mismatch(&name, "downloaded"));
-        return Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into());
+        return Ok(confirm_page(shell, view));
     }
     // The backing secret URL comes from Key Vault; only use it if it's
     // exactly this certificate's secret on this vault.
     crate::notify::activity::note_read(bundle.tags.as_ref());
+    crate::audit::note_version(bundle.version());
     let sid = bundle.sid.unwrap_or_default();
     let vault_url = state.config.vault_url(&vault);
     if !is_backing_secret(&vault_url, &name, &sid) {
@@ -298,6 +299,7 @@ pub(crate) async fn pfx(
             ));
         }
     };
+    crate::audit::keep_kv_request();
     // Checked again after the read: the backing secret's own tags, and the
     // certificate's tags read once more, so a limit set in between still
     // stops the download. A refused value is dropped unused.
@@ -360,6 +362,11 @@ mod tests {
         assert!(is_backing_secret(
             vault,
             "api",
+            &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
+        ));
+        assert!(is_backing_secret(
+            vault,
+            "API",
             &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
         ));
         // Key Vault may write the host in another case, or with :443.

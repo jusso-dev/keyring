@@ -7,7 +7,9 @@ gallery_resource_group = "rg-images"
 gallery_name           = "sig_keyring"
 image_name             = "keyring"
 image_version          = "1.0.0"
-replication_regions    = ["australiaeast", "australiasoutheast"]
-keyring_binary_path    = "../../../target/x86_64-unknown-linux-musl/release/keyring"
+# Each needs availability zones: versions are kept on zone-redundant storage.
+replication_regions    = ["australiaeast"]
+# Or ../../../target/x86_64-unknown-linux-musl/release/keyring, if you built it.
+keyring_binary_path    = "./keyring-linux-amd64"
 security_type          = "TrustedLaunch"
-vm_size                = "Standard_DC2as_v5"
+vm_size                = "Standard_D2as_v5"

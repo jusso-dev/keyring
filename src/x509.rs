@@ -4,9 +4,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use x509_cert::Certificate;
+use x509_cert::der::asn1::AnyRef;
 use x509_cert::der::{Decode, Encode};
-use x509_cert::ext::pkix::SubjectAltName;
 use x509_cert::ext::pkix::name::GeneralName;
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Summary {
@@ -28,18 +29,8 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
     let mut sans = Vec::new();
     if let Some(exts) = tbs.extensions() {
         for ext in exts {
-            if ext.extn_id == x509_cert::der::oid::db::rfc5280::ID_CE_SUBJECT_ALT_NAME
-                && let Ok(san) = SubjectAltName::from_der(ext.extn_value.as_bytes())
-            {
-                for name in san.0 {
-                    match name {
-                        GeneralName::DnsName(n) => sans.push(n.to_string()),
-                        GeneralName::Rfc822Name(n) => sans.push(n.to_string()),
-                        GeneralName::UniformResourceIdentifier(n) => sans.push(n.to_string()),
-                        GeneralName::IpAddress(ip) => sans.push(format_ip(ip.as_bytes())),
-                        _ => {}
-                    }
-                }
+            if ext.extn_id == x509_cert::der::oid::db::rfc5280::ID_CE_SUBJECT_ALT_NAME {
+                sans.extend(shown_names(ext.extn_value.as_bytes()));
             }
         }
     }
@@ -61,12 +52,47 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
     })
 }
 
-fn format_ip(b: &[u8]) -> String {
-    match b.len() {
-        4 => format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]),
-        16 => std::net::Ipv6Addr::from(<[u8; 16]>::try_from(b).unwrap_or([0; 16])).to_string(),
-        _ => String::new(),
+/// Listed for a name of a kind Keyring can't read, so that a certificate
+/// never seems to have fewer names than it does.
+const UNREADABLE_NAME: &str = "a name of another kind";
+
+/// Each name in a subject alternative name, read by itself: one that can't be
+/// mustn't hide the rest.
+fn shown_names(der: &[u8]) -> Vec<String> {
+    let unreadable = || UNREADABLE_NAME.to_owned();
+    let Ok(names) = Vec::<AnyRef<'_>>::from_der(der) else {
+        return vec![unreadable()];
+    };
+    names
+        .iter()
+        .map(|name| {
+            let name = GeneralName::from_der(&name.to_der().ok()?).ok()?;
+            shown_name(&name)
+        })
+        .map(|shown| shown.unwrap_or_else(unreadable))
+        .collect()
+}
+
+fn shown_name(name: &GeneralName) -> Option<String> {
+    Some(match name {
+        GeneralName::DnsName(n) => n.to_string(),
+        GeneralName::Rfc822Name(n) => n.to_string(),
+        GeneralName::UniformResourceIdentifier(n) => n.to_string(),
+        GeneralName::IpAddress(ip) => shown_ip(ip.as_bytes())?,
+        GeneralName::DirectoryName(n) => n.to_string(),
+        GeneralName::RegisteredId(id) => id.to_string(),
+        // A person's sign-in name, on a smart card's certificate.
+        GeneralName::OtherName(n) => n.value.decode_as::<String>().ok()?,
+        _ => return None,
+    })
+}
+
+fn shown_ip(b: &[u8]) -> Option<String> {
+    if let Ok(v4) = <[u8; 4]>::try_from(b) {
+        return Some(std::net::Ipv4Addr::from(v4).to_string());
     }
+    let v6 = <[u8; 16]>::try_from(b).ok()?;
+    Some(std::net::Ipv6Addr::from(v6).to_string())
 }
 
 /// DER to PEM with 64-character lines.
@@ -81,29 +107,61 @@ pub fn to_pem(label: &str, der: &[u8]) -> String {
     out
 }
 
-/// Every `-----BEGIN <label>-----` block in `pem`, decoded.
+/// Every `-----BEGIN <label>-----` block in `pem`, decoded. A header that is
+/// never closed is passed over, so a whole block after it still counts.
+///
+/// Looks for each END and back from there, so the text is read a fixed number
+/// of times however many headers it has: anyone signed in can upload one.
 pub fn pem_blocks(pem: &str, label: &str) -> Vec<Vec<u8>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let mut out = Vec::new();
     let mut rest = pem;
-    while let Some(start) = rest.find(&begin) {
-        let after = &rest[start + begin.len()..];
-        let Some(stop) = after.find(&end) else { break };
-        // If another BEGIN appears before END, the first header was unclosed;
-        // advance to the newer BEGIN so a following valid block is still decoded.
-        if let Some(next_begin) = after[..stop].find(&begin) {
-            rest = &after[next_begin..];
+    while let Some((block, after)) = rest.split_once(&end) {
+        rest = after;
+        let Some((_, body)) = block.rsplit_once(&begin) else {
             continue;
-        }
-        let body: String = after[..stop]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        };
+        let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         if let Ok(der) = STANDARD.decode(body) {
             out.push(der);
         }
-        rest = &after[stop + end.len()..];
+    }
+    out
+}
+
+/// The whole blocks of `labels` in `pem`, in their order, and nothing else:
+/// Key Vault wants UNIX line ends and none of the text that OpenSSL writes
+/// between them ("Bag Attributes").
+/// <https://learn.microsoft.com/azure/key-vault/certificates/faq>
+pub fn only_blocks(pem: &str, labels: &[&str]) -> Zeroizing<String> {
+    // Never grown, so no copy of a key is left behind.
+    let mut out = Zeroizing::new(String::with_capacity(pem.len() * 2 + 128));
+    let mut rest = pem;
+    while let Some((before, after)) = rest.split_once("-----END ") {
+        // On from the label, not from what looks like the end of its line:
+        // when the line is cut short, that is the start of the next block.
+        rest = after;
+        let Some((label, _)) = after.split_once("-----") else {
+            break;
+        };
+        if !labels.contains(&label) {
+            continue;
+        }
+        let begin = format!("-----BEGIN {label}-----");
+        let Some((_, body)) = before.rsplit_once(&begin) else {
+            continue;
+        };
+        out.push_str(&begin);
+        for (i, c) in body.chars().filter(|c| !c.is_whitespace()).enumerate() {
+            if i % 64 == 0 {
+                out.push('\n');
+            }
+            out.push(c);
+        }
+        out.push_str("\n-----END ");
+        out.push_str(label);
+        out.push_str("-----\n");
     }
     out
 }
@@ -202,6 +260,8 @@ pub(crate) mod tests {
     /// DNS:keyring.test and DNS:www.keyring.test, valid 2026-01-01 to
     /// 2036-01-01. Made with openssl for these tests only; no key is kept.
     pub(crate) const TEST_CERT_PEM: &str = include_str!("../tests/fixtures/test-cert.pem");
+    /// A certificate with every kind of name, and its EC key.
+    const EC_BUNDLE_PEM: &str = include_str!("../tests/fixtures/test-ec-bundle.pem");
 
     #[test]
     fn summarises_a_certificate() {
@@ -214,6 +274,94 @@ pub(crate) mod tests {
         assert_eq!(crate::dates::iso_date(s.not_after), "2036-01-01");
         assert!(!s.serial.is_empty());
         assert!(is_certificate(der));
+    }
+
+    /// Every kind of name a certificate can have for itself is listed.
+    #[test]
+    fn every_kind_of_other_name_is_listed() {
+        let der = &pem_blocks(EC_BUNDLE_PEM, "CERTIFICATE")[0];
+        let s = summarise(der).unwrap();
+        assert_eq!(s.subject, "CN=names.keyring.test,O=Example\\, Pty Ltd,C=AU");
+        assert_eq!(
+            s.sans,
+            [
+                "names.keyring.test",
+                "*.keyring.test",
+                "192.0.2.7",
+                "2001:db8::1:0:7",
+                "ops@keyring.test",
+                "https://keyring.test/x?a=1",
+                "1.2.3.4",
+                "upn@keyring.test",
+            ]
+        );
+    }
+
+    /// One name that can't be read is said to be there, and hides no other.
+    #[test]
+    fn an_unreadable_name_hides_no_other() {
+        let dns = [&[0x82, 9][..], b"a.example"].concat();
+        for odd in [
+            // An address of a length that no address has.
+            &[0x87, 3, 192, 0, 2][..],
+            // A DNS name with a byte that isn't ASCII.
+            &[0x82, 2, b'a', 0xe9],
+            // An X.400 address, and a kind that doesn't exist.
+            &[0xa3, 2, 0x30, 0],
+            &[0x8e, 1, 0],
+        ] {
+            for names in [[odd, &dns], [&dns, odd]] {
+                let body = names.concat();
+                let der = [&[0x30, body.len() as u8][..], &body].concat();
+                let mut shown = shown_names(&der);
+                shown.sort();
+                assert_eq!(shown, [UNREADABLE_NAME, "a.example"], "{odd:?}");
+            }
+        }
+        assert_eq!(shown_names(b"junk"), [UNREADABLE_NAME]);
+        assert_eq!(shown_names(&[0x30, 0]), [""; 0]);
+    }
+
+    /// Read once for each of a hundred thousand headers, this would take hours.
+    #[test]
+    fn unclosed_pem_headers_dont_cost_a_reading_each() {
+        let head = "-----BEGIN CERTIFICATE-----\n";
+        let pem = format!("{}{TEST_CERT_PEM}", head.repeat(150_000));
+        assert_eq!(
+            pem_blocks(&pem, "CERTIFICATE"),
+            pem_blocks(TEST_CERT_PEM, "CERTIFICATE")
+        );
+        let tail = "-----END CERTIFICATE-----\n".repeat(150_000);
+        assert!(pem_blocks(&tail, "CERTIFICATE").is_empty());
+        assert_eq!(pem_blocks(&format!("{tail}{pem}"), "CERTIFICATE").len(), 1);
+    }
+
+    #[test]
+    fn only_the_blocks_asked_for_are_left() {
+        let der: Vec<u8> = (0..200).collect();
+        let (cert, key) = (
+            to_pem("CERTIFICATE", &der),
+            to_pem("PRIVATE KEY", &der[..90]),
+        );
+        let want = format!("{key}{cert}{cert}");
+        let messy = format!(
+            "Bag Attributes\n    localKeyID: 01\n{key}\nsubject=CN = a\n{cert}-----BEGIN CERTIFICATE-----\n{cert}{}",
+            to_pem("CERTIFICATE REQUEST", &der)
+        );
+        let labels = ["CERTIFICATE", "PRIVATE KEY"];
+        for text in [
+            messy.clone(),
+            messy.replace('\n', "\r\n"),
+            messy.replace('\n', "  \n"),
+        ] {
+            assert_eq!(*only_blocks(&text, &labels), want);
+        }
+        assert_eq!(
+            *only_blocks(&want, &labels),
+            want,
+            "a tidy one is left as it was"
+        );
+        assert_eq!(*only_blocks("-----END CERTIFICATE-----", &labels), "");
     }
 
     #[test]
@@ -235,6 +383,39 @@ pub(crate) mod tests {
         let mut other = key.clone();
         other[100] ^= 0x01;
         assert_eq!(key_matches(cert, &other), Some(false));
+        // Another kind of key altogether: PKCS #8 with id-ecPublicKey.
+        let ec = [
+            &[0x30, 0x13, 0x02, 0x01, 0x00, 0x30, 0x09, 0x06, 0x07][..],
+            OID_EC,
+            &[0x04, 0x03, 0x30, 0x01, 0x00],
+        ]
+        .concat();
+        assert_eq!(key_matches(cert, &ec), Some(false));
+    }
+
+    #[test]
+    fn ec_key_matching() {
+        let cert = &pem_blocks(EC_BUNDLE_PEM, "CERTIFICATE")[0];
+        let key = &pem_blocks(EC_BUNDLE_PEM, "PRIVATE KEY")[0];
+        assert_eq!(key_matches(cert, key), Some(true));
+        // The last byte is the end of the public point.
+        let mut other = key.to_vec();
+        *other.last_mut().unwrap() ^= 0x01;
+        assert_eq!(key_matches(cert, &other), Some(false));
+        let rsa = include_str!("../tests/fixtures/test-bundle.pem");
+        let rsa = &pem_blocks(rsa, "PRIVATE KEY")[0];
+        assert_eq!(key_matches(cert, rsa), Some(false));
+        // The same key without its public point, which some tools leave out:
+        // Keyring can't tell then.
+        let (kind, private) = (&key[6..27], &key[31..68]);
+        let bare = [
+            &[0x30, 0x41, 0x02, 0x01, 0x00][..],
+            kind,
+            &[0x04, 0x27, 0x30, 0x25],
+            private,
+        ]
+        .concat();
+        assert_eq!(key_matches(cert, &bare), None);
     }
 
     #[test]
@@ -262,6 +443,90 @@ pub(crate) mod tests {
             pick_leaf(&[s("CN=a", "CN=x"), s("CN=b", "CN=y")]),
             (0, false)
         );
+    }
+
+    /// A certificate comes from Key Vault or an upload, so any bytes at all
+    /// get an answer or none, never a panic, and one that isn't a
+    /// certificate's key is never said to be.
+    #[test]
+    fn prop_damaged_certificates_and_keys_never_panic() {
+        use crate::test_rng::Rng;
+        let bundle = include_str!("../tests/fixtures/test-bundle.pem");
+        let cert = &pem_blocks(bundle, "CERTIFICATE")[0];
+        let key = &pem_blocks(bundle, "PRIVATE KEY")[0];
+        for seed in 0..4_000 {
+            let r = &mut Rng(seed);
+            let bad = r.damaged(cert);
+            if let Some(s) = summarise(&bad) {
+                let _ = pick_leaf(&[s.clone(), s]);
+            }
+            let _ = key_matches(&bad, key);
+            let bad = r.damaged(key);
+            let _ = key_matches(cert, &bad);
+            let _ = key_matches(&bad, cert);
+        }
+    }
+
+    /// What is sent to Key Vault has every block the check before an upload
+    /// found, however the file is damaged: a certificate whose last line is
+    /// cut short once took the key after it away.
+    #[test]
+    fn prop_the_text_sent_has_every_block_that_was_found() {
+        use crate::test_rng::Rng;
+        const LABELS: [&str; 2] = ["CERTIFICATE", "PRIVATE KEY"];
+        let same = |pem: &str| {
+            let sent = only_blocks(pem, &LABELS);
+            for l in LABELS {
+                assert!(pem_blocks(pem, l) == pem_blocks(&sent, l), "{l}");
+            }
+        };
+        let bundle = include_str!("../tests/fixtures/test-bundle.pem");
+        same(&format!(
+            "{TEST_CERT_PEM}-----BEGIN CERTIFICATE-----\nMAAA\n-----END CERTIFICATE----\n{bundle}"
+        ));
+        for seed in 0..4_000 {
+            let bad = Rng(seed).damaged(bundle.as_bytes());
+            same(&String::from_utf8_lossy(&bad));
+        }
+    }
+
+    /// PEM text by its rules, with anything between the blocks, gives back
+    /// every block in order.
+    #[test]
+    fn prop_pem_blocks_come_back_in_order() {
+        use crate::test_rng::Rng;
+        for seed in 0..2_000 {
+            let r = &mut Rng(seed);
+            let blocks: Vec<Vec<u8>> = (0..r.next(4)).map(|_| r.bytes(150)).collect();
+            let mut pem = String::new();
+            for b in &blocks {
+                pem.push_str(&r.text(
+                    &[
+                        "\n",
+                        "Bag Attributes",
+                        " ",
+                        "-----",
+                        "subject=CN = x",
+                        "BEGIN",
+                    ],
+                    4,
+                ));
+                pem.push('\n');
+                let mut one = to_pem("CERTIFICATE", b);
+                if r.next(2) == 0 {
+                    one = one.replace('\n', "\r\n");
+                }
+                pem.push_str(&one);
+                if r.next(3) == 0 {
+                    pem.push_str(&to_pem("PRIVATE KEY", &r.bytes(40)));
+                }
+            }
+            assert_eq!(
+                pem_blocks(&pem, "CERTIFICATE"),
+                blocks,
+                "seed {seed}: {pem}"
+            );
+        }
     }
 
     #[test]

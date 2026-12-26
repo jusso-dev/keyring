@@ -18,6 +18,8 @@ export type ClearAfterAttr =
   | 'abc'
   | 'missing'
 export type ClipboardMode = 'full' | 'no_read' | 'refuse_read' | 'no_clipboard'
+/** How the system's clipboard keeps a line break. Windows keeps LF as CR LF. */
+export type LineBreaks = 'lf' | 'crlf'
 export type OpenerMode =
   | 'none'
   | 'cross_origin'
@@ -71,6 +73,7 @@ export interface RevealHistory {
   mode: PanelMode
   clearAfterAttr: ClearAfterAttr
   clipboardMode: ClipboardMode
+  lineBreaks: LineBreaks
   openerMode: OpenerMode
   useTarget: '' | 'value' | 'passphrase'
   initialFocus: InitialFocus
@@ -80,12 +83,18 @@ export interface RevealHistory {
   actions: Array<RevealAction>
 }
 
+/** What readText gives back after `text` was written, on such a system. */
+function kept(text: string, lineBreaks: LineBreaks): string {
+  return lineBreaks === 'crlf' ? text.split('\n').join('\r\n') : text
+}
+
 const secretValueArb = fc.constantFrom(
   's3cret-alpha',
   'p@ss-bravo-99',
   'token_charlie_!#',
   'ssh-delta-line',
   'key-echo-42',
+  'pem-line-one\npem-line-two\n',
 )
 
 const externalCopyArb = fc.constantFrom(
@@ -208,6 +217,7 @@ export const revealHistoryArb: fc.Arbitrary<RevealHistory> = fc.record({
     'refuse_read',
     'no_clipboard',
   ),
+  lineBreaks: fc.constantFrom<LineBreaks>('lf', 'crlf'),
   openerMode: fc.constantFrom<OpenerMode>(
     'none',
     'cross_origin',
@@ -530,7 +540,10 @@ class VirtualClipboard {
   pendingReads: Array<() => void> = []
   readText?: () => Promise<string>
 
-  constructor(mode: ClipboardMode) {
+  constructor(
+    mode: ClipboardMode,
+    private readonly lineBreaks: LineBreaks,
+  ) {
     if (mode === 'refuse_read') this.readMode = 'refuse'
     if (mode !== 'no_read' && mode !== 'no_clipboard') {
       this.readText = () => {
@@ -560,8 +573,7 @@ class VirtualClipboard {
         return Promise.reject(new Error('copy refused'))
       }
       if (outcome === 'ok_sync') {
-        this.writes.push(t)
-        this.text = t
+        this.land(t)
         return Promise.resolve()
       }
       return new Promise<void>((resolve, reject) => {
@@ -574,17 +586,20 @@ class VirtualClipboard {
       })
     }
     if (this.refuseWrites) return Promise.reject(new Error('not focused'))
-    this.writes.push(t)
-    this.text = t
+    this.land(t)
     return Promise.resolve()
+  }
+
+  private land(t: string): void {
+    this.writes.push(t)
+    this.text = kept(t, this.lineBreaks)
   }
 
   settleNextWrite(): boolean {
     const w = this.pendingWrites.shift()
     if (!w) return false
     if (w.succeed && !this.refuseWrites) {
-      this.writes.push(w.text)
-      this.text = w.text
+      this.land(w.text)
       w.resolve()
     } else {
       w.reject(new Error('async copy refused'))
@@ -624,7 +639,7 @@ export async function runRevealDriver(
   const clipboard =
     history.clipboardMode === 'no_clipboard'
       ? null
-      : new VirtualClipboard(history.clipboardMode)
+      : new VirtualClipboard(history.clipboardMode, history.lineBreaks)
 
   const doc: StubDocument = {
     activeElement: null,
@@ -1237,6 +1252,16 @@ export function effectiveDelayOf(attr: ClearAfterAttr): number {
   return n > 0 ? n : 30
 }
 
+/** Actions that put nothing new in the status region while the panel shows. */
+const SAYS_NOTHING: ReadonlySet<RevealAction['kind']> = new Set([
+  'tick',
+  'advance_ms',
+  'external_copy',
+  'set_write_refusal',
+  'set_read_mode',
+  'extend',
+])
+
 export function modelReveal(history: RevealHistory): RevealModelOutput {
   const delay = effectiveDelayOf(history.clearAfterAttr)
   const hasClipboard = history.clipboardMode !== 'no_clipboard'
@@ -1286,6 +1311,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
   let timerNext = now + 1000
 
   // 2. Clipboard state
+  const keep = (text: string) => kept(text, history.lineBreaks)
   let clipText = ''
   let refuseWrites = false
   let readMode: 'normal' | 'refuse' | 'stall' | 'defer' =
@@ -1319,6 +1345,10 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     | 'prefix_base'
     | null = null
   let useHandoffPending = false
+  // When the live region has said that the form is gone: 100 ms after the
+  // click, as for everything it says. Owed from then on, until something else
+  // may be said.
+  let goneDue: number | null = null
 
   const finishClearWithReadResult = (holdsOurs: boolean): boolean => {
     clearInFlight = false
@@ -1387,7 +1417,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       if (readMode === 'refuse') {
         return finishClearWithReadResult(true)
       }
-      const holdsOurs = trackedValue !== null && clipText === trackedValue
+      const holdsOurs = trackedValue !== null && clipText === keep(trackedValue)
       return finishClearWithReadResult(holdsOurs)
     }
     return finishClearWithReadResult(true)
@@ -1410,7 +1440,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     const snapshot = deferredCapturedText ?? clipText
     const holdsOurs =
       readMode === 'refuse' ||
-      (trackedValue !== null && snapshot === trackedValue)
+      (trackedValue !== null && snapshot === keep(trackedValue))
     const done = finishClearWithReadResult(holdsOurs)
     flushExits(nowMs, done)
     return true
@@ -1460,6 +1490,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     expectedCopiedPayload: string | null,
     expectVisibleAfterUseGone: boolean,
     checkUseSuccessStatus: boolean,
+    goneSaid: boolean,
   ): StepExpectation => {
     let clipboardExpectation: 'cleared' | 'preserved' | 'any' = 'any'
     if (
@@ -1502,7 +1533,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       expectedWindowClosed: hasUse ? windowClosed : null,
       expectVisibleAfterUseGone,
       expectedUseGoneStatus:
-        expectVisibleAfterUseGone && history.hasStatusRegion,
+        goneSaid && history.hasStatusRegion,
       expectedUseSuccessStatus:
         checkUseSuccessStatus && history.hasStatusRegion
           ? useHandoffSettledStatus
@@ -1522,7 +1553,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
   // Init (driver advances 150 ms after load)
   advanceVirtualTime(150)
   const steps: Array<StepExpectation> = [
-    makeExpectation(0, null, null, false, false),
+    makeExpectation(0, null, null, false, false, false),
   ]
 
   for (let i = 0; i < history.actions.length; i++) {
@@ -1531,6 +1562,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     let expectedCopiedPayload: string | null = null
     let expectVisibleAfterUseGone = false
     let checkUseSuccessStatus = false
+    if (!SAYS_NOTHING.has(a.kind)) goneDue = null
 
     switch (a.kind) {
       case 'tick': {
@@ -1569,13 +1601,14 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
           if (refuseWrites || a.outcome === 'fail_sync') {
             reached.add('failed-copy')
           } else if (a.outcome === 'ok_sync') {
-            clipText = val
+            clipText = keep(val)
             trackedValue = val
+            if (clipText !== val) reached.add('windows-line-breaks')
             clipState = 'owned'
             userOverwroteAfterOwn = false
             deadline = now + delay * 1000
             secsText = String(delay)
-            expectedCopiedPayload = val
+            expectedCopiedPayload = keep(val)
             reached.add('copied')
             if (a.postWaitMs === 0) reached.add('quick-copy-no-wait')
           } else {
@@ -1591,14 +1624,15 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         const w = pendingWrites.shift()
         if (w) {
           if (w.succeed && !refuseWrites) {
-            clipText = w.text
+            clipText = keep(w.text)
             trackedValue = w.text
+            if (clipText !== w.text) reached.add('windows-line-breaks')
             userOverwroteAfterOwn = false
             if (visible) {
               clipState = 'owned'
               deadline = now + delay * 1000
               secsText = String(delay)
-              expectedCopiedPayload = w.text
+              expectedCopiedPayload = keep(w.text)
             } else {
               reached.add('pending-copy-raced-hide')
               clipState = 'owned'
@@ -1733,6 +1767,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
             }
           } else {
             expectVisibleAfterUseGone = true
+            goneDue = now + 100
             reached.add('use-value-opener-gone')
           }
           if (a.postWaitMs > 0) advanceVirtualTime(a.postWaitMs)
@@ -1760,6 +1795,8 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       }
     }
 
+    const goneSaid = goneDue !== null && visible && now >= goneDue
+    if (goneSaid || !visible) goneDue = null
     steps.push(
       makeExpectation(
         i + 1,
@@ -1767,11 +1804,13 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
         expectedCopiedPayload,
         expectVisibleAfterUseGone,
         checkUseSuccessStatus,
+        goneSaid,
       ),
     )
   }
 
   // Final drain matching the driver
+  if (pendingWrites.length > 0 || clearInFlight) goneDue = null
   let progress = true
   while (progress) {
     progress = false
@@ -1779,7 +1818,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
       progress = true
       const w = pendingWrites.shift()!
       if (w.succeed && !refuseWrites) {
-        clipText = w.text
+        clipText = keep(w.text)
         trackedValue = w.text
         userOverwroteAfterOwn = false
         if (visible) {
@@ -1813,6 +1852,7 @@ export function modelReveal(history: RevealHistory): RevealModelOutput {
     null,
     false,
     false,
+    goneDue !== null && visible,
   )
 
   return {

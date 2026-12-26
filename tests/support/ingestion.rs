@@ -93,6 +93,10 @@ pub(crate) async fn start() -> MockIngestion {
     MockIngestion { addr, state }
 }
 
+/// In the script: 200 with a page of HTML, as a proxy that blocks the
+/// address answers.
+pub(crate) const WEB_PAGE: u16 = 0;
+
 async fn ingest(
     State(s): State<Arc<IngestionState>>,
     Path((dcr, stream)): Path<(String, String)>,
@@ -150,6 +154,9 @@ async fn ingest(
     let scripted = s.script.lock().unwrap().pop_front();
     if let Some(code) = always {
         return StatusCode::from_u16(code).unwrap().into_response();
+    }
+    if let Some((WEB_PAGE, _)) = scripted {
+        return axum::response::Html("<h1>Blocked by your organisation</h1>").into_response();
     }
     if let Some((code, retry)) = scripted {
         let mut res = StatusCode::from_u16(code).unwrap().into_response();

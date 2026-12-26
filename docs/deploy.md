@@ -36,7 +36,7 @@ Use the image by digest (`<registry>/keyring@sha256:...`) in the templates, so a
 
 ### Or use a published image
 
-This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed CI, repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
+This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed CI's four required checks (Rust, supply chain, Bicep and container), repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
 
 ```
 ghcr.io/jusso-dev/keyring@sha256:<digest>
@@ -50,7 +50,7 @@ gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> --repo jus
 
 There is no `latest` tag. If the package is public, Azure Container Apps and App Service can pull it without registry credentials. If you use a private registry, copy the image into it by digest, then run the check above against the original.
 
-**Private Azure Container Registry:** the app pulls with its managed identity. Set `useManagedIdentityForRegistry = true` (App Service) or `registryServer = '<name>.azurecr.io'` (Container Apps), and give the identity `AcrPull` on the registry. The identity exists after the config-only deploy in step 3, so grant AcrPull between the two runs:
+**Private Azure Container Registry:** the app pulls with its managed identity. Set `useManagedIdentityForRegistry = true` (App Service) or `registryServer = '<name>.azurecr.io'` (Container Apps), and give the identity `AcrPull` on the registry. The identity exists after the config-only deploy in step 3, so on Container Apps grant AcrPull between the two runs. On App Service, which has one run, deploy, grant it, then restart the app:
 
 ```sh
 az role assignment create --role AcrPull \
@@ -115,7 +115,7 @@ Keyring is a console for secrets, so it must only be reachable from networks you
 | --- | --- | --- |
 | App Service | `inboundPrivateEndpointSubnetId` (and `appPrivateDnsZoneId`): public access is turned off | `allowedIpRanges`: everything else is refused, the deployment (SCM) site included |
 | Container Apps | `ingress = 'internal'` with `infrastructureSubnetId` | `ingress = 'external'` with `allowedIpRanges` |
-| VM | Always private: no public IP, and the NSG allows only `allowedProxySourcePrefix` | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
+| VM | Always private: no public IP, and the NSG allows only `allowedProxySourcePrefix`, your reverse proxy's own range (required: one IPv4 CIDR, /16 or narrower), and Azure's load balancer probe | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
 
 `allowedIpRanges` takes one IPv4 CIDR per entry, /16 or narrower (a /32 for one address), with no commas, so no list can add up to the whole internet. Terraform has the same rules as `allowed_ip_ranges` and `inbound_private_endpoint_subnet_id`.
 
@@ -123,12 +123,14 @@ Sign-in still works over a private address: the browser goes to Entra ID and com
 
 ### Internal Container Apps
 
-With `ingress = 'internal'` the environment only gets a private address in your VNet. The app still accepts traffic from outside the environment, so browsers in that VNet (or networks peered with it, or connected over VPN) can reach it; the internet can't.
+With `ingress = 'internal'` the environment only gets a private address in your VNet. That is settled when the environment is made: Azure [can't change its network type afterwards](https://learn.microsoft.com/azure/container-apps/networking), so on a deployment that is external, or has no subnet, setting `ingress` or `infrastructureSubnetId` fails. Delete the app and its environment first (`az containerapp delete -g <rg> -n <name>`, then `az containerapp env delete -g <rg> -n <name>-env`), then deploy again. The config vault, with the secrets, and the identity stay. The new environment has another default domain and address, so set `appBaseUrl` to it if you use the default host name, and redo the redirect URIs, DNS records and certificate that name the old one. Keyring is down in between.
+
+ The app still accepts traffic from outside the environment, so browsers in that VNet (or networks peered with it, or connected over VPN) can reach it; the internet can't.
 
 The environment's default domain, for example `<random>.<region>.azurecontainerapps.io`, has no public DNS record. People's machines need a private DNS zone of that name with a wildcard record pointing at the environment's address. Either:
 
 - set `privateDnsVnetId` to the VNet people's DNS is resolved in (often a hub VNet), and the template creates and links the zone, or
-- do it yourself from the `defaultDomain` and `staticIp` outputs:
+- do it yourself from the `defaultDomain` and `staticIp` outputs (`default_domain` and `static_ip` in Terraform):
 
   ```sh
   az network private-dns zone create -g <rg> -n <defaultDomain>
@@ -144,8 +146,11 @@ App Service (`infra/app-service/main.bicep`):
 
 | Parameter | What it's for | Default |
 | --- | --- | --- |
-| `name` | Short name used in resource names | Required |
+| `name` | Short name used in resource names. On App Service the site is `<name>.azurewebsites.net`, and with email the resource `<name>-acs` too, so nobody else on Azure may have it | Required |
 | `image` | Image by digest | Required |
+| `useFederatedCredential` | Sign in with the managed identity in place of a client secret (README step 2, option B). Add the federated credential to the app registration first. Container Apps has it too | `false` |
+| `replicas`, `writeLockAccount` | Copies to run, and the existing storage account for shared write claims that more than one needs. See **Concurrent writes** below | `1`, empty |
+| `zoneRedundant` | Spread the plan over availability zones. Needs a Premium v2 or v3 plan and at least 2 `replicas` (3 in some regions) | `false` |
 | `useManagedIdentityForRegistry` | Pull from a private ACR with the app's identity | `false` |
 | `clientId` | App registration's client ID | Required |
 | `appBaseUrl` | Public URL, matching the redirect URI | Required |
@@ -166,15 +171,16 @@ App Service (`infra/app-service/main.bicep`):
 | `requireOwner` | Sets `KEYRING_REQUIRE_OWNER=true`: no item created or edited without an owner (see Owners) | `false` |
 | `sharing` | Sets `KEYRING_SHARING=true`: Share on a secret's page. Needs the Microsoft Graph permissions in the README's app registration step 4 | `false` |
 | `shareMaxDays` | Sets `KEYRING_SHARE_MAX_DAYS`, the longest a share may last (1 to 365). `0` keeps Keyring's default of 30 | `0` |
-| `eventGridAudience` | Sets `KEYRING_EVENTGRID_AUDIENCE` when `expiry` is in `notifyTypes`. Set it to the client ID if the app registration issues v2 access tokens (`requestedAccessTokenVersion` 2), and use the same value for `entraAudience` in `infra/alerts` | Empty (`api://<client ID>`) |
+| `eventGridAudience`, `eventGridSubscriptions` | No effect: they are for `expiry` in `notifyTypes`, which this template refuses. On a Keyring you host another way, set `KEYRING_EVENTGRID_AUDIENCE` and `KEYRING_EVENTGRID_SUBSCRIPTIONS` yourself (see [alerts.md](alerts.md#expiry-emails-from-keyring)) | Empty |
 | `staleAfterDays` | Sets `KEYRING_STALE_AFTER_DAYS`, the days before the "Not changed in over a year" badge. `0` leaves it unset | `0` (365 days) |
 | `expiryWarnDays` | Sets `KEYRING_EXPIRY_WARN_DAYS`, the days before expiry when an item counts as expiring soon. `0` leaves it unset | `0` (30 days) |
-| `logAnalyticsWorkspaceId` | Send the container's output and HTTP logs to this workspace (see Logs) | None (7 days on the app's own storage) |
+| `logAnalyticsWorkspaceId` | Send the container's output to this workspace (see Logs) | None (7 days on the app's own storage) |
 | `auditWorkspaceId` | Turn on the audit sink, writing to `KeyringAudit_CL` in this workspace, in any resource group or subscription, and the audit page's Keyring activity view, which reads it (see Logs, "Audit sink" and "Keyring activity") | None (off) |
 | `auditRetentionInDays` | How long `KeyringAudit_CL` keeps rows | `365` |
-| `auditRequired` | Sets `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads while the sink is degraded. Needs `auditWorkspaceId` | `false` |
+| `auditRequired` | Sets `KEYRING_AUDIT_REQUIRED`: refuse reveals, private key downloads, copies to another vault, shares and revokes while the sink is degraded. Needs `auditWorkspaceId` | `false` |
 | `notifyDomain` | Turn on email through Azure Communication Services: `AzureManaged` for an Azure-managed domain, or your own domain name, such as `mail.example.com` (see [Email](#email)) | None (off) |
 | `notifyDataLocation` | Where ACS keeps its data at rest | `Australia` |
+| `notifyDomainVerified` | Only for your own domain: `false` for the first deployment, then `true` once its DNS records are verified (see [Email](#email)) | `true` |
 | `notifyTypes` | Sets `KEYRING_NOTIFY_TYPES`. Needs `notifyDomain` | None (no type on) |
 | `notifyAdmins` | Sets `KEYRING_NOTIFY_ADMINS`. Needs `notifyDomain` | None |
 | `notifyAllowedDomains` | Sets `KEYRING_NOTIFY_ALLOWED_DOMAINS`. Needs `notifyDomain` | None (any domain) |
@@ -198,10 +204,12 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `registryServer` | Private ACR login server, pulled with the app's identity | None (public image) |
 | `configOnly` | Deploy only the config vault and identity (first of two runs) | `false` |
 | `infrastructureSubnetId` | Put the environment in your VNet. Needed for `internal` and for private vaults | None |
+| `customDomains` | Your domain names and their certificates, once they are bound (see [step 5](#5-point-your-address-at-it)): `[{ name, bindingType: 'SniEnabled', certificateId }]` | None |
+| `keepClientSecretEntry` | Keep the old client secret's entry for one deployment while moving to the managed identity (see [Moving an existing deployment](#moving-an-existing-deployment-to-the-managed-identity)) | `false` |
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired`, `clientSecretExpires` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
 
@@ -227,7 +235,10 @@ Run these from a shell that doesn't save history, or clear it afterwards. If you
 
 App Service: restart so it reads the secrets. If you're using the managed identity, first add the federated credential (README step 2, option B), then run the App Service deployment from step 3 again with `useFederatedCredential` set to `true`. A restart alone keeps the old settings, which still point at an `entra-client-secret` you never set, so Keyring wouldn't start.
 
+App Service keeps what it last read from the vault for up to 24 hours, a restart included, so ask it to look again first:
+
 ```sh
+az rest --method post --url "$(az webapp show -g <rg> -n <name> --query id -o tsv)/config/configreferences/appsettings/refresh?api-version=2022-03-01"
 az webapp restart -g <rg> -n <name>
 ```
 
@@ -235,9 +246,9 @@ Container Apps: go on to the second deployment run in step 3.
 
 ## 5. Point your address at it
 
-Add a custom domain and certificate for `appBaseUrl` (**Custom domains** in either service), or use the default host name the deployment printed. If you change `appBaseUrl`, run step 3 again and add `https://<that host>/auth/callback` and `https://<that host>/auth/signed-out` as redirect URIs in the app registration. They must match exactly.
+Add a custom domain and certificate for `appBaseUrl` (**Custom domains** in either service), or use the default host name the deployment printed. On Container Apps, then set the template's `customDomains` to the same name and certificate: a deployment replaces the whole ingress, so without it the next one takes the domain off. The Terraform stack has no setting for this: add an `azurerm_container_app_custom_domain` for the app beside it, and read the next plan before you apply it (whether the provider keeps a domain that was bound by hand hasn't been tried). If you change `appBaseUrl`, run step 3 again and add `https://<that host>/auth/callback` and `https://<that host>/auth/signed-out` as redirect URIs in the app registration. They must match exactly.
 
-If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address the browser uses, not the one the proxy calls. Keyring ignores `X-Forwarded-*` headers (see the README, "Behind a proxy").
+If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address the browser uses, not the one the proxy calls: Keyring takes its own address from the setting, never from a header. Set `trustedProxyHops` to `2` as well, so audit events have the browser's address and not the gateway's (see [Client address](#client-address)).
 
 ## 6. Check it
 
@@ -276,16 +287,16 @@ What changes the version: adding an optional field, one that is left out of the 
 | `time` | UTC, RFC 3339 with milliseconds |
 | `event_id` | A random UUID for this event |
 | `action` | What was done (list below) |
-| `outcome` | `success`; `denied` (Azure said 401 or 403); `refused` (Keyring's own check said no); `failed` (anything else) |
-| `reason_code` | Azure's error code, such as `ForbiddenByRbac`, or Keyring's reason: `csrf`, `cross_site`, `typed_name_mismatch`, `purge_disabled`, `managed_item`, `tag_limit` (a bulk tag change would take an item past 15 tags), `no_session`, `invalid_request`, `stale_sign_in`, `id_token_rejected`, on `notify.*` events `status_unknown`, `delivery_failed`, `delivery_canceled`, `rejected`, `gave_up`, `gave_up_maybe_sent`, `queue_full` and `shutdown` (see [Email](#email)), on `notify.webhook` `queued`, `repeat`, `no_recipients`, `validation`, `queue_full`, `recipient_rate_limited`, `rate_limited`, `not_json`, `too_large`, `not_events`, `too_many_events`, `bad_validation`, `bad_event`, `bad_topic`, `subscription_not_allowed`, `bad_recipients` and the token codes `token_missing`, `token_malformed`, `token_algorithm`, `token_signature`, `token_issuer`, `token_audience`, `token_tenant`, `token_expired`, `token_caller`, `token_role` and `token_not_app_only` (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)), `step_up_required` (a sensitive action stopped to ask the person to confirm it's them, see [Step-up](#step-up-before-sensitive-actions)), `step_up_not_met` (that sign-in came back without what was asked for), `audit_unavailable` (`KEYRING_AUDIT_REQUIRED` is on and the audit sink is degraded), `reason_required` (a reason or ticket was asked for and not given, or didn't meet the rules, see [Reasons](#a-reason-before-a-value-is-shown)), `password_policy` (a typed or imported password didn't meet `KEYRING_PASSWORD_POLICY`; which rule isn't recorded, see [Password policy](#password-policy)), `rate_limited` (on `access.request`: the person asked for the same role on the same vault within the hour, nothing sent), `owner_required` (`KEYRING_REQUIRE_OWNER` is on and an item would have been saved, imported or copied without an owner; no address is recorded, see [Owners](#owners)), `reveal_limited` (the item's `keyring-reveal` tag refused a reveal, copy, copy to another vault or private key download, or a bulk change named that tag; nothing about the value is recorded, see the README's Reveal limits), on `share.grant` `share_to_self`, `share_date` (the end date was in the past or past `KEYRING_SHARE_MAX_DAYS`), `share_principal` (not a user or security group Graph found in the tenant) and `share_not_allowed` (a reveal limit on the secret, or a vault with access policies), and `pim_refused` when PIM said no (see [Sharing a secret](#sharing-a-secret)). Also `timeout`, `server_error`, `cancelled` (the browser closed the connection before Keyring answered; check Key Vault's log by `kv_request_id` for whether the call went through), `network`, `unreadable`, `sign_in_again`, `consent_needed`, `entra_unreachable`, or Entra's OAuth error code on a failed sign-in. Never Azure's message |
+| `outcome` | `success`; `denied` (Azure, Entra or PIM said no); `refused` (Keyring's own check said no); `failed` (anything else) |
+| `reason_code` | Azure's error code, such as `ForbiddenByRbac`, or Keyring's reason: `csrf`, `cross_site`, `typed_name_mismatch`, `purge_disabled`, `managed_item`, `tag_limit` (the change, copy, rollback, import or upload would take an item past Key Vault's 15 tags), `no_session`, `invalid_request` (a bad name, field or form; a form that was sent already; or a change left undone because somebody changed the item after the page was shown), `stale_sign_in`, `id_token_rejected`, on `notify.*` events `status_unknown`, `delivery_failed`, `delivery_canceled`, `rejected`, `gave_up`, `gave_up_maybe_sent`, `queue_full` and `shutdown` (see [Email](#email)), on `notify.webhook` `queued`, `repeat`, `no_recipients`, `validation`, `queue_full`, `email_failed` and `email_pending` (the email wasn't accepted, or not yet, so Event Grid sends the event again), `recipient_rate_limited`, `rate_limited`, `not_json`, `too_large`, `not_events`, `too_many_events`, `bad_validation`, `bad_event`, `bad_topic`, `subscription_not_allowed`, `bad_recipients` and the token codes `token_missing`, `token_malformed`, `token_algorithm`, `token_signature`, `token_issuer`, `token_audience`, `token_tenant`, `token_expired`, `token_caller`, `token_role` and `token_not_app_only`, or `keys_unavailable` when Entra's signing keys couldn't be fetched to check the token (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)), `step_up_required` (a sensitive action stopped to ask the person to confirm it's them, see [Step-up](#step-up-before-sensitive-actions)), `step_up_not_met` (that sign-in came back without what was asked for), `audit_unavailable` (`KEYRING_AUDIT_REQUIRED` is on and the audit sink is degraded), `reason_required` (a reason or ticket was asked for and not given, or didn't meet the rules, see [Reasons](#a-reason-before-a-value-is-shown)), `password_policy` (a typed or imported password didn't meet `KEYRING_PASSWORD_POLICY`; which rule isn't recorded, see [Password policy](#password-policy)), `rate_limited` (on `access.request`: the person asked for the same role on the same vault within the hour, nothing sent; on a change: ten tries at the same item in half a minute came to nothing, so Key Vault isn't asked until it is over), `owner_required` (`KEYRING_REQUIRE_OWNER` is on and an item would have been saved, imported or copied without an owner; no address is recorded, see [Owners](#owners)), `reveal_limited` (the item's `keyring-reveal` tag refused a reveal, copy, copy to another vault or private key download, or a bulk change named that tag; nothing about the value is recorded, see the README's Reveal limits), on `share.grant` `share_to_self`, `share_date` (the end date was in the past or past `KEYRING_SHARE_MAX_DAYS`), `share_principal` (not a user or security group Graph found in the tenant) and `share_not_allowed` (a reveal limit on the secret, or a vault with access policies), and `pim_refused` when PIM said no (see [Sharing a secret](#sharing-a-secret)). Also `PendingApproval`, with outcome `success`, on a role, share or revoke that PIM holds until somebody approves it: the request was made, and the approval happens in Azure, with no event of its own here. Also `outcome_unknown` (the change was sent and Azure gave no clear answer, so it may have been made: check Key Vault's log by `kv_request_id`), `item_busy` (another change to the item was in progress, or the shared write claims couldn't be reached, so nothing was sent), `partly_written` or `none_written` (an import, or a value set across environments), `eligibility_changed` (a role's terms changed since the form was opened), `not_applied` (Key Vault took a certificate's new renewal setting and kept the old one), `no_change` (nothing to do: a role that was on already, or an item in a bulk change that was as asked), `mfa_still_needed`, on `access.request` `queue_full`, `recipient_rate_limited`, `no_recipients` and `not_sent`, `timeout`, `server_error`, `cancelled` (Keyring stopped waiting for one item of a bulk change, an import or a value set across environments; check Key Vault's log by `kv_request_id` for whether the call went through. A browser that hangs up doesn't cancel anything: the request runs to its end and is logged as what happened), `network`, `unreadable`, `sign_in_again`, `consent_needed`, `entra_unreachable`, `own_identity` (Keyring couldn't get its own credential from its managed identity), or Entra's OAuth error code on a failed sign-in. Never Azure's message |
 | `actor_oid`, `actor_tid` | The person's Entra object ID and tenant ID, from the verified ID token. The same IDs as in Entra's sign-in logs and Key Vault's diagnostic log |
 | `actor_upn` | The person's sign-in name, if the ID token has one |
 | `session_ref` | A keyed hash of the session ID, so one session's events join up. The cookie value is never logged. The key comes from `SESSION_SECRET`, so it changes when that is rotated |
 | `client_ip` | The browser's address. See "Client address" below |
 | `user_agent` | The browser's user agent, cut to 256 characters |
 | `vault`, `item_kind`, `item_name`, `item_version` | What was acted on. `item_version` is the version read on a reveal, or restored from on a rollback |
-| `kv_request_id` | The `x-ms-client-request-id` Keyring sent on its last Key Vault call for this request. Joins the event to Key Vault's diagnostic log |
-| `reason`, `ticket` | Why the person did it, and the ticket they named, when `KEYRING_REQUIRE_REASON` asked (see [Reasons](#a-reason-before-a-value-is-shown)). The reason has line breaks, tabs, escape and other control characters replaced by a space and is 5 to 200 characters. The ticket matched `KEYRING_REASON_TICKET_PATTERN` and is at most 64 characters. Both are escaped like any other free text in either format. Absent when no reason was asked for | On `role.activate` they are the PIM justification, cleaned the same way and at most 200 characters, and the ticket system and number.
+| `kv_request_id` | The `x-ms-client-request-id` Keyring sent on its last Key Vault call for this request, or for a reveal or a private key download on the read of the value itself. Joins the event to Key Vault's diagnostic log |
+| `reason`, `ticket` | Why the person did it, and the ticket they named, when `KEYRING_REQUIRE_REASON` asked (see [Reasons](#a-reason-before-a-value-is-shown)). The reason has line breaks, tabs, escape and other control characters replaced by a space and is 5 to 200 characters. The ticket matched `KEYRING_REASON_TICKET_PATTERN` and is at most 64 characters. Both are escaped like any other free text in either format. Absent when no reason was asked for. On `role.activate` they are the PIM justification, cleaned the same way and at most 200 characters, and the ticket system and number |
 | `role`, `role_scope`, `role_duration` | On `access.request`: the role definition GUID asked for and, when the vault's resource ID was read, the vault's or item's ARM ID; `item_kind` and `item_name` name the item when the request is for one, and `reason` and `ticket` are as typed, cleaned as for other reasons. On `role.activate` and `role.deactivate`: the role definition GUID, the ARM scope it was turned on or off at, and (activate only) the time asked for in ISO 8601, such as `PT1H30M`. Added in schema version 1 as optional fields, so older readers can ignore them |
 | `notify_type`, `notify_recipient_count`, `notify_recipients` | On `notify.sent` and `notify.failed`: the notification type (such as `expiry`), how many recipients the email had, and, only with `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true`, their addresses separated by commas. `notify_type` is also on `notify.webhook`. Added in schema version 1 as optional fields |
 | `share_principal_id`, `share_principal_type`, `share_until`, `share_path` | On `share.grant` and `share.revoke`: the object ID shared with or revoked from, `user`, `guest` or `group`, the end date (`YYYY-MM-DD`, grant only), and `pim` or `plain` for how the share was made. `role` is the Key Vault Secrets User GUID and `role_scope` the secret's ARM scope. Columns `SharePrincipalId`, `SharePrincipalType`, `ShareUntil` and `SharePath`. Added in schema version 1 as optional fields. Never a display name or an address |
@@ -296,13 +307,13 @@ What changes the version: adding an optional field, one that is left out of the 
 
 Actions: `secret.reveal`, `secret.create`, `secret.set`, `secret.update`, `secret.enabled.set`, `secret.rollback`, `secret.delete`, `secret.recover`, `secret.purge`, `secret.import`, `secret.bulk_update`, `secret.copy.read`, `secret.copy.write`, `secret.multi_env_set`, `certificate.download_private_key`, `certificate.upload`, `certificate.create`, `certificate.pending.cancel`, `certificate.renewal.set`, `certificate.enabled.set`, `certificate.update`, `certificate.delete`, `certificate.recover`, `certificate.purge`, `certificate.bulk_update`, `key.create`, `key.rotate`, `key.rotation_policy.set`, `key.enabled.set`, `key.update`, `key.delete`, `key.recover`, `key.purge`, `key.bulk_update`, `role.activate` and `role.deactivate` (a PIM role turned on or off from Keyring, see the README's role table), `access.request` (a person asked the vault's owners for a role, see [Access requests](#access-requests)), `share.grant` and `share.revoke` (see [Sharing a secret](#sharing-a-secret); a share Keyring refuses is `share.grant` with outcome `refused` and a reason code, as every other refusal is, rather than a separate `share.refused` action), `session.sign_in`, `session.sign_in_failed`, `session.sign_out`, `session.expired`, `request.refused` for a form post refused before Keyring knew what it was for (a cross-site post, or one with no session), `notify.sent` and `notify.failed` for each email (see [Email](#email)), and `notify.webhook` for each request to `/hooks/eventgrid` that reaches the token check, whatever the outcome, except requests with a bad token over the 60 a minute counter (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)). `notify.webhook` has no `actor_*`, `session_ref`, `user_agent` or address fields: the caller is Event Grid, checked by its Entra token.
 
-`secret.import` is written once for the import request, and once more for each secret it writes, with that secret's `item_name` and its own outcome.
+`secret.import` is written once for the import request, and once more for each secret it writes, with that secret's `item_name` and its own outcome. `secret.multi_env_set` is written once for a value set across environments, and a `secret.create` or `secret.set` for each vault it goes to.
 
 `secret.bulk_update`, `certificate.bulk_update` and `key.bulk_update` work the same way: one event for the request (`success`, or `failed` or `denied` with `partly_changed` or `none_changed`), and one for each item Keyring reached Key Vault for, with its `item_name` and its own outcome. An item already as asked is `success` with `no_change`; a certificate's backing secret or key is `refused` with `managed_item`; an item already at 15 tags is `refused` with `tag_limit`. The review page before it writes none.
 
-A copy to another vault writes two events. `secret.copy.read` is the request's own, on the source vault and name, with the version read: `success` once the value was read, even if the write then failed. `secret.copy.write` is on the target vault and name, with the new version, or `denied` or `failed` with Key Vault's code. A refusal before the read (form token, step-up, reason, `audit_unavailable`, a target vault you can't see, a deleted target name) is a `secret.copy.read` event only, and nothing reached Key Vault. The reason and ticket go on both.
+A copy to another vault writes two events. `secret.copy.read` is the request's own, on the source vault and name, with the version read: `success` once the value was read, even if the write then failed. `secret.copy.write` is on the target vault and name, with the new version, or `denied` or `failed` with Key Vault's code. A refusal before the read (form token, step-up, reason, `audit_unavailable`, a target vault you can't see, a deleted target name) is a `secret.copy.read` event only, and no value was read. Key Vault's log may still show Keyring reading the secret's properties to check its reveal limit. The reason and ticket go on both.
 
-`session.sign_in_failed` has no `actor_*` fields: Keyring only believes who someone is once the ID token has passed every check. Entra's own sign-in log has the rest. `session.expired` is written when Keyring finds or sweeps an expired session, up to a minute after it ran out.
+`session.sign_in_failed` has no `actor_*` fields, but for a step-up that came back without what was asked for (`step_up_not_met`): Keyring only believes who someone is once the ID token has passed every check. Entra's own sign-in log has the rest. `session.expired` is written when a session ends other than by signing out. With no `reason_code` it ran out of time, and Keyring found or swept it, up to a minute later. `replaced` means the same browser signed in again, as every step-up does, and `too_many_sessions` that a new sign-in needed the room.
 
 Pages that only read names and properties (lists, search, expiry, vault health, the audit pages) write no audit event. Each request is still in the request line.
 
@@ -324,14 +335,15 @@ With `0` Keyring ignores the header and records the socket peer, which behind a 
 | Host | Where | Table |
 | --- | --- | --- |
 | Container Apps | The Log Analytics workspace the template creates (`<name>-logs`) | `ContainerAppConsoleLogs_CL` (or `ContainerAppConsoleLogs` if the environment uses diagnostic settings) |
-| App Service, with `logAnalyticsWorkspaceId` | That workspace, through a diagnostic setting | `AppServiceConsoleLogs`, and `AppServiceHTTPLogs` for the front end's own request log |
-| App Service, without it | The app's own file system, kept 7 days. See them with `az webapp log tail` or download with `az webapp log download` | None |
+| App Service, with `logAnalyticsWorkspaceId` | That workspace, through a diagnostic setting | `AppServiceConsoleLogs`. The front end's own request log, `AppServiceHTTPLogs`, is left off: it records query strings, which hold search text, filters and names people looked up to share with, and it has a column for cookies |
+| App Service, without it | The app's own file system, kept 7 days. See them with `az webapp log tail` or download with `az webapp log download`, from a network in `allowedIpRanges` or one that reaches the private endpoint: both go through the deployment (SCM) site, which the templates close to the rest, Cloud Shell included | None |
+| VM | The systemd journal on the VM's own disk. See it with `az vm run-command invoke -g <rg> -n <name>-vm --command-id RunShellScript --scripts "journalctl -u keyring --no-pager \| tail -50"`. It goes when the VM is replaced, as for every new setting or image | None |
 
-Without a workspace, App Service's file log is the only record of who revealed what, and it's short. Use a workspace for anything you'd want to look back on.
+Without a workspace, App Service's file log or the VM's journal is the only record of who revealed what, and it doesn't last. Use a workspace for anything you'd want to look back on: on a VM that is the [audit sink](#audit-sink), `auditWorkspaceId`.
 
 ### Audit sink
 
-The audit sink also sends Keyring's own audit events straight to a custom table, `KeyringAudit_CL`, in a Log Analytics workspace, through the [Azure Monitor Logs Ingestion API](https://learn.microsoft.com/azure/azure-monitor/logs/logs-ingestion-api-overview). It is separate from the console log tables above, keeps its own retention, and gives Sentinel typed columns. It works on any host where Keyring has its managed identity's local token service: App Service and Container Apps today.
+The audit sink also sends Keyring's own audit events straight to a custom table, `KeyringAudit_CL`, in a Log Analytics workspace, through the [Azure Monitor Logs Ingestion API](https://learn.microsoft.com/azure/azure-monitor/logs/logs-ingestion-api-overview). It is separate from the console log tables above, keeps its own retention, and gives Sentinel typed columns. It works on any host where Keyring has its managed identity's local token service: App Service, Container Apps and Azure VMs today.
 
 Three things are easy to mix up:
 
@@ -339,23 +351,23 @@ Three things are easy to mix up:
 - **The audit sink**: the same events, also sent to `KeyringAudit_CL`. Optional.
 - **Key Vault's audit log**: what Key Vault writes for every call it receives, which Keyring's audit pages read as you.
 
-**Turning it on with the templates.** Set `auditWorkspaceId` to a workspace's resource ID: the one the Container Apps template makes, or an existing Sentinel workspace in any resource group or subscription you can deploy to. `infra/modules/audit-sink.bicep` then makes, in that workspace's resource group:
+**Turning it on with the templates.** Set `auditWorkspaceId` to the resource ID of a workspace that exists: a Sentinel workspace in any resource group or subscription you can deploy to, or the one the Container Apps template makes. For that one, deploy without `auditWorkspaceId` first, then set it and deploy again. `infra/modules/audit-sink.bicep` then makes, in that workspace's resource group:
 
 - the `KeyringAudit_CL` table, kept for `auditRetentionInDays` (default 365)
 - a data collection rule of kind `Direct`, so no separate data collection endpoint is needed, with a stream for the table and a transform that sets `TimeGenerated` from the event's `time`
 - **Monitoring Metrics Publisher** on that one rule for Keyring's managed identity (`<name>-id`). Nothing else, and no role for any person
 
-and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM`, `KEYRING_AUDIT_REQUIRED` and `KEYRING_AUDIT_WORKSPACE_ID` on the app. Whoever deploys needs to be able to assign roles on the rule (Owner or User Access Administrator on that resource group). Role assignments can take a few minutes to apply, so the first events may be retried until it does.
+and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM`, `KEYRING_AUDIT_REQUIRED` and `KEYRING_AUDIT_WORKSPACE_ID` on the app. Whoever deploys needs to be able to assign roles on the rule and to make the table and the rule (Owner, or User Access Administrator plus Contributor, on that resource group). Role assignments can take a few minutes to apply, so the first events may be retried until it does.
 
 **Who writes and who is named.** Keyring writes every row as its managed identity, and nothing else: no client secret, no second app registration, and never the signed-in person's token. Each row names the person who acted in `ActorObjectId`, `ActorTenantId` and `ActorUpn`, taken from Keyring's verified session at the moment of the action. They are empty only when nobody was signed in, such as a failed sign-in. `WriterIdentityClientId`, `KeyringInstance` and `KeyringVersion` name the writer. Only Keyring's identity can add rows, and no identity Keyring has can read, change or delete them.
 
-**Columns.** The schema version 1 fields as columns: `TimeGenerated` (from `time`), `EventId`, `SchemaVersion`, `Action`, `Outcome`, `ReasonCode`, `ActorObjectId`, `ActorTenantId`, `ActorUpn`, `SessionRef`, `ClientIp`, `UserAgent`, `Vault`, `ItemKind`, `ItemName`, `ItemVersion`, `KvRequestId`, `Reason`, `Ticket`, `Role`, `RoleScope`, `RoleDuration`, `NotifyType`, `NotifyRecipientCount`, `NotifyRecipients`, plus the writer columns. A workspace set up before a column was added needs the template run again, or Logs Ingestion drops that field from each row (the rest of the row still arrives). The list lives in `COLUMNS` in `src/audit/sink.rs`, and a test fails if the module or the event fields drift from it.
+**Columns.** The schema version 1 fields as columns: `TimeGenerated` (from `time`), `EventId`, `SchemaVersion`, `Action`, `Outcome`, `ReasonCode`, `ActorObjectId`, `ActorTenantId`, `ActorUpn`, `SessionRef`, `ClientIp`, `UserAgent`, `Vault`, `ItemKind`, `ItemName`, `ItemVersion`, `KvRequestId`, `Reason`, `Ticket`, `Role`, `RoleScope`, `RoleDuration`, `NotifyType`, `NotifyRecipientCount`, `NotifyRecipients`, `NotifyEventCount`, `RevealLimitFrom`, `RevealLimitTo`, `SharePrincipalId`, `SharePrincipalType`, `ShareUntil`, `SharePath`, plus the writer columns. A workspace set up before a column was added needs the template run again, or Logs Ingestion drops that field from each row (the rest of the row still arrives). The list lives in `COLUMNS` in `src/audit/sink.rs`, and a test fails if the module or the event fields drift from it.
 
-**Sending.** One background task sends a batch every 5 seconds, or as soon as 500 events are waiting, gzipped and under the API's 1 MB a call. A 429 or 5xx is retried with backoff, honouring `Retry-After`. A 401 or 403 (the identity lost its role) gets a fresh token and is retried. Any other refusal drops that batch and counts it. Up to 10,000 events wait in memory; past that the oldest is dropped and counted. On shutdown (SIGTERM), Keyring sends what is left for up to 10 seconds. Every event is also on standard output, so nothing is lost from the console log while the sink is down. Only status codes and counts are logged, never a row or token.
+**Sending.** One background task sends a batch every 5 seconds, or as soon as 500 events are waiting, gzipped and under the API's 1 MB a call. A 429 or 5xx is retried with backoff, honouring `Retry-After`. A 401 or 403 (the identity lost its role) gets a fresh token and is retried. So does a web page in place of an answer, even with a 200: a proxy that blocks the endpoint hasn't kept the events. Any other refusal drops that batch and counts it. Up to 10,000 events wait in memory; past that the oldest is dropped and counted, or the new one when the oldest is a reveal, copy, share or download that `KEYRING_AUDIT_REQUIRED` let through on the promise of its event. Events with nobody signed in are dropped from 9,000, so a flood of them can't push out the rest. On shutdown (SIGTERM), Keyring sends what is left for up to 10 seconds, straight away even if it was waiting to retry, unless Azure's own `Retry-After` hasn't passed; anything it couldn't send is counted and logged. Every event is also on standard output, so nothing is lost from the console log while the sink is down. Only status codes and counts are logged, never a row or token.
 
-**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Point an availability test or alert at it. `/healthz` stays a liveness check and doesn't change.
+**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Probe it from inside your network: the templates never let Azure Monitor's availability tests in, as those come from the internet. Or alert on Keyring's logs and turn on the [health emails](#health-notices). `/healthz` stays a liveness check and doesn't change.
 
-**Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals and private key downloads while the sink is degraded, with a page that says auditing is unavailable. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
+**Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals, private key downloads, copies to another vault, and sharing or revoking a share while the sink is degraded, with a page that says auditing is unavailable. Revoke in Azure if you can't wait. A rollback goes ahead, since it shows the old value to nobody. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
 
 ### Keyring activity
 
@@ -398,9 +410,12 @@ With `text`:
 ```kusto
 ContainerAppConsoleLogs_CL
 | where TimeGenerated > ago(7d)
-| where Log_s has "kind=audit" and Log_s has "action=secret.reveal"
-| extend actor_oid = extract(@"actor_oid=(\S+)", 1, Log_s), vault = extract(@"vault=(\S+)", 1, Log_s),
-    item = extract(@"item_name=(\S+)", 1, Log_s), outcome = extract(@"outcome=(\S+)", 1, Log_s)
+// What a browser or a person sent (user_agent, ticket, reason) is last on
+// the line. Leave it out, or it could name fields of its own.
+| extend fields = extract(@"^(.*?)( user_agent=| ticket=| reason=|$)", 1, Log_s)
+| where fields has "kind=audit" and fields has "action=secret.reveal"
+| extend actor_oid = extract(@"actor_oid=(\S+)", 1, fields), vault = extract(@"vault=(\S+)", 1, fields),
+    item = extract(@"item_name=(\S+)", 1, fields), outcome = extract(@"outcome=(\S+)", 1, fields)
 | project TimeGenerated, actor_oid, vault, item, outcome
 | order by TimeGenerated desc
 ```
@@ -450,7 +465,9 @@ Key Vault's own diagnostic logs (what the audit view reads) are separate and rec
 
 ## Email
 
-Optional. Keyring can send email notices through Azure Communication Services (ACS), as its managed identity. Each kind of notice (expiry, access requests, watched reads, deletes and bulk changes, role use, health) is added by its own change. So far: `expiry`, pushed by Event Grid to `/hooks/eventgrid` (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)), access requests to a vault's owners (see [Access requests](#access-requests)), and health notices to the admins (see [Health notices](#health-notices)). The others send nothing yet.
+> **ACS Email is being retired.** Microsoft ends it on 30 September 2028, and since 23 October 2026 has limited it for customers who had no Communication Services resource before then ([Microsoft's guide](https://learn.microsoft.com/azure/communication-services/acs-retirement-and-breaking-changes-guide)). Keyring has no other way to send email yet. Expiry email through `infra/alerts` and an action group doesn't use your ACS resource.
+
+Optional. Keyring can send email notices through Azure Communication Services (ACS), as its managed identity. Each kind of notice (expiry, access requests, watched reads, deletes and bulk changes, role use, health) is added by its own change. So far: `expiry`, pushed by Event Grid to `/hooks/eventgrid` (see [Expiry emails from Keyring](alerts.md#expiry-emails-from-keyring)), access requests to a vault's owners (see [Access requests](#access-requests)), and health notices to the admins (see [Health notices](#health-notices)), watched reads, deletes and bulk changes, and role use (see [Activity emails](#activity-emails)), and shares (see [Sharing a secret](../README.md#sharing-a-secret)).
 
 **Turning it on with the templates.** Set `notifyDomain` to `AzureManaged` or to your own domain name. `infra/modules/notify.bicep` then makes, in Keyring's own resource group (so they aren't shared with any other workload):
 
@@ -462,7 +479,7 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_NOTIFY_ACS_ENDPOINT`, `K
 
 **Why that role.** Azure has no "send email" permission under `Microsoft.Communication`, so Read and Write on the Communication Services resource is the narrowest role that can send (Microsoft's managed identity email sample uses the same pair). Write also lets the holder change that one resource's settings, such as its linked domains. The role has no `ListKeys` or `RegenerateKey`, no Email Service permission, no data action and no wildcard. It's assigned to the identity directly, not through an Entra group: group assignments don't work for managed identities with ACS. Keyring uses no access key, connection string or SMTP password, and the templates never read or output one.
 
-**A custom domain.** The template makes the domain but doesn't verify it. In the portal, open the Email Communication Service, then the domain, then **Provision domains**, and add the TXT record it shows (domain ownership), the SPF record (`v=spf1 include:spf.protection.outlook.com -all`, merged with any SPF record you already have) and the two DKIM CNAME records, then select **Verify** for each. Add a DMARC record (`_dmarc.<domain>` TXT, `v=DMARC1; p=quarantine; rua=mailto:<your report address>`) as your mail policy says. Mail from an unverified domain is refused. An Azure-managed domain needs none of this, but its sender address can't be changed and it has the low limits below.
+**A custom domain takes two deployments.** Azure refuses to link a domain before it is verified, and the domain is made by the first deployment. Deploy first with `notifyDomainVerified` set to `false` (`notify_domain_verified` in Terraform), verify the domain as below, then deploy again with `true`. Until then Keyring runs, but its email is refused. In the portal, open the Email Communication Service, then the domain, then **Provision domains**, and add the TXT record it shows (domain ownership), the SPF record (`v=spf1 include:spf.protection.outlook.com -all`, merged with any SPF record you already have) and the two DKIM CNAME records, then select **Verify** for each. Add a DMARC record (`_dmarc.<domain>` TXT, `v=DMARC1; p=quarantine; rua=mailto:<your report address>`) as your mail policy says. Mail from an unverified domain is refused. An Azure-managed domain needs none of this, but its sender address can't be changed and it has the low limits below.
 
 **ACS's own limits.** By default, per subscription: an Azure-managed domain sends at most 5 emails a minute and 10 an hour (fixed); a custom domain 30 a minute and 100 an hour, which a support request can raise once the domain's failure rate is under 1%. At most 50 recipients an email and 10 MB a request. Over a limit, ACS answers 429 with `Retry-After`, which Keyring honours. Keyring's own rate limit below is per recipient, so a busy deployment on a managed domain will meet ACS's limit first: use a custom domain for anything beyond a trial.
 
@@ -479,19 +496,19 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_NOTIFY_ACS_ENDPOINT`, `K
 | `KEYRING_NOTIFY_AUDIT_RECIPIENTS` | `true` to put recipients' addresses on the `notify.*` audit events. Off by default: addresses are personal data |
 | `KEYRING_NOTIFY_OWNER_ON_READ` | With `watched-reads` on: `true` to send watched-read emails to the item's `owner` as well as its `notify` addresses. Off by default. See [Activity emails](#activity-emails) |
 | `KEYRING_EVENTGRID_AUDIENCE` | With `expiry` in the types: the `aud` the Event Grid token on `/hooks/eventgrid` must have, compared exactly. An app ID URI (`api://...` or `https://...`) or a GUID. Default: `api://<ENTRA_CLIENT_ID>`. Refused without `expiry` |
-| `KEYRING_EVENTGRID_SUBSCRIPTIONS` | With `expiry` in the types: subscription IDs (GUIDs), separated by commas, at most 50, whose Key Vaults may send expiry events to `/hooks/eventgrid`. Compared in any case. An event from a vault in another subscription refuses the delivery with `subscription_not_allowed`. Unset, or set to an empty value, accepts any subscription, with a warning at start; set it. The templates set it from `eventGridSubscriptions`, default the deployment's subscription. Refused without `expiry` |
+| `KEYRING_EVENTGRID_SUBSCRIPTIONS` | With `expiry` in the types: subscription IDs (GUIDs), separated by commas, at most 50, whose Key Vaults may send expiry events to `/hooks/eventgrid`. Compared in any case. An event from a vault in another subscription refuses the delivery with `subscription_not_allowed`. Unset, or set to an empty value, accepts any subscription, with a warning at start; set it. The host templates refuse `expiry`, so this is only for a Keyring you host another way. Refused without `expiry` |
 | `KEYRING_NOTIFY_BURST_THRESHOLD` | With `health` on: more than this many refused or denied requests from one person or address in 15 minutes is a burst, 1 to 1000. Default 20. See [Health notices](#health-notices) |
 | `KEYRING_CLIENT_SECRET_EXPIRES` | With `ENTRA_CLIENT_SECRET` only: the secret's expiry date, `YYYY-MM-DD` (Keyring can't read it from Entra). Keyring refuses to start with a malformed date, or with this set and no client secret (signing in with the managed identity has no secret to expire). Without email and `health` on, it is only logged at start |
 
 Each address is parsed strictly: one `name@domain`, no display name, quotes, spaces, commas or line breaks. Keyring refuses to start on one that isn't.
 
-**What an email holds.** The subject is `[Keyring]`, the type, and the item when there is one, such as `[Keyring] Expiry: secret db-password in kv-prod`, so mail rules can route it. The body (plain text and HTML) has a heading, a few lines, the item and vault, who and when, and a link to the item in Keyring. Never a secret value, token, private key, Azure error message or the reason a person typed. Any free text has control and invisible characters taken out, and the HTML part is escaped. Only `to` recipients are used, never cc or bcc. Open and click tracking is off.
+**What an email holds.** The subject is `[Keyring]`, the type, and the item when there is one, such as `[Keyring] Expiry: secret db-password in kv-prod`, so mail rules can route it. The body (plain text and HTML) has a heading, a few lines, the item and vault, who and when, and a link to the item in Keyring. Never a secret value, token, private key or Azure error message. The reason a person typed is only ever in an access request (see [Access requests](#access-requests)). Any free text has control and invisible characters taken out, and the HTML part is escaped. Only `to` recipients are used, never cc or bcc. Open and click tracking is off.
 
-**Sending.** One background task sends each email with `POST /emails:send?api-version=2025-09-01` and a token for `https://communication.azure.com` from Keyring's managed identity. Each email gets a `Repeatability-Request-Id` and `Repeatability-First-Sent`, and every retry sends the same ID, time and body, so ACS can tell a retry from a new email. A 429, 408 or 5xx is retried with backoff, honouring `Retry-After`; a 409 means ACS is still working on the first try and is checked again the same way; a 401 or 403 gets a fresh token and is retried. ACS only remembers a request for five minutes, so an email not accepted by then is given up (a 412 means the same), and is never sent again under a new ID, which could send it twice. Any other refusal drops it. Once accepted, Keyring checks its result at most three times and counts it as delivered, failed or unknown. Up to 1,000 emails wait in memory; when that is full, a new one is refused and the caller is told the queue is full. On shutdown, Keyring sends what is queued for up to 10 seconds.
+**Sending.** One background task sends each email with `POST /emails:send?api-version=2025-09-01` and a token for `https://communication.azure.com` from Keyring's managed identity. Each email gets a `Repeatability-Request-Id` and `Repeatability-First-Sent`, and once a try may have got through, every one after it sends the same ID, time and body, so ACS can tell a retry from a new email. After a clear no (a 429, 401 or 403) nothing was sent, so the next try has a new ID: ACS [answers the same one with the same no](https://learn.microsoft.com/rest/api/communication/repeatable-requests) for five minutes. A 429, 408 or 5xx is retried with backoff, honouring `Retry-After`; a 409 means ACS is still working on the first try and is checked again the same way; a 401 or 403 gets a fresh token and one more try, and a second one drops the email. ACS only remembers a request for five minutes, so an email not accepted by then is given up (a 412 means the same), and is never sent again under a new ID, which could send it twice. An expiry email is the exception: Event Grid is told that it didn't go, and asks again for a day, so one that ACS did take after all can come twice. Any other refusal drops it. A `Retry-After` past the five minutes gives it up without asking again. Once accepted, Keyring checks its result at most three times and counts it as delivered, failed or unknown. Up to 1,000 emails wait in memory; when that is full, a new one is refused and the caller is told the queue is full. On shutdown, Keyring sends what is queued for up to 10 seconds.
 
-**Audit.** Each email gets one audit event: `notify.sent` (`success`, or `status_unknown` when its result wasn't known after three checks) or `notify.failed` (`delivery_failed` or `delivery_canceled` from ACS, `rejected`, `gave_up`, `gave_up_maybe_sent` when a try may have reached ACS, `queue_full` or `shutdown`), with `notify_type`, `notify_recipient_count` and the item. A failed result's message from Azure is never read into an event, email or log line: only the status.
+**Audit.** Each email gets one audit event: `notify.sent` (`success`, or `status_unknown` when its result wasn't known after three checks) or `notify.failed` (`delivery_failed` or `delivery_canceled` from ACS, `rejected`, `gave_up`, `gave_up_maybe_sent` when a try may have reached ACS, even if a later one was refused, `queue_full`, `recipient_rate_limited` once an hour for each person over their limit, or `shutdown`), with `notify_type`, `notify_recipient_count` and the item. A failed result's message from Azure is never read into an event, email or log line: only the status.
 
-**Health.** `/healthz/notify` needs no sign-in and shows `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`). No addresses. It answers 503 while degraded: sending has been failing for over a minute with no success.
+**Health.** `/healthz/notify` needs no sign-in and shows `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`). No addresses. It answers 503 while degraded: sending has been failing for over a minute with no success. With nothing to send there is no success to clear it, so it also ends once nothing has failed for an hour.
 
 ### Access requests
 
@@ -501,14 +518,14 @@ The form at `/v/{vault}/my-access/request` names the role (fixed by the page), t
 
 | What | Where it comes from |
 | --- | --- |
-| To | The vault's `keyring-owners` ARM tag, read as the person from Resource Graph. When it names nobody, or the vault can't be read in time, `KEYRING_NOTIFY_ADMINS`. A vault the person can't see in Resource Graph is "not found" and nothing is sent |
+| To | The vault's `keyring-owners` ARM tag, read as the person from Resource Graph. When it names nobody, or the vault can't be read in time, `KEYRING_NOTIFY_ADMINS`. A vault Resource Graph doesn't list for the person, as with no role on it yet, goes to the admins too when Key Vault shows that it is in this organisation; any other name is "not found" and nothing is sent |
 | Copy | The requester's sign-in name from their session, when it is one plain address. Never an address from the form. It is a separate email with its own wording and no links, so it never shows who the owners or admins are |
 | Allow-list and rate limit | `KEYRING_NOTIFY_ALLOWED_DOMAINS` and `KEYRING_NOTIFY_RATE_PER_HOUR` apply to every recipient, the requester included |
 | Limit | One request per person, vault and role an hour, and at most 10 live requests for one person across every vault and role, in memory, for at most 10,000 at once. A full map refuses new requests rather than forgetting live ones. Over the limit: `refused` with `rate_limited`, nothing sent, and it counts towards the [refusal burst](#health-notices) |
 
-**What the email holds.** The subject `[Keyring] Access request`. Fixed text saying Keyring can't grant access itself; the requester's sign-in name, the role's name, the vault, the scope, the time; links to the vault's **Access control (IAM)** page in the Azure portal (built from `https://portal.azure.com` and the vault's ARM resource ID from Resource Graph, checked as a Key Vault resource ID; the portal's vault list when that wasn't read) and to Keyring's Access view for the vault. The reason and ticket are each in their own labelled field, and only when a mail client couldn't turn them into a link: a reason is quoted only when it has no `@`, no full stop with a letter or digit straight after it (`word.tld`, `www.x`, `10.0.0.1`), no colon with anything but a space after it (`https:`, `mailto:`), and no two slashes in a row, look-alike characters (full-width and ideographic stops, colons, at signs and slashes, and characters that Unicode folds into them, such as `⒈`) included. A ticket is quoted only when it matched `KEYRING_REASON_TICKET_PATTERN` (or, with no pattern set, is up to 32 letters, digits, `-`, `_`, `#` and `/`) and passes the same check. Otherwise the field says one was given and is in Keyring's audit log. The audit event always has the full reason and ticket.
+**What the email holds.** The subject `[Keyring] Access request`. Fixed text saying Keyring can't grant access itself; the requester's sign-in name, the role's name, the vault, the scope, the time; links to the vault's **Access control (IAM)** page in the Azure portal (built from `https://portal.azure.com` and the vault's ARM resource ID from Resource Graph, checked as a Key Vault resource ID; the portal's vault list when that wasn't read) and to Keyring's Access view for the vault. The reason and ticket are each in their own labelled field, and only when a mail client couldn't turn them into a link: a reason is quoted only when it has no `@`, no full stop with a letter or digit straight after it (`word.tld`, `www.x`, `10.0.0.1`), no colon with anything but a space after it (`https:`, `mailto:`), no two slashes in a row, and no phone number (seven digits together, dates aside), look-alike characters (full-width and ideographic stops, colons, at signs and slashes, and characters that Unicode folds into them, such as `⒈`) included. A ticket is quoted only when it matched `KEYRING_REASON_TICKET_PATTERN` (or, with no pattern set, is up to 32 letters, digits, `-`, `_`, `#` and `/`) and passes the same check, phone numbers aside. Otherwise the field says one was given and is in Keyring's audit log. The audit event always has the full reason and ticket.
 
-**What the person sees.** "Sent to the vault's owners", the same page whatever happened to the email (sent, queue full, every recipient over their limit). The page never names the owners or says whether the vault has any. The vault list already shows the `keyring-owners` tag to anyone who can see the vault, so naming them on the form would show nothing new, but the form doesn't.
+**What the person sees.** "Your request was sent", the same page whatever happened to the email (sent, queue full, every recipient over their limit). The page never names the owners or says whether the vault has any. The vault list already shows the `keyring-owners` tag to anyone who can see the vault, so naming them on the form would show nothing new, but the form doesn't.
 
 ### Activity emails
 
@@ -517,12 +534,14 @@ Three types, each on only when named in `KEYRING_NOTIFY_TYPES`. Each sends only 
 | Type | Actions | Who gets it |
 | --- | --- | --- |
 | `watched-reads` | `secret.reveal`, `certificate.download_private_key`, `secret.copy.read`, `secret.rollback` | The item's `notify` addresses, and its `owner` with `KEYRING_NOTIFY_OWNER_ON_READ=true`. An item with neither sends nothing. Read from the tags Keyring already had from the read, with no extra call |
-| `destructive` | `secret.delete`, `certificate.delete`, `key.delete`, `secret.purge`, `certificate.purge`, `key.purge`, and `secret.bulk_update`, `certificate.bulk_update`, `key.bulk_update` | The vault's owners from its `keyring-owners` ARM tag, or `KEYRING_NOTIFY_ADMINS` when it has none or it can't be read. A bulk change is one email for the request, listing up to 50 changed item names and then "and N more"; one that changed some items and not others still sends, for the ones that changed |
-| `role-use` | `role.activate` (once the role is on, not while it waits for approval) and `role.deactivate` | The vault's owners, or the admins, as above. With the role's name, the scope and the duration |
+| `destructive` | `secret.delete`, `certificate.delete`, `key.delete`, `secret.purge`, `certificate.purge`, `key.purge`, and `secret.bulk_update`, `certificate.bulk_update`, `key.bulk_update` | The vault's owners from its `keyring-owners` ARM tag, or `KEYRING_NOTIFY_ADMINS` when it has none or it can't be read. A bulk change is one email for the request, listing up to 50 changed item names and then "and N more"; one that changed some items and not others still sends, for the ones that changed. When Azure gave no clear answer the change may have been made, so the email is sent and says that |
+| `role-use` | `role.activate` and `role.deactivate`. A role that needs approval sends nothing, as Azure turns it on later and Keyring doesn't see it: use PIM's own alerts for those | The vault's owners, or the admins, as above. With the role's name, the scope and the duration |
 
 The person who acted isn't emailed about their own action (compared by mailbox, so case and `+tag` don't matter), unless they are the only address left. Each email says who (their sign-in name, or "an unnamed person" when it isn't one plain address), what (fixed words), when, the client address (only when it parses as an IP address) and links to the vault's audit view (Keyring activity when `KEYRING_AUDIT_WORKSPACE_ID` is set). It never holds a value, a token, a reason, a PIM justification, a description, a tag value or Azure's message: it says a reason or justification was given and that it is on the event in Keyring's audit log. A ticket is shown only when it matches `KEYRING_REASON_TICKET_PATTERN`.
 
-**Set `KEYRING_NOTIFY_ALLOWED_DOMAINS` before turning `watched-reads` on.** Anyone who can write an item's tags can put any address in `notify` and then read the item to send that address mail. Besides the per-recipient limit (`KEYRING_NOTIFY_RATE_PER_HOUR`), one item sends at most 4 watched-read emails an hour. The fourth says it is the last for up to an hour; later reads in that time are in the audit log only. A watched-read email names who read the item. It gives the address they came from only when `KEYRING_NOTIFY_ALLOWED_DOMAINS` is set, since otherwise whoever writes the `notify` tag chooses who learns it. A ticket is shown only when it is letters, digits, `-`, `_` and `#`. A role turned on at a scope above the vault (a resource group or subscription) is sent to the admins as well as the vault's owners.
+**Set `KEYRING_NOTIFY_ALLOWED_DOMAINS` before turning `watched-reads` on.** Anyone who can write an item's tags can put any address in `notify` and then read the item to send that address mail. Besides the per-recipient limit (`KEYRING_NOTIFY_RATE_PER_HOUR`), one item sends at most 4 watched-read emails an hour. The fourth says it is the last for up to an hour; later reads in that time are in the audit log only. The last email one person can have within the hour says so in the same way, whatever items it was about, and the first one Keyring doesn't send them after it is in the audit log as `notify.failed` with `recipient_rate_limited`. A watched-read email names who read the item. It gives the address they came from only when `KEYRING_NOTIFY_ALLOWED_DOMAINS` is set, since otherwise whoever writes the `notify` tag chooses who learns it. A ticket is shown only when it is letters, digits, `-`, `_` and `#`. A role turned on at a scope above the vault (a resource group or subscription) is sent to the admins as well as the vault's owners.
+
+**A watcher can be taken off first.** Whoever can change an item's tags can take an address out of `notify`, in Keyring or outside it, and a read after that tells nobody who was removed. In Keyring any change that writes the item's tags can do it (Edit details, a bulk change, Set a new value, Set across environments), so look for `secret.update`, `secret.bulk_update` and `secret.set`, or `certificate.update` and `certificate.bulk_update`; the events don't say which tags changed. To hear of every read of a secret whatever its tags say, use the log alert for a watched secret ([Access alerts](alerts.md#access-alerts)): it works from Key Vault's own log.
 
 The vault's owners are read from Resource Graph as the signed-in person, after the request has answered, in a task with a 10 second limit, so the action is never slowed or failed by it.
 
@@ -532,11 +551,11 @@ With `health` in `KEYRING_NOTIFY_TYPES`, Keyring emails `KEYRING_NOTIFY_ADMINS` 
 
 | Email | When | What to do |
 | --- | --- | --- |
-| **Keyring's audit sink is failing** | The audit sink has been degraded (see [Audit sink](#audit-sink)) for over five minutes. Says how many events were dropped since then and how many are waiting | Check Keyring's identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. `/healthz/audit` shows the current state. With `KEYRING_AUDIT_REQUIRED` on, reveals and private key downloads are refused until it recovers |
+| **Keyring's audit sink is failing** | The audit sink has been degraded (see [Audit sink](#audit-sink)) for over five minutes. Says how many events were dropped since then and how many are waiting | Check Keyring's identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. `/healthz/audit` shows the current state. With `KEYRING_AUDIT_REQUIRED` on, reveals, private key downloads, copies to another vault, shares and revokes are refused until it recovers |
 | **Keyring's audit sink has recovered** | The sink is sending again after an incident that was emailed. Says roughly how long it failed and how many events were dropped in that time | Nothing, unless events were dropped: those are missing from `KeyringAudit_CL` but are still in Keyring's standard output log |
-| **Many refused requests in a short time** | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) audit events with outcome `refused` or `denied` from one person, or, with nobody signed in, from one client address, within 15 minutes. Names the person by sign-in name (or "an unnamed caller") or the address, the count, and the reason codes seen (such as `step_up_required`, `typed_name_mismatch` or Azure's `ForbiddenByRbac`). Links to that person's activity report, or to the refused requests report | Open the report and check whether it was them: a script with the wrong access, someone looking for what they can reach, a stolen session, or a scanner. You won't get another email about the same person or address until they have had no refusal for 15 minutes |
-| **Keyring's client secret expires soon** | `KEYRING_CLIENT_SECRET_EXPIRES` is 30, 14, 7 or 1 days away. One email at each step | Make a new client secret, set `ENTRA_CLIENT_SECRET` and `KEYRING_CLIENT_SECRET_EXPIRES`, and restart (see [Rotating secrets](#rotating-secrets)), or move to the managed identity |
-| **Keyring's client secret has expired** | The date has passed. One email | As above. Nobody can sign in until it is replaced |
+| **Many refused requests in a short time** | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) requests refused or denied from one person, or, with nobody signed in, from one client address, within 15 minutes. A bulk change or an import counts once, however many items it had. Names the person by sign-in name (or "an unnamed caller") or the address, the count, and the reason codes seen (such as `step_up_required`, `typed_name_mismatch` or Azure's `ForbiddenByRbac`). Links to that person's activity report, which has what Key Vault refused. What Keyring refused itself, and everything with nobody signed in, is only in Keyring's own audit log | Look in the report and in Keyring's audit log, and check whether it was them: a script with the wrong access, someone looking for what they can reach, a stolen session, or a scanner. You won't get another email about the same person or address until they have had no refusal for 15 minutes |
+| **Keyring's client secret expires soon** | `KEYRING_CLIENT_SECRET_EXPIRES` is 30, 14, 7 or 1 days away, or today. One email at each step, tried again each hour until the email service accepts it | Make a new client secret, set `ENTRA_CLIENT_SECRET` and `KEYRING_CLIENT_SECRET_EXPIRES`, and restart (see [Rotating secrets](#rotating-secrets)), or move to the managed identity |
+| **Keyring's client secret has expired** | The day after the date. One email | As above. Nobody can sign in until it is replaced |
 
 Nothing is stored, so after a restart Keyring may send the current step of the secret's expiry once more, and starts each count afresh. A sink incident that began before the restart counts from when Keyring first sees it degraded.
 
@@ -546,12 +565,12 @@ Refusals are counted in memory as each audit event is written, so this works wit
 
 ## Step-up before sensitive actions
 
-Keyring can ask for a stronger or more recent sign-in before it reveals a secret value, downloads a certificate with its private key, rolls a secret back, copies a secret to another vault or purges anything. The person sees "Your organisation asks you to confirm it's you before showing values.", signs in with Microsoft again, and comes back to the same confirmation step. Nothing runs until they confirm again.
+Keyring can ask for a stronger or more recent sign-in before it reveals a secret value, downloads a certificate with its private key, rolls a secret back, copies a secret to another vault, shares one or takes a share back, turns a PIM role on, loosens a reveal limit or purges anything. The person sees "Your organisation asks you to confirm it's you before showing values.", signs in with Microsoft again, and comes back to the same confirmation step. Nothing runs until they confirm again.
 
 Two optional settings, which can be used alone or together. With neither, nothing changes.
 
 - `stepUpAuthContext` (`KEYRING_STEP_UP_AUTH_CONTEXT`): a Conditional Access authentication context ID, `c1` to `c99`. Keyring asks Entra for it with the OpenID Connect `claims` parameter, `{"id_token":{"acrs":{"essential":true,"value":"c1"}}}`, and reads the answer from the `acrs` claim of the verified ID token. Needs Entra ID P1.
-- `stepUpMaxAge` (`KEYRING_STEP_UP_MAX_AGE`): minutes since the person last entered their credentials (the ID token's `auth_time`). Older than that, and Keyring sends them to sign in with `prompt=login` and `max_age`. Works without Conditional Access.
+- `stepUpMaxAge` (`KEYRING_STEP_UP_MAX_AGE`): minutes since the person last entered their credentials (the ID token's `auth_time`). Older than that, and Keyring sends them to sign in with `prompt=login` and `max_age`. Works without Conditional Access. **Add the optional claim `auth_time` to the ID token first** (README, app registration step 3, or the Terraform module, which adds it): without it no sign-in is ever recent enough, and every sensitive action ends at "Couldn't confirm it's you".
 
 A bad value (`c0`, `c100`, `15m`) stops Keyring at start rather than turning the check off.
 
@@ -559,13 +578,13 @@ A bad value (`c0`, `c100`, `15m`) stops Keyring at start rather than turning the
 
 ### Create the authentication context
 
-1. In the Entra admin centre, go to **Protection > Conditional Access > Authentication contexts** and select **New authentication context**.
+1. In the Entra admin centre, go to **Entra ID > Conditional Access > Authentication contexts** and select **New authentication context**.
 2. Give it a name people will understand, such as "Read secret values", and a description. Tick **Publish to apps**.
 3. Note its ID (`c1` to `c99`). That is the value for `stepUpAuthContext`.
 
 ### Create a Conditional Access policy for it
 
-1. Go to **Protection > Conditional Access > Policies** and select **New policy**.
+1. Go to **Entra ID > Conditional Access > Policies** and select **New policy**.
 2. **Users**: the people who use Keyring, or a pilot group first.
 3. **Target resources**: choose **Authentication context** and pick the one you made.
 4. **Grant**: what a sensitive action needs, for example **Require authentication strength** (phishing-resistant MFA) or **Require device to be marked as compliant**.
@@ -582,14 +601,14 @@ Not yet confirmed on a real tenant: whether Entra puts `acrs` in the ID token (w
 
 Keyring can ask for a reason, and optionally a ticket reference, before it shows a value or changes anything. The reason and ticket go on the action's audit event, so the log says why as well as who.
 
-- `requireReason` (`KEYRING_REQUIRE_REASON`): `off` (the default), `reveal` (before a secret value is shown, copied to another vault, or a certificate is downloaded with its private key), or `all` (those, and every create, change, enable or disable, rotation, rollback, delete, recover and purge).
+- `requireReason` (`KEYRING_REQUIRE_REASON`): `off` (the default), `reveal` (before a secret value is shown, copied to another vault or shared, a certificate is downloaded with its private key, or a reveal limit is loosened), or `all` (those, and every create, change, enable or disable, rotation, rollback, delete, recover and purge).
 - `reasonTicketPattern` (`KEYRING_REASON_TICKET_PATTERN`): a regular expression the ticket must match, such as `(INC|CHG)[0-9]{7}`. It is always matched against the whole ticket (Keyring wraps it in `^(?:...)$`), and the ticket is at most 64 characters. Keyring only checks the shape. It doesn't call any ticket system. Leave it unset to ask for a reason only. Setting it while `requireReason` is `off` stops Keyring at start.
 
 A bad value (`on`, `reveals`, a pattern that doesn't compile, or one over 200 characters or with large counted repeats) stops Keyring at start rather than turning the check off.
 
 The reason is 5 to 200 characters, counted in characters, not bytes. Line breaks, tabs, the escape character and other control or invisible formatting characters become a single space before the reason is checked and logged, so a reason can't start a new log line, colour a terminal or forge a field in either log format. The form tells people not to type secrets, passwords or personal details into it. Treat the logged reason as free text a person typed: anyone who can read Keyring's logs can read it.
 
-The reveal button and the confirmation pages show the reason field. Any other form that reaches an action needing a reason without one (for example the Show value buttons on the versions page) gets a page asking for it, which posts the same form again. Secret values are never carried to that page: a create or "set a new value" form, plain or typed, and any form with a value, goes back to the form. The check runs after the form token and step-up checks and before any Key Vault call. A step-up sign-in brings the person back to the confirmation step, where they give the reason again: it is never put in an address. A missing or bad reason writes an audit event with `reason_required`.
+The reveal button and the confirmation pages show the reason field. Any other form that reaches an action needing a reason without one (for example the Show value buttons on the versions page) gets a page asking for it, which posts the same form again. Secret values are never carried to that page: a create, "Set a new value" or "Set across environments" form is shown again itself, with everything that was typed but the value. The check runs after the form token and step-up checks and before any value is read. A step-up sign-in brings the person back to the confirmation step, where they give the reason again: it is never put in an address. A missing or bad reason writes an audit event with `reason_required`.
 
 **This isn't a hard control.** Key Vault doesn't know about it. Anyone with access can still read the same value with the Azure CLI or the portal, and no reason. It's for the Keyring path and for audit.
 
@@ -609,7 +628,7 @@ The reveal button and the confirmation pages show the reason field. Any other fo
 
 Unset means no policy: the forms behave as they did before. An unknown part, a part given twice, a number out of range, a value on a part that doesn't take one, or an empty part stops Keyring at start rather than turning the check off. 256 is the generator's longest password, so a policy can always be met by a generated value.
 
-**Where it applies.** Every route that saves a new value into a Password secret (the plain type, with no Keyring content type) or the `password` field of a Login secret: Create a secret, Set a new value, and import from a file. On Set a new value the type comes from the secret's content type in Key Vault, never from the form, so a post can't dodge the check by naming another type. Import only ever writes plain secrets: a row with one of Keyring's own content types (`application/vnd.keyring.`) is refused whether or not a policy is set, and typed secrets are made on the Create form. Each row that would be written is checked as a Password, including a row that gives a new value to an existing Login or other typed secret, which becomes a plain secret. A row that misses the policy is skipped and named in the preview with "Its value doesn't meet Keyring's password policy.", which names no rule; the rest of the file is imported as usual, and the preview says once what the policy asks for. Edit details never sends a typed secret's content type, and refuses a Keyring content type typed onto a plain secret. So no route turns a secret into a Login without its password being checked.
+**Where it applies.** Every route that saves a new value into a Password secret (the plain type, with no Keyring content type) or the `password` field of a Login secret: Create a secret, Set a new value, Set across environments, and import from a file. On Set a new value the type comes from the secret's content type in Key Vault, never from the form, so a post can't dodge the check by naming another type. Import only ever writes plain secrets: a row with one of Keyring's own content types (`application/vnd.keyring.`) is refused whether or not a policy is set, and typed secrets are made on the Create form. Each row that would be written is checked as a Password, including a row that gives a new value to an existing Login or other typed secret, which becomes a plain secret. A row that misses the policy is skipped and named in the preview with "Its value doesn't meet Keyring's password policy.", which names no rule; the rest of the file is imported as usual, and the preview says once what the policy asks for. Edit details never sends a typed secret's content type, and refuses a Keyring content type typed onto a plain secret. So no route turns a secret into a Login without its password being checked.
 
 **Every plain value counts as a Password.** With a policy on, anything typed into a plain secret's Value box, or imported, is checked, even when it isn't a password. A PEM block fails `max-repeat=3` (its five dashes in a row), and a connection string or token may miss a class rule. For those, choose the type that fits on the Create form (SSH private key, API key or Database), which the policy doesn't check, or set the value with the Azure CLI.
 
@@ -623,7 +642,7 @@ Unset means no policy: the forms behave as they did before. An unknown part, a p
 
 ## Owners
 
-`requireOwner` (`KEYRING_REQUIRE_OWNER=true`) makes Keyring refuse to save a secret, certificate or key without an `owner` tag. Off by default. `true` or `false` in any case; anything else stops Keyring at start. The tags themselves, `owner`, `notify` and the vault's `keyring-owners`, are described in the README under "Well-known tags".
+`requireOwner` (`KEYRING_REQUIRE_OWNER=true`) makes Keyring refuse to save a secret, certificate or key without an `owner` tag. Off by default. `true` or `false` in any case (`yes`, `no`, `1` and `0` work too); anything else stops Keyring at start. The tags themselves, `owner`, `notify` and the vault's `keyring-owners`, are described in the README under "Well-known tags".
 
 **Where it applies.** Every form that shows the Owner field: create a secret, certificate or key, upload a certificate, Set a new value and Edit details on a secret, and Edit details on a certificate or key. Each refuses an empty owner with an error on the Owner field, before Key Vault is called, including an edit of an item that never had one: the form shows the field, so it can be filled in on the same save. An owner set in the portal or the CLI that isn't one plain address counts as an owner, and is kept as it is. The import skips a row with no `owner` (a `.env` file has no owner column, so every row is skipped) and names it in the preview. Copy to another vault refuses a source with no owner, or a copy with Tags unticked, before the value is read: it brings the source's tags and nothing else. The bulk change doesn't offer **Remove the owner** and refuses it if posted.
 
@@ -645,7 +664,7 @@ Unset means no policy: the forms behave as they did before. An unknown part, a p
 - **Without PIM** (PIM answers `AadPremiumLicenseRequired`): a plain role assignment. Its description is fixed text, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, which is how Keyring knows it made it. **Azure won't remove this access on the end date.** The secret's Shared with section and the access review mark it **Overdue** afterwards, with Revoke. Vault health doesn't: it would need a call per secret.
 - **When a PIM setting refuses** (the role's settings want multifactor sign-in, a shorter time or a ticket): the share is refused and the page names the setting. Keyring doesn't make a plain assignment instead, since that would have no end date and step round the setting. While a PIM request waits for approval, no email is sent.
 
-**Who can share.** Anyone Azure lets create a role assignment on the secret: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Keyring doesn't decide this; a refusal names those roles. Vaults that use access policies can't share one secret, so the button isn't shown there.
+**Who can share.** Anyone Azure lets create a role assignment on the secret: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Where your organisation has PIM (Entra ID P2), Key Vault Data Access Administrator isn't enough: Keyring asks PIM for the share, which that role can't. Keyring doesn't decide this; a refusal names those roles. Vaults that use access policies can't share one secret, so the button isn't shown there.
 
 **Refused by Keyring** before anything changes in Azure: a certificate's backing secret, a secret with a `keyring-reveal` tag on any version, a share with yourself, an end date in the past or past the maximum, and anyone Microsoft Graph doesn't return as a user or security group in your tenant. Sharing asks for a reason under `KEYRING_REQUIRE_REASON=reveal` or `all`, and for step-up, as a reveal does.
 
@@ -653,7 +672,7 @@ Unset means no policy: the forms behave as they did before. An unknown part, a p
 
 **Emails**, with `shares` in `KEYRING_NOTIFY_TYPES`: one to the person shared with (their Graph `mail`; groups get none) and a receipt to the sharer, through the usual allow-list and rate limit. Each has the secret, the vault, the end date and a link to the secret's page. Never the value, the reason, or anything Azure said. A name from Graph is cleaned and kept in its own labelled field.
 
-**Sentinel**: `rules/shares.kql` (`enableShares`) alerts on a share to a guest account, or more than `shareThreshold` shares by one person in `shareWindowMinutes`.
+**Sentinel**: `rules/shares.kql` (`enableShares`) alerts on a share to a guest account, or more than `shareThreshold` shares by one person in `shareWindowMinutes`. It counts a share Azure gave no clear answer to, because it may have been made.
 
 ## First run against a real tenant
 
@@ -674,6 +693,8 @@ Container Apps refuses to remove a secret that the running revision still uses, 
 1. Add the federated credential, then deploy with `useFederatedCredential=true` and `keepClientSecretEntry=true`. The new revision signs in with the identity and no longer reads the client secret, but the secret entry stays defined.
 2. Once the new revision is running and the old one is inactive (`az containerapp revision list -g <rg> -n <name> -o table`), deploy again with `keepClientSecretEntry=false`.
 
+In Terraform the setting is `keep_client_secret_entry`.
+
 Then delete the client secret from the app registration and `entra-client-secret` from the config vault. A new deployment that starts with `useFederatedCredential=true` needs none of this.
 
 With a client secret, Entra client secrets expire. When one does, nobody can sign in (AADSTS7000222). Replace it before then:
@@ -686,16 +707,30 @@ With a client secret, Entra client secrets expire. When one does, nobody can sig
      --value '<new value>' --expires '<expiry, for example 2027-05-01T00:00:00Z>'
    ```
 
-3. Restart so the app reads it: `az webapp restart -g <rg> -n <name>` (App Service) or `az containerapp revision restart -g <rg> -n <name> --revision <active revision>` (Container Apps). Everyone is signed out.
-4. Check you can sign in, then delete the old secret in the app registration.
+3. Have Keyring read it, as in [Making Keyring read a changed secret](#making-keyring-read-a-changed-secret). Everyone is signed out.
+4. Check you can sign in. Leave the old secret in the app registration for a day before you delete it, unless it was exposed: signing in works with either, so it doesn't show which one Keyring has. If you delete it and sign-in stops, Keyring still had the old one: do step 3 again.
 
 Giving the config vault's `entra-client-secret` an expiry date means it shows on Keyring's own expiry dashboard, and in [expiry alerts](alerts.md) if you set them up for the config vault.
 
 Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`), through the templates' `clientSecretExpires` (Terraform `client_secret_expires`) so the next deployment keeps it, and with email and `health` on, the admins get email at 30, 14, 7 and 1 days before it and once it has passed. Keyring can't read the date from Entra, so update the setting each time you rotate. See [Health notices](#health-notices).
 
+### Making Keyring read a changed secret
+
+A restart isn't enough everywhere, because the platform reads the config vault, not Keyring:
+
+- **App Service** keeps the values for up to 24 hours. Ask it to read them again, then restart:
+
+  ```sh
+  az rest --method post --url "$(az webapp show -g <rg> -n <name> --query id -o tsv)/config/configreferences/appsettings/refresh?api-version=2022-03-01"
+  az webapp restart -g <rg> -n <name>
+  ```
+
+- **Container Apps** looks for a new version within 30 minutes and restarts Keyring itself when it finds one. Wait for that. A restart by hand before then can still have the old value.
+- **Azure VM** reads them each time the service starts: `az vm restart -g <rg> -n <name>-vm`.
+
 ### SESSION_SECRET
 
-`SESSION_SECRET` only protects short-lived cookies (sign-in in progress and one-off messages). Sessions themselves are in memory. To change it, set a new value and restart:
+`SESSION_SECRET` only protects short-lived cookies (sign-in in progress and one-off messages). Sessions themselves are in memory. To change it, set a new value and have Keyring read it ([above](#making-keyring-read-a-changed-secret)):
 
 ```sh
 az keyvault secret set --vault-name <configVaultName> --name session-secret --value "$(openssl rand -base64 48)"
@@ -705,7 +740,7 @@ The restart signs everyone out, and anyone partway through signing in has to sta
 
 ## Updating
 
-Build and push a new image, change `image` to its digest, and run the same `az deployment group create`. Sessions are in memory, so people are signed out on each restart. To check what's running, read the image's `org.opencontainers.image.revision` label (see the README, "Which version am I running?").
+Build and push a new image, change `image` to its digest, and run the same `az deployment group create`. An Azure VM is replaced instead: see [infra/vm/README.md](../infra/vm/README.md#changing-a-setting-or-the-image). Sessions are in memory, so people are signed out on each restart. To check what's running, read the image's `org.opencontainers.image.revision` label (see the README, "Which version am I running?").
 
 ## Removing
 
@@ -731,14 +766,22 @@ confirms deletion of the pending operation.
 
 A write keeps running when the browser disconnects, and releases its claim
 when Key Vault answers. A write whose outcome is unknown (a Key Vault server
-error, a network failure, a crashed replica, or a write Keyring stopped at the
+error, a connection lost after it was made, a crashed replica, or a write Keyring stopped at the
 90 second request limit or a bulk change's deadline) keeps its item blocked for
 a bounded 5 minute TTL (`x-ms-meta-expires_at` on shared blobs) so in-flight
 requests cannot overlap, then self-heals automatically on the next write
-attempt via an atomic `If-Match` takeover. To unblock an item sooner after
+attempt via an atomic `If-Match` takeover. A failed call to storage alone
+doesn't block an item that long: Keyring tries again to release a finished
+write's claim, and recognises a claim it made whose answer was lost
+(`x-ms-meta-owner`, a random ID). To unblock an item sooner after
 checking Key Vault's latest versions, tags and diagnostics, delete only its
 claim blob. The blob name is lowercase hex SHA-256 of the UTF-8 lowercase
 string `https://<vault>.vault.azure.net/<item>`. Legacy blobs without an
 `x-ms-meta-expires_at` metadata value still fail closed until deleted manually.
+A claim is made before Key Vault is asked whether the person may make the
+change, so one that comes to nothing (refused, or out of date) still keeps
+others from the item for that moment. After ten of those on one item in half a
+minute the same person has to wait: `refused` with `rate_limited`. Changes that
+are made don't count.
 A submit from a previously opened edit form may require reopening it after an
 upgrade.

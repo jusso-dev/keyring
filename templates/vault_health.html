@@ -1,24 +1,25 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{% macro guide(kind) %}<a href="{{ kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ kind.label() }}</span></a>{% endmacro %}
+{% macro which(vaults, all) %}{% if all %}all {{ vaults.len() }} vaults{% else %}{% for v in vaults.iter() %}{% if !loop.first %}, {% endif %}<a class="item-name" href="/vault-health?vault={{ v }}">{{ v }}<span class="visually-hidden">: check it on its own</span></a>{% endfor %}{% endif %}{% endmacro %}
 {% block title %}Vault health - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Vault health") }}</ol></nav>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Vault health") }}</ol></nav>
 <div class="title-row"><h1>Vault health</h1></div>
-<p class="page-desc">How each vault you can see is set up. Only settings, names and dates are read, never values.</p>
+<p class="page-desc">How each vault you can see is set up.</p>
 {% call ui::about() %}
-<p>The checks cover whether each vault keeps audit logs, who can reach it, whether deletes can be undone, and how well its contents are looked after.</p>
+<p>The checks cover whether each vault keeps audit logs, who can reach it, whether deletes can be undone, and how well its contents are looked after. One that Keyring couldn't read is Unknown, and never counts as a pass.</p>
 <p>Pick one vault to also check certificate renewal and key rotation, which need a call per item.</p>
-<p><strong>Expiring soon</strong> warns about enabled secrets, certificates and keys that have expired or expire within {{ expiry_warn_days }} days. <strong>Not cycled</strong> warns about those without a new value in over {{ stale_after_days }} days. Whoever runs Keyring sets both, with <span class="mono">KEYRING_EXPIRY_WARN_DAYS</span> and <span class="mono">KEYRING_STALE_AFTER_DAYS</span>.</p>
+<p><strong>Expiring soon</strong> warns about enabled secrets, certificates and keys that have expired or expire within {{ crate::text::days(expiry_warn_days) }}. <strong>Old values</strong> warns about those without a new value in over {{ crate::text::days(stale_after_days) }}. Whoever runs Keyring sets both, with <span class="mono">KEYRING_EXPIRY_WARN_DAYS</span> and <span class="mono">KEYRING_STALE_AFTER_DAYS</span>.</p>
 <p><strong>Defender for Key Vault</strong> comes from Microsoft Defender for Cloud: whether its Key Vault plan is on for the vault's subscription, and its open alerts on the vault. Reading it needs Security Reader or Reader on the subscription. See <a href="/defender">Defender alerts</a>.</p>
 {% endcall %}
 </div>
-<p class="notice">Each check is Pass, Warn, or Unknown when Keyring couldn't read it. Unknown is never counted as a pass.</p>
 
-<form class="filters" method="get" action="/vault-health" role="search">
+<form class="filters" method="get" action="/vault-health" role="search" aria-label="Filters">
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault" aria-describedby="vault-help">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
-      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select><span class="fpill-hint" id="vault-help">one vault adds renewal and rotation</span></div>
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Check</button>
@@ -36,7 +37,7 @@
   <p>Keyring checks the vaults your account can see in Azure. You'll need at least the Reader role on a vault, its resource group or its subscription.</p>
 </div>
 {% else %}
-<p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.{% if !per_item_checks %} Certificate renewal and key rotation are checked when you pick one vault.{% endif %}</p>
+<p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.</p>
 
 {% call ui::table_wrap("health-caption") %}
 <table class="ledger one-line check-grid">
@@ -44,17 +45,17 @@
   <thead>
     <tr>
       <th scope="col">Vault</th>
-      <th scope="col">Named owners</th>
-      {% for k in kinds %}<th scope="col">{{ k.label() }}</th>{% endfor %}
+      <th scope="col" class="col-p3">Named owners</th>
+      {% for k in kinds %}{% if per_item_checks || !k.one_vault_only() %}<th scope="col">{{ k.label() }}</th>{% endif %}{% endfor %}
     </tr>
   </thead>
   <tbody>
     {% for r in rows %}
     <tr>
       <th scope="row" class="item-name">{{ r.vault }}</th>
-      <td class="owner-cell cell-fluid">{% call ui::owner_cell(r.owners) %}{% endcall %}</td>
+      <td class="owner-cell cell-fluid col-p3">{% call ui::owner_cell(r.owners) %}{% endcall %}</td>
       {% for f in r.findings %}
-      <td>{% if f.deferred %}<span class="muted">Pick this vault</span>{% else %}<span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span>{% endif %}</td>
+      {% if per_item_checks || !f.kind.one_vault_only() %}<td><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span></td>{% endif %}
       {% endfor %}
     </tr>
     {% endfor %}
@@ -62,17 +63,28 @@
 </table>
 {% endcall %}
 
-{% if !issues.is_empty() %}
+{% if warnings + unknowns > 0 %}
 <section aria-labelledby="issues">
   <h2 id="issues">What to look at</h2>
-  <ul>
-    {% for i in issues %}
-    <li><span class="badge {{ i.finding.status.css() }}">{{ i.finding.status.label() }}</span> <span class="item-name">{{ i.vault }}</span>, {{ i.finding.kind.label() }}: {{ i.finding.detail }}. <a href="{{ i.finding.kind.guide() }}" rel="noopener noreferrer">Microsoft's guide<span class="visually-hidden"> on {{ i.finding.kind.label() }}</span></a></li>
-    {% endfor %}
-  </ul>
+  {% for t in self.to_do() %}
+  <h3>{{ t.kind.label() }}{% if !per_item_checks %} <span class="muted">({% if self.is_all(t.vaults) %}all {% endif %}{{ crate::text::count(t.vaults, "vault") }})</span>{% endif %}</h3>
+  {% for a in t.advice %}
+  {% if let Some((wrong, vaults)) = a.only() %}
+  <p>{{ wrong }}{% if !a.what.is_empty() %}: {{ a.what }}{% endif %}. {% call guide(t.kind) %}{% endcall %}</p>
+  {% if !per_item_checks && !self.is_all(vaults.len()) %}<p class="health-where">In {% call which(vaults, false) %}{% endcall %}.</p>{% endif %}
+  {% else %}
+  <p>{{ crate::text::upper_first(a.what) }}. {% call guide(t.kind) %}{% endcall %}</p>
+  <ul class="health-where">{% for (wrong, vaults) in a.wrong %}<li>{% call which(vaults, false) %}{% endcall %}: {{ crate::health::lower_first(wrong) }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% endfor %}
+  {% endfor %}
+  {% let unchecked = self.unchecked() %}
+  {% if !unchecked.is_empty() %}
+  <h3>Couldn't be checked</h3>
+  <ul class="health-where">{% for u in unchecked %}<li><strong>{{ u.labels() }}</strong>{% if !per_item_checks %} in {% call which(u.vaults, self.is_all(u.vaults.len())) %}{% endcall %}{% endif %}: {{ crate::health::lower_first(u.why) }}</li>{% endfor %}</ul>
+  {% endif %}
 </section>
 {% endif %}
-<p class="muted">Owners come from each vault's <span class="mono">keyring-owners</span> tag: addresses separated by commas. Keyring doesn't change vault tags. Set it in the vault's Tags blade in the Azure portal, or with <span class="mono">az tag update --resource-id &lt;vault ID&gt; --operation merge --tags keyring-owners=alex@example.com,ops@example.com</span>.</p>
 {% if per_item_checks %}<p class="muted">Certificate renewal and key rotation check up to {{ max_item_checks }} of each in the vault.</p>{% endif %}
 {% endif %}
 {% endblock %}

@@ -1,42 +1,83 @@
 // Sample rows for the Sentinel rules in infra/sentinel/rules. Times are
-// minutes before now, so the rows are always in the rules' windows.
+// minutes before now, so the rows are always in the rules' windows. The last
+// of what a rule should find is under 15 minutes old: the rules that count run
+// every 15 minutes and look for something new.
 // To run a rule in a workspace (docs/real-vault-checklist.md, "Sentinel:
 // rules on the sample rows"): paste this file, then the `lets` of the rule's
 // case in cases.json, then the rule's .kql file, and run. The row count
 // must match the case's `rows`. The `let` of KeyringAudit_CL below stands in
 // for the table, so nothing is written to the workspace.
-// tests/sentinel.rs checks these columns against src/audit/sink.rs.
+// tests/integration/sentinel.rs checks these columns against src/audit/sink.rs.
 let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, ReasonCode:string,
     ActorObjectId:string, ActorUpn:string, ClientIp:string, UserAgent:string,
     Vault:string, ItemKind:string, ItemName:string, KvRequestId:string,
     SharePrincipalId:string, SharePrincipalType:string)
 [
-    // Alex: seen from 203.0.113.5 three days ago, then four reveals in the
-    // last half hour, one from a new address.
+    // Alex: seen from 203.0.113.5 three days ago, then three reveals and a
+    // copy in the last half hour, one from a new address.
     4320, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-0", "", "",
     90, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-1", "", "",
     95, "secret.rollback", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-old", "kv-3", "", "",
     30, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "db-password", "kv-10", "", "",
-    25, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "api-key", "kv-11", "", "",
+    25, "secret.copy.read", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "api-key", "kv-11", "", "",
     20, "secret.reveal", "success", "", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-two", "secret", "smtp", "kv-12", "", "",
     10, "secret.reveal", "success", "", "a1", "alex@example.com", "198.51.100.7", "Firefox", "kv-one", "secret", "db-password", "kv-13", "", "",
-    // Blair: first time seen, one reveal. No new address alert for a
-    // first-time person.
+    // Finn: at work from 203.0.113.6 for days. Somebody signs in as them from
+    // 198.51.100.9, waits two hours and copies a secret: still a new address.
+    // They also reveal one from the usual address, for the first time.
+    2880, "session.sign_in", "success", "", "n14", "finn@example.com", "203.0.113.6", "Firefox", "", "", "", "", "", "",
+    140, "session.sign_in", "success", "", "n14", "finn@example.com", "198.51.100.9", "Chrome", "", "", "", "", "", "",
+    15, "secret.copy.read", "success", "", "n14", "finn@example.com", "198.51.100.9", "Chrome", "kv-one", "secret", "smtp", "kv-60", "", "",
+    12, "secret.reveal", "success", "", "n14", "finn@example.com", "203.0.113.6", "Firefox", "kv-one", "secret", "smtp", "kv-61", "", "",
+    // Blair: signed in for the first time two hours ago, one reveal. No new
+    // address alert for a first-time person.
+    120, "session.sign_in", "success", "", "b2", "blair@example.com", "192.0.2.9", "Edge", "", "", "", "", "", "",
     20, "secret.reveal", "success", "", "b2", "blair@example.com", "192.0.2.9", "Edge", "kv-one", "secret", "db-password", "kv-14", "", "",
     // Casey: denied in three vaults, six times.
-    40, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-one", "secret", "a", "kv-20", "", "",
-    39, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-one", "secret", "b", "kv-21", "", "",
-    38, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-two", "secret", "a", "kv-22", "", "",
-    37, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-two", "secret", "b", "kv-23", "", "",
-    36, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-three", "secret", "a", "kv-24", "", "",
-    35, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-three", "secret", "b", "kv-25", "", "",
+    12, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-one", "secret", "a", "kv-20", "", "",
+    11, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-one", "secret", "b", "kv-21", "", "",
+    10, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-two", "secret", "a", "kv-22", "", "",
+    9, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-two", "secret", "b", "kv-23", "", "",
+    8, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-three", "secret", "a", "kv-24", "", "",
+    7, "secret.reveal", "denied", "ForbiddenByRbac", "c3", "casey@example.com", "192.0.2.20", "Chrome", "kv-three", "secret", "b", "kv-25", "", "",
     // Dana: denied six times, but in two vaults only.
-    40, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "a", "kv-30", "", "",
-    39, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "b", "kv-31", "", "",
-    38, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "c", "kv-32", "", "",
-    37, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "a", "kv-33", "", "",
-    36, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "b", "kv-34", "", "",
-    35, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "c", "kv-35", "", "",
+    12, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "a", "kv-30", "", "",
+    11, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "b", "kv-31", "", "",
+    10, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-one", "secret", "c", "kv-32", "", "",
+    9, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "a", "kv-33", "", "",
+    8, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "b", "kv-34", "", "",
+    7, "secret.delete", "denied", "ForbiddenByRbac", "d4", "dana@example.com", "192.0.2.30", "Chrome", "kv-two", "secret", "c", "kv-35", "", "",
+    // Kit pressed "Set across environments" once, with no role on five vaults,
+    // two of which don't have the secret yet.
+    5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env1", "secret", "api-key", "kv-71", "", "",
+    5, "secret.create", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env2", "secret", "api-key", "kv-72", "", "",
+    5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env3", "secret", "api-key", "kv-73", "", "",
+    5, "secret.create", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env4", "secret", "api-key", "kv-74", "", "",
+    5, "secret.set", "denied", "ForbiddenByRbac", "k11", "kit@example.com", "192.0.2.95", "Chrome", "kv-env5", "secret", "api-key", "kv-75", "", "",
+    // A script with Mo's session: five tries in three vaults within a minute.
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-one", "secret", "a", "kv-90", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-one", "secret", "b", "kv-91", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-two", "secret", "a", "kv-92", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-two", "secret", "b", "kv-93", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByRbac", "o15", "mo@example.com", "192.0.2.97", "Chrome", "kv-three", "secret", "a", "kv-94", "", "",
+    // Nia tries to share a secret in five vaults with no right to in any.
+    9, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-one", "secret", "api-key", "arm-0", "", "",
+    8, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-two", "secret", "api-key", "arm-1", "", "",
+    7, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-three", "secret", "api-key", "arm-2", "", "",
+    6, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-four", "secret", "api-key", "arm-3", "", "",
+    5, "share.grant", "denied", "AuthorizationFailed", "p16", "nia@example.com", "192.0.2.98", "Chrome", "kv-env1", "secret", "api-key", "arm-4", "", "",
+    // Lee may read them all, but a firewall is in the way: not probing.
+    6, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-one", "secret", "a", "kv-80", "", "",
+    5, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-two", "secret", "a", "kv-81", "", "",
+    4, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-three", "secret", "a", "kv-82", "", "",
+    3, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-one", "secret", "a", "kv-83", "", "",
+    2, "secret.reveal", "denied", "ForbiddenByFirewall", "l12", "lee@example.com", "192.0.2.96", "Chrome", "kv-two", "secret", "a", "kv-84", "", "",
+    // Quinn read two secrets. The batch was sent twice, as Azure's answer to
+    // the first was lost: four rows, and two events.
+    14, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "a", "kv-95", "", "",
+    14, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "a", "kv-95", "", "",
+    13, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "b", "kv-96", "", "",
+    13, "secret.reveal", "success", "", "q17", "quinn@example.com", "192.0.2.99", "Chrome", "kv-one", "secret", "b", "kv-96", "", "",
     // Forged and cross-site posts from one address (five), a typed name
     // mismatch six times from another, and one forged post from a third.
     12, "request.refused", "refused", "cross_site", "", "", "192.0.2.66", "curl", "", "", "", "", "", "",
@@ -51,42 +92,55 @@ let KeyringRows = datatable(MinutesAgo:int, Action:string, Outcome:string, Reaso
     8, "secret.delete", "refused", "typed_name_mismatch", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "x", "", "", "",
     7, "secret.delete", "refused", "typed_name_mismatch", "a1", "alex@example.com", "203.0.113.5", "Firefox", "kv-one", "secret", "x", "", "", "",
     6, "secret.reveal", "refused", "csrf", "", "", "192.0.2.77", "curl", "kv-one", "secret", "db-password", "", "", "",
-    // Eli: a purge, a private key download and a stand-in bulk change in
-    // the last few minutes, and one reveal, which the hours rule ignores.
+    // Eli: a purge, a private key download and a bulk change of two items in
+    // the last few minutes. The hours rule ignores the reveal, and an item in
+    // another vault that had no need to change.
     5, "secret.purge", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "old", "kv-50", "", "",
     5, "certificate.download_private_key", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "certificate", "web", "kv-51", "", "",
     5, "secret.bulk_update", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "many", "kv-52", "", "",
+    5, "secret.bulk_update", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "many-2", "kv-54", "", "",
+    5, "secret.bulk_update", "success", "no_change", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-two", "secret", "same", "", "", "",
     5, "secret.reveal", "success", "", "e5", "eli@example.com", "192.0.2.50", "Safari", "kv-one", "secret", "smtp", "kv-53", "", "",
     // Shares (#286). Fay made one share, to a guest; Gus made six in the
-    // hour, all to members; Hal had one refused and made one.
-    20, "share.grant", "success", "", "f6", "fay@example.com", "192.0.2.60", "Edge", "kv-one", "secret", "db-password", "", "p-guest", "guest",
-    30, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s1", "", "p1", "user",
-    29, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s2", "", "p2", "user",
-    28, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s3", "", "p3", "user",
-    27, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s4", "", "p4", "user",
-    26, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s5", "", "p5", "group",
-    25, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s6", "", "p6", "user",
-    24, "share.grant", "refused", "share_to_self", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "h8", "user",
-    23, "share.grant", "success", "", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "p7", "user",
+    // hour, all to members; Hal had one refused and made one. Azure gave no
+    // clear answer to Ivy's, to a guest; Jo's, to a guest, was denied.
+    5, "share.grant", "success", "", "f6", "fay@example.com", "192.0.2.60", "Edge", "kv-one", "secret", "db-password", "", "p-guest", "guest",
+    15, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s1", "", "p1", "user",
+    14, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s2", "", "p2", "user",
+    13, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s3", "", "p3", "user",
+    12, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s4", "", "p4", "user",
+    11, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s5", "", "p5", "group",
+    10, "share.grant", "success", "", "g7", "gus@example.com", "192.0.2.70", "Edge", "kv-one", "secret", "s6", "", "p6", "user",
+    9, "share.grant", "refused", "share_to_self", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "h8", "user",
+    8, "share.grant", "success", "", "h8", "hal@example.com", "192.0.2.80", "Edge", "kv-one", "secret", "s7", "", "p7", "user",
+    7, "share.grant", "failed", "outcome_unknown", "i9", "ivy@example.com", "192.0.2.90", "Edge", "kv-one", "secret", "s8", "", "p-guest2", "guest",
+    6, "share.grant", "denied", "AuthorizationFailed", "j10", "jo@example.com", "192.0.2.91", "Edge", "kv-one", "secret", "s9", "", "p-guest3", "guest",
 ]
-| extend TimeGenerated = ago(MinutesAgo * 1m)
+// Each row its own event, but for the ones that are the same to the letter.
+| extend TimeGenerated = ago(MinutesAgo * 1m),
+    EventId = strcat(MinutesAgo, Action, ReasonCode, ActorObjectId, ClientIp, Vault, ItemName, KvRequestId, SharePrincipalId)
 | project-away MinutesAgo;
 // Key Vault's log, already in the shape of infra/sentinel/rules/keyvault-*.kql.
 let KeyVaultRows = datatable(MinutesAgo:int, ResourceId:string, OperationName:string, Item:string,
-    CallerIpAddress:string, CorrelationId:string, CallerObjectId:string)
+    ResultSignature:string, CallerIpAddress:string, CorrelationId:string, CallerObjectId:string)
 [
     // Matched by request ID (Alex's reveal, kv-1).
-    90, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-password", "203.0.113.10", "kv-1", "a1",
+    90, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-password", "OK", "203.0.113.10", "kv-1", "a1",
     // No ID match, but Alex rolled back db-old a minute later (kv-3).
-    95, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-old", "203.0.113.10", "kv-2", "a1",
+    95, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-old", "OK", "203.0.113.10", "kv-2", "a1",
     // No Keyring event at all: the one the rule finds.
-    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-two", "SecretGet", "smtp", "203.0.113.10", "kv-4", "x9",
+    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-two", "SecretGet", "smtp", "OK", "203.0.113.10", "kv-4", "x9",
     // Not from Keyring's address.
-    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-two", "SecretGet", "smtp", "198.51.100.200", "kv-5", "x9",
+    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-two", "SecretGet", "smtp", "OK", "198.51.100.200", "kv-5", "x9",
     // Too recent for the unmatched rule.
-    30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-password", "203.0.113.10", "kv-6", "x9",
+    30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-one", "SecretGet", "db-password", "OK", "203.0.113.10", "kv-6", "x9",
+    // A change to a secret's details only, by way of a private endpoint: Key
+    // Vault sees an address in Keyring's subnet.
+    30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-four", "SecretUpdate", "db-password", "OK", "10.20.0.7", "kv-9", "a1",
     // A list call, which no audited action makes on its own.
-    30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-three", "SecretList", "", "203.0.113.10", "kv-7", "a1",
+    30, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/kv-three", "SecretList", "", "OK", "203.0.113.10", "kv-7", "a1",
+    // Azure reading Keyring's own session secret, as its managed identity.
+    100, "/subscriptions/s/resourcegroups/r/providers/microsoft.keyvault/vaults/KV-CFG", "SecretGet", "session-secret", "OK", "203.0.113.10", "kv-8", "m1",
 ]
 | extend TimeGenerated = ago(MinutesAgo * 1m)
 | project-away MinutesAgo;

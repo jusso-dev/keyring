@@ -4,20 +4,20 @@
 {% block search_current %} aria-current="page"{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Search") }}</ol></nav>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Search") }}</ol></nav>
 <div class="title-row"><h1>Search</h1></div>
-<p class="page-desc">Find a secret, certificate or key in any vault you can see, by its name, a tag or its content type. Only names and properties are read, never values.</p>
+<p class="page-desc">Find a secret, certificate or key in any vault you can see, by its name, description, a tag or its content type.</p>
 {% call ui::about() %}
-<p>Search for part of a name, a tag such as env=prod, or a content type, up to {{ max_query }} characters. Each row opens the item in its vault.</p>
+<p>Search for part of a name, a description, a tag such as env=prod or a content type, up to {{ max_query }} characters. Each row opens the item in its vault.</p>
 {% endcall %}
 </div>
 
-<form class="filters" method="get" action="/search" role="search">
-  <div class="fpill"><label for="q">Search for</label><input id="q" name="q" type="search" class="fpill-wide" value="{{ query.q }}" maxlength="{{ max_query }}" list="tag-filter-options" aria-describedby="q-help"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="q-help">name, env=prod or content type</span>{% call ui::filter_options(tag_options) %}{% endcall %}</div>
+<form class="filters" method="get" action="/search" role="search" aria-label="Filters">
+  <div class="fpill"><label for="q">Search for</label><input id="q" name="q" type="search" class="fpill-wide" value="{{ query.q }}" maxlength="{{ max_query }}" list="tag-filter-options" aria-describedby="q-help{% if too_long %} q-error" aria-invalid="true{% endif %}"{% call ui::ident() %}{% endcall %}><span class="fpill-hint" id="q-help">name, env=prod or content type</span>{% call ui::filter_options(tag_options) %}{% endcall %}</div>
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
       {% if !query.vault.is_empty() && vault_names.is_empty() %}<option value="{{ query.vault }}" selected>{{ query.vault }}</option>{% endif %}
-      {% for v in vault_names %}<option value="{{ v }}"{% if query.vault == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in vault_names %}<option value="{{ v }}"{% if query.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select></div>
   <div class="fpill"><label for="type">Type</label><select id="type" name="type">
       {% for (value, label, selected) in self.kind_options() %}<option value="{{ value }}"{% if selected %} selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -31,9 +31,9 @@
 </form>
 
 {% if too_long %}
-<div class="notice notice-error"><p>That search is too long. Use up to {{ max_query }} characters.</p></div>
+<div class="notice notice-error"><p id="q-error">That search is too long. Use up to {{ max_query }} characters.</p></div>
 {% elif !searched %}
-<div class="empty-state"><p>Type part of a name, a tag or a content type, then Search.</p></div>
+<div class="empty-state"><p>Type part of a name, a description, a tag or a content type, then Search.</p></div>
 {% else %}
 
 {% if capped %}<p class="notice notice-warn">You can see more than {{ max_vaults }} vaults, so this searched the first {{ max_vaults }} by name. Pick a vault to search others.</p>{% endif %}
@@ -45,10 +45,11 @@
 </div>
 {% endif %}
 
-{% if unknown_vault %}
+{% if vault_names.is_empty() && skipped.is_empty() %}{% include "_no_vaults.html" %}
+{% elif unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ query.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access.</p></div>
 {% elif total == 0 %}
-<div class="empty-state"><p>Nothing matches. Try a shorter search, or change the filters.</p></div>
+<div class="empty-state"><p>{% if skipped.is_empty() %}Nothing matches.{% else %}Nothing matches in what could be read.{% endif %} Try a shorter search, or change the filters.</p></div>
 {% else %}
 <p class="muted">{{ total }} match{% if total != 1 %}es{% endif %}{% if shown < total %}. Showing the first {{ shown }}: add to the search to narrow it{% endif %}.</p>
 
@@ -56,7 +57,7 @@
 <section aria-labelledby="vault-{{ g.vault }}">
   <h2 id="vault-{{ g.vault }}"><span class="item-name">{{ g.vault }}</span> <span class="muted">({{ g.rows.len() }})</span></h2>
   {% call ui::table_wrap("vault-{}-caption"|format(g.vault)) %}
-  <table class="one-line">
+  <table class="one-line same-cols search-cols">
     <caption class="visually-hidden" id="vault-{{ g.vault }}-caption">Matches in {{ g.vault }}</caption>
     <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col" class="col-p2">Description</th><th scope="col">Owner</th><th scope="col" class="col-p3">Content type</th><th scope="col">Expires</th><th scope="col" class="col-p4">Tags</th></tr></thead>
     <tbody>

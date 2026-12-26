@@ -30,11 +30,11 @@ use crate::audit::{Outcome as AuditOutcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::azure::authz::is_guid;
-use crate::notify::access::{self, Request};
+use crate::notify::access::{self, Request, SentTo, Taken};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::pim::{OFFERED_NEEDS, is_offered_role, offered_name, role_for, safe_back};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, check_csrf, is_valid_object_name, vault_path};
@@ -62,12 +62,14 @@ fn kind_of(raw: &str) -> Option<ItemKind> {
     }
 }
 
-/// The item a local path under the vault is about, such as
-/// `/v/kv/secrets/db` for the secret `db`. `None` for anything else.
+/// The item a local path under the vault is about: the secret `db` for
+/// `/v/kv/secrets/db`, or for a page of its own such as
+/// `/v/kv/secrets/db/value`. `None` for anything else.
 pub(crate) fn item_of(vault: &str, path: &str) -> Option<(ItemKind, String)> {
     let path = path.split(['?', '#']).next().unwrap_or_default();
     let rest = path.strip_prefix(&vault_path(vault, "/"))?;
     let (kind, name) = rest.split_once('/')?;
+    let name = name.split('/').next().unwrap_or_default();
     let kind = match kind {
         "secrets" => ItemKind::Secret,
         "certificates" => ItemKind::Certificate,
@@ -75,6 +77,29 @@ pub(crate) fn item_of(vault: &str, path: &str) -> Option<(ItemKind, String)> {
         _ => return None,
     };
     is_valid_object_name(name).then(|| (kind, name.to_owned()))
+}
+
+/// The page of the item that [`item_of`] finds in `path`.
+pub(crate) fn item_page(vault: &str, path: &str) -> Option<String> {
+    let (kind, name) = item_of(vault, path)?;
+    Some(vault_path(vault, &format!("/{}/{name}", kind.path())))
+}
+
+/// Does `role`, one that Keyring names, open anything on an item of this kind?
+/// Given on a secret, a role for keys does nothing.
+pub(crate) fn acts_on(role: &str, kind: ItemKind) -> bool {
+    use crate::routes::error::Need as N;
+    OFFERED_NEEDS
+        .into_iter()
+        .filter(|n| role_for(*n).is_some_and(|g| g == role))
+        .any(|n| match n {
+            N::ReadSecrets | N::ManageSecrets => kind == ItemKind::Secret,
+            N::ExportCertificate | N::ManageCertificates => kind == ItemKind::Certificate,
+            N::ManageKeys => kind == ItemKind::Key,
+            // Key Vault Reader is for them all.
+            N::ReadCertificates | N::ReadKeys => true,
+            N::ListVaults | N::ReadAuditLogs => false,
+        })
 }
 
 /// The request form's address. `role` must be one of the roles Keyring
@@ -126,6 +151,9 @@ pub(super) struct RequestQuery {
 pub(super) struct RequestForm {
     #[serde(default)]
     csrf: String,
+    /// See [`once_id`].
+    #[serde(default)]
+    once: String,
     #[serde(default)]
     role: String,
     /// `vault` or `item`.
@@ -148,6 +176,8 @@ pub(super) struct RequestForm {
 #[template(path = "access_request/form.html")]
 struct FormPage {
     shell: Shell,
+    /// See [`once_id`].
+    once: String,
     vault: String,
     role: &'static str,
     role_name: &'static str,
@@ -155,6 +185,9 @@ struct FormPage {
     item: Option<(&'static str, String)>,
     whole_vault: bool,
     back: String,
+    /// Where the form posts to: its own address, so that it asks for the same
+    /// thing again after a sign-in.
+    action: String,
     reason: String,
     ticket: String,
     errors: FieldErrors,
@@ -166,12 +199,18 @@ struct SentPage {
     shell: Shell,
     role_name: &'static str,
     back: String,
+    /// Azure lists the vault for them. My access has nothing to say without.
+    listed: bool,
 }
 
 #[derive(Template)]
 #[template(path = "access_request/limited.html")]
 struct LimitedPage {
     shell: Shell,
+    /// For this role on this vault, not only for as many as one person can.
+    already: bool,
+    /// Everybody's together, not this person's.
+    full: bool,
     role_name: &'static str,
     back: String,
 }
@@ -204,6 +243,46 @@ fn named(role: &str, kind: &str, item: &str) -> Option<Named> {
     })
 }
 
+/// [`crate::azure::secrets::SecretsApi::is_theirs`], within the limit.
+async fn is_theirs(state: &AppState, session: &CurrentSession, vault: &str) -> bool {
+    let secrets = crate::azure::secrets::SecretsApi {
+        azure: &state.azure,
+        session: &session.0,
+        vault_url: state.config.vault_url(vault),
+    };
+    tokio::time::timeout(READ_TIMEOUT, secrets.is_theirs())
+        .await
+        .unwrap_or(false)
+}
+
+/// The vault goes by access policies, where no role opens anything. False when
+/// Azure's answer doesn't come, or doesn't have the vault.
+/// <https://learn.microsoft.com/azure/key-vault/general/access-control-default>
+pub(super) async fn by_policies(state: &AppState, session: &CurrentSession, vault: &str) -> bool {
+    let url = &state.config.management_url;
+    let all = crate::azure::vaults::recent_vaults(&state.azure, &session.0, url, vault);
+    match tokio::time::timeout(READ_TIMEOUT, all).await {
+        Ok(Ok(all)) => all
+            .iter()
+            .any(|v| v.name.eq_ignore_ascii_case(vault) && !v.rbac),
+        _ => false,
+    }
+}
+
+/// Nobody is asked for a role that would do nothing.
+fn no_role_helps(shell: Shell, vault: &str) -> Halt {
+    crate::audit::refuse(Refusal::InvalidRequest);
+    let problem = Problem::new(
+        StatusCode::CONFLICT,
+        "A role doesn't open this vault",
+        format!(
+            "{vault} uses access policies, not Azure RBAC, so a role wouldn't give you access to anything in it. Nothing was sent. Ask whoever looks after the vault to add you to an access policy."
+        ),
+    );
+    let page = vault_path(vault, "/access");
+    PageError::new(shell, problem.leading_to(&page, "See who has access")).into()
+}
+
 fn off(shell: Shell) -> Halt {
     crate::audit::refuse(Refusal::InvalidRequest);
     PageError::new(shell, Problem::not_found()).into()
@@ -223,28 +302,34 @@ pub(super) async fn form(
     let Some(n) = named(&q.role, &q.kind, &q.name) else {
         return Err(off(shell));
     };
+    if by_policies(&state, &session, &vault).await {
+        return Err(no_role_helps(shell, &vault));
+    }
     let back = safe_back(&vault, q.back.as_deref());
+    // Opened from one item, that item is what they were after.
+    let whole_vault = n.item.is_none();
     Ok(form_page(
         shell,
         vault,
         &n,
         back,
-        true,
-        "",
-        "",
+        whole_vault,
+        RequestForm {
+            once: once_id(&session, ""),
+            ..RequestForm::default()
+        },
         FieldErrors::new(),
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The form, with what was `typed` into it.
 fn form_page(
     shell: Shell,
     vault: String,
     n: &Named,
     back: String,
     whole_vault: bool,
-    reason: &str,
-    ticket: &str,
+    typed: RequestForm,
     errors: FieldErrors,
 ) -> Response {
     let status = if errors.is_empty() {
@@ -252,20 +337,27 @@ fn form_page(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
+    let item = match &n.item {
+        Some((k, name)) => format!("&kind={}&name={name}", k.as_str()),
+        None => String::new(),
+    };
     let page = FormPage {
         shell,
+        action: format!(
+            "{}?role={}{item}&back={}",
+            vault_path(&vault, "/my-access/request"),
+            n.role,
+            return_to::encode(&back)
+        ),
         vault,
         role: n.role,
         role_name: n.role_name,
         item: n.item.as_ref().map(|(k, name)| (k.as_str(), name.clone())),
         whole_vault,
         back,
-        reason: crate::reason::clean_reason(reason).unwrap_or_default(),
-        ticket: ticket
-            .chars()
-            .filter(|c| !crate::reason::is_unsafe(*c))
-            .take(crate::reason::MAX_TICKET_CHARS)
-            .collect(),
+        once: typed.once,
+        reason: crate::reason::typed(&typed.reason, crate::reason::MAX_REASON_CHARS),
+        ticket: crate::reason::typed(&typed.ticket, crate::reason::MAX_TICKET_CHARS),
         errors,
     };
     (status, render(&page)).into_response()
@@ -355,8 +447,10 @@ pub(super) async fn send(
                 &n,
                 back,
                 !for_item,
-                &form.reason,
-                &form.ticket,
+                RequestForm {
+                    once: once_id(&session, &form.once),
+                    ..form
+                },
                 errors,
             ));
         }
@@ -378,12 +472,15 @@ pub(super) async fn send(
     // The vault in lower case: the address keeps the capitals typed, and
     // each spelling must not be its own request.
     let key = format!("{who}|{}|{}", vault.to_ascii_lowercase(), n.role);
-    if !state.access_requests.take(&key) {
+    let taken = state.access_requests.take(&key);
+    if taken != Taken::Yes {
         crate::audit::refuse(Refusal::RateLimited);
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             render(&LimitedPage {
                 shell,
+                already: taken == Taken::Already,
+                full: taken == Taken::Full,
                 role_name: n.role_name,
                 back,
             }),
@@ -391,8 +488,16 @@ pub(super) async fn send(
             .into_response());
     }
 
-    // The vault as the person sees it in Resource Graph. A vault they
-    // can't see is "not found"; one that can't be read goes to the admins.
+    // An hour later the limit is no help: the same form would ask again.
+    let mine = vault_path(&vault, "/my-access");
+    let shell = spend_once(&session, &form.once, shell, (&mine, "Open My access"))
+        .inspect_err(|_| state.access_requests.release(&key))?;
+
+    // The vault as the person sees it in Resource Graph. One that can't be
+    // read goes to the admins. So does one it doesn't list for them, which
+    // is anyone with no role on the vault yet, if Key Vault says it is a
+    // vault of this organisation. Any other name is refused, so that nobody
+    // is emailed about a vault that isn't there.
     let read = tokio::time::timeout(
         READ_TIMEOUT,
         crate::azure::vaults::list_vaults(&state.azure, &session.0, &state.config.management_url),
@@ -403,11 +508,23 @@ pub(super) async fn send(
             .into_iter()
             .find(|v| v.name.eq_ignore_ascii_case(&vault))
         {
+            Some(v) if !v.rbac => {
+                state.access_requests.release(&key);
+                session.0.release_form(&form.once);
+                return Err(no_role_helps(shell, &vault));
+            }
             Some(v) => Some(v),
+            None if is_theirs(&state, &session, &vault).await => {
+                tracing::info!(
+                    "access request: Azure doesn't list the vault for them; sending to the admins"
+                );
+                None
+            }
             None => {
                 state.access_requests.release(&key);
+                session.0.release_form(&form.once);
                 crate::audit::refuse(Refusal::InvalidRequest);
-                return Err(PageError::new(shell, Problem::not_found()).into());
+                return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
             }
         },
         Ok(Err(_)) | Err(_) => {
@@ -428,10 +545,10 @@ pub(super) async fn send(
         .into_iter()
         .filter(|a| notifier.allows(a))
         .collect();
-    let to = if owners.is_empty() {
-        notifier.admins().to_vec()
-    } else {
-        owners
+    let (to, sent_to) = match (owners.is_empty(), &seen) {
+        (false, _) => (owners, SentTo::Owners),
+        (true, Some(_)) => (notifier.admins().to_vec(), SentTo::AdminsNoOwner),
+        (true, None) => (notifier.admins().to_vec(), SentTo::AdminsNotRead),
     };
     let upn = session.0.user.username.clone().unwrap_or_default();
     let scope = vault_id.as_ref().map(|id| match &n.item {
@@ -455,6 +572,7 @@ pub(super) async fn send(
         when: &when,
         vault_id: vault_id.as_deref(),
         base_url: &state.config.base_url,
+        sent_to,
     });
     // The requester's copy is its own email, so it never shows who the
     // owners or admins are.
@@ -493,6 +611,7 @@ pub(super) async fn send(
         shell,
         role_name: n.role_name,
         back,
+        listed: seen.is_some(),
     })
     .into_response())
 }
@@ -528,7 +647,29 @@ mod tests {
             Some((ItemKind::Secret, "db".into()))
         );
         assert!(item_of("kv", "/v/kv/secrets").is_none());
-        assert!(item_of("kv", "/v/kv/secrets/db/versions").is_none());
+        for page in [
+            "value",
+            "versions",
+            "details?x=/v/kv",
+            "versions/0123/reveal",
+        ] {
+            assert_eq!(
+                item_of("kv", &format!("/v/kv/secrets/db/{page}")),
+                Some((ItemKind::Secret, "db".into())),
+                "{page}"
+            );
+        }
+        assert_eq!(
+            item_of("kv", "/v/kv/keys/app-key/rotation"),
+            Some((ItemKind::Key, "app-key".into()))
+        );
+        for all in ["-/new", "-/deleted/db/purge", "", "/db", "bad_name/value"] {
+            assert_eq!(
+                item_of("kv", &format!("/v/kv/secrets/{all}")),
+                None,
+                "{all}"
+            );
+        }
         assert!(item_of("kv", "/v/other/secrets/db").is_none());
         assert!(item_of("kv", "/v/kv/audit/x").is_none());
         let u = request_url("kv", R, "/v/kv/keys/app-key");

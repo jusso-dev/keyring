@@ -32,6 +32,7 @@ fn quick() -> Tuning {
         poll_wait_default: Duration::from_millis(20),
         retry_after_max: Duration::from_secs(2),
         degraded_after: Duration::from_millis(200),
+        degraded_for: Duration::from_secs(3600),
         shutdown_grace: Duration::from_secs(2),
         rate_window: Duration::from_secs(3600),
     }
@@ -224,7 +225,7 @@ async fn recipients_go_on_the_event_only_when_asked() {
 }
 
 #[tokio::test]
-async fn a_429_waits_for_retry_after_and_resends_the_same_request() {
+async fn a_429_waits_for_retry_after_and_is_asked_as_a_new_request() {
     let r = rig().await;
     r.acs
         .state
@@ -238,11 +239,27 @@ async fn a_429_waits_for_retry_after_and_resends_the_same_request() {
     assert!(started.elapsed() >= Duration::from_secs(1));
     let a = r.acs.state.attempts();
     assert_eq!(a.len(), 2);
-    // The same ID, first-sent time and body: ACS can tell it's a retry.
-    assert_eq!(a[0].request_id, a[1].request_id);
-    assert_eq!(a[0].first_sent, a[1].first_sent);
+    // Nothing was sent, and ACS answers the same ID with the same 429.
+    assert_ne!(a[0].request_id, a[1].request_id);
     assert_eq!(a[0].raw, a[1].raw);
     assert_eq!(r.n.health().failed_attempts, 1);
+}
+
+/// Throttled after a try that may have got through: only the same ID keeps
+/// that one from going out twice, so it is kept, whatever comes next.
+#[tokio::test]
+async fn a_429_after_a_try_in_doubt_keeps_its_id() {
+    let r = rig().await;
+    {
+        let mut s = r.acs.state.script.lock().unwrap();
+        s.push_back(Answer::Status(503, None));
+        s.push_back(Answer::Status(429, None));
+    }
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("three tries", || r.acs.state.attempts().len() >= 3).await;
+    let a = r.acs.state.attempts();
+    assert!(a.iter().all(|x| x.request_id == a[0].request_id), "{a:?}");
+    assert!(a.iter().all(|x| x.first_sent == a[0].first_sent), "{a:?}");
 }
 
 #[tokio::test]
@@ -281,6 +298,45 @@ async fn a_4xx_drops_the_email_and_counts_it() {
     // The next one goes through.
     assert!(r.n.enqueue(notice(&["sam@example.com"])).is_queued());
     until("delivered", || r.n.health().delivered == 1).await;
+}
+
+/// An earlier try may have been sent, so a later refusal can't say it
+/// wasn't.
+#[tokio::test]
+async fn a_refusal_after_a_lost_answer_is_not_called_rejected() {
+    let r = rig().await;
+    {
+        let mut s = r.acs.state.script.lock().unwrap();
+        s.push_back(Answer::Status(500, None));
+        s.push_back(Answer::Status(400, None));
+    }
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("ended", || r.n.health().unknown == 1).await;
+    assert_eq!(r.n.health().failed, 0);
+    let rows = notify_rows(&r, 1).await;
+    assert_eq!(rows[0]["ReasonCode"], "gave_up_maybe_sent");
+}
+
+/// With nothing to send there is no success to clear a failure, so it
+/// stops counting on its own, and the next one starts afresh.
+#[tokio::test]
+async fn a_failure_with_nothing_after_it_stops_counting_as_degraded() {
+    let r = rig_with(|s| {
+        s.tuning.degraded_after = Duration::from_millis(100);
+        s.tuning.degraded_for = Duration::from_millis(400);
+    })
+    .await;
+    let refuse = |r: &Rig| {
+        let answer = Answer::Status(400, None);
+        r.acs.state.script.lock().unwrap().push_back(answer);
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    };
+    refuse(&r);
+    until("degraded", || r.n.degraded()).await;
+    until("over", || !r.n.degraded()).await;
+    refuse(&r);
+    until("failed", || r.n.health().failed == 2).await;
+    assert!(!r.n.degraded(), "a new incident, not the old one");
 }
 
 #[tokio::test]
@@ -391,6 +447,76 @@ async fn shutdown_counts_a_result_still_being_checked_as_unknown() {
     assert_eq!((h.unknown, h.dropped_at_shutdown, h.delivered), (1, 0, 0));
 }
 
+/// Shut down with one email being tried and one waiting. The one tried is
+/// only called unsent if ACS can't have had it.
+#[tokio::test]
+async fn shutdown_says_when_an_email_may_have_been_sent() {
+    let retry = Some(30);
+    for (script, first) in [
+        // No answer yet.
+        (vec![Answer::Never], "gave_up_maybe_sent"),
+        // A server error, which says nothing of the email, then waiting.
+        (vec![Answer::Status(500, retry)], "gave_up_maybe_sent"),
+        // Told to wait: it wasn't taken.
+        (vec![Answer::Status(429, retry)], "shutdown"),
+    ] {
+        let r = rig_with(|s| {
+            s.tuning.give_up_after = Duration::from_secs(60);
+            s.tuning.retry_after_max = Duration::from_secs(30);
+            s.tuning.shutdown_grace = Duration::from_millis(100);
+        })
+        .await;
+        r.acs.state.script.lock().unwrap().extend(script.clone());
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+        assert!(r.n.enqueue(notice(&["bo@example.com"])).is_queued());
+        until("a try", || !r.acs.state.attempts().is_empty()).await;
+        if !matches!(script[0], Answer::Never) {
+            until("its answer", || r.n.health().failed_attempts == 1).await;
+        }
+        r.n.shutdown().await;
+        let mut codes: Vec<String> = notify_rows(&r, 2)
+            .await
+            .iter()
+            .map(|row| row["ReasonCode"].as_str().unwrap().to_owned())
+            .collect();
+        codes.sort();
+        assert_eq!(codes, [first, "shutdown"], "{script:?}");
+        let h = r.n.health();
+        let unknown = u64::from(first != "shutdown");
+        assert_eq!((h.unknown, h.dropped_at_shutdown), (unknown, 2 - unknown));
+        assert_eq!(r.acs.state.attempts().len(), 1, "{script:?}");
+    }
+}
+
+/// Still waiting for a token to send it with, nothing has gone to ACS, even
+/// if the email before it may have.
+#[tokio::test]
+async fn shutdown_before_a_token_came_is_not_maybe_sent() {
+    let r = rig_with(|s| {
+        s.tuning.give_up_after = Duration::from_millis(200);
+        s.tuning.shutdown_grace = Duration::from_millis(100);
+    })
+    .await;
+    // A token too short-lived to keep, so each try asks for one.
+    *r.identity.state.expires_in.lock().unwrap() = 1;
+    // The first is given up on after a server error, which says nothing.
+    let busy = std::iter::repeat_n(Answer::Status(500, None), 100);
+    r.acs.state.script.lock().unwrap().extend(busy);
+    assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    until("the first to end", || r.n.health().unknown == 1).await;
+    // The next one's token is slow to come.
+    let asked = *r.identity.state.calls.lock().unwrap();
+    *r.identity.state.delay.lock().unwrap() = Duration::from_secs(30);
+    assert!(r.n.enqueue(notice(&["bo@example.com"])).is_queued());
+    until("it to ask", || {
+        *r.identity.state.calls.lock().unwrap() > asked
+    })
+    .await;
+    r.n.shutdown().await;
+    let h = r.n.health();
+    assert_eq!((h.unknown, h.dropped_at_shutdown), (1, 1), "{h:?}");
+}
+
 #[tokio::test]
 async fn shutdown_counts_an_accepted_email_waiting_for_a_check_slot() {
     // Nine accepted, eight checks busy: the ninth waits for a slot, and
@@ -481,6 +607,47 @@ async fn the_rate_limit_holds_each_recipient_and_type() {
     assert!(r.n.enqueue(health).is_queued());
     assert_eq!(r.n.health().rate_limited, 2);
     until("sent", || r.n.health().delivered == 4).await;
+}
+
+/// Anyone can have Keyring email a colleague, by naming them on a secret of
+/// their own. So using up the hour's emails to them isn't quiet: the last one
+/// says that it is, and the audit log says so once.
+#[tokio::test]
+async fn reaching_the_limit_is_said_to_them_and_in_the_audit_log() {
+    let r = rig_with(|s| s.per_hour = 3).await;
+    for _ in 0..3 {
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+    }
+    for _ in 0..4 {
+        assert_eq!(
+            r.n.enqueue(notice(&["alex@example.com"])),
+            Enqueued::RateLimited
+        );
+    }
+    until("sent", || r.n.health().delivered == 3).await;
+    let said: Vec<bool> = r
+        .acs
+        .state
+        .attempts()
+        .iter()
+        .map(|a| {
+            let c = &a.body["content"];
+            let last = "at most 3 emails of this kind in that time";
+            let both = ["plainText", "html"].map(|k| c[k].as_str().unwrap().contains(last));
+            assert_eq!(both[0], both[1]);
+            both[0]
+        })
+        .collect();
+    assert_eq!(said, [false, false, true]);
+    // Three sent, and one event for the four that weren't.
+    let rows = notify_rows(&r, 4).await;
+    let limited: Vec<_> = rows
+        .iter()
+        .filter(|r| r["ReasonCode"] == "recipient_rate_limited")
+        .collect();
+    assert_eq!(limited.len(), 1, "{rows:#?}");
+    assert_eq!(limited[0]["Action"], "notify.failed");
+    assert_eq!(limited[0]["NotifyRecipientCount"], 1);
 }
 
 #[tokio::test]
@@ -949,6 +1116,7 @@ mod health {
             m[1].0
         );
         assert!(m[1].0.contains("Dropped in this incident: 0"), "{}", m[1].0);
+        assert!(m[1].0.contains("None were dropped"), "{}", m[1].0);
         // Healthy again: nothing more.
         clock.advance(min(5));
         w.tick();
@@ -1022,6 +1190,83 @@ mod health {
         assert!(m[1].0.contains("Reason codes: csrf\n"), "{}", m[1].0);
     }
 
+    /// Refusals by several people over random hours, against a plain count: more
+    /// than so many within 15 minutes is one email, and no more are sent about
+    /// that person until 15 minutes with none. The email has what was counted
+    /// since the incident began, and no more than so many go in an hour.
+    #[tokio::test]
+    async fn bursts_agree_with_a_plain_count() {
+        const OVER: usize = 3;
+        const AN_HOUR: usize = 4;
+        #[derive(Default)]
+        struct Incident {
+            times: Vec<SystemTime>,
+            codes: std::collections::BTreeSet<&'static str>,
+            told: bool,
+        }
+        let codes = ["csrf", "step_up_required", "ForbiddenByRbac"];
+        let mut told = 0;
+        for seed in 0..12 {
+            let r = rig_with(|s| s.per_hour = 10_000).await;
+            let clock = Arc::new(ManualClock::new(t0()));
+            let w = watch(&r, &clock, None, |s| {
+                s.burst_threshold = OVER as u32;
+                s.tuning.max_burst_emails_per_hour = AN_HOUR;
+            });
+            let rng = &mut crate::bug_history_props::Rng::from_env(0x5eed_0b00 + seed);
+            let mut known: std::collections::BTreeMap<&str, Incident> = Default::default();
+            let mut sent: Vec<SystemTime> = Vec::new();
+            let mut want: Vec<(&str, String)> = Vec::new();
+            for _ in 0..250 {
+                if rng.usize(3) == 0 {
+                    clock.advance(Duration::from_secs(
+                        *rng.pick(&[5, 60, 200, 420, 899, 900, 1_300, 4_000]),
+                    ));
+                }
+                if rng.usize(8) == 0 {
+                    w.tick();
+                }
+                let who = *rng.pick(&["alex@example.com", "blair@example.com", "203.0.113.9"]);
+                let code = *rng.pick(&codes);
+                let person = who.contains('@').then_some(who);
+                w.observe(&refused(person, "203.0.113.9", code));
+                let now = clock.now();
+                let within = |t: &SystemTime, d: Duration| now.duration_since(*t).unwrap() < d;
+                let i = known.entry(who).or_default();
+                if i.times.last().is_some_and(|t| !within(t, min(15))) {
+                    *i = Incident::default();
+                }
+                i.times.push(now);
+                i.codes.insert(code);
+                let lately = i.times.iter().filter(|t| within(t, min(15))).count();
+                if i.told || lately <= OVER {
+                    continue;
+                }
+                i.told = true;
+                if sent.iter().filter(|t| within(t, min(60))).count() < AN_HOUR {
+                    sent.push(now);
+                    let codes: Vec<_> = i.codes.iter().copied().collect();
+                    let says = format!(
+                        "Refused or denied: {}\nReason codes: {}\n",
+                        i.times.len(),
+                        codes.join(", ")
+                    );
+                    want.push((who, says));
+                }
+            }
+            let got = mails(&r, want.len()).await;
+            for ((who, says), (text, _, _)) in want.iter().zip(&got) {
+                assert!(
+                    text.contains(&format!(": {who}\n")),
+                    "seed {seed}: {who}: {text}"
+                );
+                assert!(text.contains(says.as_str()), "seed {seed}: {says}: {text}");
+            }
+            told += want.len();
+        }
+        assert!(told > 60, "only {told} emails");
+    }
+
     #[tokio::test]
     async fn refusals_spread_out_are_not_a_burst() {
         let r = rig().await;
@@ -1034,6 +1279,33 @@ mod health {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(health_mail(&r).is_empty());
+    }
+
+    /// A bulk change or an import writes an event for each item. A hundred
+    /// that are refused at one press of a button are one request, and not a
+    /// stolen session.
+    #[tokio::test]
+    async fn one_request_is_counted_once_however_many_items_it_had() {
+        let r = rig().await;
+        let clock = Arc::new(ManualClock::new(t0()));
+        let w = watch(&r, &clock, None, |s| s.burst_threshold = 3);
+        let alex = Some("alex@example.com");
+        let of = |request: u64| {
+            let mut ev = refused(alex, "203.0.113.7", "ForbiddenByRbac");
+            ev.outcome = Outcome::Denied;
+            ev.request = Some(request);
+            ev
+        };
+        // Two at once, their events mixed, and one more.
+        for i in 0..100 {
+            w.observe(&of(1 + i % 2));
+        }
+        w.observe(&of(3));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(health_mail(&r).is_empty());
+        w.observe(&of(4));
+        let m = mails(&r, 1).await;
+        assert!(m[0].0.contains("Refused or denied: 4"), "{}", m[0].0);
     }
 
     #[tokio::test]
@@ -1059,10 +1331,12 @@ mod health {
         assert!(m[0].0.contains("nobody signed in"), "{}", m[0].0);
         assert!(
             m[0].0
-                .contains("https://keyring.example.com/audit?report=refused&range=24h"),
+                .contains("Keyring's own audit log, on its standard output"),
             "{}",
             m[0].0
         );
+        // The reports read Key Vault's log, which has none of these.
+        assert!(!m[0].0.contains("/audit?report="), "{}", m[0].0);
         assert!(m[1].0.contains("Person: an unnamed caller"), "{}", m[1].0);
         for (text, html, _) in &m {
             assert!(!text.contains("evil.example") && !html.contains("evil.example"));
@@ -1074,7 +1348,11 @@ mod health {
         let r = rig().await;
         let clock = Arc::new(ManualClock::new(t0()));
         let w = watch(&r, &clock, None, |s| s.burst_threshold = 1);
-        for action in [Action::NotifyFailed, Action::NotifySent] {
+        for action in [
+            Action::NotifyFailed,
+            Action::NotifySent,
+            Action::NotifyWebhook,
+        ] {
             for _ in 0..10 {
                 let mut ev = AuditEvent::new(action, Outcome::Refused);
                 ev.client_ip = Some("203.0.113.7".into());
@@ -1136,7 +1414,8 @@ mod health {
             (2, false),
             (1, true),
             (0, true),
-            (-1, false),
+            (-1, true),
+            (-2, false),
             (-30, false),
         ] {
             clock.set(day(days_left));
@@ -1152,7 +1431,9 @@ mod health {
         assert!(m[0].0.contains("Expiry date: 31 Dec 2026"), "{}", m[0].0);
         assert!(m[2].0.contains("expires in 5 days"), "{}", m[2].0);
         assert!(m[3].0.contains("expires in 1 day."), "{}", m[3].0);
-        assert!(m[4].0.contains("has expired"), "{}", m[4].0);
+        assert!(m[4].0.contains("expires today."), "{}", m[4].0);
+        assert!(!m[4].0.contains("has expired"), "{}", m[4].0);
+        assert!(m[5].0.contains("has expired"), "{}", m[5].0);
 
         // After a restart nothing is remembered: the current step once more.
         let w = watch(&r, &clock, None, |s| s.secret_expires = Some(expires));
@@ -1161,6 +1442,47 @@ mod health {
         w.tick();
         let m = mails(&r, expect + 1).await;
         assert!(m.last().unwrap().0.contains("expires in 3 days"));
+    }
+
+    /// Refused at the first try, as when Keyring starts before its role for
+    /// email has taken effect, the step isn't lost: it is tried each hour.
+    #[tokio::test]
+    async fn a_secret_notice_that_wasnt_accepted_is_sent_later() {
+        let r = rig_with(|s| s.per_hour = 100).await;
+        let expires = keyring::dates::parse_iso_date("2026-12-31").unwrap();
+        let start = u64::try_from(expires - 25 * 86_400 + 3600).unwrap();
+        let clock = Arc::new(ManualClock::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(start),
+        ));
+        let w = watch(&r, &clock, None, |s| s.secret_expires = Some(expires));
+        for _ in 0..2 {
+            let refused = Answer::Status(403, None);
+            r.acs.state.script.lock().unwrap().push_back(refused);
+        }
+        w.tick();
+        until("refused", || r.n.health().failed >= 1).await;
+        let tries = health_mail(&r).len();
+        for _ in 0..3 {
+            clock.advance(min(15));
+            w.tick();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(health_mail(&r).len(), tries, "not within the hour");
+        assert_eq!(r.n.health().delivered, 0);
+        clock.advance(min(20));
+        for _ in 0..3 {
+            w.tick();
+        }
+        let m = mails(&r, tries + 1).await;
+        let last = &m[tries].0;
+        assert!(last.contains("expires in 25 days"), "{last}");
+        // Accepted, that step is over.
+        for _ in 0..3 {
+            clock.advance(min(61));
+            w.tick();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(health_mail(&r).len(), tries + 1);
     }
 
     #[tokio::test]

@@ -12,7 +12,9 @@ fn seed(w: &support::World) {
     *w.arm.state.vaults.lock().unwrap() = vec![
         support::vault_row("kv-prod", "sub-a", true),
         support::vault_row("kv-dev", "sub-b", true),
+        support::vault_row("kv-lab", "sub-c", true),
     ];
+    // Azure doesn't name the third.
     *w.arm.state.subscriptions.lock().unwrap() = vec![
         json!({"id": "/subscriptions/sub-a", "subscriptionId": "sub-a", "name": "Prod"}),
         json!({"id": "/subscriptions/sub-b", "subscriptionId": "sub-b", "name": "Dev"}),
@@ -20,6 +22,7 @@ fn seed(w: &support::World) {
     *w.arm.state.defender_plans.lock().unwrap() = vec![
         support::defender_plan("sub-a", "Standard"),
         support::defender_plan("sub-b", "Free"),
+        support::defender_plan("sub-c", "Standard"),
     ];
     let mut evil = support::defender_alert("kv-prod", "sub-a", "Medium", "Active");
     evil["displayName"] = json!("<img src=x onerror=alert(1)> from 203.0.113.9");
@@ -40,8 +43,13 @@ async fn page_shows_coverage_and_open_alerts_as_plain_text() {
     let (status, html) = w.page("/defender").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("href=\"/defender\" aria-current=\"page\">Defender alerts</a>"));
-    // Coverage: on for Prod, off for Dev.
+    // Coverage: on for Prod and the one with no name, off for Dev.
     assert!(html.contains("Defender for Key Vault is off on 1 subscription."));
+    for name in ["Prod", "Dev", "sub-c"] {
+        let shown = html.matches(&format!(">{name}<")).count();
+        assert!(shown > 0, "{name}: {html}");
+    }
+    assert!(!html.contains(">sub-a<"), "its name, not its ID");
     // Two open (the dismissed one is hidden by default), the high first.
     assert!(html.contains("2 open alerts: 1 high, 1 medium."));
     assert!(html.contains("<a href=\"/v/kv-prod/secrets\">kv-prod</a>"));
@@ -117,10 +125,26 @@ async fn home_shows_defender_alerts_and_unprotected_vaults() {
     seed(&w);
     let (status, html) = w.page("/").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("<span class=\"kpi-label\">Defender alerts</span>"));
-    assert!(html.contains("1 high · 1 vault(s) unprotected"));
-    assert!(html.contains("Open Defender for Key Vault alerts"));
-    assert!(html.contains("Expired &amp; &lt;= 30 days"));
+    assert!(html.contains("<h2 id=\"defender-heading\">Defender alerts</h2>"));
+    // The other open one names no vault, and is on the Defender page.
+    let says = "<p>1 open: 1 high. One open alert is on no vault you can see now.</p>";
+    assert!(html.contains(says), "{html}");
+    let csv = body_text(w.get("/reports/executive/export?format=csv").await).await;
+    assert!(
+        csv.contains("1 more open on no vault that can be seen now"),
+        "{csv}"
+    );
+    // One that leaves vaults out on purpose doesn't call them unseen.
+    let prod = body_text(
+        w.get("/reports/executive/export?format=csv&scope=prod")
+            .await,
+    )
+    .await;
+    assert!(!prod.contains("on no vault"), "{prod}");
+    assert!(
+        html.contains("<span>Defender for Key Vault</span> <span>2 of 3</span>"),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -128,17 +152,27 @@ async fn an_empty_alert_list_without_a_plan_row_is_unknown_not_zero() {
     let w = support::world().await;
     seed(&w);
     // sub-b's plan row is gone, as when the person lacks Security Reader there.
-    *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
+    *w.arm.state.defender_plans.lock().unwrap() = vec![
+        support::defender_plan("sub-a", "Standard"),
+        support::defender_plan("sub-c", "Standard"),
+    ];
     let (_, html) = w.page("/").await;
-    assert!(html.contains("1 unknown"), "Home says coverage is unknown");
+    assert!(html.contains("read for some vaults only"), "{html}");
     let (_, html) = w.page("/defender").await;
     let html = html.replace("&#39;", "'");
     assert!(html.contains("Keyring couldn't read Defender's plan for 1 subscription"));
     let (_, html) = w.page("/vault-health").await;
     let html = html.replace("&#39;", "'");
-    assert!(html.contains(
-        "kv-dev</span>, Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on"
-    ));
+    let found = html
+        .split("<strong>Defender for Key Vault</strong> in ")
+        .nth(1)
+        .unwrap();
+    let found = found.split("</li>").next().unwrap();
+    assert!(found.contains("vault=kv-dev\""), "{found}");
+    assert!(
+        found.contains("couldn't tell whether Defender for Key Vault is on"),
+        "{found}"
+    );
 }
 
 #[tokio::test]
@@ -148,15 +182,44 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     *w.arm.state.defender_alerts.lock().unwrap() = Vec::new();
     let (_, html) = w.page("/defender").await;
+    assert!(html.contains("No alerts were read."), "{html}");
     assert!(
-        html.contains("At least 0 open alerts, on the subscriptions Keyring could read."),
+        !html.contains("open alerts,") && !html.contains("No open alerts"),
         "{html}"
     );
+    let (_, report) = w.page("/reports/executive/export").await;
+    let shown = |html: &str| {
+        let after = html.split("<dt>Open Defender alerts</dt>").nth(1).unwrap();
+        let figure = after.split("<strong>").nth(1).unwrap();
+        figure.split('<').next().unwrap().to_owned()
+    };
+    assert_eq!(shown(&report), "Not read");
+    assert!(
+        !report.contains("open alert") && !report.contains("0 high"),
+        "{report}"
+    );
+    let (_, home) = w.page("/").await;
+    assert!(!home.contains("0 high"), "{home}");
+    assert!(
+        home.replace("&#39;", "'")
+            .contains("<p>Keyring couldn't read Defender's alerts.</p>"),
+        "{home}"
+    );
+    // One vault read, and none open there: at least that.
+    *w.arm.state.defender_plans.lock().unwrap() = vec![support::defender_plan("sub-a", "Standard")];
     let (_, home) = w.page("/").await;
     assert!(
-        home.contains("&ge;0") || home.contains("≥0"),
-        "Home's tile says at least"
+        home.contains("<p>No open alerts, where Keyring could read them.</p>"),
+        "{home}"
     );
+    let (_, html) = w.page("/defender").await;
+    assert!(
+        html.contains("No open alerts, on the subscriptions Keyring could read."),
+        "{html}"
+    );
+    let (_, report) = w.page("/reports/executive/export").await;
+    assert_eq!(shown(&report), "&ge;0");
+    *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     let res = w.get("/reports/executive/export?format=csv").await;
     let csv = support::body_text(res).await;
     let row = csv

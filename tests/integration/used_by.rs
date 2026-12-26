@@ -229,6 +229,64 @@ async fn a_complete_empty_answer_is_neutral_not_a_promise() {
     }
 }
 
+/// The log goes back less than the 30 days: the panel says from when, with
+/// callers or without.
+#[tokio::test]
+async fn a_log_that_starts_late_says_since_when() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "v");
+    w.kv.state.put("quiet", "v");
+    let first = RawEvent::days_ago(12);
+    setup(
+        &w,
+        true,
+        vec![read(&first, "alex@example.com", "db-password")],
+    );
+    let day = keyring::dates::format_date(support::now_unix() - 12 * 86_400);
+    let (_, html) = w.page("/v/kv-test/secrets/quiet").await;
+    let p = panel(&html);
+    assert!(p.contains(&format!(
+        "No secret reads found in the available logs since {day}, the day of the first event they have from this vault in this period. Logs may be"
+    )), "{p}");
+    assert_no_assurance(p);
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let p = panel(&html);
+    assert!(p.contains("alex@example.com"));
+    assert!(p.contains(&format!(
+        "The first event from this vault in this period is from {day}. If its log starts there, uses before then aren&#39;t counted."
+    )) || p.contains(&format!(
+        "The first event from this vault in this period is from {day}. If its log starts there, uses before then aren't counted."
+    )));
+    assert_coverage(p, 1, 1);
+}
+
+/// What was read before the diagnostic setting changed tables is in the
+/// other one.
+#[tokio::test]
+async fn reads_from_before_a_change_of_table_are_found() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "v");
+    setup(
+        &w,
+        true,
+        vec![
+            RawEvent::long_ago("kv-test").in_table("AzureDiagnostics"),
+            read(&RawEvent::days_ago(20), "sam@example.com", "db-password")
+                .in_table("AzureDiagnostics"),
+            read(&RawEvent::days_ago(2), "alex@example.com", "db-password")
+                .in_table("AZKVAuditLogs"),
+        ],
+    );
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let p = panel(&html);
+    assert!(p.contains("sam@example.com") && p.contains("alex@example.com"));
+    assert!(
+        !p.contains("The first event from this vault"),
+        "the period is covered"
+    );
+    assert!(!p.contains("notice-warn"));
+}
+
 #[tokio::test]
 async fn a_new_diagnostic_setting_with_no_rows_yet_is_unknown() {
     let w = support::world().await;
@@ -260,7 +318,12 @@ async fn a_new_diagnostic_setting_with_no_rows_yet_is_unknown() {
         let p = panel(&html);
         assert!(p.contains(NOT_ARRIVED), "{path}");
         assert!(p.contains("can&#39;t tell what uses this secret"), "{path}");
-        assert!(p.contains("You can still go ahead."), "{path}");
+        // Nobody is changing it on its own page.
+        assert_eq!(
+            p.contains("This doesn't stop you making a change."),
+            path != "/v/kv-test/secrets/db-password",
+            "{path}"
+        );
         assert!(!p.contains("No secret reads found"), "{path}");
         assert_coverage(p, 1, 1);
         assert_no_assurance(p);
@@ -359,7 +422,7 @@ async fn a_forbidden_workspace_says_why_and_the_change_still_goes_ahead() {
     assert_eq!(status, StatusCode::OK);
     let p = panel(&html);
     assert!(p.contains("You don&#39;t have access to the Log Analytics workspace"));
-    assert!(p.contains("You can still go ahead."));
+    assert!(p.contains("This doesn't stop you making a change."));
     assert!(p.contains("Log Analytics Reader"));
     assert_coverage(p, 0, 1);
     assert_no_assurance(p);
@@ -434,6 +497,42 @@ async fn one_workspace_of_two_failing_still_shows_the_rest() {
         "1 of 2 Log Analytics workspaces this vault logs to had no events from this vault"
     ));
     assert_coverage(p, 2, 2);
+}
+
+/// With neither answering, the panel goes by the one that somebody can do
+/// something about, whichever answers first.
+#[tokio::test]
+async fn two_workspaces_failing_in_their_own_ways() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "one");
+    *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+    let mut both = settings_to("logs-a", true);
+    both["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(settings_to("logs-b", false)["value"][0].clone());
+    *w.arm.state.diagnostics.lock().unwrap() = Some(both);
+    let access = "You don&#39;t have access to the Log Analytics workspace";
+    let gone = "wasn&#39;t found";
+    for (a, b, says) in [
+        (403, 403, access),
+        (403, 404, access),
+        (404, 403, access),
+        (404, 404, gone),
+        (404, 500, "error"),
+        (500, 404, "error"),
+        (403, 500, "error"),
+    ] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![
+            ("/workspaces/logs-a".into(), a),
+            ("/workspaces/logs-b".into(), b),
+        ];
+        let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+        let p = panel(&html);
+        assert!(p.contains(says), "{a}, {b}: {p}");
+        assert_eq!(p.contains(gone), says == gone, "{a}, {b}: {p}");
+        assert_eq!(p.contains(access), says == access, "{a}, {b}: {p}");
+    }
 }
 
 #[tokio::test]

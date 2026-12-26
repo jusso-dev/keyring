@@ -41,8 +41,13 @@ pub(crate) struct Deleted {
     pub purge: i64,
 }
 
+/// Something that happens in the vault right after a request is answered.
+pub(crate) type Then = Box<dyn FnOnce(&KvState) + Send>;
+
 #[derive(Default)]
 pub(crate) struct KvState {
+    /// Once, after the first request whose path ends so has its answer.
+    pub then: Mutex<Option<(&'static str, Then)>>,
     pub secrets: Mutex<BTreeMap<String, StoredSecret>>,
     pub deleted: Mutex<BTreeMap<String, Deleted>>,
     /// Every request as "METHOD /path".
@@ -51,6 +56,8 @@ pub(crate) struct KvState {
     pub bearers: Mutex<Vec<String>>,
     /// `x-ms-client-request-id` of each request, empty if it had none.
     pub client_request_ids: Mutex<Vec<String>>,
+    /// Broken answers, for the fault sweep.
+    pub fault: Mutex<Option<super::fault::Fault>>,
     /// If set, every request fails with this status and code.
     pub fail: Mutex<Option<(u16, &'static str)>>,
     /// If set, only requests whose path contains this fail.
@@ -70,8 +77,10 @@ pub(crate) struct KvState {
     pub keys: Mutex<BTreeMap<String, super::keys::StoredKey>>,
     pub deleted_keys: Mutex<BTreeMap<String, super::keys::DeletedKey>>,
     pub key_creates: Mutex<Vec<serde_json::Value>>,
-    /// Answer this many requests with 429 before serving normally.
+    /// Answer this many requests with 429 before serving normally, asking for
+    /// [`Self::throttle_secs`] each time.
     pub throttle_next: Mutex<u32>,
+    pub throttle_secs: Mutex<u64>,
     /// Answer this many requests with 503 and `Retry-After: 0` first.
     pub unavailable_next: Mutex<u32>,
     /// Wait this long before answering each request, as a slow vault does.
@@ -94,10 +103,19 @@ pub(crate) struct KvState {
     /// version's own, as if someone changed them just after the versions
     /// list was read.
     pub tags_on_value_read: Mutex<Option<BTreeMap<String, String>>>,
+    /// If set, given to the current version of a secret as soon as a value
+    /// of it is read, as if someone changed them just after.
+    pub tags_after_value_read: Mutex<Option<BTreeMap<String, String>>>,
     seq: Mutex<i64>,
 }
 
-pub(crate) const BASE_TIME: i64 = 1_790_000_000;
+/// When the mock vaults' items were first made: 95 days ago, whenever the
+/// tests run. A fixed date would make all of them stale one day, and their
+/// certificates expired.
+pub(crate) fn base_time() -> i64 {
+    static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| super::now_unix() - 95 * 86_400)
+}
 
 impl KvState {
     pub(crate) fn retention(&self) -> (&'static str, u32) {
@@ -131,7 +149,7 @@ impl KvState {
     pub(crate) fn tick(&self) -> i64 {
         let mut s = self.seq.lock().unwrap();
         *s += 1;
-        BASE_TIME + *s * 60
+        base_time() + *s * 60
     }
 
     /// Key Vault versions look random. Spread the counter's bits so the
@@ -217,6 +235,7 @@ impl KvState {
             created: t,
             updated: t,
             exp: None,
+            nbf: None,
             tags: BTreeMap::new(),
         };
         edit(&mut v);
@@ -292,7 +311,10 @@ impl KvState {
 
     /// The secret version Key Vault keeps behind a certificate version, with
     /// the same name and version. Key Vault marks it `managed`, whether the
-    /// certificate was imported or created (real vault, 22-11-2026).
+    /// certificate was imported or created (real vault, 22-11-2026), and
+    /// gives it the certificate's dates: "Certificate attributes are mirrored
+    /// to attributes of the addressable key and secret"
+    /// (<https://learn.microsoft.com/azure/key-vault/certificates/about-certificates>).
     pub(crate) fn add_backing_secret(
         &self,
         name: &str,
@@ -300,13 +322,25 @@ impl KvState {
         value: &str,
         content_type: String,
     ) {
+        let (exp, nbf) = self.cert_dates(name, version);
         self.put_with(name, value, |sv| {
             sv.content_type = Some(content_type);
             sv.version = version.to_owned();
+            sv.exp = exp;
+            sv.nbf = nbf;
         });
         if let Some(sec) = self.secrets.lock().unwrap().get_mut(name) {
             sec.managed = true;
         }
+    }
+
+    /// The expiry and start dates of a certificate version.
+    pub(crate) fn cert_dates(&self, name: &str, version: &str) -> (Option<i64>, Option<i64>) {
+        let certs = self.certs.lock().unwrap();
+        let of = certs
+            .get(name)
+            .and_then(|c| c.versions.iter().find(|v| v.version == version));
+        of.map_or((None, None), |v| (v.exp, v.nbf))
     }
 
     /// Key Vault copies a certificate version's tags onto the backing secret
@@ -333,7 +367,7 @@ impl KvState {
     /// Move a secret to the deleted list, as `DELETE` would.
     pub(crate) fn soft_delete(&self, name: &str) {
         let sec = self.secrets.lock().unwrap().remove(name).unwrap();
-        let t = self.tick();
+        let t = super::now_unix();
         let days = i64::from(self.retention().1);
         self.deleted.lock().unwrap().insert(
             name.into(),
@@ -395,8 +429,8 @@ impl KvState {
 }
 
 /// One mock Key Vault per vault name, all behind one address: requests
-/// start `/{vault}/...`, so the first path segment picks the vault. A vault
-/// not listed gets the first one.
+/// start `/{vault}/...`, so the first path segment picks the vault, in any
+/// case, as a host name does. A vault not listed gets the first one.
 pub(crate) fn several_vaults(vaults: Vec<(&'static str, Arc<KvState>)>) -> Router {
     let routers: Vec<(&'static str, Router)> = vaults
         .into_iter()
@@ -409,7 +443,7 @@ pub(crate) fn several_vaults(vaults: Vec<(&'static str, Arc<KvState>)>) -> Route
             let vault = req.uri().path().split('/').nth(1).unwrap_or_default();
             let router = routers
                 .iter()
-                .find(|(n, _)| *n == vault)
+                .find(|(n, _)| n.eq_ignore_ascii_case(vault))
                 .map(|(_, r)| r.clone())
                 .unwrap_or_else(|| routers[0].1.clone());
             router.oneshot(req).await.unwrap()
@@ -450,6 +484,49 @@ pub(crate) async fn start() -> MockKeyVault {
 /// The mock's routes over `state`, for a test that serves several vaults
 /// from one address (see `tests/screenshots.rs`).
 pub(crate) fn router(state: Arc<KvState>) -> Router {
+    let names = state.clone();
+    let vault = routes(state);
+    Router::new().fallback(move |mut req: axum::extract::Request| {
+        if let Some(path) = names.own_name(req.uri()) {
+            *req.uri_mut() = path;
+        }
+        tower::ServiceExt::oneshot(vault.clone(), req)
+    })
+}
+
+impl KvState {
+    /// Key Vault takes the name of an item in any case, and knows the item by
+    /// the case it was made with: "always compare them as case-insensitive
+    /// strings".
+    /// <https://learn.microsoft.com/azure/key-vault/general/about-keys-secrets-certificates#object-identifiers>
+    ///
+    /// The address with an item's own name in it, when that is written
+    /// another way there.
+    fn own_name(&self, uri: &Uri) -> Option<Uri> {
+        let mut parts: Vec<&str> = uri.path().split('/').collect();
+        let (kind, asked) = (*parts.get(2)?, *parts.get(3)?);
+        fn same<T>(map: &Mutex<BTreeMap<String, T>>, asked: &str) -> Option<String> {
+            let map = map.lock().unwrap();
+            map.keys().find(|n| n.eq_ignore_ascii_case(asked)).cloned()
+        }
+        let own = match kind.trim_start_matches("deleted") {
+            "secrets" => same(&self.secrets, asked)
+                .or_else(|| same(&self.deleted, asked))
+                .or_else(|| same(&self.recovering, asked)),
+            "certificates" => same(&self.certs, asked).or_else(|| same(&self.deleted_certs, asked)),
+            "keys" => same(&self.keys, asked).or_else(|| same(&self.deleted_keys, asked)),
+            _ => None,
+        }?;
+        if own == asked {
+            return None;
+        }
+        parts[3] = &own;
+        let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+        Some(format!("{}{query}", parts.join("/")).parse().unwrap())
+    }
+}
+
+fn routes(state: Arc<KvState>) -> Router {
     Router::new()
         .route("/{vault}/secrets", get(list))
         .route(
@@ -469,6 +546,12 @@ pub(crate) fn router(state: Arc<KvState>) -> Router {
         .route("/{vault}/deletedsecrets/{name}/recover", post(recover))
         .merge(super::certs::router(state.clone()))
         .merge(super::keys::router())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            |State(s): State<Arc<KvState>>, req, next| async move {
+                super::fault::answer(&s.fault, req, next).await
+            },
+        ))
         .layer(axum::middleware::from_fn_with_state(state.clone(), record))
         .with_state(state)
 }
@@ -556,7 +639,7 @@ async fn record(
             *t -= 1;
             let mut res = err(429, "Throttled");
             res.headers_mut()
-                .insert("retry-after", axum::http::HeaderValue::from_static("0"));
+                .insert("retry-after", (*s.throttle_secs.lock().unwrap()).into());
             return res;
         }
     }
@@ -570,7 +653,17 @@ async fn record(
             return res;
         }
     }
-    next.run(req).await
+    let path = req.uri().path().to_owned();
+    let res = next.run(req).await;
+    let then = s
+        .then
+        .lock()
+        .unwrap()
+        .take_if(|(end, _)| path.ends_with(*end));
+    if let Some((_, then)) = then {
+        then(&s);
+    }
+    res
 }
 
 fn err(status: u16, code: &str) -> Response {
@@ -601,16 +694,31 @@ pub(crate) fn conflict(what: &str, inner: &str, state: &str) -> Response {
 /// Key Vault's limits on tags, as a real vault answers them (22-11-2026):
 /// a value over 256 UTF-16 code units gets 400 `BadParameter`, "Property
 /// has invalid value". Shared by the secrets, keys and certificates mocks.
+///
+/// And at most 15 tags: "Key Vault supports up to 15 tags".
+/// <https://learn.microsoft.com/azure/key-vault/secrets/about-secrets#secret-tags>
 pub(crate) fn tag_problem(body: &Value) -> Option<Response> {
     let tags = body["tags"].as_object()?;
-    tags.values()
-        .any(|v| v.as_str().unwrap_or_default().encode_utf16().count() > 256)
-        .then(|| {
+    let long = |v: &Value| v.as_str().unwrap_or_default().encode_utf16().count() > 256;
+    (tags.len() > 15 || tags.values().any(long)).then(|| {
             json_response(
                 StatusCode::BAD_REQUEST,
                 json!({"error": {"code": "BadParameter", "message": "Property  has invalid value\r\n"}}),
             )
         })
+}
+
+/// What Key Vault says to a change made straight to the secret or key behind
+/// a certificate (`what` is `Secret` or `Key`).
+pub(crate) fn managed_problem(what: &str, operation: &str) -> Response {
+    json_response(
+        StatusCode::FORBIDDEN,
+        json!({"error": {
+            "code": "Forbidden",
+            "message": format!("Operation \"{operation}\" is not allowed as this object's lifetime is managed by Key Vault."),
+            "innererror": {"code": format!("{what}ManagedByKeyVault")}
+        }}),
+    )
 }
 
 /// Key Vault's limit on a secret value: 25,600 characters, counted in
@@ -636,7 +744,7 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-type Retention = (&'static str, u32);
+pub(super) type Retention = (&'static str, u32);
 
 fn attrs(v: &Version, r: Retention) -> Value {
     let mut a = json!({
@@ -751,11 +859,13 @@ async fn versions(
         .secrets
         .lock()
         .unwrap()
-        .get(&name)
-        .map(|sec| {
+        .iter()
+        // Key Vault takes a name in any case, and answers with its own.
+        .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+        .map(|(name, sec)| {
             sec.versions
                 .iter()
-                .map(|v| item(&b, &name, v, sec.managed, true, r))
+                .map(|v| item(&b, name, v, sec.managed, true, r))
                 .collect()
         })
         .unwrap_or_default();
@@ -791,16 +901,19 @@ async fn get_version(
     let b = base(&headers, &vault);
     s.settle(Some(&name));
     let r = s.retention();
-    let secrets = s.secrets.lock().unwrap();
-    let Some(sec) = secrets.get(&name) else {
+    let mut secrets = s.secrets.lock().unwrap();
+    let Some(sec) = secrets.get_mut(&name) else {
         return err(404, "SecretNotFound");
     };
     match sec.versions.iter().find(|v| v.version == version) {
         Some(v) if !v.enabled => err(403, "Forbidden"),
-        Some(v) => json_response(
-            StatusCode::OK,
-            s.raced(bundle(&b, &name, v, sec.managed, r)),
-        ),
+        Some(v) => {
+            let read = s.raced(bundle(&b, &name, v, sec.managed, r));
+            if let Some(t) = s.tags_after_value_read.lock().unwrap().clone() {
+                sec.versions.last_mut().unwrap().tags = t;
+            }
+            json_response(StatusCode::OK, read)
+        }
         None => err(404, "SecretNotFound"),
     }
 }
@@ -852,10 +965,18 @@ async fn set(
     let Some(value) = body["value"].as_str() else {
         return err(400, "BadParameter");
     };
+    let a = &body["attributes"];
     if let Some(refused) = value_problem(value).or_else(|| tag_problem(&body)) {
         return refused;
     }
-    let a = &body["attributes"];
+    if s.secrets
+        .lock()
+        .unwrap()
+        .get(&name)
+        .is_some_and(|x| x.managed)
+    {
+        return managed_problem("Secret", "set");
+    }
     s.put_with(&name, value, |v| {
         v.enabled = a["enabled"].as_bool().unwrap_or(true);
         v.exp = a["exp"].as_i64();
@@ -892,6 +1013,9 @@ async fn update(
         return err(404, "SecretNotFound");
     };
     let managed = sec.managed;
+    if managed {
+        return managed_problem("Secret", "update");
+    }
     let Some(v) = sec.versions.iter_mut().find(|v| v.version == version) else {
         return err(404, "SecretNotFound");
     };
@@ -925,10 +1049,18 @@ async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.secrets
+        .lock()
+        .unwrap()
+        .get(&name)
+        .is_some_and(|x| x.managed)
+    {
+        return managed_problem("Secret", "delete");
+    }
     let Some(sec) = s.secrets.lock().unwrap().remove(&name) else {
         return err(404, "SecretNotFound");
     };
-    let t = s.tick();
+    let t = super::now_unix();
     let days = i64::from(s.retention().1);
     s.deleted.lock().unwrap().insert(
         name,
@@ -982,10 +1114,41 @@ async fn get_deleted(
     }
 }
 
+impl KvState {
+    /// Whether a deleted secret is the one behind a certificate.
+    fn deleted_with_cert(&self, name: &str) -> bool {
+        let deleted = self.deleted.lock().unwrap();
+        deleted.get(name).is_some_and(|d| d.secret.managed)
+    }
+
+    /// Whether a secret or key that no certificate made, deleted or not, has
+    /// the name.
+    pub(crate) fn plain_item_has(&self, name: &str) -> bool {
+        let is = |managed: Option<bool>| managed == Some(false);
+        is(self.secrets.lock().unwrap().get(name).map(|s| s.managed))
+            || is(self
+                .deleted
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|d| d.secret.managed))
+            || is(self.keys.lock().unwrap().get(name).map(|k| k.managed))
+            || is(self
+                .deleted_keys
+                .lock()
+                .unwrap()
+                .get(name)
+                .map(|d| d.key.managed))
+    }
+}
+
 async fn recover(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.deleted_with_cert(&name) {
+        return managed_problem("Secret", "recover");
+    }
     let Some(d) = s.deleted.lock().unwrap().remove(&name) else {
         return err(404, "SecretNotFound");
     };
@@ -1010,6 +1173,9 @@ async fn purge(
             StatusCode::FORBIDDEN,
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault. Key Vault service will automatically purge it after the retention period has passed."}}),
         );
+    }
+    if s.deleted_with_cert(&name) {
+        return managed_problem("Secret", "purge");
     }
     match s.deleted.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),

@@ -34,17 +34,19 @@ Know the three records that come up:
 
 3. Run the reports across vaults on **Audit** (see [11 Audit](11-audit.md)): **Secret values read**, **Private keys downloaded**, **Deletes, purges and recoveries**, **Refused requests** and **Activity by one person**. Select **Download CSV** to keep each one.
 
-4. On a vault, open **Keyring activity** to see what Keyring refused before Key Vault was asked (such as a name that didn't match, purge turned off, a missing reason) and the reasons people gave.
+   For who read one secret last month: on the vault's **Audit** page, pick **Last 31 days**, set **Up to** to the last day of the month, fill in **Item** and, for reads only, **Action**, and download the CSV. Its last line says what it covers, so a file with no events in it says that too, and `NO EVENTS` that the log had none of any kind from the vault then: nothing used it, or its log wasn't sent or kept. With more than 500, select **Older events** and download again.
+
+4. On a vault, open **Keyring activity** to see what Keyring refused before Key Vault was asked (such as a name that didn't match, purge turned off, a missing reason) and the reasons people gave. **Download CSV** keeps them.
 
 ### Check Keyring against Azure
 
-5. Pick a Keyring event, such as a `secret.reveal`, and note its `kv_request_id`, vault, item and time.
+5. In Keyring's own log or the `KeyringAudit_CL` table, pick an event, such as a `secret.reveal`, and note its `kv_request_id`, vault, item and time.
 
 6. Find Key Vault's own row for it: same vault, item and time, with `CorrelationId` equal to the `kv_request_id`. The caller in Key Vault's row is the person, not Keyring: Keyring calls Key Vault with the person's own token.
 
    Not yet confirmed on a real tenant: that the ID lands in `CorrelationId`. See the "Request ID joins to Key Vault's log" rows in [real-vault-checklist.md](../real-vault-checklist.md).
 
-7. Look for Key Vault reads with no Keyring event. Those came from somewhere else (the Azure CLI, the portal, an app). Whoever runs Keyring can turn on a Microsoft Sentinel rule for this.
+7. Look for Key Vault reads with no Keyring event of the same person, vault, item and time. Most came from somewhere else (the Azure CLI, the portal, an app): the row's client address tells them from Keyring's. Go by the time as well as the ID: a rollback reads the old value and then writes, and its event has the ID of the write. Whoever runs Keyring can turn on a Microsoft Sentinel rule for reads from Keyring's own addresses that have no event; it says nothing of reads from elsewhere.
 
 ### Know what Keyring's own controls are and aren't
 
@@ -52,11 +54,11 @@ Know the three records that come up:
 
 ## What Keyring checks
 
-Keyring writes an audit event for every reveal, private key download, create, change, delete, recover, purge, sign-in, failed sign-in, sign-out and session expiry, and for every refusal. Events name the person by Entra object ID, tenant ID and sign-in name, from their verified sign-in. They never hold a secret value, a token or Azure's error message.
+Keyring writes an audit event for every reveal, private key download, create, change, delete, recover, purge, sign-in, failed sign-in, sign-out and session expiry, and for every refused action on a vault or its items. Events name the person by Entra object ID, tenant ID and sign-in name, from their verified sign-in. They never hold a secret value, a token or Azure's error message.
 
 ## What is recorded
 
-Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's log shows your Log Analytics queries only in the workspace's own query log.
+Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's log doesn't show your Log Analytics queries. Those are only in the workspace's own query log.
 
 ## Troubleshooting
 
@@ -68,7 +70,7 @@ Reading audit pages, reports and CSVs writes no Keyring audit event. Key Vault's
 
 ## How Keyring is protected
 
-The [threat model](../threat-model.md) shows the trust boundaries, where each threat is stopped and what is left, with all 39 STRIDE threats. Keyring is never reachable from the whole internet: only privately or from trusted IP ranges (T39).
+The [threat model](../threat-model.md) shows the trust boundaries, where each threat is stopped and what is left, with all 39 STRIDE threats. Keyring's deployment templates only allow private access or trusted IP ranges. A front end you build yourself can still open it to everyone (T39).
 
 ## Related walkthroughs
 

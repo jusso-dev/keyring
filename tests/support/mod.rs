@@ -3,8 +3,10 @@
 #![allow(dead_code)]
 
 pub(crate) mod acs;
+pub(crate) mod browser;
 pub(crate) mod certs;
 pub(crate) mod eventgrid;
+pub(crate) mod fault;
 pub(crate) mod ingestion;
 pub(crate) mod keys;
 pub(crate) mod keyvault;
@@ -50,6 +52,37 @@ pub(crate) const MI_ACS_TOKEN: &str = "mi-acs-token";
 pub(crate) const ACS_RESOURCE: &str = "https://communication.azure.com";
 pub(crate) const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/// Where a service is that a test has no mock for: nothing listens there, so
+/// it can't be reached. Without it Keyring's own defaults are Microsoft's
+/// addresses, and a test would call them.
+pub(crate) const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// The settings that keep a test on this machine, for a lookup to end with.
+pub(crate) fn nowhere(name: &str) -> Option<String> {
+    [
+        "KEYRING_TEST_MANAGEMENT_URL",
+        "KEYRING_TEST_LOGANALYTICS_URL",
+        "KEYRING_TEST_GRAPH_URL",
+    ]
+    .contains(&name)
+    .then(|| NOWHERE.to_owned())
+}
+
+/// No test may call a service that isn't on this machine.
+pub(crate) fn assert_local(config: &Config) {
+    for url in [
+        &config.authority_host,
+        &config.management_url,
+        &config.loganalytics_url,
+        &config.graph_url,
+    ] {
+        assert!(
+            url.starts_with("http://127.0.0.1:"),
+            "this test would call {url}: end its settings with support::nowhere"
+        );
+    }
+}
+
 pub(crate) fn config_with(authority: &str, base_url: &str) -> Config {
     let authority = authority.to_owned();
     let base_url = base_url.to_owned();
@@ -61,7 +94,7 @@ pub(crate) fn config_with(authority: &str, base_url: &str) -> Config {
             "ENTRA_AUTHORITY_HOST" => authority.clone(),
             "APP_BASE_URL" => base_url.clone(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -91,7 +124,7 @@ pub(crate) fn config_with_identity(
             "ENTRA_AUTHORITY_HOST" => authority.clone(),
             "APP_BASE_URL" => base_url.clone(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -111,6 +144,8 @@ pub(crate) struct IdentityState {
     pub delay: Mutex<Duration>,
     /// Lifetime in seconds of the token handed out.
     pub expires_in: Mutex<u64>,
+    /// Statuses to answer first, in order, in place of a token.
+    pub refusals: Mutex<Vec<u16>>,
     /// The `resource` of each request that passed the checks, in order.
     pub resources: Mutex<Vec<String>>,
 }
@@ -126,6 +161,7 @@ pub(crate) async fn start_identity() -> MockIdentity {
         calls: Mutex::new(0),
         delay: Mutex::new(Duration::ZERO),
         expires_in: Mutex::new(3600),
+        refusals: Mutex::new(Vec::new()),
         resources: Mutex::new(Vec::new()),
     });
     let app = Router::new()
@@ -164,6 +200,17 @@ async fn identity_token(
     }
     *s.calls.lock().unwrap() += 1;
     s.resources.lock().unwrap().push(resource.clone());
+    let refusal = {
+        let mut all = s.refusals.lock().unwrap();
+        (!all.is_empty()).then(|| all.remove(0))
+    };
+    if let Some(code) = refusal {
+        // A 200 here is an answer with no time Keyring can read.
+        return json_response(
+            StatusCode::from_u16(code).unwrap(),
+            json!({"access_token": token, "expires_on": "soon"}),
+        );
+    }
     let delay = *s.delay.lock().unwrap();
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
@@ -214,6 +261,9 @@ pub(crate) struct IdpState {
     pub behaviour: Mutex<TokenBehaviour>,
     /// Nonce the next ID token should carry (taken from the authorise URL by the test).
     pub nonce: Mutex<Option<String>>,
+    /// `code_challenge` from the authorise URL, for the code's verifier to
+    /// match. A test that doesn't set it has only the verifier's form checked.
+    pub challenge: Mutex<Option<String>>,
     /// Form fields of the last token request.
     pub last_token_form: Mutex<Option<Vec<(String, String)>>>,
     /// Every token request's form, in order.
@@ -221,12 +271,20 @@ pub(crate) struct IdpState {
     /// If set, on-behalf-of and refresh requests fail with this OAuth error
     /// and Entra error code.
     pub grant_error: Mutex<Option<(&'static str, u64)>>,
+    /// Only for a token whose scope has this in it. Empty: for any.
+    pub grant_error_for: Mutex<&'static str>,
     /// Lifetime in seconds of tokens handed out by OBO and refresh.
     pub grant_expires_in: Mutex<u64>,
     /// Discovery document requests served.
     pub discovery_hits: Mutex<usize>,
     /// Make discovery answer 503.
     pub discovery_down: Mutex<bool>,
+    /// Broken answers, by path.
+    pub fault: Mutex<Option<fault::Fault>>,
+    /// One field of an otherwise good answer changed, or left out with
+    /// `null`: in `discovery`, the `token` response, or the ID token's
+    /// `claims`.
+    pub twist: Mutex<Option<(&'static str, &'static str, serde_json::Value)>>,
     /// Entra rolled its signing keys: publish and sign with the second key.
     pub rolled_over: Mutex<bool>,
     /// Delay before answering token requests, so tests can overlap them.
@@ -242,6 +300,20 @@ pub(crate) struct IdpState {
 }
 
 impl IdpState {
+    fn twisted(&self, part: &str, mut answer: serde_json::Value) -> serde_json::Value {
+        if let Some((at, field, value)) = self.twist.lock().unwrap().clone()
+            && at == part
+        {
+            let answer = answer.as_object_mut().unwrap();
+            if value.is_null() {
+                answer.remove(field);
+            } else {
+                answer.insert(field.to_owned(), value);
+            }
+        }
+        answer
+    }
+
     /// Token requests with this `grant_type`.
     pub(crate) fn requests_of(&self, grant_type: &str) -> Vec<Vec<(String, String)>> {
         self.token_requests
@@ -335,12 +407,16 @@ pub(crate) async fn start_idp() -> MockIdp {
         other_key,
         behaviour: Mutex::new(TokenBehaviour::Ok),
         nonce: Mutex::new(None),
+        challenge: Mutex::new(None),
         last_token_form: Mutex::new(None),
         token_requests: Mutex::new(Vec::new()),
         grant_error: Mutex::new(None),
+        grant_error_for: Mutex::new(""),
         grant_expires_in: Mutex::new(3600),
         discovery_hits: Mutex::new(0),
         discovery_down: Mutex::new(false),
+        fault: Mutex::new(None),
+        twist: Mutex::new(None),
         rolled_over: Mutex::new(false),
         token_delay: Mutex::new(Duration::ZERO),
         user: Mutex::new(None),
@@ -355,7 +431,14 @@ pub(crate) async fn start_idp() -> MockIdp {
         .route("/keys", get(jwks))
         .route("/token", post(token))
         .route(&format!("/{TENANT}/oauth2/v2.0/token"), post(token))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn({
+            let s = state.clone();
+            move |req, next| {
+                let s = s.clone();
+                async move { fault::answer(&s.fault, req, next).await }
+            }
+        }));
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -371,19 +454,17 @@ async fn discovery(State(s): State<Arc<IdpState>>) -> Response {
         .issuer
         .trim_end_matches(&format!("/{TENANT}/v2.0"))
         .to_owned();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "issuer": s.issuer,
-            "authorization_endpoint": format!("{base}/authorize"),
-            "token_endpoint": format!("{base}/token"),
-            "jwks_uri": format!("{base}/keys"),
-            "end_session_endpoint": format!("{base}/logout"),
-            "response_types_supported": ["code"],
-            "subject_types_supported": ["pairwise"],
-            "id_token_signing_alg_values_supported": ["RS256"],
-        }),
-    )
+    let document = json!({
+        "issuer": s.issuer,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "jwks_uri": format!("{base}/keys"),
+        "end_session_endpoint": format!("{base}/logout"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["pairwise"],
+        "id_token_signing_alg_values_supported": ["RS256"],
+    });
+    json_response(StatusCode::OK, s.twisted("discovery", document))
 }
 
 async fn jwks(State(s): State<Arc<IdpState>>) -> Response {
@@ -448,6 +529,21 @@ async fn token(
     if grant == OBO_GRANT || grant == "refresh_token" {
         return other_grant(&s, &form, &grant);
     }
+    // RFC 7636: 43 to 128 unreserved characters, whose SHA-256 is the challenge.
+    let verifier = field(&form, "code_verifier").unwrap_or_default();
+    let unreserved = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+    let well_formed = (43..=128).contains(&verifier.len()) && verifier.bytes().all(unreserved);
+    let meets = |challenge: &String| {
+        use base64::Engine;
+        let hash = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+        *challenge == base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash)
+    };
+    if !well_formed || !s.challenge.lock().unwrap().as_ref().is_none_or(meets) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant", "error_codes": [501481], "error_description": "test" }),
+        );
+    }
     let behaviour = s.behaviour.lock().unwrap().clone();
     if let TokenBehaviour::Error(code) = behaviour {
         return json_response(
@@ -503,18 +599,16 @@ async fn token(
     };
     let id_token = key.jws(
         &json!({"alg": "RS256", "typ": "JWT", "kid": key.kid}),
-        &claims_json,
+        &s.twisted("claims", claims_json),
     );
-    json_response(
-        StatusCode::OK,
-        json!({
-            "access_token": "user-access-token-for-keyring-api",
-            "token_type": "Bearer",
-            "expires_in": 3600,
-            "refresh_token": "user-refresh-token",
-            "id_token": id_token,
-        }),
-    )
+    let tokens = json!({
+        "access_token": "user-access-token-for-keyring-api",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "refresh_token": "user-refresh-token",
+        "id_token": id_token,
+    });
+    json_response(StatusCode::OK, s.twisted("token", tokens))
 }
 
 /// How the app proves who it is: the client secret, or the managed
@@ -534,7 +628,10 @@ fn client_authenticated(form: &[(String, String)]) -> bool {
 /// On-behalf-of and refresh grants. Tokens encode what they were issued for,
 /// so tests can see which token reached the mock Azure API.
 fn other_grant(s: &IdpState, form: &[(String, String)], grant: &str) -> Response {
-    if let Some((error, code)) = *s.grant_error.lock().unwrap() {
+    let asks_for = field(form, "scope").unwrap_or_default();
+    if let Some((error, code)) = *s.grant_error.lock().unwrap()
+        && asks_for.contains(*s.grant_error_for.lock().unwrap())
+    {
         let mut body =
             json!({ "error": error, "error_codes": [code], "error_description": "test" });
         if error == "interaction_required" {
@@ -580,6 +677,7 @@ fn signed_in_app_with(
 ) -> (keyring::AppState, axum::Router, String) {
     use keyring::auth::session::{User, UserTokens};
     use keyring::secret::Secret;
+    assert_local(&config);
     let mut state = keyring::AppState::new(config);
     if let Some(limits) = limits {
         state.fanout = limits;
@@ -615,7 +713,11 @@ pub(crate) struct ArmState {
     pub vaults: Mutex<Vec<serde_json::Value>>,
     pub subscriptions: Mutex<Vec<serde_json::Value>>,
     pub page_size: Mutex<usize>,
+    /// Wait this long before answering a Resource Graph query.
+    pub graph_delay: Mutex<Duration>,
     /// If set, every query fails with this status and Azure error code.
+    /// Broken answers, for the fault sweep.
+    pub fault: Mutex<Option<fault::Fault>>,
     pub fail: Mutex<Option<(u16, &'static str)>>,
     /// Request bodies received, in order.
     pub requests: Mutex<Vec<serde_json::Value>>,
@@ -638,6 +740,8 @@ pub(crate) struct ArmState {
     pub audit_raw: Mutex<Vec<serde_json::Value>>,
     /// Make Log Analytics answer 403.
     pub audit_forbidden: Mutex<bool>,
+    /// The log's table is on a plan that this API doesn't query.
+    pub audit_other_plan: Mutex<bool>,
     /// Status to answer for one workspace, keyed by the end of its
     /// resource ID (for example `/workspaces/logs-b`). 400 answers the way
     /// Log Analytics does when the queried table doesn't exist yet.
@@ -661,6 +765,9 @@ pub(crate) struct ArmState {
     /// Workspaces that answer only after this long, keyed like
     /// `workspace_events`.
     pub workspace_delay: Mutex<Vec<(String, Duration)>>,
+    /// Queries of this table fail with this status, 400 being that it
+    /// doesn't exist.
+    pub audit_fail_table: Mutex<Option<(&'static str, u16)>>,
     pub audit_bearers: Mutex<Vec<String>>,
     /// Rows of `KeyringAudit_CL` the Log Analytics mock answers with, as
     /// column name and value pairs.
@@ -690,17 +797,27 @@ pub(crate) struct ArmState {
 pub(crate) struct AuthzMock {
     /// Active role assignments: (scope, role GUID, principal ID, type).
     pub assignments: Vec<(String, String, String, String)>,
+    /// Who has a condition on every role they are given, by principal ID.
+    pub conditional: Vec<String>,
     /// PIM eligible assignments, the same shape.
     pub eligible: Vec<(String, String, String, String)>,
+    /// When every one of those starts and ends, as ARM writes it.
+    pub eligible_times: (Option<String>, Option<String>),
     /// Role definitions by GUID: (role name, data actions).
     pub roles: std::collections::HashMap<String, (String, Vec<String>)>,
+    /// Control-plane actions of a role in `roles`, by GUID. None if unset.
+    pub role_actions: std::collections::HashMap<String, Vec<String>>,
     /// Access policies by vault name, for `GET {vault ID}`. A vault's RBAC
     /// flag comes from its Resource Graph row.
     pub policies: std::collections::HashMap<String, serde_json::Value>,
     /// Answer 403 to role assignments.
     pub assignments_forbidden: bool,
+    /// The same, only at a scope with this in it.
+    pub assignments_forbidden_at: Option<&'static str>,
     /// Answer this status to eligibility, as a tenant without PIM might.
     pub eligible_status: Option<u16>,
+    /// Only the list of what is given below the vault fails.
+    pub eligible_below_status: Option<u16>,
     /// Answer this status to every role definition read.
     pub definitions_status: Option<u16>,
     /// Answer 403 to the vault resource.
@@ -713,6 +830,8 @@ pub(crate) struct AuthzMock {
     /// Permissions at one scope (compared without regard to case), in
     /// place of `permissions` there.
     pub permissions_at: Vec<(String, Vec<RolePerms>)>,
+    /// The person may give roles, too.
+    pub may_assign: bool,
     /// Answer this status to every `permissions` read.
     pub permissions_status: Option<u16>,
     /// Answer `permissions` with a body Keyring can't read.
@@ -749,6 +868,10 @@ pub(crate) struct PimMock {
     pub eligible_start: Option<String>,
     /// Answer this status to the eligibility list.
     pub eligible_status: Option<u16>,
+    /// Who each active one was given to, when not the person themselves.
+    pub active_for: Option<String>,
+    /// Answer the list of active assignments with this status and code.
+    pub active_fails: Option<(u16, &'static str)>,
     /// Answer this status to the request list (`asRequestor()`).
     pub pending_status: Option<u16>,
     /// Return this as every eligibility's `roleDefinitionId`, in place of
@@ -765,6 +888,173 @@ pub(crate) struct PimMock {
     pub requests: Vec<(String, serde_json::Value)>,
     /// Paths of every PIM read.
     pub reads: Vec<String>,
+    /// A PIM that keeps what it is asked. In place of `active`, `pending`
+    /// and `reply` when set.
+    pub live: Option<LivePim>,
+}
+
+/// What a PIM that keeps state has: roles on, coming or over, and every
+/// request made.
+#[derive(Clone, Default)]
+pub(crate) struct LivePim {
+    pub on: Vec<LiveRole>,
+    pub requests: Vec<LiveRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveRole {
+    pub scope: String,
+    pub role: String,
+    /// Turned on by the person, not given by an admin.
+    pub activated: bool,
+    /// Unix seconds.
+    pub from: i64,
+    pub until: Option<i64>,
+}
+
+impl LiveRole {
+    pub(crate) fn is_on(&self, now: i64) -> bool {
+        self.from <= now && self.until.is_none_or(|t| t > now)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveRequest {
+    pub scope: String,
+    pub role: String,
+    pub kind: String,
+    pub status: String,
+    pub minutes: i64,
+}
+
+impl PimMock {
+    /// What PIM does with a request, in the order it is written down in
+    /// "Common errors returned by Azure Privileged Identity Management API":
+    /// <https://learn.microsoft.com/rest/api/authorization/includes/privileged-role-common-errors>
+    fn take_request(&mut self, path: &str, body: &serde_json::Value) -> Response {
+        let refuse = |code: &str, message: String| {
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"code": code, "message": message}}),
+            )
+        };
+        let p = &body["properties"];
+        let scope = path
+            .split("/providers/Microsoft.Authorization/")
+            .next()
+            .unwrap();
+        let role = p["roleDefinitionId"].as_str().unwrap();
+        let role = role.rsplit('/').next().unwrap();
+        assert_eq!(p["principalId"], USER_OID);
+        let live = self.live.as_mut().unwrap();
+        let now = now_unix();
+        let is = |s: &str, r: &str| s.eq_ignore_ascii_case(scope) && r == role;
+        let kind = p["requestType"].as_str().unwrap();
+        let answer = |live: &mut LivePim, status: &str, minutes: i64| {
+            live.requests.push(LiveRequest {
+                scope: scope.into(),
+                role: role.into(),
+                kind: kind.into(),
+                status: status.into(),
+                minutes,
+            });
+            json_response(
+                StatusCode::CREATED,
+                json!({"properties": {"status": status, "requestType": kind}}),
+            )
+        };
+        let on = live
+            .on
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| is(&a.scope, &a.role) && a.is_on(now))
+            .max_by_key(|(_, a)| a.activated)
+            .map(|(at, _)| at);
+        if kind == "SelfDeactivate" {
+            return match on {
+                Some(at) if live.on[at].activated => {
+                    if now - live.on[at].from < 5 * 60 {
+                        return refuse("ActiveDurationTooShort", "x".into());
+                    }
+                    live.on.remove(at);
+                    answer(live, "Revoked", 0)
+                }
+                _ => refuse("RoleAssignmentDoesNotExist", "x".into()),
+            };
+        }
+        assert_eq!(kind, "SelfActivate");
+        let schedule = &p["linkedRoleEligibilityScheduleId"];
+        let mut broken = Vec::new();
+        if !self
+            .eligible
+            .iter()
+            .any(|(s, g, id)| is(s, g) && schedule == id)
+        {
+            broken.push("EligibilityRule");
+        }
+        let rule = |id: &str| {
+            let rules = self.policies.get(role).and_then(|r| r.as_array());
+            rules
+                .and_then(|r| r.iter().find(|r| r["id"] == id))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let minutes = |v: &serde_json::Value| {
+            let v = v.as_str().unwrap().strip_prefix("PT").unwrap();
+            let (h, m) = v.split_once('H').unwrap_or(("0", v));
+            let m = m.trim_end_matches('M');
+            h.parse::<i64>().unwrap() * 60 + if m.is_empty() { 0 } else { m.parse().unwrap() }
+        };
+        let asked = minutes(&p["scheduleInfo"]["expiration"]["duration"]);
+        if asked > minutes(&rule("Expiration_EndUser_Assignment")["maximumDuration"]) {
+            broken.push("ExpirationRule");
+        }
+        let wants = rule("Enablement_EndUser_Assignment")["enabledRules"].to_string();
+        if wants.contains("Justification") && p["justification"].as_str().is_none() {
+            broken.push("JustificationRule");
+        }
+        if wants.contains("Ticketing") && p["ticketInfo"]["ticketNumber"].as_str().is_none() {
+            broken.push("TicketingRule");
+        }
+        if !broken.is_empty() {
+            return refuse(
+                "RoleAssignmentRequestPolicyValidationFailed",
+                format!("The following policy rules failed: {}", json!(broken)),
+            );
+        }
+        if on.is_some() {
+            return refuse(
+                "RoleAssignmentExists",
+                "The Role assignment already exists.".into(),
+            );
+        }
+        if live
+            .requests
+            .iter()
+            .any(|r| is(&r.scope, &r.role) && r.status == "PendingApproval")
+        {
+            return refuse("PendingRoleAssignmentRequest", "x".into());
+        }
+        let approval = rule("Approval_EndUser_Assignment");
+        if approval["setting"]["isApprovalRequired"] == true {
+            return answer(live, "PendingApproval", asked);
+        }
+        live.turn_on(scope, role, asked);
+        answer(live, "Provisioned", asked)
+    }
+}
+
+impl LivePim {
+    pub(crate) fn turn_on(&mut self, scope: &str, role: &str, minutes: i64) {
+        let from = now_unix();
+        self.on.push(LiveRole {
+            scope: scope.into(),
+            role: role.into(),
+            activated: true,
+            from,
+            until: Some(from + minutes * 60),
+        });
+    }
 }
 
 /// One PIM end-user rule set: maximum, and which of justification,
@@ -829,6 +1119,9 @@ async fn pim_answer(
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let mut m = s.authz.lock().unwrap();
         m.pim.requests.push((path.to_owned(), body.clone()));
+        if m.pim.live.is_some() {
+            return Some(m.pim.take_request(path, &body));
+        }
         return Some(match m.pim.reply.clone() {
             Some((status, reply)) => json_response(StatusCode::from_u16(status).unwrap(), reply),
             None => json_response(
@@ -861,7 +1154,8 @@ async fn pim_answer(
             let mut v = json!({"properties": {
             "scope": scope, "roleDefinitionId": m.pim.eligible_role_id.clone().unwrap_or_else(|| role_id(g)), "principalId": USER_OID, "principalType": "User",
             "status": "Provisioned", "roleEligibilityScheduleId": sched, "memberType": "Direct",
-            "endDateTime": "2027-09-10T00:31:41.477Z"}});
+            // With a fraction of a second, as Azure sends it.
+            "endDateTime": rfc3339_utc(now_unix() + 250 * 86_400).replace('Z', ".477Z")}});
             if let Some(start) = &m.pim.eligible_start {
                 v["properties"]["startDateTime"] = json!(start);
             }
@@ -871,9 +1165,29 @@ async fn pim_answer(
     }
     if path.ends_with(ACTIVE) {
         assert!(query.contains("asTarget()"), "{query}");
+        if let Some((status, code)) = m.pim.active_fails {
+            return Some(json_response(
+                StatusCode::from_u16(status).unwrap(),
+                json!({"error": {"code": code, "message": "x"}}),
+            ));
+        }
+        if let Some(live) = &m.pim.live {
+            let value: Vec<_> = live
+                .on
+                .iter()
+                .map(|a| {
+                    json!({"properties": {
+                        "scope": a.scope, "roleDefinitionId": role_id(&a.role), "principalId": USER_OID,
+                        "assignmentType": if a.activated { "Activated" } else { "Assigned" },
+                        "status": "Provisioned", "startDateTime": rfc3339_utc(a.from),
+                        "endDateTime": a.until.map(rfc3339_utc)}})
+                })
+                .collect();
+            return Some(json_response(StatusCode::OK, json!({"value": value})));
+        }
         let value: Vec<_> = m.pim.active.iter().enumerate().map(|(i, (scope, g, kind, end))| {
             let mut v = json!({"properties": {
-            "scope": scope, "roleDefinitionId": role_id(g), "principalId": USER_OID, "assignmentType": kind,
+            "scope": scope, "roleDefinitionId": role_id(g), "principalId": m.pim.active_for.as_deref().unwrap_or(USER_OID), "assignmentType": kind,
             "status": "Provisioned", "endDateTime": end}});
             if let Some(Some(start)) = m.pim.active_starts.get(i) {
                 v["properties"]["startDateTime"] = json!(start);
@@ -886,6 +1200,17 @@ async fn pim_answer(
         assert!(query.contains("asRequestor()"), "{query}");
         if let Some(status) = m.pim.pending_status {
             return Some(err(status, "AuthorizationFailed"));
+        }
+        if let Some(live) = &m.pim.live {
+            let value: Vec<_> = live
+                .requests
+                .iter()
+                .map(|r| {
+                    json!({"properties": {"scope": r.scope, "roleDefinitionId": role_id(&r.role),
+                           "requestType": r.kind, "status": r.status}})
+                })
+                .collect();
+            return Some(json_response(StatusCode::OK, json!({"value": value})));
         }
         let value: Vec<_> = m.pim.pending.iter().map(|(scope, g, status)| json!({"properties": {
             "scope": scope, "roleDefinitionId": role_id(g), "requestType": "SelfActivate", "status": status}})).collect();
@@ -902,6 +1227,7 @@ async fn pim_answer(
 pub(crate) const SECRETS_USER: &str = "4633458b-17de-408a-b874-0445c86b69e6";
 pub(crate) const OWNER_ROLE: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
 pub(crate) const READER_ROLE: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
+pub(crate) const CRYPTO_USER: &str = "12338af0-0e69-4776-bea7-57ae8d297424";
 pub(crate) const CERT_OFFICER: &str = "a4417e6f-fecd-4de8-b567-7b0420556985";
 
 /// One role's (dataActions, notDataActions).
@@ -918,6 +1244,12 @@ pub(crate) fn role_data_actions(role: &str) -> RolePerms {
         "Key Vault Secrets User" => &[
             "Microsoft.KeyVault/vaults/secrets/getSecret/action",
             "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+        ],
+        "Key Vault Certificate User" => &[
+            "Microsoft.KeyVault/vaults/certificates/read",
+            "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+            "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+            "Microsoft.KeyVault/vaults/keys/read",
         ],
         "Key Vault Secrets Officer" => &["Microsoft.KeyVault/vaults/secrets/*"],
         "Key Vault Certificates Officer" => &[
@@ -951,6 +1283,14 @@ impl AuthzMock {
                     "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
                 ],
             ),
+            (
+                CRYPTO_USER,
+                "Key Vault Crypto User",
+                vec![
+                    "Microsoft.KeyVault/vaults/keys/read",
+                    "Microsoft.KeyVault/vaults/keys/sign/action",
+                ],
+            ),
             (OWNER_ROLE, "Owner", vec![]),
             (READER_ROLE, "Reader", vec![]),
             (
@@ -968,7 +1308,11 @@ impl AuthzMock {
     }
 }
 
-fn assignment_json(kind: &str, a: &(String, String, String, String)) -> serde_json::Value {
+fn assignment_json(
+    kind: &str,
+    a: &(String, String, String, String),
+    conditional: &[String],
+) -> serde_json::Value {
     json!({
         "id": format!("{}/providers/Microsoft.Authorization/{kind}/{}", a.0, a.2),
         "properties": {
@@ -976,6 +1320,7 @@ fn assignment_json(kind: &str, a: &(String, String, String, String)) -> serde_js
             "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.1),
             "principalId": a.2,
             "principalType": a.3,
+            "condition": conditional.contains(&a.2).then_some("@Resource[Microsoft.KeyVault/vaults/secrets:name] StringEquals 'x'"),
         }
     })
 }
@@ -1042,10 +1387,12 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         let Some(sets) = sets else {
             return Some(forbidden());
         };
+        let mut actions = vec!["Microsoft.KeyVault/vaults/*/read"];
+        actions.extend(m.may_assign.then_some("Microsoft.Authorization/*"));
         let value: Vec<_> = sets
             .iter()
             .map(|(data, not)| {
-                json!({"actions": ["Microsoft.KeyVault/vaults/*/read"], "notActions": [],
+                json!({"actions": actions, "notActions": [],
                        "dataActions": data, "notDataActions": not})
             })
             .collect();
@@ -1053,36 +1400,51 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
     }
     if path.ends_with(ASSIGN) {
         assert!(query.contains("api-version=2022-04-01"), "{query}");
-        if m.assignments_forbidden {
+        let here = m
+            .assignments_forbidden_at
+            .is_some_and(|at| path.contains(at));
+        if m.assignments_forbidden || here {
             return Some(forbidden());
         }
         let mut value: Vec<_> = m
             .assignments
             .iter()
-            .map(|a| assignment_json("roleAssignments", a))
+            .map(|a| assignment_json("roleAssignments", a, &m.conditional))
             .collect();
         // Shares (#286) are role assignments too: ARM lists them, with
         // their description, beside the rest.
-        value.extend(s.share.lock().unwrap().assignments.iter().map(|a| {
-            json!({"name": a.name, "properties": {
-                "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
-                "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
-                "description": a.description}})
-        }));
+        let shares = s.share.lock().unwrap();
+        value.extend(shares.assignments.iter().map(|a| shares.json(a)));
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }
     if path.ends_with(ELIGIBLE) {
-        assert!(query.contains("atScope()"), "{query}");
-        if let Some(status) = m.eligible_status {
+        // Without the filter ARM lists what is below the scope as well.
+        let at_scope = query.contains("atScope()");
+        if let Some(status) = m
+            .eligible_status
+            .or(m.eligible_below_status.filter(|_| !at_scope))
+        {
             return Some(json_response(
                 StatusCode::from_u16(status).unwrap(),
                 json!({"error": {"code": "AuthorizationFailed", "message": "x"}}),
             ));
         }
+        let below = format!("{}/", path.trim_end_matches(ELIGIBLE)).to_ascii_lowercase();
         let value: Vec<_> = m
             .eligible
             .iter()
-            .map(|a| assignment_json("roleEligibilityScheduleInstances", a))
+            .filter(|a| !at_scope || !a.0.to_ascii_lowercase().starts_with(&below))
+            .map(|a| {
+                let mut one =
+                    assignment_json("roleEligibilityScheduleInstances", a, &m.conditional);
+                if let Some(t) = &m.eligible_times.0 {
+                    one["properties"]["startDateTime"] = json!(t);
+                }
+                if let Some(t) = &m.eligible_times.1 {
+                    one["properties"]["endDateTime"] = json!(t);
+                }
+                one
+            })
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
     }
@@ -1096,7 +1458,7 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         return Some(match m.roles.get(guid) {
             Some((name, actions)) => json_response(
                 StatusCode::OK,
-                json!({"name": guid, "properties": {"roleName": name, "permissions": [{"actions": [], "dataActions": actions}]}}),
+                json!({"name": guid, "properties": {"roleName": name, "permissions": [{"actions": m.role_actions.get(guid).cloned().unwrap_or_default(), "dataActions": actions}]}}),
             ),
             None => json_response(
                 StatusCode::NOT_FOUND,
@@ -1150,7 +1512,9 @@ pub(crate) async fn start_arm() -> MockArm {
         vaults: Mutex::new(Vec::new()),
         subscriptions: Mutex::new(Vec::new()),
         page_size: Mutex::new(1000),
+        graph_delay: Mutex::new(Duration::ZERO),
         fail: Mutex::new(None),
+        fault: Mutex::new(None),
         requests: Mutex::new(Vec::new()),
         bearers: Mutex::new(Vec::new()),
         diagnostics: Mutex::new(Some(json!({"value": []}))),
@@ -1160,6 +1524,7 @@ pub(crate) async fn start_arm() -> MockArm {
         audit_rows: Mutex::new(Vec::new()),
         audit_raw: Mutex::new(Vec::new()),
         audit_forbidden: Mutex::new(false),
+        audit_other_plan: Mutex::new(false),
         audit_fail_workspace: Mutex::new(Vec::new()),
         used_by_partial: Mutex::new(false),
         used_by_no_summary: Mutex::new(false),
@@ -1168,6 +1533,7 @@ pub(crate) async fn start_arm() -> MockArm {
         diagnostics_for: Mutex::new(Vec::new()),
         workspace_events: Mutex::new(Vec::new()),
         workspace_delay: Mutex::new(Vec::new()),
+        audit_fail_table: Mutex::new(None),
         audit_bearers: Mutex::new(Vec::new()),
         keyring_rows: Mutex::new(Vec::new()),
         keyring_partial: Mutex::new(false),
@@ -1177,12 +1543,17 @@ pub(crate) async fn start_arm() -> MockArm {
         defender_alerts: Mutex::new(Vec::new()),
         defender_forbidden: Mutex::new(false),
     });
+    let breaks = state.clone();
     let app = Router::new()
         .route(
             "/providers/Microsoft.ResourceGraph/resources",
             post(resource_graph),
         )
         .fallback(arm_fallback)
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let s = breaks.clone();
+            async move { fault::answer(&s.fault, req, next).await }
+        }))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1204,6 +1575,10 @@ async fn resource_graph(
             .unwrap_or_default()
             .to_owned(),
     );
+    let delay = *s.graph_delay.lock().unwrap();
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     if let Some((status, code)) = *s.fail.lock().unwrap() {
         return json_response(
             StatusCode::from_u16(status).unwrap(),
@@ -1260,6 +1635,17 @@ async fn arm_fallback(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    // Two services share this address. Each takes only a token of its own.
+    let own = match path.starts_with("/v1/") {
+        true => "Bearer obo:https://api.loganalytics.io/.default",
+        false => "Bearer obo:https://management.azure.com/.default",
+    };
+    if !bearer.starts_with(own) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"code": "InvalidAuthenticationTokenAudience", "message": "x"}}),
+        );
+    }
     // Percent-decoded, as ARM reads it, for the share mock's filters.
     let decoded: String = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
         .map(|(k, v)| format!("{k}={v}"))
@@ -1330,7 +1716,13 @@ async fn arm_fallback(
             .unwrap()
             .iter()
             .find(|(ws, _)| path.ends_with(&format!("{ws}/query")))
-            .map(|(_, status)| *status);
+            .map(|(_, status)| *status)
+            .or(s
+                .audit_fail_table
+                .lock()
+                .unwrap()
+                .filter(|(table, _)| query.contains(&format!("{table}\n")))
+                .map(|(_, status)| status));
         if one_fails == Some(400) {
             return json_response(
                 StatusCode::BAD_REQUEST,
@@ -1349,6 +1741,13 @@ async fn arm_fallback(
             return json_response(
                 StatusCode::from_u16(status).unwrap(),
                 json!({"error": {"code": code, "message": "x"}}),
+            );
+        }
+        if *s.audit_other_plan.lock().unwrap() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"code": "BadArgumentError", "message": "x",
+                    "innererror": {"code": "UnsupportedApiQueryValidationError", "message": "x"}}}),
             );
         }
         if *s.audit_forbidden.lock().unwrap() {
@@ -1421,7 +1820,7 @@ async fn arm_fallback(
             .iter()
             .map(|r| json!([r[0], r[1], r[2], r[3], r[4], r[5], null, ""]))
             .collect();
-        let resource_specific = query.contains("\nAZKVAuditLogs\n");
+        let resource_specific = query.contains("AZKVAuditLogs\n");
         rows.extend(
             s.audit_raw
                 .lock()
@@ -1437,13 +1836,26 @@ async fn arm_fallback(
                 })
                 .map(|r| project_raw(r, resource_specific)),
         );
+        let time = |r: &serde_json::Value| r[0].as_str().unwrap_or_default().to_owned();
+        let before = before(&query);
+        rows.retain(|r| before.is_none_or(|t| time(r).as_str() < t));
+        // The query's `take`, and its row about all of the vault's events.
+        let (oldest, newest) = (rows.iter().map(time).min(), rows.iter().map(time).max());
+        let in_log = rows.len();
+        rows.sort_by_key(|r| std::cmp::Reverse(time(r)));
+        rows.truncate(keyring::azure::audit::MAX_ROWS as usize);
+        rows.push(json!([
+            null, null, null, null, null, null, null, null, in_log, oldest, newest
+        ]));
         return json_response(
             StatusCode::OK,
             json!({"error": (*s.audit_partial.lock().unwrap()).then(|| json!({"code":"PartialError"})), "tables": [{"name": "PrimaryResult", "columns": [
                 {"name": "TimeGenerated", "type": "datetime"}, {"name": "Who", "type": "string"},
                 {"name": "OperationName", "type": "string"}, {"name": "Item", "type": "string"},
                 {"name": "ResultSignature", "type": "string"}, {"name": "CallerIpAddress", "type": "string"},
-                {"name": "Status", "type": "int"}, {"name": "ResultType", "type": "string"}
+                {"name": "Status", "type": "int"}, {"name": "ResultType", "type": "string"},
+                {"name": "VaultEvents", "type": "long"}, {"name": "Oldest", "type": "datetime"},
+                {"name": "Newest", "type": "datetime"}
             ], "rows": rows}]}),
         );
     }
@@ -1475,11 +1887,18 @@ pub(crate) fn project_raw(r: &serde_json::Value, resource_specific: bool) -> ser
             &r["httpStatusCode_d"],
         )
     };
-    let item = uri
+    let mut path = uri
         .split("://")
         .nth(1)
         .and_then(|rest| rest.split('?').next())
-        .and_then(|path| path.split('/').nth(2))
+        .unwrap_or_default()
+        .split('/')
+        .skip(1);
+    let item = path
+        .next()
+        .map(|c| c.trim_start_matches("deleted"))
+        .filter(|c| matches!(*c, "secrets" | "keys" | "certificates"))
+        .and_then(|_| path.next())
         .unwrap_or_default()
         .to_owned();
     let status = status
@@ -1517,8 +1936,15 @@ fn answer_keyring(
         .split(", ")
         .map(str::to_owned)
         .collect();
+    let end = before(query);
+    let in_time = |r: &Vec<(&'static str, serde_json::Value)>| {
+        let time = r.iter().find(|(k, _)| *k == "TimeGenerated");
+        let time = time.and_then(|(_, v)| v.as_str()).unwrap_or_default();
+        end.is_none_or(|t| time < t)
+    };
     let out: Vec<serde_json::Value> = rows
         .iter()
+        .filter(|r| in_time(r))
         .filter(|r| {
             r.iter().any(|(k, v)| {
                 *k == "Vault" && v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(&vault))
@@ -1559,6 +1985,8 @@ pub(crate) struct RawEvent {
     pub managed: bool,
     pub client_info: String,
     pub ip: String,
+    /// The one table it is in. `None` for whichever the query names.
+    pub table: Option<&'static str>,
 }
 
 impl RawEvent {
@@ -1584,7 +2012,40 @@ impl RawEvent {
             managed: false,
             client_info: "Mozilla/5.0".into(),
             ip: "203.0.113.5".into(),
+            table: None,
         }
+    }
+
+    /// Something else done in `vault` years ago, so that its log covers any
+    /// period asked for.
+    pub(crate) fn long_ago(vault: &str) -> Self {
+        Self::new(
+            vault,
+            "2020-01-01T00:00:00Z",
+            "old@example.com",
+            "VaultGet",
+            "",
+            200,
+        )
+    }
+
+    /// `n` whole days before now, as Log Analytics writes it.
+    pub(crate) fn days_ago(n: i64) -> String {
+        keyring::dates::rfc3339(now_unix() - n * 86_400)
+    }
+
+    /// The same event, kept in `table` only.
+    pub(crate) fn in_table(mut self, table: &'static str) -> Self {
+        self.table = Some(table);
+        self
+    }
+
+    /// Whether `query` reads the table it is in and, when it asks for what
+    /// is before a time, that time is later.
+    fn read_by(&self, query: &str) -> bool {
+        let before = before(query);
+        self.table.is_none_or(|t| query.contains(&format!("{t}\n")))
+            && before.is_none_or(|t| self.time.as_str() < t)
     }
 
     /// The same event made by an app, not a person: `who` is empty and
@@ -1613,6 +2074,15 @@ impl RawEvent {
     }
 }
 
+/// The time a query asks for what is before.
+fn before(query: &str) -> Option<&str> {
+    query
+        .split("TimeGenerated < datetime(")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once(')')?.0))
+        .min()
+}
+
 /// The string in `let <name> = "...";`, unescaped.
 fn let_literal(query: &str, name: &str) -> Option<String> {
     let start = format!("let {name} = \"");
@@ -1633,8 +2103,20 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
     let who = let_literal(query, "who").unwrap_or_default();
     let mine: Vec<&RawEvent> = events
         .iter()
+        .filter(|e| e.read_by(query))
         .filter(|e| vaults.contains(&e.vault_id.to_ascii_lowercase()))
         .collect();
+    // How many events of any kind each vault has: a row for each that has any.
+    assert!(
+        query.ends_with(";\nunion found, (audit | summarize VaultEvents = count() by VaultId)")
+    );
+    let mut heard: Vec<(&str, usize)> = Vec::new();
+    for e in &mine {
+        match heard.iter_mut().find(|(v, _)| *v == e.vault_id) {
+            Some((_, n)) => *n += 1,
+            None => heard.push((&e.vault_id, 1)),
+        }
+    }
     let allowed = |e: &&RawEvent| (200..300).contains(&e.status);
     let picked: Vec<&RawEvent> = if query.contains("summarize Refused = count()") {
         let mut groups: Vec<(String, String, u64, String, Vec<String>)> = Vec::new();
@@ -1664,10 +2146,16 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
         groups.sort_by_key(|g| std::cmp::Reverse(g.2));
         let rows: Vec<serde_json::Value> = groups
             .into_iter()
-            .map(|(v, w, n, t, ops)| json!([v, w, n, t, ops.join(", ")]))
+            .map(|(v, w, n, t, ops)| json!([v, w, n, t, ops.join(", "), null]))
+            .chain(
+                heard
+                    .iter()
+                    .map(|(v, n)| json!([v, null, null, null, null, n])),
+            )
             .collect();
         return json!({"tables": [{"name": "PrimaryResult", "columns": [
-            {"name": "VaultId"}, {"name": "Who"}, {"name": "Refused"}, {"name": "LastSeen"}, {"name": "Operations"}
+            {"name": "VaultId"}, {"name": "Who"}, {"name": "Refused"}, {"name": "LastSeen"}, {"name": "Operations"},
+            {"name": "VaultEvents"}
         ], "rows": rows}]});
     } else if query.contains("join kind=leftsemi certificates") {
         mine.iter()
@@ -1697,7 +2185,12 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
             .collect()
     } else if query.contains("| where Who contains who") {
         mine.iter()
-            .filter(|e| e.who.to_lowercase().contains(&who.to_lowercase()))
+            .filter(|e| {
+                let has = |v: &str| v.to_lowercase().contains(&who.to_lowercase());
+                // Object IDs only from eight characters, as the query says.
+                assert!(query.contains("strlen(who) >= 8 and ObjectId contains who"));
+                has(&e.who) || (who.len() >= 8 && has(&e.object_id))
+            })
             .copied()
             .collect()
     } else {
@@ -1721,14 +2214,20 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
                     "Success"
                 } else {
                     "Failure"
-                }
+                },
+                null
             ])
         })
+        .chain(
+            heard
+                .iter()
+                .map(|(v, n)| json!([null, v, null, null, null, null, null, null, null, n])),
+        )
         .collect();
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "TimeGenerated"}, {"name": "VaultId"}, {"name": "Who"}, {"name": "OperationName"},
         {"name": "Item"}, {"name": "ResultSignature"}, {"name": "CallerIpAddress"}, {"name": "Status"},
-        {"name": "ResultType"}
+        {"name": "ResultType"}, {"name": "VaultEvents"}
     ], "rows": rows}]})
 }
 
@@ -1762,9 +2261,10 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
     }
     let mut groups: Vec<Group> = Vec::new();
     for e in events.iter().filter(|e| {
-        e.vault_id
-            .to_ascii_lowercase()
-            .ends_with(&format!("/vaults/{vault}"))
+        e.read_by(query)
+            && e.vault_id
+                .to_ascii_lowercase()
+                .ends_with(&format!("/vaults/{vault}"))
             && e.item.eq_ignore_ascii_case(&item)
             && ops.contains(&e.operation.as_str())
             && (200..300).contains(&e.status)
@@ -1806,12 +2306,14 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
     let from_vault: Vec<&RawEvent> = events
         .iter()
         .filter(|e| {
-            e.vault_id
-                .to_ascii_lowercase()
-                .ends_with(&format!("/vaults/{vault}"))
+            e.read_by(query)
+                && e.vault_id
+                    .to_ascii_lowercase()
+                    .ends_with(&format!("/vaults/{vault}"))
         })
         .collect();
     let newest = from_vault.iter().map(|e| e.time.clone()).max();
+    let oldest = from_vault.iter().map(|e| e.time.clone()).min();
     let mut rows: Vec<serde_json::Value> = groups
         .into_iter()
         .map(|g| {
@@ -1824,6 +2326,7 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
                 g.managed,
                 g.clients.join(", "),
                 g.ips.join(", "),
+                null,
                 null,
                 null
             ])
@@ -1839,12 +2342,13 @@ pub(crate) fn answer_used_by(query: &str, events: &[RawEvent]) -> serde_json::Va
         null,
         null,
         from_vault.len(),
+        oldest,
         newest
     ]));
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "ObjectId"}, {"name": "AppId"}, {"name": "Upn"}, {"name": "Reads"},
         {"name": "LastRead"}, {"name": "Managed"}, {"name": "ClientInfo"}, {"name": "CallerIp"},
-        {"name": "VaultEvents"}, {"name": "Newest"}
+        {"name": "VaultEvents"}, {"name": "Oldest"}, {"name": "Newest"}
     ], "rows": rows}]})
 }
 
@@ -1876,9 +2380,10 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
     let from_vault: Vec<&RawEvent> = events
         .iter()
         .filter(|e| {
-            e.vault_id
-                .to_ascii_lowercase()
-                .ends_with(&format!("/vaults/{vault}"))
+            e.read_by(query)
+                && e.vault_id
+                    .to_ascii_lowercase()
+                    .ends_with(&format!("/vaults/{vault}"))
         })
         .collect();
     // (use, item, oid, app, upn) -> (uses, last, managed)
@@ -1933,11 +2438,12 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
             continue;
         }
         rows.push(json!([
-            k.0, k.1, k.2, k.3, k.4, v.0, v.1, v.2, rank, null, null
+            k.0, k.1, k.2, k.3, k.4, v.0, v.1, v.2, rank, null, null, null
         ]));
     }
     rows.truncate(take);
     let newest = from_vault.iter().map(|e| e.time.clone()).max();
+    let oldest = from_vault.iter().map(|e| e.time.clone()).min();
     rows.push(json!([
         null,
         null,
@@ -1949,12 +2455,13 @@ pub(crate) fn answer_review(query: &str, events: &[RawEvent]) -> serde_json::Val
         null,
         null,
         from_vault.len(),
+        oldest,
         newest
     ]));
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "Use"}, {"name": "Item"}, {"name": "ObjectId"}, {"name": "AppId"}, {"name": "Upn"},
         {"name": "Uses"}, {"name": "LastUse"}, {"name": "Managed"}, {"name": "Rank"},
-        {"name": "VaultEvents"}, {"name": "Newest"}
+        {"name": "VaultEvents"}, {"name": "Oldest"}, {"name": "Newest"}
     ], "rows": rows}]})
 }
 
@@ -1997,7 +2504,7 @@ pub(crate) fn config_with_arm(idp: &MockIdp, arm: &MockArm) -> Config {
             "KEYRING_TEST_MANAGEMENT_URL" => arm_url.clone(),
             "APP_BASE_URL" => "http://localhost:3000".to_owned(),
             "SESSION_SECRET" => "0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
-            _ => return None,
+            _ => return nowhere(k),
         })
     })
     .expect("test config")
@@ -2100,7 +2607,8 @@ async fn world_over_with(
     for (k, v) in extra {
         env.insert(k, (*v).to_owned());
     }
-    let mut config = Config::from_lookup(|k| env.get(k).cloned()).expect("test config");
+    let mut config =
+        Config::from_lookup(|k| env.get(k).cloned().or_else(|| nowhere(k))).expect("test config");
     tweak(&mut config);
     let (state, app, cookie) = signed_in_app_with(config, limits);
     let id = cookie.split('=').nth(1).unwrap().to_owned();
@@ -2132,6 +2640,21 @@ impl World {
         self.app.clone().oneshot(req).await.unwrap()
     }
 
+    /// The page an answer leads to, with the message it left for it. The
+    /// answer's own page when it isn't a redirect.
+    pub(crate) async fn landed(&self, res: axum::http::Response<axum::body::Body>) -> String {
+        use tower::ServiceExt;
+        if res.status() != axum::http::StatusCode::SEE_OTHER {
+            return body_text(res).await;
+        }
+        let flash = flash_cookie(&res).unwrap_or_default();
+        let req = axum::http::Request::get(location(&res))
+            .header("cookie", format!("{}; {flash}", self.cookie))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        body_text(self.app.clone().oneshot(req).await.unwrap()).await
+    }
+
     /// POST a form. `csrf` is added automatically.
     pub(crate) async fn post(
         &self,
@@ -2147,10 +2670,26 @@ impl World {
         let req = axum::http::Request::post(path)
             .header("origin", "http://localhost:3000")
             .header("cookie", &self.cookie)
+            // Read only with KEYRING_TRUSTED_PROXY_HOPS set.
+            .header("x-forwarded-for", "203.0.113.7")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(axum::body::Body::from(body))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
+    }
+
+    /// Open the form at `path`, then post it with `fields` and the stamp of
+    /// what it was filled in from, as a browser does.
+    pub(crate) async fn post_seen(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+    ) -> axum::http::Response<axum::body::Body> {
+        let (_, html) = self.page(path).await;
+        let seen = hidden_value(&html, "seen").unwrap_or_default();
+        let mut all = vec![("seen", seen.as_str())];
+        all.extend_from_slice(fields);
+        self.post(path, &all).await
     }
 
     /// GET and return status and body text.
@@ -2159,6 +2698,11 @@ impl World {
         let status = res.status();
         (status, body_text(res).await)
     }
+}
+
+pub(crate) async fn body_bytes(res: axum::http::Response<axum::body::Body>) -> Vec<u8> {
+    use http_body_util::BodyExt;
+    res.into_body().collect().await.unwrap().to_bytes().to_vec()
 }
 
 pub(crate) async fn body_text(res: axum::http::Response<axum::body::Body>) -> String {
@@ -2181,6 +2725,24 @@ pub(crate) fn pem_first_cert(pem: &str) -> Option<Vec<u8>> {
     keyring::x509::pem_blocks(pem, "CERTIFICATE")
         .into_iter()
         .next()
+}
+
+/// The certificate in `pem`, valid from `from` to `to` rather than on the
+/// dates it was made with. The signature no longer matches, and nothing here checks it.
+pub(crate) fn dated_cert(pem: &str, from: i64, to: i64) -> Option<Vec<u8>> {
+    let mut der = pem_first_cert(pem)?;
+    // Both dates are a UTCTime (tag 0x17) of 13 characters, YYMMDDHHMMSSZ.
+    let mut at = 0;
+    for t in [from, to] {
+        at += der[at..].windows(2).position(|w| w == [0x17, 13])? + 2;
+        let utc: String = keyring::dates::rfc3339(t)
+            .chars()
+            .skip(2)
+            .filter(|c| c.is_ascii_digit() || *c == 'Z')
+            .collect();
+        der[at..at + 13].copy_from_slice(utc.as_bytes());
+    }
+    Some(der)
 }
 
 /// One part of a multipart form.
@@ -2231,9 +2793,26 @@ impl World {
                 "content-type",
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(axum::body::Body::from(body))
+            .body(axum::body::Body::new(Pieces(body.into())))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
+    }
+}
+
+/// A body that arrives a piece at a time, as an upload does over a network.
+struct Pieces(axum::body::Bytes);
+
+impl axum::body::HttpBody for Pieces {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let n = self.0.len().min(1_000);
+        let piece = self.0.split_to(n);
+        std::task::Poll::Ready((n > 0).then(|| Ok(hyper::body::Frame::data(piece))))
     }
 }
 
@@ -2336,4 +2915,13 @@ impl LogCapture {
         assert_eq!(events.len(), 1, "{what}: {events:#?}");
         events.remove(0)
     }
+}
+
+/// The one-time message a redirect sets, as a cookie to send back.
+pub(crate) fn flash_cookie(res: &axum::http::Response<axum::body::Body>) -> Option<String> {
+    res.headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .find(|c| c.starts_with("keyring_flash="))
 }

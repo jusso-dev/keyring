@@ -69,44 +69,39 @@ impl Limits {
     };
 }
 
+/// [`reason`] for a refusal that a role would lift.
+pub const NO_ROLE: &str = "You don't have a Key Vault role or access policy on it";
+
+/// The same of one kind of item, or of some items: there may be one on the
+/// vault, for others.
+pub const NOT_FOR_THEM: &str = "you don't have a Key Vault role or access policy for them";
+
+/// Of one item in a list of results, when the vault's own network rules
+/// refused it.
+pub const FIREWALL: &str = "The vault's firewall doesn't let Keyring in, so nothing was changed. Ask whoever looks after the vault.";
+
 /// Plain words for why a vault couldn't be read. Never Azure's message.
 pub fn reason(err: &AzureError) -> String {
     match err {
-        AzureError::Status {
-            status: 403, code, ..
-        } if code
-            .as_deref()
-            .is_some_and(|c| c == "ForbiddenByFirewall" || c == "ForbiddenByConnection") =>
-        {
-            "Blocked by the vault's firewall".into()
-        }
-        AzureError::Status { status: 403, .. } => "You don't have a Key Vault role on it".into(),
+        e if e.blocked_by_network() => "Blocked by the vault's firewall".into(),
+        AzureError::Status { status: 403, .. } => NO_ROLE.into(),
         AzureError::Status { status: 429, .. } => {
             "Azure was throttling requests. Try again in a minute".into()
         }
         AzureError::Network(_) => {
             "Couldn't reach it. It may only be reachable on a private network".into()
         }
-        AzureError::Token(_) => "Sign-in needs refreshing".into(),
+        AzureError::Token(t) => t.in_short().into(),
         _ => "Azure returned an error".into(),
     }
 }
 
-/// Run `read` for each vault, [`CONCURRENCY`] at a time, each within
-/// [`VAULT_TIMEOUT`], giving up on whatever is left at [`DEADLINE`].
+/// Run `read` for each vault, as many at a time and each for as long as
+/// `limits` allow, giving up on whatever is left at the deadline.
 ///
 /// `read` returns what it found and, if part or all of the vault couldn't
 /// be read, the reason. A vault with a reason is listed in `skipped` and
 /// what it did find is still kept.
-pub async fn read_each<T, F, Fut>(vaults: impl IntoIterator<Item = String>, read: F) -> Fanned<T>
-where
-    T: Send + 'static,
-    F: FnMut(String) -> Fut,
-    Fut: Future<Output = (T, Option<String>)> + Send + 'static,
-{
-    read_each_within(vaults, read, Limits::STANDARD).await
-}
-
 pub(crate) async fn read_each_within<T, F, Fut>(
     vaults: impl IntoIterator<Item = String>,
     mut read: F,
@@ -189,6 +184,23 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn a_firewall_is_not_called_a_missing_role() {
+        let why = |status, code: &str| {
+            reason(&AzureError::Status {
+                status,
+                code: Some(code.into()),
+                message: Some("private".into()),
+            })
+        };
+        for code in ["ForbiddenByFirewall", "ForbiddenByConnection"] {
+            assert_eq!(why(403, code), "Blocked by the vault's firewall");
+        }
+        assert!(why(403, "ForbiddenByRbac").contains("Key Vault role"));
+        assert!(why(429, "Throttled").contains("throttling"));
+        assert_eq!(why(500, "ForbiddenByFirewall"), "Azure returned an error");
+    }
+
     fn quick(deadline_ms: u64) -> Limits {
         Limits {
             concurrency: CONCURRENCY,
@@ -255,10 +267,7 @@ mod tests {
             quick(5_000),
         )
         .await;
-        assert_eq!(
-            got(&out.skipped),
-            [("kv-locked", "You don't have a Key Vault role on it")]
-        );
+        assert_eq!(got(&out.skipped), [("kv-locked", NO_ROLE)]);
         let found: Vec<&String> = out.read.iter().flat_map(|(_, v)| v).collect();
         assert_eq!(found, ["kv-ok"]);
     }

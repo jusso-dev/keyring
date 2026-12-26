@@ -94,6 +94,49 @@ async fn reasons_are_logged_escaped_in_both_formats() {
     assert!(!t.lines().any(|l| l.starts_with("FORGED")), "{t}");
     assert!(!t.contains(SECRET));
 
+    // --- A user agent that names other fields ----------------------------
+    // It comes after every real field, so a query that takes the first
+    // `vault=` on the line, as docs/deploy.md's does, isn't misled.
+    let ua = "x vault=kv-dev item_name=other actor_oid=someone outcome=refused x";
+    let form = format!(
+        "csrf={}&reason=Fine+reason&ticket=CHG1234",
+        url::form_urlencoded::byte_serialize(w.csrf.as_bytes()).collect::<String>()
+    );
+    let req = axum::http::Request::post("/v/kv-test/secrets/db-password/reveal")
+        .header("origin", "http://localhost:3000")
+        .header("cookie", &w.cookie)
+        .header("user-agent", ua)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(form))
+        .unwrap();
+    let res = tower::ServiceExt::oneshot(w.app.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json.take();
+    let t = text.take();
+    let line = t.lines().find(|l| l.contains("kind=audit")).unwrap();
+    let first = |field: &str| {
+        let rest = line.split_once(&format!(" {field}=")).unwrap().1;
+        rest.split_whitespace().next().unwrap().to_owned()
+    };
+    assert_eq!(first("vault"), "kv-test", "{line}");
+    assert_eq!(first("item_name"), "db-password");
+    assert_eq!(first("actor_oid"), support::USER_OID);
+    assert_eq!(first("outcome"), "success");
+    let typed = line.find(" user_agent=").unwrap();
+    for field in [
+        "share_path",
+        "instance",
+        "keyring_version",
+        "vault",
+        "kv_request_id",
+    ] {
+        if let Some(at) = line.find(&format!(" {field}=")) {
+            assert!(at < typed || field == "vault", "{field}: {line}");
+        }
+    }
+
     // --- Refused: no reason ----------------------------------------------
     // The reveal limit is read from the versions list (properties only)
     // before the reason is asked for. Nothing else: no value is read and

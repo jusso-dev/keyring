@@ -5,12 +5,14 @@ variable "workspace_id" {
 
 variable "workspace_resource_group_id" {
   type        = string
-  description = "ARM resource ID of the resource group containing the Log Analytics workspace."
+  default     = ""
+  description = "ARM resource ID of the resource group for the Data Collection Rule. Empty for the workspace's own."
 }
 
 variable "location" {
   type        = string
-  description = "Azure region of the Log Analytics workspace."
+  default     = ""
+  description = "Azure region of the Log Analytics workspace, which the rule must be in. Empty to read it from the workspace."
 }
 
 variable "rule_name" {
@@ -21,6 +23,12 @@ variable "rule_name" {
 variable "identity_principal_id" {
   type        = string
   description = "Principal (object) ID of Keyring's user-assigned managed identity."
+}
+
+variable "create_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table. False when another Keyring's stack, or the Bicep templates, made it in this workspace: Terraform won't take over a table that is there, and would delete it with the stack that made it."
 }
 
 variable "retention_in_days" {

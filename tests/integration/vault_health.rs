@@ -21,7 +21,8 @@ fn healthy(name: &str) -> serde_json::Value {
     v
 }
 
-/// The cells of one vault's row, as (check, status) in order.
+/// The status of every check in one vault's row, in order. The two that
+/// need a call per item have no column until one vault is picked.
 fn row_statuses(html: &str, vault: &str) -> Vec<String> {
     let start = html
         .find(&format!(
@@ -30,25 +31,56 @@ fn row_statuses(html: &str, vault: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no row for {vault}"));
     let row = &html[start..];
     let row = &row[..row.find("</tr>").unwrap()];
-    row.split("<td>")
+    let mut cells: Vec<String> = row
+        .split("<td>")
         .skip(1)
         .map(|cell| {
-            if cell.contains("Pick this vault") {
-                "Deferred".to_owned()
-            } else {
-                let after = cell.split("\">").nth(1).unwrap_or_default();
-                after.split('<').next().unwrap_or_default().to_owned()
-            }
+            let after = cell.split("\">").nth(1).unwrap_or_default();
+            after.split('<').next().unwrap_or_default().to_owned()
         })
-        .collect()
+        .collect();
+    let columns: Vec<&str> = html.split("<th scope=\"col\">").skip(1).collect();
+    for (at, check) in [(7, "Certificate renewal"), (8, "Key rotation")] {
+        if !columns.iter().any(|c| c.starts_with(check)) {
+            cells.insert(at, "Deferred".to_owned());
+        }
+    }
+    cells
+}
+
+/// "What to look at", as text: each check and what it says, a line each.
+fn issues(html: &str) -> String {
+    let list = html
+        .split("What to look at</h2>")
+        .nth(1)
+        .unwrap_or_default();
+    let list = list.split("</section>").next().unwrap();
+    let list = list.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut tag = false;
+    let ends = list
+        .replace("</h3> <p>", ": ")
+        .replace("</h3> <ul", ":\n<ul");
+    for c in ends.replace("</p>", "\n").replace("</li>", "\n").chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 const CHECKS: usize = 13;
 
-/// The page with apostrophes unescaped, so assertions read as the text.
+/// The page with apostrophes unescaped and nothing bold, so assertions read
+/// as the text.
 async fn page(w: &support::World, path: &str) -> (StatusCode, String) {
     let (status, html) = w.page(path).await;
-    (status, html.replace("&#39;", "'"))
+    let html = html.replace("&#39;", "'");
+    let html = html.replace("<strong>", "").replace("</strong>", "");
+    (status, html)
 }
 
 fn seed_content(w: &support::World, healthy_content: bool) {
@@ -120,6 +152,45 @@ async fn every_check_passes_on_a_well_set_vault() {
     );
 }
 
+/// A policy that goes by the expiry date does nothing for a key without one,
+/// which the page about the key says too.
+#[tokio::test]
+async fn a_key_nothing_will_rotate_isnt_a_pass() {
+    for (trigger, expires, rotates) in [
+        ("timeBeforeExpiry", false, false),
+        ("timeBeforeExpiry", true, true),
+        ("timeAfterCreate", false, true),
+    ] {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+        *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(false));
+        w.kv.state.add_key_with("signer", "RSA", |v| {
+            v.exp = expires.then_some(4_000_000_000);
+        });
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("signer")
+            .unwrap()
+            .rotation = json!({
+            "lifetimeActions": [{"trigger": {trigger: "P30D"}, "action": {"type": "Rotate"}}],
+            "attributes": {"expiryTime": "P1Y"}
+        });
+        // From the lists just read, and from the session's copy of them.
+        for _ in 0..2 {
+            let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
+            let got = row_statuses(&html, "kv-test")[8].clone();
+            let want = if rotates { "Pass" } else { "Warn" };
+            assert_eq!(got, want, "{trigger} {expires}: {html}");
+            let _ = w.page("/expiry").await;
+        }
+        let (_, html) = w.page("/v/kv-test/keys/signer").await;
+        let says = html.contains("Nothing will rotate this key yet.");
+        assert_eq!(says, !rotates, "{trigger} {expires}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn every_check_warns_on_a_badly_set_vault() {
     let w = support::world().await;
@@ -179,7 +250,7 @@ async fn every_check_warns_on_a_badly_set_vault() {
         ),
         ("Expiring soon", "1 item has expired", "event-grid-overview"),
         (
-            "Not cycled",
+            "Old values",
             "1 item hasn't had a new value in over a year",
             "tutorial-rotation",
         ),
@@ -189,14 +260,14 @@ async fn every_check_warns_on_a_badly_set_vault() {
             "defender-for-key-vault-introduction",
         ),
     ] {
-        let at = html
-            .find(&format!("kv-test</span>, {check}:"))
+        let section = html
+            .split("<h3>")
+            .find(|s| s.starts_with(&format!("{check}</h3>")))
             .unwrap_or_else(|| panic!("{check} missing"));
-        let line = &html[at..at + html[at..].find("</li>").unwrap()];
-        assert!(line.contains(words), "{check}: {line}");
+        assert!(section.contains(words), "{check}: {section}");
         assert!(
-            line.contains("https://learn.microsoft.com/azure/") && line.contains(guide),
-            "{check}: {line}"
+            section.contains("https://learn.microsoft.com/azure/") && section.contains(guide),
+            "{check}: {section}"
         );
     }
 }
@@ -206,7 +277,7 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
     let w = support::world().await;
     let mut v = healthy("kv-test");
     v["enableSoftDelete"] = json!(null);
-    v["publicNetworkAccess"] = json!("SecuredByPerimeter");
+    v["publicNetworkAccess"] = json!("SomethingNew");
     v["networkDefaultAction"] = json!(null);
     *w.arm.state.vaults.lock().unwrap() = vec![v];
     // No Reader on the diagnostic settings, and no Key Vault role.
@@ -223,17 +294,16 @@ async fn checks_that_cant_be_read_are_unknown_with_the_reason() {
         ]
     );
     for words in [
-        "Audit logs: Couldn't read its diagnostic settings: you don't have Reader on it",
+        "Audit logs: couldn't read its diagnostic settings: you don't have Reader on it",
         "Soft delete: Azure didn't say whether soft delete is on",
-        "Network access: Its network setting (SecuredByPerimeter) isn't one Keyring knows",
-        "Secret expiry: Couldn't list its secrets: you don't have a Key Vault role on it",
-        "Certificate renewal: Couldn't list its certificates",
-        "Key rotation: Couldn't list its keys",
-        "Expiring soon: Couldn't list what's in it: you don't have a Key Vault role on it",
-        "Not cycled: Couldn't list what's in it: you don't have a Key Vault role on it",
-        "Defender for Key Vault: Couldn't tell whether Defender for Key Vault is on: resource Graph returned no Defender plan",
+        "Network access: its network setting (SomethingNew) isn't one Keyring knows",
+        "Secret expiry: couldn't list its secrets: you don't have a Key Vault role or access policy for them",
+        "Certificate renewal: couldn't list its certificates",
+        "Key rotation: couldn't list its keys",
+        "Expiring soon, Old values: couldn't list what's in it: you don't have a Key Vault role or access policy on it",
+        "Defender for Key Vault: couldn't tell whether Defender for Key Vault is on: Resource Graph returned no Defender plan",
     ] {
-        assert!(html.contains(words), "{words}");
+        assert!(issues(&html).contains(words), "{words}: {}", issues(&html));
     }
     assert!(!html.contains("mock Key Vault error"), "never Azure's text");
 }
@@ -248,8 +318,8 @@ async fn a_policy_that_cant_be_read_is_unknown_not_a_pass() {
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
     let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
     assert_eq!(row_statuses(&html, "kv-test")[8], "Unknown");
-    assert!(html.contains(
-        "Key rotation: 1 key couldn't be checked: you don't have a Key Vault role on it. The rest pass"
+    assert!(issues(&html).contains(
+        "Key rotation: 1 key couldn't be checked: you don't have a Key Vault role or access policy for them. The rest pass"
     ));
 }
 
@@ -268,8 +338,14 @@ async fn all_vaults_leave_per_item_checks_for_the_one_vault_view() {
         assert_eq!(got[9], "Pass", "owners come from Resource Graph");
     }
     assert!(
-        html.contains("Certificate renewal and key rotation are checked when you pick one vault")
+        html.contains("one vault adds renewal and rotation"),
+        "{html}"
     );
+    // Advice is given once, with the vaults it is for.
+    let list = issues(&html);
+    assert!(list.contains("Secret expiry (all 2 vaults): "), "{list}");
+    assert_eq!(list.matches("so set an expiry").count(), 1, "{list}");
+    assert!(!list.contains("kv-a"), "{list}");
     let log = w.kv.state.log.lock().unwrap().clone();
     assert!(
         !log.iter()
@@ -287,6 +363,13 @@ async fn all_vaults_leave_per_item_checks_for_the_one_vault_view() {
     );
     let kv_bearers = w.kv.state.bearers.lock().unwrap().clone();
     assert!(kv_bearers.iter().all(|b| b.starts_with("Bearer obo:")));
+    // And what only one has names it.
+    w.arm.state.vaults.lock().unwrap()[0]["tags"] = json!({});
+    let (_, html) = page(&w, "/vault-health").await;
+    let list = issues(&html);
+    let owners = list.split("Owners (1 vault): ").nth(1).unwrap();
+    assert!(owners.contains("In kv-a: check it on its own."), "{list}");
+    assert!(!list.contains("kv-b"), "{list}");
 }
 
 #[tokio::test]
@@ -364,7 +447,9 @@ async fn vault_list_badges_vaults_without_audit_logs() {
     assert!(html.contains("<th scope=\"col\">Audit logs</th>"));
     let cell = |vault: &str| {
         let at = html
-            .find(&format!("class=\"item-name nowrap\">{vault}"))
+            .find(&format!(
+                "class=\"item-name nowrap\"><a href=\"/v/{vault}/secrets\">{vault}"
+            ))
             .unwrap_or_else(|| panic!("{vault}"));
         let row = &html[at..at + html[at..].find("</tr>").unwrap()];
         // The ninth cell, whatever class the cells before it carry.
@@ -375,7 +460,16 @@ async fn vault_list_badges_vaults_without_audit_logs() {
     assert!(cell("kv-silent").starts_with("<span class=\"badge badge-warn\">Off</span>"));
     assert!(cell("kv-locked").contains("Unknown: You don't have Reader on it"));
     assert!(cell("kv-storage").starts_with("On, not in Log Analytics"));
-    assert!(html.contains("href=\"/vault-health\""));
+    let notice = "With audit logs off, nothing records";
+    assert!(html.contains(notice));
+    // With nothing to say it about, it isn't said.
+    let on = |v: &str| (v.to_owned(), Some(support::audit_settings(true)));
+    *w.arm.state.diagnostics_by_vault.lock().unwrap() =
+        ["kv-logged", "kv-silent", "kv-locked", "kv-storage"]
+            .map(on)
+            .into();
+    let (_, html) = page(&w, "/vaults").await;
+    assert!(!html.contains(notice), "{html}");
 }
 
 #[tokio::test]
@@ -403,8 +497,19 @@ async fn vault_owners_are_shown_and_a_missing_tag_warns() {
     assert_eq!(row_statuses(&html, "kv-bare")[9], "Warn");
     assert_eq!(row_statuses(&html, "kv-empty")[9], "Warn");
     assert_eq!(row_statuses(&html, "kv-odd")[9], "Pass");
-    assert!(html.contains("kv-bare</span>, Owners: It has no keyring-owners tag"));
-    assert!(html.contains("kv-empty</span>, Owners: Its keyring-owners tag is empty"));
+    // Two things wrong with one thing to do about them.
+    let list = issues(&html);
+    assert_eq!(
+        list.matches("et the keyring-owners tag to").count(),
+        1,
+        "{list}"
+    );
+    for says in [
+        "kv-bare: check it on its own: it has no keyring-owners tag",
+        "kv-empty: check it on its own: its keyring-owners tag is empty",
+    ] {
+        assert!(list.contains(says), "{says}: {list}");
+    }
     // A parsed address is a mailto link; anything else is escaped text.
     assert!(html.contains("<a href=\"mailto:ops@example.com\">ops@example.com</a>"));
     assert!(html.contains("<span class=\"mono\">Platform team</span>"));
@@ -442,11 +547,10 @@ async fn defender_alerts_warn_on_the_vault_they_name() {
     let (_, html) = page(&w, "/vault-health").await;
     assert_eq!(row_statuses(&html, "kv-a")[12], "Warn");
     assert_eq!(row_statuses(&html, "kv-b")[12], "Pass");
-    assert!(
-        html.contains(
-            "kv-a</span>, Defender for Key Vault: Defender has 1 open alert on it (1 high)"
-        )
-    );
+    let list = issues(&html);
+    let says = "Defender for Key Vault (1 vault): Defender has 1 open alert on it (1 high)";
+    assert!(list.contains(says), "{list}");
+    assert!(list.contains("In kv-a: check it on its own."), "{list}");
 }
 
 #[tokio::test]
@@ -458,6 +562,58 @@ async fn expiry_warning_window_follows_the_setting() {
     let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
     // The healthy secret expires in 60 days: inside a 90-day window.
     assert_eq!(row_statuses(&html, "kv-test")[10], "Warn");
-    assert!(html.contains("Expiring soon: 1 item expires within 90 days"));
-    assert!(html.contains("within 90 days. <strong>Not cycled</strong>"));
+    assert!(issues(&html).contains("Expiring soon: 1 item expires within 90 days"));
+    assert!(html.contains("within 90 days. Old values"));
+}
+
+/// The page works from the lists Expiry has just read, or reads them itself.
+/// Both must come to the same findings, whatever is in the vault.
+#[tokio::test]
+async fn kept_lists_and_fresh_ones_come_to_the_same_findings() {
+    let seeded = async || {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+        let n = keyring::azure::secrets::now_ts();
+        let s = &w.kv.state;
+        s.put("no-expiry", "x");
+        s.put_with("no-expiry-off", "x", |v| v.enabled = false);
+        s.put_with("soon", "x", |v| v.exp = Some(n + 3 * 86_400));
+        s.put_with("old", "x", |v| v.created = n - 900 * 86_400);
+        s.add_cert("web-tls", true, "UEZY");
+        s.add_cert("off-tls", true, "UEZY");
+        for v in &mut s.certs.lock().unwrap().get_mut("off-tls").unwrap().versions {
+            v.enabled = false;
+        }
+        s.add_key_with("app-key", "RSA", |_| {});
+        s.add_key_with("off-key", "RSA", |v| v.enabled = false);
+        s.add_key_with("cert-key", "RSA", |_| {});
+        s.keys.lock().unwrap().get_mut("cert-key").unwrap().managed = true;
+        w
+    };
+    let findings = |html: &str| {
+        let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+        main.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.contains("name=\"csrf\""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let fresh = seeded().await;
+    let (_, read_now) = page(&fresh, "/vault-health?vault=kv-test").await;
+    let kept = seeded().await;
+    page(&kept, "/expiry").await;
+    let lists = |w: &support::World| {
+        let log = w.kv.state.log.lock().unwrap();
+        log.iter().filter(|l| l.ends_with("/secrets")).count()
+    };
+    let before = lists(&kept);
+    let (_, from_kept) = page(&kept, "/vault-health?vault=kv-test").await;
+    assert_eq!(lists(&kept), before, "it worked from what was kept");
+    assert_eq!(findings(&from_kept), findings(&read_now));
+    // And they are what's there: one enabled secret with no expiry besides
+    // the old one, and one key of its own to rotate.
+    assert!(
+        read_now.contains("2 enabled secrets have no expiry date"),
+        "{read_now}"
+    );
 }

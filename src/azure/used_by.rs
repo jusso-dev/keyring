@@ -12,9 +12,10 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
+    BadFilter, VAULT_SUMMARY_KQL, Workspace, kql_string, kv_caller_claims_kql, kv_vault_events_kql,
 };
 use crate::azure::{AzureClient, AzureError};
+use crate::dates::log_time_key;
 
 /// Days looked back. Fixed: the query text and the API's timespan.
 pub const DAYS: u32 = 30;
@@ -103,6 +104,8 @@ pub struct UsedByQuery {
     pub vault: String,
     pub item: String,
     pub usage: Usage,
+    /// Only what is older than this (Unix seconds).
+    before: Option<i64>,
 }
 
 impl UsedByQuery {
@@ -117,6 +120,7 @@ impl UsedByQuery {
             vault: vault.to_owned(),
             item: item.to_owned(),
             usage,
+            before: None,
         })
     }
 
@@ -137,7 +141,11 @@ impl UsedByQuery {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        q.push_str(&kv_vault_events_kql(resource_specific, DAYS));
+        q.push_str(&kv_vault_events_kql(
+            resource_specific,
+            &format!("ago({DAYS}d)"),
+            self.before,
+        ));
         let item_expr = if resource_specific {
             "tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])"
         } else {
@@ -157,7 +165,7 @@ impl UsedByQuery {
             "| summarize Reads = count(), LastRead = max(TimeGenerated), Managed = countif(isnotempty(ManagedId)), ClientInfo = strcat_array(make_set(ClientInfo, {MAX_SEEN}), ', '), CallerIp = strcat_array(make_set(CallerIp, {MAX_SEEN}), ', ') by ObjectId, AppId, Upn\n\
              | order by LastRead desc\n\
              | take {MAX_CALLERS};\n\
-             union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))"
+             union callers, {VAULT_SUMMARY_KQL}"
         ));
         q
     }
@@ -174,7 +182,9 @@ pub struct Answer {
     /// diagnostic setting, or one that was off), not that nobody used
     /// the item.
     pub vault_events: u64,
-    /// Time of the vault's newest event, as Log Analytics gave it.
+    /// Times of the vault's first and last event in the period, as Log
+    /// Analytics gave them.
+    pub oldest: String,
     pub newest: String,
     /// Log Analytics said the answer was only partial.
     pub incomplete: bool,
@@ -190,8 +200,8 @@ fn parse(result: QueryResult) -> Answer {
     };
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let (vi, vault_events, newest) = t.vault_summary();
-    let summary = |r: &Vec<Value>| !get(r, vi).is_empty();
+    let vault = t.vault_summary();
+    let summary = |r: &Vec<Value>| !get(r, vault.col).is_empty();
     let (oi, ai, ui, ri, li, mi, ci, pi) = (
         idx("ObjectId"),
         idx("AppId"),
@@ -219,9 +229,37 @@ fn parse(result: QueryResult) -> Answer {
         .collect();
     Answer {
         callers,
-        vault_events,
-        newest,
+        vault_events: vault.events,
+        oldest: vault.oldest,
+        newest: vault.newest,
         incomplete,
+    }
+}
+
+impl super::audit::LogPart for Answer {
+    fn oldest(&self) -> &str {
+        &self.oldest
+    }
+
+    fn is_part(&self) -> bool {
+        self.incomplete
+    }
+
+    fn mark_part(&mut self) {
+        self.incomplete = true;
+    }
+
+    fn after(mut self, earlier: Self) -> Self {
+        self.callers = add(vec![self.callers, earlier.callers]);
+        self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
+        if !earlier.oldest.is_empty() {
+            self.oldest = earlier.oldest;
+        }
+        if self.newest.is_empty() {
+            self.newest = earlier.newest;
+        }
+        self.incomplete |= earlier.incomplete;
+        self
     }
 }
 
@@ -245,6 +283,16 @@ pub fn is_missing_table(e: &AzureError) -> bool {
     }
 }
 
+/// The table is on the Basic or Auxiliary plan, which this API doesn't read:
+/// 400 `UnsupportedApiQueryValidationError`, inside `BadArgumentError`.
+/// <https://learn.microsoft.com/azure/azure-monitor/logs/basic-logs-query>
+pub fn is_other_plan(e: &AzureError) -> bool {
+    const CODE: &str = "UnsupportedApiQueryValidationError";
+    matches!(e, AzureError::Status { status: 400, code, message }
+        if code.as_deref() == Some(CODE)
+            || message.as_deref().is_some_and(|m| m.contains(CODE)))
+}
+
 /// Run the query against one workspace, as the signed-in person.
 pub async fn query(
     azure: &AzureClient,
@@ -252,17 +300,32 @@ pub async fn query(
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &UsedByQuery,
+    until: tokio::time::Instant,
 ) -> Result<Answer, AzureError> {
-    let result = super::audit::run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &workspace.resource_id,
-        q.kql(workspace.resource_specific),
-        &format!("P{DAYS}D"),
+    super::audit::both_tables(
+        workspace.resource_specific,
+        (DAYS, crate::azure::secrets::now_ts()),
+        until,
+        |resource_specific, before| {
+            let q = UsedByQuery {
+                before,
+                ..q.clone()
+            };
+            async move {
+                super::audit::run_kql(
+                    azure,
+                    session,
+                    loganalytics_url,
+                    &workspace.resource_id,
+                    q.kql(resource_specific),
+                    &format!("P{DAYS}D"),
+                )
+                .await
+                .map(parse)
+            }
+        },
     )
-    .await?;
-    Ok(parse(result))
+    .await
 }
 
 /// Add `more` to a comma separated list of up to [`MAX_SEEN`] values,
@@ -298,7 +361,7 @@ fn fold(
             Some(e) => {
                 e.reads = count(e.reads, c.reads);
                 e.managed |= c.managed;
-                if c.last > e.last {
+                if log_time_key(&c.last) > log_time_key(&e.last) {
                     e.last = c.last;
                 }
                 add_seen(&mut e.client_info, &c.client_info);
@@ -313,7 +376,11 @@ fn fold(
 
 fn latest_first(by: BTreeMap<(String, String, String), Caller>) -> Vec<Caller> {
     let mut list: Vec<Caller> = by.into_values().collect();
-    list.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| b.reads.cmp(&a.reads)));
+    list.sort_by(|a, b| {
+        log_time_key(&b.last)
+            .cmp(log_time_key(&a.last))
+            .then_with(|| b.reads.cmp(&a.reads))
+    });
     list
 }
 
@@ -349,6 +416,7 @@ pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::audit::LogPart as _;
 
     fn caller(oid: &str, upn: &str, reads: u64, last: &str, ip: &str) -> Caller {
         Caller {
@@ -361,6 +429,97 @@ mod tests {
             client_info: String::new(),
             ip: ip.into(),
         }
+    }
+
+    /// The last event is the newer table's, when that has any.
+    #[test]
+    fn an_earlier_answer_goes_behind() {
+        let of = |newest: &str, reads: u64| Answer {
+            callers: vec![caller("o1", "sam@example.com", reads, newest, "10.0.0.1")],
+            vault_events: 1,
+            oldest: format!("first before {newest}"),
+            newest: newest.into(),
+            incomplete: false,
+        };
+        let (new, old) = ("2026-11-20T00:00:00Z", "2026-11-01T00:00:00Z");
+        let a = of(new, 2).after(of(old, 3));
+        assert_eq!((a.newest.as_str(), a.vault_events), (new, 2));
+        assert_eq!(a.oldest, format!("first before {old}"));
+        assert_eq!((a.callers.len(), a.callers[0].reads), (1, 5));
+        let a = Answer::default().after(of(old, 3));
+        assert_eq!(a.newest, old);
+    }
+
+    /// Whatever is joined with a part that was cut short is cut short, and an
+    /// identity that either log calls managed is.
+    #[test]
+    fn what_one_part_says_the_whole_says() {
+        for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+            let part = |incomplete| Answer {
+                incomplete,
+                ..Answer::default()
+            };
+            assert_eq!(part(a).after(part(b)).incomplete, a || b, "{a} {b}");
+            let seen = |managed| {
+                vec![Caller {
+                    managed,
+                    ..caller("o1", "", 1, "2026-11-20T00:00:00Z", "")
+                }]
+            };
+            assert_eq!(add(vec![seen(a), seen(b)])[0].managed, a || b, "{a} {b}");
+        }
+    }
+
+    /// A workspace gives [`MAX_CALLERS`] at most, so that many may be all
+    /// there were or not, and the page can't call it all of them.
+    #[test]
+    fn callers_left_out_are_never_passed_over() {
+        let some = |from: usize, n: usize| -> Vec<Caller> {
+            (from..from + n)
+                .map(|i| caller(&format!("o{i}"), "", 1, "2026-11-20T00:00:00Z", ""))
+                .collect()
+        };
+        let half = MAX_CALLERS / 2;
+        for (lists, listed, capped) in [
+            (vec![some(0, MAX_CALLERS - 1)], MAX_CALLERS - 1, false),
+            (vec![some(0, MAX_CALLERS)], MAX_CALLERS, true),
+            (vec![some(0, half), some(half, half)], MAX_CALLERS, false),
+            (
+                vec![some(0, half + 1), some(half + 1, half)],
+                MAX_CALLERS,
+                true,
+            ),
+            (vec![some(0, half), some(0, half)], half, false),
+        ] {
+            let lens: Vec<usize> = lists.iter().map(Vec::len).collect();
+            let (all, cut) = merge(lists);
+            assert_eq!((all.len(), cut), (listed, capped), "{lens:?}");
+        }
+    }
+
+    /// Someone seen in two logs keeps every address and program, each once.
+    #[test]
+    fn one_caller_keeps_what_each_log_saw() {
+        let mut a = caller(
+            "o1",
+            "sam@example.com",
+            2,
+            "2026-11-20T00:00:00Z",
+            "10.0.0.1",
+        );
+        a.client_info = "azsdk-python".into();
+        let mut b = caller(
+            "O1",
+            "Sam@example.com",
+            3,
+            "2026-11-01T00:00:00Z",
+            "10.0.0.2",
+        );
+        b.client_info = "curl, azsdk-python".into();
+        let all = add(vec![vec![a], vec![b]]);
+        assert_eq!((all.len(), all[0].reads), (1, 5));
+        assert_eq!(all[0].client_info, "azsdk-python, curl");
+        assert_eq!(all[0].ip, "10.0.0.1, 10.0.0.2");
     }
 
     #[test]
@@ -415,9 +574,7 @@ mod tests {
                 assert!(k.contains("| summarize Reads = count(), LastRead = max(TimeGenerated)"));
                 assert!(k.contains("by ObjectId, AppId, Upn"));
                 assert!(k.contains(&format!("| take {MAX_CALLERS};\n")));
-                assert!(k.ends_with(
-                    "union callers, (vaultEvents | summarize VaultEvents = count(), Newest = max(TimeGenerated))"
-                ));
+                assert!(k.ends_with(VAULT_SUMMARY_KQL));
             }
         }
     }

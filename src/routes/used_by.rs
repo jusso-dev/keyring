@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::audit;
+use crate::azure::secrets::now_ts;
 use crate::azure::used_by::{self, Answer, Caller, Usage, UsedByQuery};
 use crate::routes::lifecycle::Kind;
 use crate::routes::vault_ctx::vault_path;
@@ -103,6 +104,10 @@ pub(crate) struct UsedBy {
     pub answered: usize,
     /// Time of the newest event from this vault in any workspace.
     pub newest: String,
+    /// Time of the first event from this vault that any workspace has.
+    pub oldest: String,
+    /// The day of that event, when it leaves part of the period out.
+    pub since: Option<String>,
     /// The vault's audit view, filtered to this item.
     pub audit_url: String,
 }
@@ -121,11 +126,13 @@ impl UsedBy {
             unavailable: None,
             hint: String::new(),
             notes: Vec::new(),
-            empty: fill(kind.noun(), EMPTY),
+            empty: fill_period(kind.noun(), EMPTY, None),
             workspaces: 0,
             answered: 0,
             newest: String::new(),
-            audit_url: vault_path(vault, &format!("/audit?item={name}&range=30d&from={from}")),
+            oldest: String::new(),
+            since: None,
+            audit_url: vault_path(vault, &format!("/audit?item={name}&range=31d&from={from}")),
         }
     }
 
@@ -154,13 +161,19 @@ impl UsedBy {
 
     /// What was looked at, when the workspaces are known.
     pub(crate) fn coverage(&self) -> Option<String> {
-        coverage_text(used_by::DAYS, self.answered, self.workspaces, &self.newest)
+        coverage_text(
+            used_by::DAYS,
+            self.answered,
+            self.workspaces,
+            &self.oldest,
+            &self.newest,
+        )
     }
 
     /// What the log can't show, whatever it found.
     pub(crate) fn limits(&self) -> String {
         format!(
-            "Only allowed {} the vault's diagnostic setting sends to Log Analytics is counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
+            "This counts only allowed {} that the vault's diagnostic setting sends to Log Analytics. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. The log is read from the table the setting names now, and from the other one for the time before that starts. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events.",
             activity(self.noun)
         )
     }
@@ -182,26 +195,52 @@ fn fill(noun: &str, template: &str) -> String {
         .replace("{noun}", noun)
 }
 
+/// [`fill`], with `{period}` as "for this period" or, when the vault's log
+/// doesn't cover it, since the day it starts.
+fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
+    let period = since.map_or_else(
+        || "for this period".to_owned(),
+        |day| {
+            format!(
+                "since {day}, the day of the first event they have from this vault in this period"
+            )
+        },
+    );
+    fill(noun, template).replace("{period}", &period)
+}
+
 /// Every workspace answered and events from the vault arrived, but none
 /// were uses of this item.
-const EMPTY: &str = "No {activity} found in the available logs for this period. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
+const EMPTY: &str = "No {activity} found in the available logs {period}. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
 /// None found, but some of the log was left out.
-const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read for this period. Some of the log is missing (see below), so check consumers before changing this {noun}.";
+const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read {period}. Some of the log is missing (see below), so check consumers before changing this {noun}.";
 /// The workspaces answered, but nothing from this vault has arrived.
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace for this period, so Keyring can't tell what uses this {noun}. A diagnostic setting that was just turned on can take a while to send its first events. Check consumers before changing this {noun}.";
 pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check its diagnostic setting sends the \"audit\" log category to the workspace, then try again later.";
 
 pub(crate) const HINT_READER: &str = "the Reader role on the vault (or its resource group), so Keyring can find where its audit log goes.";
 pub(crate) const HINT_LOGGING: &str = "a diagnostic setting on the vault that sends the \"audit\" log category to a Log Analytics workspace.";
+const HINT_PLAN: &str = "Ask whoever runs the Log Analytics workspace to put the table that Key Vault logs to on the Analytics plan.";
 pub(crate) const HINT_WORKSPACE: &str =
     "the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.";
 pub(crate) const HINT_CONSENT: &str = "the delegated permission Log Analytics API, Data.Read, on the Keyring app registration, with admin consent.";
+
+/// The time of the first event any workspace has from the vault. Each has
+/// its own copy of the log, so the longest one counts.
+pub(crate) fn first_event<'a>(oldest: impl Iterator<Item = &'a str>) -> String {
+    oldest
+        .filter(|t| !t.is_empty())
+        .min_by_key(|t| crate::dates::log_time_key(t))
+        .unwrap_or_default()
+        .to_owned()
+}
 
 /// Plain-English summary of how many Log Analytics workspaces were queried.
 pub(crate) fn coverage_text(
     days: u32,
     answered: usize,
     workspaces: usize,
+    oldest: &str,
     newest: &str,
 ) -> Option<String> {
     if workspaces == 0 {
@@ -217,6 +256,9 @@ pub(crate) fn coverage_text(
     );
     if !newest.is_empty() {
         s.push_str(&format!(" Newest event from this vault: {}.", time(newest)));
+    }
+    if !oldest.is_empty() {
+        s.push_str(&format!(" Oldest in that time: {}.", time(oldest)));
     }
     Some(s)
 }
@@ -245,6 +287,39 @@ pub(crate) fn failure_reason(e: &AzureError, subject: &str) -> (String, &'static
     }
 }
 
+/// [`failure_reason`] for an error that came from the workspace itself, and not
+/// from looking for it.
+pub(crate) fn workspace_failure_reason(e: &AzureError, subject: &str) -> (String, &'static str) {
+    match e {
+        AzureError::Status { status: 404, .. } => (
+            format!(
+                "The Log Analytics workspace that this vault logs to wasn't found, so Keyring can't tell who used {subject}. It may have been deleted, or be in another tenant."
+            ),
+            "",
+        ),
+        e if used_by::is_other_plan(e) => (
+            format!(
+                "This vault's log is in a table on the Basic or Auxiliary plan, which Keyring can't query, so it can't tell who used {subject}."
+            ),
+            HINT_PLAN,
+        ),
+        _ => failure_reason(e, subject),
+    }
+}
+
+/// Of the errors from several workspaces, the one to go by: not one that says
+/// that a workspace is gone, when another may answer the next time.
+pub(crate) fn keep_worse(kept: &mut Option<AzureError>, next: AzureError) {
+    if kept.as_ref().is_none_or(is_gone) {
+        *kept = Some(next);
+    }
+}
+
+/// The workspace, or the like, isn't there.
+pub(crate) fn is_gone(e: &AzureError) -> bool {
+    matches!(e, AzureError::Status { status: 404, .. })
+}
+
 /// Plain words for an error that stopped the whole read.
 fn failed(panel: UsedBy, e: &AzureError) -> UsedBy {
     let (why, hint) = failure_reason(e, "this");
@@ -257,6 +332,7 @@ async fn read(
     vault: &str,
     kind: Kind,
     name: &str,
+    until: tokio::time::Instant,
 ) -> UsedBy {
     let panel = UsedBy::new(vault, kind, name);
     let usage = match kind {
@@ -306,7 +382,7 @@ async fn read(
         );
     }
     let mut answers: Vec<Answer> = Vec::new();
-    let (mut denied, mut failed_count, mut missing) = (0, 0, 0);
+    let (mut denied, mut failed_count, mut missing, mut gone) = (0, 0, 0, 0);
     let mut failure = None;
     let m = workspaces.len();
     let mut set = tokio::task::JoinSet::new();
@@ -315,7 +391,7 @@ async fn read(
         let sess = session.0.clone();
         let url = state.config.loganalytics_url.clone();
         let q = q.clone();
-        set.spawn(async move { used_by::query(&azure, &sess, &url, &ws, &q).await });
+        set.spawn(async move { used_by::query(&azure, &sess, &url, &ws, &q, until).await });
     }
     while let Some(joined) = set.join_next().await {
         match joined {
@@ -327,7 +403,8 @@ async fn read(
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "used-by workspace query failed");
                 failed_count += 1;
-                failure.get_or_insert(e);
+                gone += usize::from(is_gone(&e));
+                keep_worse(&mut failure, e);
             }
             Err(_) => {
                 tracing::warn!("used-by workspace task panicked");
@@ -339,7 +416,8 @@ async fn read(
     let mut panel = panel;
     panel.workspaces = m;
     panel.answered = answers.len() + missing;
-    if denied == m {
+    // A role on one would do, when the others are gone.
+    if denied > 0 && denied + gone == m {
         return panel.unavailable(
             "You don't have access to the Log Analytics workspace this vault logs to, so Keyring can't tell who used it.",
             HINT_WORKSPACE,
@@ -349,14 +427,18 @@ async fn read(
         && missing == 0
         && let Some(e) = failure
     {
-        return failed(panel, &e);
+        let (why, hint) = workspace_failure_reason(&e, "this");
+        return panel.unavailable(why, hint);
     }
     panel.newest = answers
         .iter()
         .map(|a| a.newest.as_str())
-        .max()
+        .max_by_key(|t| crate::dates::log_time_key(t))
         .unwrap_or_default()
         .to_owned();
+    panel.oldest = first_event(answers.iter().map(|a| a.oldest.as_str()));
+    panel.since =
+        audit::starts_late(&panel.oldest, used_by::DAYS, now_ts()).map(crate::dates::format_date);
     // A partial answer may carry callers but not the vault's count row:
     // callers are events from the vault too.
     let with_events = answers
@@ -393,9 +475,12 @@ async fn read(
             of(quiet)
         ));
     }
-    if !panel.notes.is_empty() {
-        panel.empty = fill(panel.noun, EMPTY_PARTIAL);
-    }
+    let empty = if panel.notes.is_empty() {
+        EMPTY
+    } else {
+        EMPTY_PARTIAL
+    };
+    panel.empty = fill_period(panel.noun, empty, panel.since.as_deref());
     let (callers, capped) = used_by::merge(answers.into_iter().map(|a| a.callers).collect());
     panel.callers = callers.iter().map(CallerRow::from).collect();
     panel.capped = capped;
@@ -423,7 +508,9 @@ pub(crate) async fn within(
     name: &str,
     limit: Duration,
 ) -> UsedBy {
-    match tokio::time::timeout(limit, read(state, session, vault, kind, name)).await {
+    // What the panel can do without is given up a little before the rest.
+    let until = tokio::time::Instant::now() + limit * 4 / 5;
+    match tokio::time::timeout(limit, read(state, session, vault, kind, name, until)).await {
         Ok(p) => p,
         Err(_) => UsedBy::new(vault, kind, name).unavailable(
             format!(
@@ -489,11 +576,14 @@ mod tests {
                 "{t}"
             );
         }
-        assert!(k.limits().starts_with("Only allowed key use (sign"));
+        assert!(
+            k.limits()
+                .starts_with("This counts only allowed key use (sign")
+        );
         assert_eq!(k.coverage(), None);
         assert_eq!(
             UsedBy::new("kv", Kind::Key, "k").audit_url,
-            "/v/kv/audit?item=k&range=30d&from=key"
+            "/v/kv/audit?item=k&range=31d&from=key"
         );
     }
 }

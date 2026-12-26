@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { page } from "./stubs.mjs";
 
 // A tag field as templates/_ui.html renders it: rows, then the lists.
-function form({ rows = [["env", "prod"], ["", ""]], max = 40 } = {}) {
+function form({ rows = [["env", "prod"], ["", ""]], max = 40, script = "tags.js" } = {}) {
   return page(
     (h) => [
       h(
@@ -29,7 +29,7 @@ function form({ rows = [["env", "prod"], ["", ""]], max = 40 } = {}) {
       h("datalist", { id: "tag-values-1", "data-tag-for": "env" }),
       h("datalist", { id: "tag-values-2", "data-tag-for": 'odd"] name' }),
     ],
-    { script: "tags.js" },
+    { script },
   );
 }
 
@@ -94,6 +94,18 @@ test("Remove takes the row out, so its tag isn't posted", () => {
   assert.ok(main.querySelector('input[name="tag-name-1"]'));
 });
 
+// Both scripts, as a page has them. A click in Safari doesn't move focus to
+// the button, so it is still on the page's body, or in another field.
+test("after Remove, focus is on a neighbour's Remove, even in Safari", () => {
+  const { main, doc } = form({ script: ["behaviors.js", "tags.js"] });
+  doc.activeElement = doc.body;
+  button(rows(main)[0], "tag-remove").click();
+  assert.equal(doc.activeElement, button(rows(main)[0], "tag-remove"));
+  assert.equal(doc.activeElement.textContent, "Remove tag 2");
+  button(rows(main)[0], "tag-remove").click();
+  assert.equal(doc.activeElement, button(main, "tag-add"));
+});
+
 test("no more rows than the server reads", () => {
   const { main } = form({ max: 3 });
   const add = button(main, "tag-add");
@@ -102,6 +114,15 @@ test("no more rows than the server reads", () => {
   assert.equal(add.hidden, true);
   add.click();
   assert.equal(rows(main).length, 3);
+});
+
+test("Add a tag is hidden from the start on a form that is full", () => {
+  const full = form({ rows: [["a", "1"], ["b", "2"]], max: 2 });
+  assert.equal(button(full.main, "tag-add").hidden, true);
+  const room = form({ rows: [["a", "1"], ["b", "2"]], max: 3 });
+  assert.equal(button(room.main, "tag-add").hidden, false);
+  const none = form({ rows: [], max: 2 });
+  assert.equal(button(none.main, "tag-add").hidden, false);
 });
 
 test("removing a row at the limit lets Add a tag fill the gap", () => {

@@ -27,18 +27,19 @@ use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::pkcs12;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
+use crate::routes::error::{Need, NextStep, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
+use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path, write_problem};
 use crate::secret::Secret;
 use crate::x509;
 
-use super::{api, current_vault, new_name_problem};
+use super::{api, current_vault, new_name_problem, not_free};
 
 /// Largest file we accept. Real certificate files are a few KB; chains a
 /// little more.
@@ -92,12 +93,15 @@ pub(crate) struct PreviewCert {
     pub valid_from: String,
     pub valid_to: String,
     pub expired: bool,
+    /// It is valid only from a day still to come.
+    pub early: bool,
 }
 
 impl PreviewCert {
     fn from_summary(s: x509::Summary, now: i64) -> Self {
         Self {
             expired: s.not_after <= now,
+            early: s.not_before > now,
             valid_from: dates::format_datetime(s.not_before),
             valid_to: dates::format_datetime(s.not_after),
             subject: s.subject,
@@ -128,6 +132,11 @@ pub(crate) struct ExistingCert {
     pub subject: String,
     pub thumbprint: String,
     pub expires: String,
+    /// Key Vault renews it by itself. It can't renew what came from a file.
+    pub renews: bool,
+    /// Its private key can be read out of Key Vault now. `None` when Key
+    /// Vault didn't say.
+    pub exportable: Option<bool>,
 }
 
 #[derive(Template)]
@@ -231,12 +240,13 @@ pub(crate) async fn cancel(
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    session.0.forget_pending_upload();
-    Ok(flash::redirect_success(
-        &state,
-        &vault_path(&vault, "/certificates/-/upload"),
-        "Keyring has forgotten that file. Nothing was uploaded.",
-    ))
+    let said = if session.0.forget_pending_upload() {
+        "Keyring has forgotten that file. Nothing was uploaded."
+    } else {
+        "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again."
+    };
+    let form = vault_path(&vault, "/certificates/-/upload");
+    Ok(flash::redirect_success(&state, &form, said))
 }
 
 /// The posted form, gathered from multipart fields. The file buffer is wiped
@@ -347,10 +357,12 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") || text.contains("Proc-Type:") {
             return Err("The private key in this PEM file is encrypted. Key Vault needs it unencrypted in a PEM upload. Use a .pfx with a password instead.".into());
         }
-        let certs: Vec<Vec<u8>> = x509::pem_blocks(text, "CERTIFICATE")
-            .into_iter()
-            .filter(|c| x509::summarise(c).is_some())
-            .collect();
+        let mut certs = x509::pem_blocks(text, "CERTIFICATE");
+        let found = !certs.is_empty();
+        certs.retain(|c| x509::summarise(c).is_some());
+        if certs.is_empty() && (found || text.contains("-----BEGIN CERTIFICATE-----")) {
+            return Err("Keyring can't read the certificate in this PEM file. It may be damaged, or only part of it. Check that the whole certificate is there.".into());
+        }
         if certs.is_empty() {
             return Err("This PEM file has no certificate in it. It needs a -----BEGIN CERTIFICATE----- block.".into());
         }
@@ -548,6 +560,12 @@ pub(crate) async fn preview(
                             )
                         })
                         .unwrap_or_default(),
+                    renews: b.policy.as_ref().is_some_and(Policy::renews_itself),
+                    exportable: b
+                        .policy
+                        .as_ref()
+                        .and_then(|p| p.key_props.as_ref())
+                        .and_then(|k| k.exportable),
                 }),
                 false,
             )
@@ -582,7 +600,10 @@ pub(crate) async fn preview(
         Parsed::Pem { certs, key } => (
             ".pem",
             PEM,
-            std::str::from_utf8(&bytes).unwrap_or_default().to_owned(),
+            std::mem::take(&mut *x509::only_blocks(
+                std::str::from_utf8(&bytes).unwrap_or_default(),
+                &["CERTIFICATE", "PRIVATE KEY"],
+            )),
             describe(&certs, key.as_deref(), now),
             false,
         ),
@@ -650,12 +671,21 @@ pub(crate) async fn confirm(
     // can't throw away someone's waiting file.
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let expired = || -> crate::routes::error::Halt {
+        // Pressed again while the first one is with Key Vault, or since. "Upload
+        // it again" would add another version.
+        if session.0.form_is_spent(&f.upload_id) {
+            let list = vault_path(&vault, "/certificates");
+            return crate::routes::forms::sent_already(
+                shell.clone(),
+                (&list, "See the certificates"),
+            );
+        }
         PageError::new(
             shell.clone(),
             Problem::new(
                 StatusCode::GONE,
                 "That upload has expired",
-                "Keyring only holds an uploaded file for 10 minutes, and only for one import. Upload it again.",
+                "Keyring only holds an uploaded file for 10 minutes, and only for one upload. Upload it again.",
             )
             .returning_to(&vault_path(&vault, "/certificates/-/upload")),
         )
@@ -665,13 +695,20 @@ pub(crate) async fn confirm(
         .0
         .pending_upload_name(&vault, &f.upload_id)
         .ok_or_else(expired)?;
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Certificate,
+        &vault,
+        &name,
+    )
+    .await?;
     let up = session
         .0
         .take_pending_upload(&vault, &f.upload_id)
         .ok_or_else(expired)?;
+    session.0.take_form(&f.upload_id);
     let is_pfx = up.content_type == PFX;
     let view = UploadView {
         name: up.name.clone(),
@@ -761,10 +798,18 @@ pub(crate) async fn confirm(
             ));
         }
     }
-    match guard.write(api(&state, &session, &vault).import(&name, &body)).await {
+    match guard
+        .write(api(&state, &session, &vault).import(&name, &body))
+        .await
+    {
         Ok(_) => {
-            let mut res = Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
-            flash::set(&state, &mut res, &Flash::success(format!("Uploaded {name}.")));
+            let mut res =
+                Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
+            flash::set(
+                &state,
+                &mut res,
+                &Flash::success(format!("Uploaded {name}.")),
+            );
             Ok(res)
         }
         // Key Vault answers 400 when it can't open the file. Say what's
@@ -772,28 +817,51 @@ pub(crate) async fn confirm(
         // own reason.
         Err(e @ AzureError::Status { status: 400, .. }) => {
             let message = if is_pfx {
-                "Key Vault couldn't open the file. The password is probably wrong, or the file is damaged. Nothing was uploaded. Choose the file again and type the right password."
+                "Key Vault couldn't open the file. The password is probably wrong. It can also be that the certificate has expired, which Key Vault doesn't take in a .pfx, or that the file is damaged. Nothing was uploaded. Choose the file again and type the right password."
             } else {
                 "Key Vault couldn't read this PEM file. It needs the certificate and an unencrypted PKCS #8 private key that belongs to it. Nothing was uploaded."
             };
             let errors = FieldErrors::one("file", message);
             Ok(upload_page(
-            Some((&state, &session)),
-            shell, vault, view, errors, rejection_message(&e)).await)
-        }
-        // An existing live certificate never gives 409 on import. Only a
-        // deleted one that can still be recovered does.
-        Err(AzureError::Status { status: 409, .. }) => Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::CONFLICT,
-                "That name is taken",
-                format!("A deleted certificate called {name} can still be recovered. Recover it from deleted certificates, or pick another name."),
+                Some((&state, &session)),
+                shell,
+                vault,
+                view,
+                errors,
+                rejection_message(&e),
             )
-            .returning_to(&vault_path(&vault, "/certificates/-/upload")),
-        )
-        .into()),
-        Err(err) => Err(azure_problem(shell, &err, Need::ManageCertificates, &vault_path(&vault, "/certificates/-/upload"))),
+            .await)
+        }
+        // An existing live certificate doesn't give 409 on import.
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let why = not_free(&api(&state, &session, &vault), &name, &e).await;
+            let problem = Problem::new(
+                StatusCode::CONFLICT,
+                "Nothing was uploaded",
+                why.says(Kind::Certificate, &name),
+            );
+            let form = vault_path(&vault, "/certificates/-/upload");
+            Err(PageError::new(
+                shell,
+                match why {
+                    NotFree::Requested => problem
+                        .leading_to(
+                            &Kind::Certificate.item_url(&vault, &name),
+                            "See the certificate",
+                        )
+                        .with_also(NextStep::Retry(form)),
+                    _ => problem.returning_to(&form),
+                },
+            )
+            .into())
+        }
+        Err(err) => Err(write_problem(
+            shell,
+            &err,
+            Need::ManageCertificates,
+            &vault_path(&vault, "/certificates/-/upload"),
+            &vault_path(&vault, &format!("/certificates/{name}")),
+        )),
     }
 }
 
@@ -817,6 +885,26 @@ mod tests {
         assert!(
             matches!(parse_file(BUNDLE.as_bytes(), "a.pem"), Ok(Parsed::Pem { certs, key: Some(_) }) if certs.len() == 1)
         );
+    }
+
+    /// A certificate that is there but can't be read isn't "missing".
+    #[test]
+    fn a_damaged_pem_certificate_is_not_called_missing() {
+        let key = &BUNDLE[BUNDLE.find("-----BEGIN PRIVATE KEY-----").unwrap()..];
+        let key = &key[..key.find("-----END PRIVATE KEY-----").unwrap() + 26];
+        let short = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+        let cut_off = &CERT[..CERT.len() / 2];
+        for (file, says) in [
+            (format!("{key}{short}"), "can't read the certificate"),
+            (format!("{key}{cut_off}"), "can't read the certificate"),
+            (key.to_owned(), "has no certificate in it"),
+        ] {
+            let e = parse_file(file.as_bytes(), "a.pem").err().unwrap();
+            assert!(e.contains(says), "{e}\n{file}");
+        }
+        // One that can be read is enough.
+        let both = format!("{short}{BUNDLE}");
+        assert!(parse_file(both.as_bytes(), "a.pem").is_ok());
     }
 
     #[test]

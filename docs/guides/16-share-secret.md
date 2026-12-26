@@ -8,7 +8,7 @@ A share is a real Azure role assignment: Keyring gives the person or group the K
 
 | To do this | Azure role | Where |
 | --- | --- | --- |
-| Share a secret, and revoke a share | Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User) | The secret or its vault |
+| Share a secret, and revoke a share | Owner or User Access Administrator. Where your organisation has no PIM, Key Vault Data Access Administrator (which can be limited to assigning Key Vault Secrets User) is enough | The secret or its vault |
 | See the secret and who it is shared with | Key Vault Secrets User or Officer, and Reader to read the role assignments | The vault |
 | Read a secret shared with you | Nothing more: the share gives you Key Vault Secrets User on that secret | The secret |
 
@@ -16,7 +16,7 @@ Key Vault Secrets Officer alone can't share: Azure decides who can create a role
 
 ## Before you start
 
-- Check your Keyring has sharing on: the secret's page has a **Share** button.
+- Check your Keyring has sharing on: the secret's page has a **Share** button. Disabled, with "Needs a role that can give roles, such as Owner" beside it, sharing is on but your roles don't allow it.
 - Know who to share with: their name, email address or object ID, or a security group's name.
 - Pick the last day they need it. Keyring allows up to a set number of days (30 unless whoever runs Keyring set `KEYRING_SHARE_MAX_DAYS` otherwise).
 - Know whether your tenant has Privileged Identity Management (PIM, with Entra ID P2). It decides whether the access ends by itself.
@@ -37,7 +37,9 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
 1. Open the secret and select **Share**.
 
-   The page says Keyring gives the person or group "the Key Vault Secrets User role on this one secret, as you, until the date you pick".
+   If your Keyring asks you to confirm it's you, you see **Confirm it's you**, sign in again, and come back to the form.
+
+   The page says Keyring gives the person or group "the Key Vault Secrets User role on this one secret until the date you pick". It does that as you.
 
 2. In **Share with**, type part of a name and pick the person or security group from the list. Or type their exact email address or object ID.
 
@@ -49,17 +51,15 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
 5. Select **Share**.
 
-   If your Keyring asks you to confirm it's you, you see **Confirm it's you**, sign in again, and come back to the form.
-
    You are back on the secret's page with one of:
 
    - "Shared" the secret "with" them "until" the date. "Azure removes this access at the end of that day."
    - "Asked to share" the secret: "PIM needs someone to approve it first." Nobody has access until it is approved.
    - "Shared" with them, and "PIM isn't licensed in this tenant, so Keyring made a plain role assignment. Azure won't remove this access on the end date. Keyring will show it as overdue."
 
-   When your Keyring sends share emails, the person gets one naming the secret, the vault, the end date and you, with a link to the secret's page, and you get a receipt. A group gets none, and nobody is emailed while PIM waits for approval.
+   When your Keyring sends share emails, the person gets one naming the secret, the vault, the end date and you, with a link to the secret's page, and you get a receipt. A group gets none. Nor does a share that PIM has to approve, even once it is approved, as Keyring doesn't see that: tell the person yourself.
 
-Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secret" section of [real-vault-checklist.md](../real-vault-checklist.md).
+Not yet confirmed on a real tenant: every sharing step but the recipient's email. See the "Sharing a secret" section of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ### See who a secret is shared with
 
@@ -71,15 +71,17 @@ Not yet confirmed on a real tenant: every sharing step. See the "Sharing a secre
 
 7. Under **Shared with**, select **Revoke** beside the share. Only shares Keyring made on this one secret have **Revoke**.
 
-8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**.
+8. On **Revoke this share?**, type the secret's name, give a reason if asked, and select **Revoke**. If you see **Confirm it's you** first, sign in again: you come back to this page.
 
    Keyring says "Revoked the share of" the secret. "Azure can take a few minutes to apply it."
 
+   Shared by mistake a moment ago? PIM doesn't end access in its first five minutes, and Keyring says "Not revoked yet". The person can still read the secret until you revoke it again a few minutes later, so if they mustn't, disable the secret, and any older version that is still enabled with the Azure portal or CLI. A share is of every version, and **Disable** turns off only the current one.
+
 ### Read My shares
 
-9. Select **My access**, then **My shares**.
+9. Select **My access**, then **My shares**. This page needs Reader on the vault. With only a share, use the link in the email you got, or open the vault by its name and then the secret by its name.
 
-   **Shared with me** lists secrets in this vault shared with you, who shared each and until when. **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
+   **Shared with me** lists secrets in this vault shared with you or with a group you are in, who shared each ("Not known" for a share made through PIM) and until when. **Shared by me** lists the ones you shared through Keyring, with **Overdue** where a plain share's date has passed. To revoke one, open the secret and use **Revoke** under **Shared with**.
 
 ## What Keyring checks
 
@@ -87,7 +89,7 @@ Keyring refuses these before anything changes in Azure:
 
 | Check | What you see |
 | --- | --- |
-| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | "This secret has a reveal limit". Keyring won't give anyone else access to read it |
+| The secret has a `keyring-reveal` tag on any version (walkthrough 13) | No **Share** button when any version has the tag, and **Shared with** says why. For an older version, take the tag off it with the Azure CLI, or make a new secret. A share tried anyway says "This secret has a reveal limit": Keyring won't give anyone else access to read it |
 | The vault uses access policies | No **Share** button. A share tried anyway says "This vault can't share one secret": access policies can only give access to every secret in the vault |
 | The secret belongs to a certificate | "This secret belongs to a certificate", with a link to open the certificate |
 | You picked yourself | "That's you. You can't share a secret with yourself. Nothing was shared." |
@@ -100,9 +102,9 @@ Azure then decides:
 
 | Azure says | What you see |
 | --- | --- |
-| You can't create role assignments here | "Not shared", naming the roles that can: Owner, User Access Administrator, or Key Vault Data Access Administrator |
-| They already have the role on this secret | "Already shared" |
-| A PIM setting refuses it | "Not shared", naming the setting, such as "PIM wants you to have signed in with multifactor authentication". Nothing else is tried |
+| You can't create role assignments here | "Not shared", naming the roles that can: Owner or User Access Administrator, or Key Vault Data Access Administrator where there is no PIM |
+| They already have the role on this secret | "Already shared". To change the end date of a share made in Keyring, revoke it and make it again. A role given outside Keyring has to be removed in Azure first. Azure can take a few minutes to finish a revoke |
+| A PIM setting refuses it | "Not shared", naming the setting, such as "PIM won't allow this role for that long". When it wants multifactor authentication, **Sign in again** asks for it. Nothing else is tried |
 | PIM refuses the request | "PIM refused the request", and nothing was shared |
 
 ## What is recorded
@@ -113,7 +115,7 @@ Azure then decides:
 
 | Problem | What to do |
 | --- | --- |
-| No **Share** button | Sharing is off in your Keyring, or the vault uses access policies |
+| No **Share** button | Sharing is off in your Keyring, the vault uses access policies, or the secret has a reveal limit |
 | "Not shared" with the roles named | Ask whoever looks after the vault for one of them, or ask them to share it |
 | The person still can't read it | Azure can take a few minutes. If PIM said it needs approval, it isn't on until someone approves it |
 | The picker finds nobody | Type their exact email address or object ID. If the picker says Keyring can't search the directory, ask whoever runs Keyring about the Graph permissions |

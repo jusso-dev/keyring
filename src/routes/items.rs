@@ -24,7 +24,12 @@ pub(crate) struct ItemMeta {
 }
 
 impl ItemMeta {
-    pub(crate) fn from_item(name: &str, raw_tags: &BTreeMap<String, String>) -> Self {
+    /// `content_type` is a secret's, and empty for the other kinds.
+    pub(crate) fn from_item(
+        name: &str,
+        raw_tags: &BTreeMap<String, String>,
+        content_type: &str,
+    ) -> Self {
         let tags: Vec<(String, String)> =
             crate::owner::without_fields(raw_tags).into_iter().collect();
         let owners = crate::owner::OfItem::of(raw_tags);
@@ -32,7 +37,8 @@ impl ItemMeta {
             .unwrap_or_default()
             .to_owned();
         let filter_tags = tag_rows::filter_tags(raw_tags);
-        let filter_text = tag_rows::filter_text(name, &filter_tags, &description);
+        let every = raw_tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let filter_text = tag_rows::filter_text(name, every, content_type);
         Self {
             tags,
             description,
@@ -54,6 +60,10 @@ pub(crate) struct CommonListFilter {
     /// `key` or `key=value`.
     #[serde(default)]
     pub tag: String,
+    /// "Open it by its name", from the page shown when the list can't be
+    /// read. Not a filter.
+    #[serde(default)]
+    pub open: String,
     /// "Owned by me": any value turns it on. Matched against the signed-in
     /// person's UPN, never a posted address.
     #[serde(default)]

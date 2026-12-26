@@ -58,6 +58,21 @@ async fn groups_across_vaults_and_types() {
     assert!(w.kv.state.value_reads().is_empty());
 }
 
+/// Home and the reports count what is in use, so the lists they lead to say
+/// how many of theirs aren't.
+#[tokio::test]
+async fn a_group_says_how_many_are_disabled() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    w.kv.state.put("used", "x");
+    w.kv.state.put_with("off", "x", |v| v.enabled = false);
+    for path in ["/expiry?group=none", "/expiry/age"] {
+        let (_, html) = w.page(path).await;
+        let says = " <span class=\"muted\">(2, 1 disabled)</span></h2>";
+        assert!(html.contains(says), "{path}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn several_vaults_and_skipped_ones() {
     let w = support::world().await;
@@ -80,11 +95,11 @@ async fn several_vaults_and_skipped_ones() {
     );
     assert!(html.contains("couldn't be read"));
     assert_eq!(
-        html.matches("You don&#39;t have a Key Vault role on it")
+        html.matches("You don&#39;t have a Key Vault role or access policy on it")
             .count(),
         3
     );
-    assert!(html.contains("You don&#39;t have a Key Vault role on it"));
+    assert!(html.contains("You don&#39;t have a Key Vault role or access policy on it"));
 }
 
 #[tokio::test]
@@ -100,6 +115,21 @@ async fn throttling_is_retried() {
         "throttled calls retried and succeeded"
     );
     assert!(!html.contains("couldn't be read"));
+}
+
+/// A busy vault says how long to leave it, and asking again sooner makes it
+/// busier.
+#[tokio::test]
+async fn a_busy_vault_is_left_for_as_long_as_it_asks() {
+    let w = support::world().await;
+    w.kv.state.put("a", "x");
+    *w.kv.state.throttle_secs.lock().unwrap() = 1;
+    *w.kv.state.throttle_next.lock().unwrap() = 1;
+    let start = std::time::Instant::now();
+    let (status, _) = w.page("/v/kv-test/secrets/a").await;
+    assert_eq!(status, StatusCode::OK);
+    let took = start.elapsed();
+    assert!(took >= std::time::Duration::from_secs(1), "{took:?}");
 }
 
 #[tokio::test]
@@ -126,6 +156,15 @@ async fn filters_by_vault_type_tag_and_group() {
     w.kv.state.add_key_with("k1", "RSA", |_| {});
     let (_, html) = w.page("/expiry?vault=kv-a").await;
     assert_eq!(html.matches(">tagged<").count(), 1);
+    // Azure doesn't tell vault names apart by case, so nor does an address.
+    for path in ["/expiry", "/expiry/age", "/vault-health"] {
+        let (_, html) = w.page(&format!("{path}?vault=KV-A")).await;
+        assert!(!html.contains("one of the vaults you can see"), "{path}");
+        assert!(
+            html.contains("<option value=\"kv-a\" selected>"),
+            "{path}: {html}"
+        );
+    }
     let (_, html) = w.page("/expiry?type=key").await;
     assert!(html.contains(">k1<") && !html.contains(">tagged<"));
     let (_, html) = w.page("/expiry?tag=env%3Dprod").await;
@@ -169,7 +208,7 @@ async fn no_vaults() {
     let w = support::world().await;
     let (status, html) = w.page("/expiry").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Nothing to show"));
+    assert!(html.contains("You can't see any vaults yet"));
 }
 
 #[tokio::test]
@@ -198,7 +237,9 @@ async fn partly_readable_vaults_say_what_is_missing() {
     assert!(html.contains(">a-secret<"), "what could be read is shown");
     assert!(!html.contains(">a-key<"));
     assert!(
-        html.contains("Its keys couldn&#39;t be read (you don&#39;t have a Key Vault role on it)"),
+        html.contains(
+            "Its keys couldn&#39;t be read (you don&#39;t have a Key Vault role or access policy for them)"
+        ),
         "{}",
         &html[html.find("notice-warn").unwrap_or(0)..][..300]
     );
@@ -245,7 +286,7 @@ async fn csv_lists_vaults_it_could_not_read() {
     assert_eq!(lines.len(), 3, "{csv}");
     assert_eq!(
         lines[1],
-        "kv-a,NOT READ,You don't have a Key Vault role on it,,,,,,,"
+        "kv-a,NOT READ,You don't have a Key Vault role or access policy on it,,,,,,,"
     );
     assert!(lines[2].starts_with("kv-test,NOT READ,"));
 }
@@ -288,6 +329,45 @@ async fn empty_groups_are_not_links_and_the_form_is_a_search() {
     assert!(html.contains("href=\"#group-none\""));
     assert!(!html.contains("href=\"#group-expired\""));
     assert!(html.contains("<span class=\"badge badge-muted\">0</span> Expired"));
+}
+
+/// Thousands of items are pages to turn, not one page of them all: each
+/// group shows its first hundred and links to the rest. The CSV has all.
+#[tokio::test]
+async fn a_long_group_is_cut_short_then_paged_on_its_own() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let n = now();
+    for i in 0..230 {
+        w.kv.state
+            .put_with(&format!("s{i:03}"), "x", |v| v.exp = Some(n + 20 * DAY + i));
+    }
+    w.kv.state.put("forever", "x");
+    let rows = |html: &str| html.matches("<a class=\"clip clip-lg\"").count();
+    let (_, html) = w.page("/expiry?type=secret").await;
+    assert_eq!(rows(&html), 101, "a hundred, and the one in its own group");
+    assert!(html.contains("The first 100 of 230."), "{html}");
+    let one = "/expiry?vault=&#38;type=secret&#38;tag=&#38;group=30";
+    assert!(
+        html.contains(&format!("href=\"{one}\">Show all<")),
+        "{html}"
+    );
+    assert!(!html.contains("Show every group"));
+
+    let (_, html) = w.page("/expiry?type=secret&group=30").await;
+    assert_eq!(rows(&html), 100);
+    assert!(html.contains("Page 1 of 3, items 1 to 100"), "{html}");
+    assert!(html.contains(&format!("href=\"{one}&#38;page=2\">Next</a>")));
+    assert!(html.contains(
+        "href=\"/expiry?vault=&#38;type=secret&#38;tag=&#38;group=\">Show every group</a>"
+    ));
+    let (_, html) = w.page("/expiry?type=secret&group=30&page=3").await;
+    assert_eq!(rows(&html), 30);
+    assert!(html.contains(">s229<") && !html.contains(">s199<"));
+    // The filter and the CSV links start again from the whole list.
+    assert!(!html.contains(".csv?vault=&#38;type=secret&#38;tag=&#38;group=30&#38;page"));
+    let csv = body_text(w.get("/expiry.csv?type=secret&group=30").await).await;
+    assert_eq!(csv.lines().count(), 231, "a heading and every one");
 }
 
 /// A page for one group still says how many the others have, and links there.

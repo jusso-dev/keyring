@@ -2,6 +2,8 @@
 //! with Azure Resource Graph.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -43,7 +45,6 @@ pub struct Vault {
     pub tags: BTreeMap<String, String>,
     /// `true` for Azure RBAC, `false` for the older access policies.
     pub rbac: bool,
-    pub soft_delete: bool,
     pub purge_protection: bool,
     /// Settings for the health page, as Resource Graph reported them.
     pub health: HealthProps,
@@ -55,8 +56,8 @@ pub struct Vault {
 pub struct HealthProps {
     /// `properties.enableSoftDelete` as sent.
     pub soft_delete: Option<bool>,
-    /// `properties.publicNetworkAccess`: `Enabled`, `Disabled` or another
-    /// value Azure adds later.
+    /// `properties.publicNetworkAccess`: `Enabled`, `Disabled`,
+    /// `SecuredByPerimeter` or another value Azure adds later.
     pub public_access: Option<String>,
     /// `properties.networkAcls.defaultAction`: `Allow` or `Deny`.
     pub default_action: Option<String>,
@@ -66,15 +67,28 @@ pub struct HealthProps {
 }
 
 impl HealthProps {
-    /// True when public network access is disabled or the firewall defaults to Deny.
-    pub fn is_network_restricted(&self) -> bool {
-        self.public_access
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("Disabled"))
-            || self
-                .default_action
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("Deny"))
+    /// True when public network access is disabled or the firewall defaults
+    /// to Deny, false when anyone on the internet can reach the vault.
+    /// `None` for a setting Keyring doesn't know, such as one Azure added
+    /// later: neither a pass nor a warning.
+    pub fn network_restricted(&self) -> Option<bool> {
+        let is = |v: &Option<String>, want: &str| {
+            v.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(want))
+        };
+        // A network security perimeter lets in only what its rules name, and
+        // with none set, nothing.
+        // <https://learn.microsoft.com/azure/private-link/network-security-perimeter-transition>
+        if is(&self.public_access, "Disabled")
+            || is(&self.public_access, "SecuredByPerimeter")
+            || is(&self.default_action, "Deny")
+        {
+            return Some(true);
+        }
+        // Azure's defaults: public access is Enabled and the firewall allows
+        // everything when the vault doesn't say otherwise.
+        let open = (self.public_access.is_none() || is(&self.public_access, "Enabled"))
+            && (self.default_action.is_none() || is(&self.default_action, "Allow"));
+        open.then_some(false)
     }
 
     /// True when at least one private endpoint connection is Approved.
@@ -205,7 +219,6 @@ fn map_vaults(rows: Vec<VaultRow>, subs: &HashMap<String, String>) -> Vec<Vault>
             location: r.location,
             tags: stringify_tags(r.tags),
             rbac: r.enable_rbac_authorization.unwrap_or(false),
-            soft_delete: r.enable_soft_delete.unwrap_or(true),
             purge_protection: r.enable_purge_protection.unwrap_or(false),
             health: HealthProps {
                 soft_delete: r.enable_soft_delete,
@@ -261,24 +274,78 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
     Ok(rows)
 }
 
-/// Every vault the user can see, sorted by name.
+/// Every vault the user can see, sorted by name, asked of Azure now. For a
+/// page about the vaults themselves, and before writing to one of several or
+/// emailing its owners.
 pub async fn list_vaults(
     azure: &AzureClient,
     session: &Session,
     management_url: &str,
 ) -> Result<Vec<Vault>, AzureError> {
+    let generation = session.permissions_generation();
     let (rows, subs) = tokio::join!(
         run_query::<VaultRow>(azure, session, management_url, VAULTS_QUERY),
         run_query::<SubscriptionRow>(azure, session, management_url, SUBSCRIPTIONS_QUERY),
     );
     let rows = rows?;
+    // Nor is having none: they may have been given a role just now.
+    let keep = subs.is_ok() && !rows.is_empty();
     // Missing subscription names aren't worth failing over; show the ID.
     let subs: HashMap<String, String> = subs
         .unwrap_or_default()
         .into_iter()
         .map(|s| (s.subscription_id.to_ascii_lowercase(), s.name))
         .collect();
-    Ok(map_vaults(rows, &subs))
+    let all = map_vaults(rows, &subs);
+    if keep {
+        session.keep_vaults_at(Arc::new(all.clone()), Instant::now(), generation);
+    }
+    Ok(all)
+}
+
+/// The same, from the session's copy when it is under a minute old. Azure
+/// answers each person 15 queries in five seconds, and a list takes two of
+/// them: opening a few pages at once would have some of them wait.
+/// <https://learn.microsoft.com/azure/governance/resource-graph/concepts/guidance-for-throttled-requests>
+///
+/// `vault` is one that the caller needs, or empty. If the copy doesn't have
+/// it, Azure is asked again, so a new vault can be used as soon as Azure
+/// lists it.
+pub(crate) async fn recent_vaults(
+    azure: &AzureClient,
+    session: &Session,
+    management_url: &str,
+    vault: &str,
+) -> Result<Arc<Vec<Vault>>, AzureError> {
+    let kept = || {
+        session.cached_vaults_at(Instant::now()).filter(|all| {
+            vault.is_empty() || all.iter().any(|v| v.name.eq_ignore_ascii_case(vault))
+        })
+    };
+    if let Some(all) = kept() {
+        return Ok(all);
+    }
+    // One page may want the list for several things at once, and several pages
+    // may open together. The first asks and the rest wait for its answer,
+    // which is theirs too when their vault isn't in it: somebody with a role
+    // on one secret may be listed no vault, on every page. If it got none,
+    // they ask for themselves, side by side.
+    let ask = || async {
+        let all = list_vaults(azure, session, management_url).await;
+        all.map(Arc::new)
+    };
+    let Ok(mut told) = session.listing_vaults.try_lock() else {
+        let told = session.listing_vaults.lock().await.clone();
+        return match told {
+            Some((asked, all)) if asked == session.permissions_generation() => Ok(all),
+            _ => ask().await,
+        };
+    };
+    *told = None;
+    let generation = session.permissions_generation();
+    let all = ask().await;
+    *told = all.as_ref().ok().map(|all| (generation, all.clone()));
+    all
 }
 
 #[derive(Deserialize)]
@@ -418,7 +485,7 @@ mod tests {
         let v = map_vaults(rows, &subs);
         assert_eq!(v[0].name, "Alpha");
         assert_eq!(v[0].subscription_name, "s1", "falls back to the ID");
-        assert!(!v[0].rbac && v[0].soft_delete && !v[0].purge_protection);
+        assert!(!v[0].rbac && !v[0].purge_protection);
         assert_eq!(v[1].subscription_name, "Production");
         assert!(v[1].rbac && v[1].purge_protection);
         assert_eq!(v[1].tags.get("n").map(String::as_str), Some("3"));
@@ -476,7 +543,6 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             rbac: true,
-            soft_delete: true,
             purge_protection: false,
             health: HealthProps::default(),
         }

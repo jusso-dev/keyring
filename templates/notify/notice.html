@@ -1,19 +1,21 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-AU">
 <head><meta charset="utf-8"><title>{{ n.heading }}</title></head>
-<body style="margin:0;padding:24px;background:#f5f7fa;color:#1c222a;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:15px;line-height:1.5">
-<div style="max-width:40rem;background:#ffffff;border:1px solid #dadee3;padding:24px">
-<h1 style="margin:0 0 12px;font-size:20px;font-weight:600">{{ n.heading }}</h1>
+<body style="margin:0;padding:24px;background:#ecf1f7;color:#111923;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:20px">
+<div style="max-width:40rem;background:#ffffff;border:1px solid #d3dae2;padding:24px">
+<h1 style="margin:0 0 12px;font-size:20px;line-height:28px;font-weight:600">{{ n.heading }}</h1>
 {% for l in n.lines %}<p style="margin:0 0 12px">{{ l }}</p>
 {% endfor %}
+{%- if let Some(n_max) = last_of %}<p style="margin:0 0 12px;font-weight:600">This may be the last of these emails you get for up to an hour: Keyring sends one address at most {{ n_max }} email{% if *n_max != 1 %}s{% endif %} of this kind in that time. {% if kind == "expiry" %}You may hear of other items later or not at all: the Expiry page in Keyring has them all now.{% else %}If more happens, it is only in the audit log.{% endif %}</p>
+{% endif %}
 {%- if (n.show_ctx_item && item.is_some()) || !n.facts.is_empty() %}
 <table style="border-collapse:collapse;margin:0 0 16px">
 {%- if n.show_ctx_item %}{% if let Some(i) = item %}
-<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">Item</th><td style="padding:2px 0">{{ i.kind().as_str() }} {{ i.name() }}</td></tr>
-<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">Vault</th><td style="padding:2px 0">{{ i.vault() }}</td></tr>
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#4a5361;font-weight:400">Item</th><td style="padding:2px 0">{{ i.kind().as_str() }} {{ i.name() }}</td></tr>
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#4a5361;font-weight:400">Vault</th><td style="padding:2px 0">{{ i.vault() }}</td></tr>
 {%- endif %}{% endif %}
 {%- for (label, value) in n.facts %}
-<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#515963;font-weight:600">{{ label }}</th><td style="padding:2px 0">{{ value }}</td></tr>
+<tr><th style="text-align:left;vertical-align:top;padding:2px 16px 2px 0;color:#4a5361;font-weight:400">{{ label }}</th><td style="padding:2px 0">{{ value }}</td></tr>
 {%- endfor %}
 </table>
 {%- endif %}
@@ -27,12 +29,12 @@
 {%- if n.more > 0 %}<p style="margin:0 0 16px">and {{ n.more }} more</p>{% endif %}
 {%- endif %}
 {%- if n.show_ctx_link %}{% if let Some(l) = link %}
-<p style="margin:0 0 8px"><a href="{{ l }}" style="color:#186575">Open it in Keyring</a></p>
+<p style="margin:0 0 8px"><a href="{{ l }}" style="color:#0056c5">Open it in Keyring</a></p>
 {%- endif %}{% endif %}
 {%- for (url, label) in n.links %}
-<p style="margin:0 0 8px"><a href="{{ url }}" style="color:#186575">{{ label }}</a></p>
+<p style="margin:0 0 8px"><a href="{{ url }}" style="color:#0056c5">{{ label }}</a></p>
 {%- endfor %}
-<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #dadee3;color:#515963;font-size:13px">{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}</p>
+<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #d3dae2;color:#4a5361;font-size:12px;line-height:16px">{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}</p>
 </div>
 </body>
 </html>

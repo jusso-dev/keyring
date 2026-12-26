@@ -19,6 +19,7 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
@@ -33,7 +34,7 @@ use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::{AzureClient, AzureError};
 use crate::config::Thresholds;
 use crate::defender::VaultDefender;
-use crate::health::{self, Count, Finding, Kind, Lifecycle, Reads, Row, Status, lower_first};
+use crate::health::{self, Count, Finding, Kind, Lifecycle, Reads, Row, Status};
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
@@ -45,7 +46,9 @@ pub(super) const MAX_VAULTS: usize = super::every_vault::MAX_VAULTS;
 pub(crate) const MAX_ITEM_CHECKS: usize = 200;
 /// Per-item calls at once within the one vault.
 const ITEM_CONCURRENCY: usize = 6;
-/// Time for the per-item calls, inside the fan-out's limit for the vault.
+/// When the per-item calls stop, from when the vault's read began. Inside
+/// the fan-out's limit for the vault however long its lists took, so slow
+/// calls leave those two checks unknown and never the whole vault.
 const ITEM_DEADLINE: Duration = Duration::from_secs(15);
 
 const ITEMS_OUT_OF_TIME: &str = "Not checked in time";
@@ -69,10 +72,10 @@ fn arm_reason(e: &AzureError) -> String {
     }
 }
 
-/// Run `check` on each name, a few at a time, until [`ITEM_DEADLINE`].
+/// Run `check` on each name, a few at a time, until `deadline`.
 /// Returns how many failed the check, how many couldn't be read, and the
 /// first reason one couldn't.
-async fn per_item<F, Fut>(names: Vec<String>, check: F) -> Count
+async fn per_item<F, Fut>(names: Vec<String>, deadline: Instant, check: F) -> Count
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, AzureError>> + Send + 'static,
@@ -88,7 +91,6 @@ where
             work.await
         });
     }
-    let deadline = tokio::time::Instant::now() + ITEM_DEADLINE;
     let (mut failing, mut unread) = (0, skipped_by_cap);
     let mut why: Option<String> = (skipped_by_cap > 0)
         .then(|| format!("Keyring checks the first {MAX_ITEM_CHECKS} in a vault"));
@@ -132,6 +134,7 @@ async fn read_vault(
     per_item_checks: bool,
     thresholds: Thresholds,
 ) -> (Reads, Option<String>) {
+    let deadline = Instant::now() + ITEM_DEADLINE;
     let (management_url, vault_url, vault_id) = urls;
     let generation = session.list_generation();
     let cached = session.cached_list(&vault);
@@ -168,9 +171,9 @@ async fn read_vault(
         let keys = Ok(items
             .iter()
             .filter(|i| i.kind == crate::expiry::ItemType::Key && !i.managed && i.enabled)
-            .map(|i| i.name.clone())
-            .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-            .collect::<Vec<_>>());
+            .map(|i| (i.name.clone(), i.expires.is_some()))
+            .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+            .collect::<HashMap<_, _>>());
         (Count::all_read(no_exp), lifecycle, certs, keys)
     } else {
         let lists = lists.expect("fetched when uncached");
@@ -187,14 +190,8 @@ async fn read_vault(
         let lifecycle = if failed.len() == 3 {
             Err(reason(failed[0].1))
         } else {
-            let partly = (!failed.is_empty()).then(|| {
-                let kinds: Vec<&str> = failed.iter().map(|(k, _)| *k).collect();
-                format!(
-                    "Its {} couldn't be read: {}",
-                    kinds.join(" and "),
-                    lower_first(&reason(failed[0].1))
-                )
-            });
+            let partly = (!failed.is_empty())
+                .then(|| every_vault::partly_read(&failed, |why| format!(": {why}")));
             Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
         };
         if failed.is_empty() {
@@ -222,9 +219,9 @@ async fn read_vault(
             .map(|list| {
                 list.iter()
                     .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
-                    .map(|k| k.name().to_owned())
-                    .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-                    .collect::<Vec<_>>()
+                    .map(|k| (k.name().to_owned(), k.attributes.expires.is_some()))
+                    .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+                    .collect::<HashMap<_, _>>()
             })
             .map_err(reason);
         (secrets_without_expiry, lifecycle, cert_names, key_names)
@@ -235,9 +232,16 @@ async fn read_vault(
                 azure.clone(),
                 session.clone(),
                 vault_url.clone(),
-                cert_names
+                cert_names,
+                deadline,
             ),
-            keys_without_rotation(azure.clone(), session.clone(), vault_url, key_names),
+            keys_without_rotation(
+                azure.clone(),
+                session.clone(),
+                vault_url,
+                key_names,
+                deadline,
+            ),
         )
     } else {
         (Count::Deferred, Count::Deferred)
@@ -263,12 +267,13 @@ async fn certs_not_renewing(
     session: Arc<Session>,
     vault_url: String,
     names: Result<Vec<String>, String>,
+    deadline: Instant,
 ) -> Count {
     let names = match names {
         Ok(n) => n,
         Err(why) => return Count::Failed(why),
     };
-    per_item(names, |name| {
+    per_item(names, deadline, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
         async move {
             let api = CertsApi {
@@ -277,28 +282,31 @@ async fn certs_not_renewing(
                 vault_url,
             };
             let policy = api.policy(&name).await?;
-            Ok(!policy
-                .lifetime_actions
-                .iter()
-                .any(|a| a.action.action_type.eq_ignore_ascii_case("AutoRenew")))
+            Ok(!policy.renews_itself())
         }
     })
     .await
 }
 
-/// Enabled keys, other than a certificate's own, with no Rotate action.
+/// Enabled keys, other than a certificate's own, that nothing will rotate:
+/// with no Rotate action, or one that goes by an expiry date the key doesn't
+/// have. `keys` says of each whether it has one.
 async fn keys_without_rotation(
     azure: AzureClient,
     session: Arc<Session>,
     vault_url: String,
-    names: Result<Vec<String>, String>,
+    keys: Result<HashMap<String, bool>, String>,
+    deadline: Instant,
 ) -> Count {
-    let names = match names {
-        Ok(n) => n,
+    let keys = match keys {
+        Ok(k) => k,
         Err(why) => return Count::Failed(why),
     };
-    per_item(names, |name| {
+    let mut names: Vec<String> = keys.keys().cloned().collect();
+    names.sort_unstable();
+    per_item(names, deadline, |name| {
         let (azure, session, vault_url) = (azure.clone(), session.clone(), vault_url.clone());
+        let expires = keys.get(&name).copied().unwrap_or_default();
         async move {
             let api = KeysApi {
                 azure: &azure,
@@ -306,7 +314,7 @@ async fn keys_without_rotation(
                 vault_url,
             };
             let policy = api.rotation_policy(&name).await?;
-            Ok(policy.rotate_at().is_none())
+            Ok(!policy.rotates(expires))
         }
     })
     .await
@@ -340,7 +348,7 @@ async fn load(
     } else {
         vault_names
             .iter()
-            .filter(|n| **n == filter.vault)
+            .filter(|n| n.eq_ignore_ascii_case(&filter.vault))
             .cloned()
             .collect()
     };
@@ -398,18 +406,11 @@ async fn load(
     })
 }
 
-/// A finding to look into, for the list under the table.
-pub(super) struct Issue {
-    pub vault: String,
-    pub finding: Finding,
-}
-
 #[derive(Template)]
 #[template(path = "vault_health.html")]
 struct HealthPage {
     shell: Shell,
     rows: Vec<Row>,
-    issues: Vec<Issue>,
     kinds: [Kind; 13],
     warnings: usize,
     unknowns: usize,
@@ -423,6 +424,120 @@ struct HealthPage {
     max_item_checks: usize,
     expiry_warn_days: u32,
     stale_after_days: u32,
+}
+
+/// What to do about one check.
+struct ToDo<'a> {
+    kind: Kind,
+    /// In how many vaults.
+    vaults: usize,
+    advice: Vec<Advice<'a>>,
+}
+
+/// One piece of advice, and each thing it is for with the vaults that have it.
+struct Advice<'a> {
+    what: &'a str,
+    wrong: Vec<(&'a str, Vec<&'a str>)>,
+}
+
+impl<'a> Advice<'a> {
+    /// The one thing wrong, when it is the same wherever it is.
+    fn only(&self) -> Option<(&'a str, &[&'a str])> {
+        match self.wrong.as_slice() {
+            [(wrong, vaults)] => Some((wrong, vaults)),
+            _ => None,
+        }
+    }
+}
+
+/// Checks that couldn't be made, for one reason, in the same vaults.
+struct Unchecked<'a> {
+    kinds: Vec<Kind>,
+    why: &'a str,
+    vaults: Vec<&'a str>,
+}
+
+impl Unchecked<'_> {
+    fn labels(&self) -> String {
+        let labels: Vec<&str> = self.kinds.iter().map(|k| k.label()).collect();
+        labels.join(", ")
+    }
+}
+
+/// The entry of `list` that `key` picks out, added at the end if there isn't
+/// one: a grouping that keeps the order things came in.
+fn entry<T>(list: &mut Vec<T>, key: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> &mut T {
+    let at = list.iter().position(key).unwrap_or_else(|| {
+        list.push(new());
+        list.len() - 1
+    });
+    &mut list[at]
+}
+
+impl HealthPage {
+    /// What to do, a check at a time, so that advice is given once however
+    /// many vaults it is for.
+    fn to_do(&self) -> Vec<ToDo<'_>> {
+        let mut out: Vec<ToDo<'_>> = Vec::new();
+        for (at, kind) in self.kinds.into_iter().enumerate() {
+            let warned = self.rows.iter().filter_map(|r| {
+                let f = &r.findings[at];
+                (f.status == Status::Warn).then_some((r.vault.as_str(), f.halves()))
+            });
+            let mut advice: Vec<Advice<'_>> = Vec::new();
+            let mut vaults = 0;
+            for (vault, (wrong, what)) in warned {
+                vaults += 1;
+                let new = || Advice {
+                    what,
+                    wrong: Vec::new(),
+                };
+                let a = entry(&mut advice, |a| a.what == what, new);
+                let is = entry(&mut a.wrong, |w| w.0 == wrong, || (wrong, Vec::new()));
+                is.1.push(vault);
+            }
+            if vaults > 0 {
+                out.push(ToDo {
+                    kind,
+                    vaults,
+                    advice,
+                });
+            }
+        }
+        out
+    }
+
+    /// What couldn't be checked. A vault that refuses everything has one
+    /// reason for several checks, and several vaults often have the same.
+    fn unchecked(&self) -> Vec<Unchecked<'_>> {
+        let mut out: Vec<Unchecked<'_>> = Vec::new();
+        for r in &self.rows {
+            let mut here: Vec<(&str, Vec<Kind>)> = Vec::new();
+            let unknown = |f: &&Finding| f.status == Status::Unknown && !f.deferred;
+            for f in r.findings.iter().filter(unknown) {
+                let why = f.detail.as_str();
+                entry(&mut here, |h| h.0 == why, || (why, Vec::new()))
+                    .1
+                    .push(f.kind);
+            }
+            for (why, kinds) in here {
+                let same = |u: &Unchecked<'_>| u.why == why && u.kinds == kinds;
+                let new = || Unchecked {
+                    kinds: kinds.clone(),
+                    why,
+                    vaults: Vec::new(),
+                };
+                entry(&mut out, same, new).vaults.push(&r.vault);
+            }
+        }
+        out
+    }
+
+    /// True when that is all the vaults on a page that has several.
+    fn is_all(&self, vaults: impl std::borrow::Borrow<usize>) -> bool {
+        let vaults = *vaults.borrow();
+        vaults > 1 && vaults == self.rows.len()
+    }
 }
 
 fn csv_url(filter: &HealthFilter) -> String {
@@ -449,27 +564,16 @@ pub(super) async fn page(
             .into());
         }
     };
-    let issues: Vec<Issue> = loaded
-        .rows
-        .iter()
-        .flat_map(|r| {
-            r.findings
-                .iter()
-                .filter(|f| f.status != Status::Pass && !f.deferred)
-                .map(|f| Issue {
-                    vault: r.vault.clone(),
-                    finding: f.clone(),
-                })
-        })
-        .collect();
-    let count = |s: Status| issues.iter().filter(|i| i.finding.status == s).count();
+    let count = |s: Status| {
+        let all = loaded.rows.iter().flat_map(|r| r.issues());
+        all.filter(|f| f.status == s).count()
+    };
     Ok(render(&HealthPage {
         warnings: count(Status::Warn),
         unknowns: count(Status::Unknown),
         csv_url: csv_url(&filter),
         shell,
         rows: loaded.rows,
-        issues,
         kinds: Kind::ALL,
         vault_names: loaded.vault_names,
         capped: loaded.capped,
@@ -564,3 +668,47 @@ pub(super) async fn audit_status(
 pub(super) const LIST_AUDIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// All of them. Vaults not read by then show "Not checked".
 pub(super) const LIST_AUDIT_DEADLINE: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lists used up the time: the calls not made are unknown, with
+    /// why, and what did finish still counts.
+    #[tokio::test]
+    async fn per_item_checks_stop_at_the_deadline_they_are_given() {
+        let names = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let check = |name: String| async move {
+            if name != "c0" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok(true)
+        };
+        let soon = Instant::now() + Duration::from_millis(100);
+        match per_item(names(4), soon, check).await {
+            Count::Read {
+                failing,
+                unread,
+                unread_why,
+            } => {
+                assert_eq!((failing, unread), (1, 3));
+                assert_eq!(unread_why, ITEMS_OUT_OF_TIME);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            Instant::now() < soon + Duration::from_millis(150),
+            "stopped"
+        );
+        // With time left, every one is read.
+        let later = Instant::now() + Duration::from_secs(15);
+        assert!(matches!(
+            per_item(names(4), later, check).await,
+            Count::Read {
+                failing: 4,
+                unread: 0,
+                ..
+            }
+        ));
+    }
+}

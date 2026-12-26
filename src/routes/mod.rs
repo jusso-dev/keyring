@@ -50,16 +50,18 @@ mod vault_health;
 mod vaults;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Path, Request};
 use axum::handler::Handler;
+use axum::http::Method;
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{MethodRouter, any, get, post};
 
 use crate::AppState;
 use crate::audit::Action;
-use crate::routes::error::{PageError, Problem};
-use crate::routes::shell::Shell;
+use crate::auth::{CurrentSession, return_to};
+use crate::routes::error::{Halt, PageError, Problem};
+use crate::routes::shell::{Section, Shell};
 
 /// Largest request body for ordinary forms.
 pub const MAX_FORM_BYTES: usize = 64 * 1024;
@@ -80,12 +82,16 @@ pub const MAX_VALUE_FORM_BYTES: usize = 256 * 1024;
 ///
 /// It also runs the reason gate (`KEYRING_REQUIRE_REASON`), so every
 /// audited action asks for a reason the same way.
+///
+/// `route_layer`, not `layer`: only the POST is the action. A visit to the
+/// address is sent to the page above ([`rejection`]), and must not leave an
+/// event that says a secret was read.
 fn audited<H, T>(action: Action, handler: H) -> MethodRouter<AppState>
 where
     H: Handler<T, AppState>,
     T: 'static,
 {
-    post(handler).layer(middleware::from_fn(
+    post(handler).route_layer(middleware::from_fn(
         move |req: Request, next: Next| async move {
             crate::audit::set_action(action);
             reason::gate(action, req, next).await
@@ -98,6 +104,7 @@ where
 /// here and start with `vault_ctx::path_vault`.
 fn vault_routes() -> Router<AppState> {
     Router::new()
+        .route("/", get(vault_home))
         .route("/secrets", get(secrets::list))
         .route(
             "/secrets/-/new",
@@ -166,9 +173,15 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/secrets/{name}/enabled",
-            audited(Action::SecretEnabledSet, secrets::edit::toggle),
+            audited(
+                Action::SecretEnabledSet,
+                details::set_enabled::<details::Secrets>,
+            ),
         )
-        .route("/secrets/{name}/disable", get(secrets::edit::disable_form))
+        .route(
+            "/secrets/{name}/disable",
+            get(details::disable_form::<details::Secrets>),
+        )
         .route("/secrets/{name}/versions", get(secrets::versions::list))
         .route(
             "/secrets/{name}/rollback",
@@ -269,9 +282,15 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/certificates/{name}/enabled",
-            audited(Action::CertificateEnabledSet, certs::toggle),
+            audited(
+                Action::CertificateEnabledSet,
+                details::set_enabled::<details::Certificates>,
+            ),
         )
-        .route("/certificates/{name}/disable", get(certs::disable_form))
+        .route(
+            "/certificates/{name}/disable",
+            get(details::disable_form::<details::Certificates>),
+        )
         .route(
             "/certificates/{name}/renewal",
             get(certs::renewal::form)
@@ -332,9 +351,12 @@ fn vault_routes() -> Router<AppState> {
         )
         .route(
             "/keys/{name}/enabled",
-            audited(Action::KeyEnabledSet, keys::toggle),
+            audited(Action::KeyEnabledSet, details::set_enabled::<details::Keys>),
         )
-        .route("/keys/{name}/disable", get(keys::disable_form))
+        .route(
+            "/keys/{name}/disable",
+            get(details::disable_form::<details::Keys>),
+        )
         .route(
             "/keys/{name}/rotate",
             get(keys::edit::rotate_form).merge(audited(Action::KeyRotate, keys::edit::rotate)),
@@ -356,6 +378,7 @@ fn vault_routes() -> Router<AppState> {
         .route("/audit", get(audit::page))
         .route("/audit.csv", get(audit::csv))
         .route("/audit/keyring", get(audit_keyring::page))
+        .route("/audit/keyring.csv", get(audit_keyring::csv))
         .route("/access", get(access::page))
         .route("/access.csv", get(access::csv))
         .route("/access/review", get(access_review::page))
@@ -452,9 +475,13 @@ pub fn router(state: AppState) -> Router<AppState> {
             )),
         );
 
-    protected
-        .merge(public)
-        .fallback(not_found)
+    layers(protected.merge(public).fallback(not_found), state)
+}
+
+/// What every request goes through, whichever route it is for. Apart from
+/// [`router`] so a test can put a handler that panics inside.
+pub fn layers(routes: Router<AppState>, state: AppState) -> Router<AppState> {
+    routes
         .layer(middleware::from_fn_with_state(state.clone(), flash::layer))
         .layer(middleware::from_fn_with_state(state.clone(), origin::layer))
         // Small forms only by default. The certificate upload and secrets
@@ -493,7 +520,26 @@ fn panicked(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
     .into_response()
 }
 
-async fn not_found(shell: Shell) -> Response {
+/// The address of a vault itself, which people shorten a longer one to.
+async fn vault_home(
+    session: CurrentSession,
+    shell: Shell,
+    Path(vault): Path<String>,
+) -> Result<Redirect, Halt> {
+    let (vault, _) = vault_ctx::path_vault(&session, shell, Section::Secrets, &vault)?;
+    Ok(Redirect::to(&vault_ctx::vault_path(&vault, "/secrets")))
+}
+
+/// No page has a slash at the end of its address, so one typed there is
+/// taken off.
+async fn not_found(shell: Shell, req: Request) -> Response {
+    let (path, query) = (req.uri().path(), req.uri().query());
+    let page = path.trim_end_matches('/');
+    if req.method() == Method::GET && page != path && !page.is_empty() {
+        let to = query.map_or_else(|| page.to_owned(), |q| format!("{page}?{q}"));
+        // Never off this site: `//evil.example/` has a slash at the end too.
+        return Redirect::to(&return_to::sanitise(Some(&to))).into_response();
+    }
     PageError::new(shell, Problem::not_found()).into_response()
 }
 
@@ -505,30 +551,5 @@ mod tests {
             "\"{}\",\n            any(hooks::eventgrid)",
             crate::notify::expiry::HOOK_PATH
         )));
-    }
-
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn a_panicking_handler_gets_a_500_page() {
-        let app: Router = Router::new()
-            .route(
-                "/boom",
-                get(|| async {
-                    panic!("test panic");
-                    #[allow(unreachable_code)]
-                    ""
-                }),
-            )
-            .layer(tower_http::catch_panic::CatchPanicLayer::custom(panicked));
-        let res = app
-            .oneshot(Request::get("/boom").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

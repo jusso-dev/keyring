@@ -6,6 +6,7 @@ use axum::http::request::Parts;
 
 use crate::auth::CurrentSession;
 use crate::auth::session::IDLE_TIMEOUT;
+use crate::notify::NotifyType;
 use crate::routes::flash::Flash;
 
 /// The sections in the side navigation.
@@ -28,22 +29,6 @@ pub enum Section {
 }
 
 impl Section {
-    pub const NAV: [Section; 13] = [
-        Section::Vaults,
-        Section::Environments,
-        Section::Secrets,
-        Section::Certificates,
-        Section::Keys,
-        Section::Expiry,
-        Section::Health,
-        Section::Defender,
-        Section::Reports,
-        Section::Generator,
-        Section::Audit,
-        Section::Access,
-        Section::MyAccess,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -94,53 +79,6 @@ impl Section {
             Self::MyAccess => "/my-access",
         }
     }
-
-    /// Icon name in `templates/_ui.html` for navigation and home cards.
-    pub fn icon_name(self) -> &'static str {
-        match self {
-            Self::Home | Self::Vaults => "vaults",
-            Self::Environments => "environments",
-            Self::Secrets => "secrets",
-            Self::Certificates => "certificates",
-            Self::Keys => "keys",
-            Self::Expiry => "expiry",
-            Self::Health => "health",
-            Self::Defender => "defender",
-            Self::Reports => "reports",
-            Self::Generator => "generator",
-            Self::Audit => "audit",
-            Self::Access => "access",
-            Self::MyAccess => "myaccess",
-        }
-    }
-
-    /// Concise summary shown on the Home console cards.
-    pub fn summary(self) -> &'static str {
-        match self {
-            Self::Home => "Workspace overview.",
-            Self::Vaults => "Browse every Key Vault you can see across subscriptions.",
-            Self::Environments => {
-                "Compare secrets across dev, test and prod and set separate values."
-            }
-            Self::Secrets => "View metadata, reveal values, rotate, share and manage versions.",
-            Self::Certificates => "Track TLS certificates, renewal policies and uploads.",
-            Self::Keys => "Manage cryptographic keys and automatic rotation policies.",
-            Self::Expiry => "Review expiring credentials and stale secrets across vaults.",
-            Self::Health => {
-                "Check RBAC, purge protection, private endpoints, audit logs, expiry and cycling."
-            }
-            Self::Defender => "Review Microsoft Defender for Key Vault alerts and plan coverage.",
-            Self::Reports => {
-                "Export continuous white-label HTML, CSV and JSON executive client reports."
-            }
-            Self::Generator => "Generate strong passwords, passphrases, API keys and GUIDs.",
-            Self::Audit => "Inspect Key Vault audit logs and Keyring activity events.",
-            Self::Access => "Review vault and secret RBAC assignments and run access reviews.",
-            Self::MyAccess => {
-                "Check your active roles, activate PIM eligibility or request access."
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -168,6 +106,23 @@ pub struct Shell {
     pub password_policy: crate::password_policy::PasswordPolicy,
     /// `KEYRING_REQUIRE_OWNER`, for the owner field.
     pub require_owner: bool,
+    /// Keyring emails an item's `notify` list when its value is read.
+    pub reads_emailed: bool,
+    /// And its owner (`KEYRING_NOTIFY_OWNER_ON_READ`).
+    pub owner_emailed: bool,
+    /// `KEYRING_SHARING` is on.
+    pub sharing: bool,
+    /// Step-up is on, so some steps ask for a new sign-in.
+    pub step_up: bool,
+    /// What this page is made for, to tell when it needs a new sign-in.
+    request: Option<ForRequest>,
+}
+
+#[derive(Clone)]
+struct ForRequest {
+    session: std::sync::Arc<crate::auth::session::Session>,
+    since: std::time::Instant,
+    path: String,
 }
 
 /// What the reason fields on a form need to know.
@@ -231,6 +186,22 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// This page's own address, with its query. Empty when signed out.
+    pub fn here(&self) -> &str {
+        self.request.as_ref().map_or("", |r| r.path.as_str())
+    }
+
+    /// The vault's My access page. From an item's page it is told which item,
+    /// so that what is turned on or asked for there leads back to it.
+    pub fn my_access_path(&self) -> String {
+        let page = format!("{}/my-access", self.vault_prefix());
+        let from = self.vault.as_ref().zip(self.request.as_ref());
+        match from.and_then(|(v, r)| crate::routes::access_request::item_page(&v.name, &r.path)) {
+            Some(item) => format!("{page}?back={}", crate::auth::return_to::encode(&item)),
+            None => page,
+        }
+    }
+
     /// Where a nav link goes. The vault-scoped sections go to the vault
     /// last used, or to `/vaults` to choose one when none is selected yet
     /// (`Audit` falls back to the across-vaults `/audit` page).
@@ -274,6 +245,35 @@ impl Shell {
         self.reason.ticket_pattern.as_deref().unwrap_or_default()
     }
 
+    /// Where to sign in again and come back, when something this page asked
+    /// for was refused until then. The page itself may only have a word on a
+    /// row. Signing out first would lose what the refusal asked for.
+    pub fn sign_in_again(&self) -> Option<String> {
+        let r = self.request.as_ref()?;
+        r.session.sign_in_wanted_since(r.since).then(|| {
+            crate::routes::error::NextStep::SignIn(r.path.clone())
+                .link()
+                .0
+        })
+    }
+
+    /// Tells this session from another, for the idle notice of a tab left open.
+    /// The start of its reference in the audit log, which is a keyed hash and
+    /// says nothing of the cookie. Empty when signed out.
+    pub fn session_tag(&self) -> &str {
+        let r = self.request.as_ref();
+        r.and_then(|r| r.session.audit_ref.get(..8)).unwrap_or("")
+    }
+
+    /// Come back to `path` after a new sign-in, not to this page's address:
+    /// for a page that answers a form and can't be opened again by itself.
+    pub fn coming_back_to(mut self, path: String) -> Self {
+        if let Some(r) = self.request.as_mut() {
+            r.path = path;
+        }
+        self
+    }
+
     /// Seconds without a request before sign-out, for the idle warning
     /// script. Empty when signed out.
     pub fn idle_seconds(&self) -> String {
@@ -296,11 +296,30 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             None => Shell::anonymous(),
         };
         shell.flash = parts.extensions.get::<Flash>().cloned();
+        shell.request = parts
+            .extensions
+            .get::<CurrentSession>()
+            .map(|s| ForRequest {
+                session: s.0.clone(),
+                since: std::time::Instant::now(),
+                path: parts
+                    .extensions
+                    .get::<axum::extract::OriginalUri>()
+                    .map_or(&parts.uri, |u| &u.0)
+                    .path_and_query()
+                    .map_or_else(|| "/".into(), |p| p.as_str().to_owned()),
+            });
         if let Some(state) = parts.extensions.get::<crate::AppState>() {
             let config = &state.config;
             shell.reason = ReasonAsk::from_config(config);
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;
+            if let Some(n) = &config.notify {
+                shell.reads_emailed = n.types.contains(&NotifyType::WatchedReads);
+                shell.owner_emailed = shell.reads_emailed && n.owner_on_read;
+            }
+            shell.sharing = config.sharing;
+            shell.step_up = config.step_up.is_on();
         }
         Ok(shell)
     }

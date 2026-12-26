@@ -165,6 +165,38 @@ async fn a_pim_offer_shows_instead() {
     assert!(!html.contains("Request access"));
 }
 
+/// On a vault with access policies a role opens nothing, so no owner is asked
+/// to give one.
+#[tokio::test]
+async fn no_role_is_asked_for_on_an_access_policy_vault() {
+    let r = rig(Some("owner@example.com")).await;
+    r.w.arm.state.vaults.lock().unwrap()[0]["enableRbacAuthorization"] = json!(false);
+    let (status, html) = r.w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains("uses access policies"), "{html}");
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("Nothing was sent"), "{html}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(r.acs.state.attempts().is_empty());
+}
+
+/// Refused on a page of an item's own, such as saving its value, somebody can
+/// ask for the role on that item alone.
+#[tokio::test]
+async fn a_refusal_on_an_items_own_page_can_ask_for_that_item() {
+    let r = rig(Some("owner@example.com")).await;
+    *r.w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (status, html) = r.w.page("/v/kv-test/secrets/db-password/value").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(html.contains(">Request access</a>"), "{html}");
+    assert!(
+        html.contains("&#38;kind=secret&#38;name=db-password&#38;"),
+        "{html}"
+    );
+}
+
 #[tokio::test]
 async fn off_unless_access_requests_is_on() {
     let r = rig_with("expiry", Some("owner@example.com"), &[]).await;
@@ -192,11 +224,7 @@ async fn sent_to_the_owners_with_a_copy() {
     let res = r.w.post(FORM, &fields(&[])).await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
-    assert!(
-        html.contains("Sent to the vault&#39;s owners")
-            || html.contains("Sent to the vault's owners"),
-        "{html}"
-    );
+    assert!(html.contains("<h1>Your request was sent</h1>"), "{html}");
     assert!(!html.contains("owner@example.com"));
     let mail = until_mail(&r, 2).await;
     assert_eq!(
@@ -221,11 +249,13 @@ async fn sent_to_the_owners_with_a_copy() {
         "Reason: Fixing INC-42 in production",
         "Ticket: CHG-42",
         "can't grant access itself",
-        &format!("https://portal.azure.com/#resource{VAULT_ID}/users"),
+        "grant the role on this secret alone",
+        &format!("https://portal.azure.com/#resource{VAULT_ID}/secrets\n"),
         "http://localhost:3000/v/kv-test/access",
     ] {
         assert!(text.contains(want), "{want}:\n{text}");
     }
+    assert!(text.contains("because the vault's keyring-owners tag names you."));
     assert!(!text.contains("VALUE-1"));
 }
 
@@ -239,6 +269,8 @@ async fn admins_when_the_vault_names_nobody_or_cannot_be_read() {
     assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
     let text = mail[0]["content"]["plainText"].as_str().unwrap();
     assert!(text.contains("Scope: The whole vault"), "{text}");
+    let iam = format!("https://portal.azure.com/#resource{VAULT_ID}/users\n");
+    assert!(text.contains(&iam), "{text}");
 
     // Resource Graph fails: the admins, and nothing of Azure's error.
     *r.w.arm.state.fail.lock().unwrap() = Some((500, "InternalServerError"));
@@ -269,6 +301,161 @@ async fn the_allow_list_holds_every_recipient() {
     assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
 }
 
+/// A bad reason or ticket goes back to the form with everything kept,
+/// including the item it was opened for when "The whole vault" is picked.
+/// Nothing is sent, and the one request an hour isn't used up.
+#[tokio::test]
+async fn a_bad_reason_or_ticket_goes_back_to_the_form() {
+    for (pattern, ticket_error) in [
+        (None, "Use up to 64 characters with no spaces."),
+        (
+            Some("CHG-[0-9]+"),
+            "Leave the ticket empty, or give one that matches CHG-[0-9]+.",
+        ),
+    ] {
+        let extra: Vec<(&'static str, &str)> = pattern
+            .iter()
+            .flat_map(|p| {
+                [
+                    ("KEYRING_REQUIRE_REASON", "reveal"),
+                    ("KEYRING_REASON_TICKET_PATTERN", *p),
+                ]
+            })
+            .collect();
+        let r = rig_with("access-requests", Some("owner@example.com"), &extra).await;
+        for scope in ["item", "vault"] {
+            let res =
+                r.w.post(
+                    FORM,
+                    &fields(&[("scope", scope), ("reason", "why"), ("ticket", "two words")]),
+                )
+                .await;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let html = body_text(res).await;
+            assert!(
+                html.contains("Give a reason of 5 to 200 characters."),
+                "{html}"
+            );
+            assert!(html.contains(ticket_error), "{html}");
+            assert!(html.contains(">why</textarea>"), "{html}");
+            assert!(html.contains("value=\"two words\""), "{html}");
+            assert!(html.contains("Only the secret db-password"), "{scope}");
+            assert!(
+                html.contains(&format!("value=\"{scope}\" checked")),
+                "{scope} still picked"
+            );
+        }
+        // Only what's wrong is marked.
+        let res = r.w.post(FORM, &fields(&[("reason", "why")])).await;
+        let html = body_text(res).await;
+        assert!(html.contains("id=\"reason-error\"") && !html.contains("id=\"ticket-error\""));
+        assert!(r.acs.state.attempts().is_empty());
+        assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+        until_mail(&r, 2).await;
+    }
+}
+
+/// What no form of Keyring's posts is refused as not found, before any
+/// email: another role, a scope or kind of item it doesn't know, an item
+/// with no name.
+#[tokio::test]
+async fn posts_the_form_never_makes_send_nothing() {
+    let r = rig(Some("owner@example.com")).await;
+    for bad in [
+        &[("role", support::OWNER_ROLE)][..],
+        &[("role", "not-a-guid")],
+        &[("scope", "subscription")],
+        &[("scope", "")],
+        &[("kind", "vault")],
+        &[("name", "../x")],
+        &[("kind", ""), ("name", "")],
+    ] {
+        let res = r.w.post(FORM, &fields(bad)).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{bad:?}");
+    }
+    // Each kind of item is asked for by name, and the vault alone needs none.
+    for (role, extra) in [
+        (support::CERT_OFFICER, &[("kind", "certificate")][..]),
+        ("14b46e9e-c2b7-41b4-b07b-48a6ebf60603", &[("kind", "key")]),
+        (
+            SECRETS_USER,
+            &[("scope", "vault"), ("kind", ""), ("name", "")],
+        ),
+    ] {
+        let post = [&[("role", role)], extra].concat();
+        assert_eq!(
+            r.w.post(FORM, &fields(&post)).await.status(),
+            StatusCode::OK,
+            "{extra:?}"
+        );
+    }
+    let mail = until_mail(&r, 6).await;
+    for want in [
+        "Scope: certificate db-password",
+        "Scope: key db-password",
+        "Scope: The whole vault",
+    ] {
+        assert!(
+            mail.iter()
+                .any(|m| m["content"]["plainText"].as_str().unwrap().contains(want)),
+            "{want}"
+        );
+    }
+}
+
+/// Someone with no role on the vault yet is who this is for, and Azure
+/// doesn't list the vault for them. Key Vault refusing them for want of a
+/// role shows that it is one of ours, so the admins hear of it.
+#[tokio::test]
+async fn a_newcomer_azure_lists_no_vault_for_can_ask() {
+    for (answer, sent) in [
+        (Some((403, "ForbiddenByRbac")), true),
+        (Some((403, "AccessDenied")), true),
+        (None, true),
+        // Not there, another organisation's, or no way to tell.
+        (Some((401, "Unauthorized")), false),
+        (Some((404, "VaultNotFound")), false),
+        (Some((403, "ForbiddenByFirewall")), false),
+        (Some((500, "InternalServerError")), false),
+    ] {
+        let r = rig(Some("owner@example.com")).await;
+        r.w.arm.state.vaults.lock().unwrap().clear();
+        *r.w.kv.state.fail.lock().unwrap() = answer;
+        let status = r.w.post(FORM, &fields(&[])).await.status();
+        if sent {
+            assert_eq!(status, StatusCode::OK, "{answer:?}");
+            let mail = until_mail(&r, 2).await;
+            assert_eq!(recipients(&mail[0]), ["ops@example.com"], "{answer:?}");
+            // It does name one, which nobody could read.
+            let text = mail[0]["content"]["plainText"].as_str().unwrap();
+            assert!(text.contains("It may name an owner"), "{text}");
+            assert!(!text.contains("names nobody"), "{text}");
+            assert_eq!(recipients(&mail[1]), ["alex@example.com"]);
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{answer:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(r.acs.state.attempts().is_empty(), "{answer:?}");
+        }
+    }
+}
+
+/// A vault nobody can vouch for is not found, and asking again once they
+/// can see it isn't held against them.
+#[tokio::test]
+async fn a_vault_out_of_sight_does_not_use_up_the_request() {
+    let r = rig(Some("owner@example.com")).await;
+    *r.w.kv.state.fail.lock().unwrap() = Some((404, "VaultNotFound"));
+    let row = std::mem::take(&mut *r.w.arm.state.vaults.lock().unwrap());
+    assert_eq!(
+        r.w.post(FORM, &fields(&[])).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(r.acs.state.attempts().is_empty());
+    *r.w.arm.state.vaults.lock().unwrap() = row;
+    assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+    until_mail(&r, 2).await;
+}
+
 #[tokio::test]
 async fn one_request_per_person_vault_and_role_an_hour() {
     let r = rig(Some("owner@example.com")).await;
@@ -284,4 +471,138 @@ async fn one_request_per_person_vault_and_role_an_hour() {
     assert_eq!(other.status(), StatusCode::OK);
     until_mail(&r, 4).await;
     assert_eq!(r.acs.state.attempts().len(), 4);
+}
+
+/// Key Vault's refusal, which vouches for the vault, isn't how the request
+/// ended: that was sent.
+#[tokio::test]
+async fn a_newcomers_request_is_logged_as_sent() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let extra: Vec<(&'static str, &str)> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with("access-requests", None, &extra).await;
+    r.w.arm.state.vaults.lock().unwrap().clear();
+    assert_eq!(r.w.post(FORM, &fields(&[])).await.status(), StatusCode::OK);
+    r.w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let row = rows
+        .iter()
+        .find(|r| r["Action"] == "access.request")
+        .unwrap_or_else(|| panic!("{rows:#?}"));
+    assert_eq!(row["Outcome"], "success", "{row:#?}");
+    assert_eq!(
+        row["ReasonCode"].as_str().unwrap_or_default(),
+        "",
+        "{row:#?}"
+    );
+}
+
+/// Ten live requests is as many as one person can have, whatever they are
+/// for. The page doesn't say they asked for this one.
+#[tokio::test]
+async fn too_many_requests_isnt_called_a_repeat() {
+    let r = rig(Some("owner@example.com")).await;
+    let me = support::USER_OID.to_ascii_lowercase();
+    for i in 0..keyring::notify::access::MAX_PER_PERSON {
+        let key = format!("{me}|kv-{i}|r");
+        assert_eq!(
+            r.w.state.access_requests.take(&key),
+            keyring::notify::access::Taken::Yes
+        );
+    }
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(res).await;
+    assert!(html.contains("as many as you can ask for now"), "{html}");
+    assert!(html.contains("up to 10 requests"), "{html}");
+    assert!(!html.contains("already asked"), "{html}");
+}
+
+/// When everybody's requests are as many as Keyring counts, nobody is told
+/// that it's theirs.
+#[tokio::test]
+async fn a_full_house_isnt_blamed_on_the_person_asking() {
+    let r = rig(Some("owner@example.com")).await;
+    let mut i = 0;
+    while r.w.state.access_requests.take(&format!("p{i}|kv|r"))
+        == keyring::notify::access::Taken::Yes
+    {
+        i += 1;
+    }
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(res).await;
+    assert!(html.contains("from everybody"), "{html}");
+    assert!(!html.contains("as many as you"), "{html}");
+    assert!(r.acs.state.attempts().is_empty());
+}
+
+/// Opened from one item, the request starts as one for that item.
+#[tokio::test]
+async fn a_request_from_an_item_starts_with_that_item() {
+    let r = rig(Some("owner@example.com")).await;
+    let url = format!("{FORM}?role={SECRETS_USER}");
+    let (_, html) =
+        r.w.page(&format!("{url}&kind=secret&name=db-password"))
+            .await;
+    assert!(html.contains("value=\"item\" checked"), "{html}");
+    assert!(html.contains("value=\"vault\">"), "{html}");
+    let (_, html) = r.w.page(&url).await;
+    assert!(html.contains("name=\"scope\" value=\"vault\""), "{html}");
+    // So does one from My access, when that was opened from the item.
+    let from = "/v/kv-test/my-access?back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password";
+    let (_, html) = r.w.page(from).await;
+    // Only for a role that opens something there: one for keys does nothing on
+    // a secret, and Key Vault Reader is for all three.
+    let mut asked = 0;
+    for link in html.split("/my-access/request?").skip(1) {
+        let (address, rest) = link.split_once("\">").unwrap();
+        let role = rest.split("</a>").next().unwrap();
+        let fits = role.contains("Secrets") || role.ends_with("Reader");
+        let item = address.contains("&#38;kind=secret&#38;name=db-password&#38;");
+        assert_eq!(item, fits, "{role}: {address}");
+        assert!(address.contains("db-password"), "it leads back: {address}");
+        asked += 1;
+    }
+    assert!(asked > 3, "{html}");
+    assert!(
+        html.contains("a request for a role on secrets can be for it alone"),
+        "{html}"
+    );
+}
+
+/// An owner who asks is among the people it goes to, so has no copy of
+/// their own as well.
+#[tokio::test]
+async fn an_owner_who_asks_gets_one_email() {
+    let r = rig(Some("owner@example.com; Alex@Example.com")).await;
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    until_mail(&r, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mail = until_mail(&r, 1).await;
+    assert_eq!(mail.len(), 1, "{mail:#?}");
+    let to = recipients(&mail[0]);
+    assert_eq!(to.len(), 2, "{to:?}");
+    assert!(to[1].eq_ignore_ascii_case("alex@example.com"), "{to:?}");
+}
+
+/// A request that the form refuses still says in the audit log what was
+/// asked for.
+#[tokio::test]
+async fn a_request_turned_back_is_logged_with_its_role_and_item() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with("access-requests", Some("owner@example.com"), &sink).await;
+    let res = r.w.post(FORM, &fields(&[("reason", "why")])).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rows = crate::audit_truth::events(&r.w, &ingest, 0, 1).await;
+    let row = rows.last().unwrap();
+    assert_eq!(row["Action"], "access.request", "{row:#?}");
+    assert_eq!(row["Outcome"], "refused", "{row:#?}");
+    assert_eq!(row["Role"], SECRETS_USER, "{row:#?}");
+    assert_eq!(row["ItemName"], "db-password", "{row:#?}");
 }

@@ -2,7 +2,7 @@
   "publisherId": "jusso-dev",
   "offerId": "azure-sentinel-solution-keyring",
   "firstPublishDate": "2026-11-21",
-  "lastPublishDate": "2026-11-21",
+  "lastPublishDate": "2026-12-26",
   "providers": [
     "Keyring"
   ],

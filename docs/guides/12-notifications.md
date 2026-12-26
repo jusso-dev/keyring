@@ -16,9 +16,9 @@ Nothing. Emails come from a `DoNotReply` address in your organisation's domain (
 
 ## What an email never contains
 
-Every Keyring email holds a heading, a few lines, the item and vault where there is one, who and when, and a link to the item in Keyring. Each ends "Keyring never puts a secret value in an email."
+A Keyring email holds a heading, a few lines, the item and vault where there is one, who and when, and a link to the item in Keyring. The copy of an access request that goes to the person who asked has no links. Each ends "Keyring never puts a secret value in an email.", or for watched reads, deletes, bulk changes and role use, "Keyring never puts a secret value, a reason or a justification in an email."
 
-An email never holds a secret value, a token, a private key, Azure's error message, a description or a tag value. The reason a person typed appears only in an access request, and only when it can't become a link; every other email only says a reason was given. Opening the link signs you in to Keyring as usual, and you see only what your own roles allow.
+An email never holds a secret value, a token, a private key, Azure's error message, a description or a tag value. The reason a person typed appears only in an access request, and only when it can't become a link; activity emails only say a reason was given, and the others don't mention one. Opening the link signs you in to Keyring as usual, and you see only what your own roles allow.
 
 ## The emails
 
@@ -26,7 +26,7 @@ An email never holds a secret value, a token, a private key, Azure's error messa
 
 Subject: `[Keyring] Expiry:`, the kind, the name and the vault.
 
-Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, its version, and has **Open it in Keyring** and **Expiry dashboard** links.
+Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, its version, and has links to open it in Keyring and to the Expiry page.
 
 Who gets it: the addresses whoever runs Keyring set for that vault's event subscription (only when Keyring limits email to allowed domains), otherwise the Keyring admins. Not the item's **Owner** or **Notify** tags: reading them needs vault access, which Keyring's own identity doesn't have.
 
@@ -42,8 +42,8 @@ Sent to the Keyring admins only, when Keyring itself is in trouble:
 | --- | --- |
 | **Keyring's audit sink is failing** | Keyring's own audit table hasn't accepted records for over five minutes |
 | **Keyring's audit sink has recovered** | It is sending again |
-| **Many refused requests in a short time** | One person or address was refused more than a set number of times in 15 minutes. Names them and the count, with a link to their activity |
-| **Keyring's client secret expires soon** | 30, 14, 7 and 1 days before Keyring's own client secret expires |
+| **Many refused requests in a short time** | One person or address was refused more than a set number of times in 15 minutes. Names them and the count, with a link to the person's activity. One for an address has no link, as nobody was signed in: Keyring's own log has those |
+| **Keyring's client secret expires soon** | 30, 14, 7 and 1 days before Keyring's own client secret expires, and on the day |
 | **Keyring's client secret has expired** | Once the date has passed. Nobody can sign in until it is replaced |
 
 ### Access requests
@@ -52,13 +52,13 @@ Subject: `[Keyring] Access request`.
 
 Sent when someone selects **Send request** on the **Request access** page (walkthrough 10). Heading: "Someone asked for access to a vault".
 
-Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read in time, the Keyring admins. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
+Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read as that person, the Keyring admins, and the email says which: a tag that couldn't be read may name an owner to ask first. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
 
-What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to open the vault's Access control in the Azure portal and one to see who has access in Keyring.
+What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to the Azure portal (the vault's secrets, certificates or keys for one item, or its Access control page for the whole vault) and one to see who has access in Keyring.
 
-The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, and no two slashes in a row. Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
+The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, no two slashes in a row, and no seven digits together as in a phone number (a date is fine, and a ticket may be a long number). If your Keyring has no ticket pattern, a ticket is quoted only when it is up to 32 letters, digits, `-`, `_`, `#` or `/`. Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
 
-What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the vault's Access control (IAM) page in the Azure portal, at the scope asked for or the smallest scope that will do. If it isn't, there is nothing to do.
+What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the Azure portal. For one item, open that item and use its own Access control (IAM) page: a role given on the vault's page reaches everything in the vault. If the request isn't right, there is nothing to do.
 
 Repeats: one request per person, vault and role an hour, and at most 10 live requests for one person.
 
@@ -86,15 +86,21 @@ Who gets it: the vault's owners from its `keyring-owners` tag, or the Keyring ad
 
 Subject: `[Keyring] Role use`.
 
-Sent when someone turns a PIM role on (once it is on, not while it waits for approval) or off through Keyring. Heading: "A PIM role was turned on" or "A PIM role was turned off", with **Role**, **Scope** and, when turned on, **For** (how long). A justification is only said to have been given.
+Sent when someone turns a PIM role on or off through Keyring. A role that needs approval sends nothing, neither when it is asked for nor when it is approved: the approval happens in Azure, where Keyring doesn't see it. Set up PIM's own alerts for those roles. Heading: "A PIM role was turned on" or "A PIM role was turned off", with **Role**, **Scope** and, when turned on, **For** (how long). A justification is only said to have been given.
 
 Who gets it: the vault's owners, or the admins, as for deletes. A role turned on above the vault (on its resource group or subscription) reaches more than this vault, so it goes to the admins as well.
 
+### Shares
+
+Subject: `[Keyring] Secret shared: secret <name> in <vault>`.
+
+Sent when a secret is shared with a person through Keyring, with sharing and `shares` turned on. The person gets "A secret was shared with you", with who shared it, until when, and a link to the secret. Whoever shared it gets "You shared a secret". A group gets none. Nor does a share that PIM has to approve, even once it is approved, as Keyring doesn't see that: tell the person yourself.
+
 ### Who isn't told
 
-The person who acted isn't emailed about their own action, unless they are the only address. Each of these emails is sent only when the action succeeded: a refused or failed action sends nothing.
+For watched reads, deletes, bulk changes and role use, the person who acted isn't emailed about it, unless they are the only address. A refused or failed action sends nothing. One that Azure gave no clear answer to does, for a delete, a bulk change or a role: "An item may have been deleted", "Several items may have been changed at once" or "A PIM role may have been turned on". A delete or a role has **Result** "Not known", and a bulk change has **May have changed** with a count, and marks each name.
 
-Not yet confirmed on a real tenant: the access request and activity emails. See the "Access requests" section and the "Activity email:" rows in the "Deployment" section of [real-vault-checklist.md](../real-vault-checklist.md).
+Confirmed on a real tenant on 18-11-2026: the access request, watched read, delete, bulk change and share emails. Not yet confirmed: the role use and health emails. See the "Access requests" section and the "Activity email:" rows in the "Deployment" section of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ## What Keyring checks
 

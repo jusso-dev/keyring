@@ -25,6 +25,10 @@ async fn main() -> ExitCode {
     for warning in config.risky_settings() {
         tracing::warn!("{warning}");
     }
+    let set = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    for warning in keyring::settings::unknown(set) {
+        tracing::warn!("{warning}");
+    }
 
     if config.uses_legacy_identity_setting() {
         tracing::warn!(
@@ -114,15 +118,22 @@ async fn main() -> ExitCode {
     let image = keyring::telemetry::build_label(std::env::var("KEYRING_VERSION").ok().as_deref());
     let commit = keyring::telemetry::build_label(std::env::var("KEYRING_VCS_REF").ok().as_deref());
     tracing::info!(
-        addr = %listen,
+        // The real port, when it was left to the system with port 0.
+        addr = %listener.local_addr().unwrap_or(listen),
         version = env!("CARGO_PKG_VERSION"),
         image = image.as_deref().unwrap_or("-"),
         commit = commit.as_deref().unwrap_or("-"),
+        credential = state.config.credential.label(),
         "keyring listening"
     );
 
+    let stopping = state.stopping.clone();
     let app = keyring::app(state);
-    let served = keyring::serve::serve(listener, app, shutdown_signal()).await;
+    let served = keyring::serve::serve(listener, app, async move {
+        shutdown_signal().await;
+        stopping.begin();
+    })
+    .await;
     // After the last request: stop the health timer, let the reads of vault
     // owners queue their email, then send queued email, so its audit events
     // reach the sink, then the sink's own queue, each for up to ten seconds.

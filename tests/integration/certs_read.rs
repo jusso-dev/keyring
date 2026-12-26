@@ -38,10 +38,11 @@ async fn list_shows_expiry_bands_and_thumbprints() {
     let (status, html) = w.page("/v/kv-test/certificates").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("5 certificates"));
+    // Each says what its own filter lists, below.
     assert!(
-        html.contains("1 expired")
-            && html.contains("1 expiring within 30 days")
-            && html.contains("1 more within 90 days")
+        html.contains(">1 expired<")
+            && html.contains(">2 expired or expiring within 30 days<")
+            && html.contains(">3 expired or expiring within 90 days<")
     );
     assert!(html.contains("badge-error\">Expired"));
     assert!(html.contains("Expires within 30 days"));
@@ -51,8 +52,21 @@ async fn list_shows_expiry_bands_and_thumbprints() {
     let thumb =
         keyring::azure::certs::thumbprint_hex(Some(&support::certs::thumb(der.as_ref().unwrap())));
     assert!(html.contains(&thumb));
-    let (_, html) = w.page("/v/kv-test/certificates?show=30").await;
-    assert!(html.contains(">soon<") && html.contains(">expired<") && !html.contains(">quarter<"));
+    for (show, listed) in [
+        ("", &["expired", "soon", "quarter", "fine", "off"][..]),
+        ("expired", &["expired"]),
+        ("30", &["expired", "soon"]),
+        ("90", &["expired", "soon", "quarter"]),
+        ("disabled", &["off"]),
+    ] {
+        let (_, html) = w
+            .page(&format!("/v/kv-test/certificates?show={show}"))
+            .await;
+        for name in ["expired", "soon", "quarter", "fine", "off"] {
+            let there = html.contains(&format!("/certificates/{name}\">"));
+            assert_eq!(there, listed.contains(&name), "{name} with show={show}");
+        }
+    }
     let bearers = w.kv.state.bearers.lock().unwrap().clone();
     assert!(
         bearers
@@ -72,6 +86,23 @@ async fn empty_and_forbidden() {
     assert!(html.contains("Key Vault Reader role on this vault"));
 }
 
+/// A count is only there with something of its own in it: one expired and
+/// nothing on its way isn't also "1 expired or expiring within 30 days".
+#[tokio::test]
+async fn a_count_with_nothing_of_its_own_is_left_out() {
+    let w = support::world().await;
+    let der = support::pem_first_cert(support::TEST_CERT_PEM);
+    for (name, days) in [("gone", -1), ("later", 300)] {
+        let p = support::certs::default_policy(false, false);
+        w.kv.state.add_cert_version(name, der.clone(), p, |v| {
+            v.exp = Some(now() + days * DAY);
+        });
+    }
+    let (_, html) = w.page("/v/kv-test/certificates").await;
+    assert!(html.contains(">1 expired</a>"), "{html}");
+    assert!(!html.contains("days</a>"), "{html}");
+}
+
 #[tokio::test]
 async fn detail_shows_subject_policy_and_versions() {
     let w = support::world().await;
@@ -82,7 +113,13 @@ async fn detail_shows_subject_policy_and_versions() {
     assert!(html.contains("CN=keyring.test"));
     assert!(html.contains("www.keyring.test"));
     assert!(html.contains("self-signed"));
-    assert!(html.contains("1 Jan 2036"));
+    // The count beside the date is that date's, not Key Vault's own expiry
+    // attribute's, which the mock sets elsewhere.
+    let left = keyring::dates::relative_days(2_082_758_400, now());
+    assert!(
+        html.contains(&format!("1 Jan 2036, 00:00 UTC ({left})")),
+        "{html}"
+    );
     assert!(html.contains("Renews automatically at 80% of its lifetime"));
     assert!(html.contains("No, it stays in Key Vault"));
     assert!(html.contains(&v1[..8]) && html.contains(&v2[..8]));
@@ -222,10 +259,23 @@ async fn bad_names_and_versions() {
     let (status, _) = w.page("/v/kv-test/certificates/bad_name").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     w.kv.state.add_cert("web-tls", false, "x");
-    let (status, _) = w
-        .page("/v/kv-test/certificates/web-tls/cer?version=..%2F..")
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    w.kv.state.put("db", "x");
+    w.kv.state.log.lock().unwrap().clear();
+    // What isn't a version never becomes part of an address in Key Vault.
+    for bad in ["..%2F..", "..", "a%20b", "zz", "0123?api-version=1"] {
+        for page in ["certificates/web-tls/cer", "secrets/db/rollback"] {
+            let (status, _) = w.page(&format!("/v/kv-test/{page}?version={bad}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page} {bad}");
+        }
+        let decoded = bad.replace("%2F", "/").replace("%20", " ");
+        let form = [("version", decoded.as_str())];
+        let res = w.post("/v/kv-test/secrets/db/reveal", &form).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "reveal {bad}");
+    }
+    // The rollback page lists the versions, to find the one asked for.
+    for line in w.kv.state.log.lock().unwrap().iter() {
+        assert!(line.ends_with("/secrets/db/versions"), "{line}");
+    }
     let (status, _) = w.page("/v/kv-test/certificates/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -310,7 +360,7 @@ async fn status_cell_is_never_empty() {
     let (_, html) = w.page("/v/kv-test/certificates").await;
     let row = html.split(">no-expiry<").nth(1).unwrap();
     let cell = row
-        .split("<td class=\"nowrap\">")
+        .split("<td class=\"cell-wrap\">")
         .nth(1)
         .unwrap()
         .split("</td>")
@@ -332,4 +382,118 @@ async fn private_key_download_checks_the_token_before_key_vault() {
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(w.kv.state.log.lock().unwrap().is_empty());
+}
+
+/// A PEM certificate comes down as the PEM Key Vault holds, key and all.
+#[tokio::test]
+async fn a_pem_certificate_downloads_as_pem() {
+    let w = support::world().await;
+    let pem = "-----BEGIN PRIVATE KEY-----\nS0VZ\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nQ0VSVA==\n-----END CERTIFICATE-----\n";
+    w.kv.state.add_cert("web-tls", true, pem);
+    {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        certs.get_mut("web-tls").unwrap().policy["secret_props"]["contentType"] =
+            "application/x-pem-file".into();
+        let mut secrets = w.kv.state.secrets.lock().unwrap();
+        for v in &mut secrets.get_mut("web-tls").unwrap().versions {
+            v.content_type = Some("application/x-pem-file".into());
+        }
+    }
+    let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+    assert!(html.contains("<dt>Stored as</dt><dd>PEM</dd>"), "{html}");
+    let path = "/v/kv-test/certificates/web-tls/download-key";
+    let (_, html) = w.page(path).await;
+    assert!(html.contains("a PEM file"));
+    // The page still says which file after a mistyped name.
+    let res = w.post(path, &[("confirm_name", "web")]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("a PEM file") && !html.contains("a .pfx file"));
+    let res = w.post(path, &[("confirm_name", "web-tls")]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/x-pem-file");
+    assert_eq!(
+        res.headers()["content-disposition"],
+        "attachment; filename=\"web-tls.pem\""
+    );
+    assert_eq!(body_text(res).await, pem);
+}
+
+/// Key Vault's stored file isn't base64: said, not sent on as a file.
+#[tokio::test]
+async fn an_unreadable_pfx_is_an_error_page() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "not base64!");
+    let res = w
+        .post(
+            "/v/kv-test/certificates/web-tls/download-key",
+            &[("confirm_name", "web-tls")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(html.contains("unreadable file"), "{html}");
+    assert!(!html.contains("not base64!"), "never the value");
+}
+
+/// Until it is issued there is nothing to download, and Key Vault won't read
+/// the private key of a disabled one.
+#[tokio::test]
+async fn downloads_are_offered_when_there_is_something_to_download() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.cert_extra
+        .issuers
+        .lock()
+        .unwrap()
+        .push("DigiCert-OV".into());
+    w.post(
+        "/v/kv-test/certificates/-/new",
+        &[
+            ("name", "waiting"),
+            ("common_name", "waiting.example.com"),
+            ("validity_months", "12"),
+            ("issuer", "DigiCert-OV"),
+            ("key", "RSA-2048"),
+            ("exportable", "on"),
+            ("format", "pfx"),
+            ("renewal", "auto"),
+            ("renew_days", "30"),
+        ],
+    )
+    .await;
+    s.add_cert("web-tls", true, "UEZY");
+    let (status, html) = w.page("/v/kv-test/certificates/waiting").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("/certificates/waiting/cer"), "{html}");
+    assert!(!html.contains("/download-key"), "{html}");
+    let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+    assert!(html.contains("/certificates/web-tls/cer\""));
+    assert!(html.contains("/download-key"));
+}
+
+/// "Renews automatically 30 days before it expires" reads as all being well.
+/// With fewer days left than that, it didn't, and the page says so.
+#[tokio::test]
+async fn a_certificate_that_should_have_renewed_says_that_it_hasnt() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let day = 86_400;
+    for (left, missed) in [(60, false), (11, true)] {
+        let ends = support::now_unix() + left * day;
+        {
+            let mut certs = w.kv.state.certs.lock().unwrap();
+            let c = certs.get_mut("web-tls").unwrap();
+            c.policy["lifetime_actions"] = serde_json::json!([{
+                "trigger": {"days_before_expiry": 30},
+                "action": {"action_type": "AutoRenew"},
+            }]);
+            c.versions[0].exp = Some(ends);
+        }
+        let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+        assert!(html.contains("Renews automatically 30 days before it expires"));
+        let due = keyring::dates::format_date(ends - 30 * day);
+        let says = format!("That was {due}, and this version is still the current one.");
+        assert_eq!(html.contains(&says), missed, "{left}: {html}");
+    }
 }

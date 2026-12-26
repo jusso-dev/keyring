@@ -47,26 +47,35 @@ variable "subnet_id" {
 
 variable "allowed_proxy_source_prefix" {
   type        = string
-  default     = "VirtualNetwork"
-  description = "CIDR prefix allowed to reach port 3000 (for example Application Gateway / reverse proxy subnet)."
+  description = "IPv4 range of your reverse proxy (for example the Application Gateway subnet), the only one allowed to reach port 3000. With trusted_proxy_hops above 0 Keyring takes the browser's address from what the proxy adds, so anything else that reached the port could write a false one into the audit log."
+
+  validation {
+    condition     = can(cidrhost(var.allowed_proxy_source_prefix, 0)) && !strcontains(var.allowed_proxy_source_prefix, ":") && try(tonumber(element(split("/", var.allowed_proxy_source_prefix), 1)) >= 16, false)
+    error_message = "allowed_proxy_source_prefix must be your reverse proxy's own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork."
+  }
 }
 
 variable "gallery_image_id" {
   type        = string
   default     = ""
-  description = "Optional Azure Compute Gallery image version ID built with infra/vm/packer/keyring.pkr.hcl."
+  description = "Azure Compute Gallery image version ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2, which has no Keyring on it: the VM starts, but nothing answers until you install it yourself."
 }
 
 variable "vm_size" {
   type        = string
-  default     = "Standard_DC2as_v5"
-  description = "VM SKU (Standard_DC2as_v5 supports both TrustedLaunch and ConfidentialVM)."
+  default     = ""
+  description = "VM size. Azure runs TrustedLaunch only on ordinary sizes and ConfidentialVM only on the DC and EC families. Empty uses Standard_D2as_v5 or, with ConfidentialVM, Standard_DC2as_v5."
+
+  validation {
+    condition     = var.vm_size == "" || can(regex("(?i)^Standard_[DE]C", var.vm_size)) == (var.security_type == "ConfidentialVM")
+    error_message = "ConfidentialVM needs a DC or EC size (such as Standard_DC2as_v5), and TrustedLaunch any other (such as Standard_D2as_v5)."
+  }
 }
 
 variable "security_type" {
   type        = string
   default     = "TrustedLaunch"
-  description = "TrustedLaunch or ConfidentialVM (AMD SEV-SNP encrypted memory)."
+  description = "TrustedLaunch or ConfidentialVM (AMD SEV-SNP encrypted memory). Microsoft doesn't list Azure Linux among the systems confidential VMs support, so ConfidentialVM needs a gallery_image_id of your own on one it does."
 
   validation {
     condition     = contains(["TrustedLaunch", "ConfidentialVM"], var.security_type)
@@ -160,7 +169,7 @@ variable "step_up_auth_context" {
 variable "step_up_max_age" {
   type        = number
   default     = 0
-  description = "Minutes since sign-in allowed before sensitive actions."
+  description = "Minutes since sign-in allowed before a sensitive action (showing, copying or sharing a secret, a private key download, a rollback, a PIM role, a purge)."
 }
 
 variable "require_reason" {
@@ -220,13 +229,19 @@ variable "audit_workspace_id" {
 variable "audit_workspace_resource_group_id" {
   type        = string
   default     = ""
-  description = "Resource group ID containing audit_workspace_id."
+  description = "Resource group ID for the audit data collection rule. Leave empty for the one audit_workspace_id is in."
 }
 
 variable "audit_workspace_location" {
   type        = string
   default     = ""
-  description = "Azure region of audit_workspace_id."
+  description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
+}
+
+variable "create_audit_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table in the audit workspace. False when another Keyring's stack, or the Bicep templates, made it there already."
 }
 
 variable "audit_retention_in_days" {
@@ -238,7 +253,7 @@ variable "audit_retention_in_days" {
 variable "audit_required" {
   type        = bool
   default     = false
-  description = "Fail closed on reveals/private key downloads while the audit sink is degraded."
+  description = "Refuse to show, copy or share a secret or download a private key while the audit sink is degraded."
 }
 
 variable "notify_domain" {
@@ -253,10 +268,16 @@ variable "notify_data_location" {
   description = "ACS data residency location."
 }
 
+variable "notify_domain_verified" {
+  type        = bool
+  default     = true
+  description = "Only for your own domain in notify_domain: false for the first apply. Azure refuses to link a domain before its DNS records are verified, and that apply makes the domain. Verify it, then apply again with true."
+}
+
 variable "notify_types" {
   type        = string
   default     = ""
-  description = "Comma-separated notification types."
+  description = "Comma-separated: access-requests, watched-reads, destructive, role-use, shares, health."
 }
 
 variable "notify_admins" {

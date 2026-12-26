@@ -104,7 +104,7 @@ async fn without_the_context_every_sensitive_action_asks_first() {
     met(&w, &[], Some(now()));
     let reads = w.kv.state.value_reads().len();
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], String);
-    let cases: [Case; 4] = [
+    let cases: [Case; 6] = [
         (
             "/v/kv-test/secrets/db-password/reveal",
             &[],
@@ -124,6 +124,16 @@ async fn without_the_context_every_sensitive_action_asks_first() {
             "/v/kv-test/secrets/-/deleted/gone/purge",
             &[("confirm_name", "gone")],
             "/v/kv-test/secrets/-/deleted/gone/purge".into(),
+        ),
+        (
+            "/v/kv-test/certificates/-/deleted/gone/purge",
+            &[("confirm_name", "gone")],
+            "/v/kv-test/certificates/-/deleted/gone/purge".into(),
+        ),
+        (
+            "/v/kv-test/keys/-/deleted/gone/purge",
+            &[("confirm_name", "gone")],
+            "/v/kv-test/keys/-/deleted/gone/purge".into(),
         ),
     ];
     for (path, fields, back) in cases {
@@ -314,6 +324,81 @@ async fn a_step_up_without_a_fresh_sign_in_is_refused() {
     met(&w, &[], None);
     let res = step_up_round_trip(&w, None, Some(now() - 3600)).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(!support::body_text(res).await.contains("auth_time"));
+    // Entra leaves the time out unless the app registration asks for it.
+    let res = step_up_round_trip(&w, None, None).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let html = support::body_text(res).await;
+    assert!(html.contains("auth_time</span> to the ID token"), "{html}");
+    let res = step_up_round_trip(&w, None, Some(now())).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+/// Each new sign-in takes the place of the one before, so it asks for what
+/// that one had as well: the context when Azure wants MFA, and MFA when a
+/// step-up is due.
+#[tokio::test]
+async fn a_new_sign_in_keeps_what_the_old_one_had() {
+    let (w, _, _) = seeded(&[CONTEXT]).await;
+    let claims_of = async |path: &str| {
+        let asked = query(&location(&w.get(path).await), "claims").unwrap();
+        serde_json::from_str::<serde_json::Value>(&asked).unwrap()
+    };
+    let wanted: serde_json::Value = serde_json::from_str(support::fault::MFA_WANTED).unwrap();
+    // Azure wants MFA, and this session hasn't met the context: only that.
+    met(&w, &[], None);
+    session(&w).set_recovery(Some(support::fault::MFA_WANTED), true);
+    assert_eq!(claims_of("/auth/start?return_to=%2F").await, wanted);
+    // It has: both.
+    met(&w, &["c1"], None);
+    let asked = claims_of("/auth/start?return_to=%2F").await;
+    assert_eq!(asked["access_token"], wanted["access_token"]);
+    assert_eq!(asked["id_token"]["acrs"]["value"], "c1");
+
+    // Signed in with MFA, and now a step-up is due. What comes of it still
+    // counts as a sign-in that asked for MFA.
+    session(&w).set_recovery(None, false);
+    session(&w).set_mfa_asked();
+    let asked = claims_of("/auth/start?return_to=%2F&reason=step_up").await;
+    assert_eq!(asked["access_token"]["amr"]["values"][0], "mfa");
+    assert_eq!(asked["id_token"]["acrs"]["value"], "c1");
+    let res = step_up_round_trip(&w, Some(vec!["c1".into()]), None).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let id = res
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|v| v.to_str().unwrap().strip_prefix("keyring_session="))
+        .and_then(|v| v.split(';').next())
+        .unwrap();
+    assert!(w.state.sessions.get(id).unwrap().signed_in_for_mfa());
+}
+
+/// The sign-in remembers which service's challenge it passed on to Entra. The
+/// next one has its own tokens, so what one before it asked for says nothing.
+#[tokio::test]
+async fn a_sign_in_remembers_the_challenge_it_passed_on() {
+    let (mut w, _, _) = seeded(&[CONTEXT]).await;
+    let wants =
+        |n: u32| format!(r#"{{"access_token":{{"acrs":{{"essential":true,"value":"c{n}"}}}}}}"#);
+    for n in 1..=3 {
+        session(&w).set_recovery(Some(&wants(n)), true);
+        let res = step_up_round_trip(&w, Some(vec!["c1".into()]), None).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let cookies = res.headers().get_all("set-cookie");
+        let id = cookies
+            .iter()
+            .find_map(|v| v.to_str().unwrap().strip_prefix("keyring_session="))
+            .and_then(|v| v.split(';').next())
+            .unwrap();
+        w.cookie = format!("keyring_session={id}");
+        let new = session(&w);
+        assert!(new.signed_in_for_mfa());
+        for asked in 1..=4 {
+            let known = new.was_challenged_with(&wants(asked));
+            assert_eq!(known, asked == n, "{asked} after {n}");
+        }
+    }
 }
 
 #[tokio::test]

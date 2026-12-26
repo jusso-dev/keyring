@@ -99,6 +99,43 @@ async fn rollback_confirms_then_makes_a_new_version_with_the_old_value() {
     );
 }
 
+/// A rollback that can't be written is refused before the old value is read,
+/// and before anybody is asked to confirm it.
+#[tokio::test]
+async fn a_rollback_with_a_tag_too_many_reads_nothing() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    let old = kv.put_with("db-password", "a", |v| {
+        v.tags.insert("keyring-reveal".into(), "copy-only".into());
+    });
+    kv.put_with("db-password", "b", |v| {
+        v.tags = (0..15).map(|i| (format!("t{i}"), "x".into())).collect();
+    });
+    let path = "/v/kv-test/secrets/db-password/rollback";
+    let _guard = kv.no_value_reads();
+    let (status, html) = w.page(&format!("{path}?version={old}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Too many tags"), "{html}");
+    let res = w.post(path, &[("version", &old)]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(kv.version_count("db-password"), 2);
+}
+
+#[tokio::test]
+async fn a_rollback_of_a_disabled_secret_promises_no_reads() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    let old = kv.put("db-password", "a");
+    let picks_up = "Anything using this secret picks up the old value";
+    let page = format!("/v/kv-test/secrets/db-password/rollback?version={old}");
+    kv.put("db-password", "b");
+    assert!(w.page(&page).await.1.contains(picks_up));
+    kv.put_with("db-password", "c", |v| v.enabled = false);
+    let (_, html) = w.page(&page).await;
+    assert!(html.contains("The new version is disabled"), "{html}");
+    assert!(!html.contains(picks_up), "{html}");
+}
+
 #[tokio::test]
 async fn rollback_refuses_current_unknown_and_forged() {
     let mut w = support::world().await;
@@ -165,8 +202,43 @@ async fn detail_links_to_history() {
     let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
     assert!(html.contains("href=\"/v/kv-test/secrets/db-password/versions\""));
     assert!(
-        html.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=30d&amp;from=secret\"")
+        html.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=31d&amp;from=secret\"")
     );
+}
+
+/// The restored version's reveal limit comes with it, even when the current
+/// version has no tags at all, and Key Vault's 15 tags are the only reason
+/// it can't.
+#[tokio::test]
+async fn rollback_brings_the_old_versions_limit_up_to_the_tag_limit() {
+    for (others, ok) in [(0, true), (14, true), (15, false)] {
+        let w = support::world().await;
+        let v1 = w.kv.state.put_with("db-password", "good", |v| {
+            v.tags.insert("keyring-reveal".into(), "copy-only".into());
+        });
+        w.kv.state.put_with("db-password", "oops", |v| {
+            for i in 0..others {
+                v.tags.insert(format!("t{i}"), "x".into());
+            }
+        });
+        let res = w
+            .post(
+                "/v/kv-test/secrets/db-password/rollback",
+                &[("version", &v1)],
+            )
+            .await;
+        let current = w.kv.state.current("db-password").unwrap();
+        if ok {
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{others} tags");
+            assert_eq!(current.value, "good");
+            assert_eq!(current.tags["keyring-reveal"], "copy-only", "{others} tags");
+            assert_eq!(current.tags.len(), others + 1);
+        } else {
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(body_text(res).await.contains("Too many tags"));
+            assert_eq!(current.value, "oops", "nothing written");
+        }
+    }
 }
 
 #[tokio::test]
@@ -181,6 +253,9 @@ async fn rollback_keeps_a_disabled_secret_disabled_and_says_so() {
         ))
         .await;
     assert!(html.contains("<strong>The new version is disabled</strong>"));
+    // Nor could the disabled one be rolled forward to.
+    assert!(!html.contains("roll forward again the same way"), "{html}");
+    assert!(html.contains("to roll forward to it later, enable it first"));
     let res = w
         .post(
             "/v/kv-test/secrets/db-password/rollback",
@@ -191,6 +266,41 @@ async fn rollback_keeps_a_disabled_secret_disabled_and_says_so() {
     let current = w.kv.state.current("db-password").unwrap();
     assert_eq!(current.value, "good");
     assert!(!current.enabled, "stays disabled, as the page said");
+}
+
+/// A reveal limit on the older version comes back with its value, even when the
+/// current one has none, and the page says so before it is done.
+#[tokio::test]
+async fn the_rollback_page_names_a_limit_that_comes_with_the_value() {
+    for (old, new, says) in [
+        (Some("none"), None, Some("no reveal")),
+        (Some("copy-only"), None, Some("copy only")),
+        (Some("copy-only"), Some("none"), None),
+        (None, Some("none"), None),
+        (None, None, None),
+    ] {
+        let w = support::world().await;
+        let put = |value: &str, limit: Option<&str>| {
+            w.kv.state.put_with("db", value, |v| {
+                v.tags
+                    .extend(limit.map(|l| ("keyring-reveal".into(), l.into())));
+            })
+        };
+        let v1 = put("one", old);
+        put("two", new);
+        let page = format!("/v/kv-test/secrets/db/rollback?version={v1}");
+        let (_, html) = w.page(&page).await;
+        let said = html
+            .split("that version&#39;s reveal limit, <strong>")
+            .nth(1);
+        let said = said.or_else(|| html.split("that version's reveal limit, <strong>").nth(1));
+        assert_eq!(
+            said.map(|s| s.split('<').next().unwrap()),
+            says,
+            "{old:?} {new:?}"
+        );
+        assert!(html.contains("roll forward again the same way"));
+    }
 }
 
 #[tokio::test]

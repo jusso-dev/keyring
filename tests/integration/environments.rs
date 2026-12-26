@@ -22,7 +22,7 @@ struct MultiEnvWorld {
     dev: Arc<KvState>,
     test: Arc<KvState>,
     prod: Arc<KvState>,
-    _arm: support::MockArm,
+    arm: support::MockArm,
 }
 
 async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
@@ -72,7 +72,10 @@ async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
     for (k, v) in extra {
         env.insert(k, (*v).to_owned());
     }
-    let config = keyring::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    let config = keyring::config::Config::from_lookup(|k| {
+        env.get(k).cloned().or_else(|| support::nowhere(k))
+    })
+    .unwrap();
     let state = keyring::AppState::new(config);
     let session_id = state.sessions.create(
         keyring::auth::session::User {
@@ -100,7 +103,7 @@ async fn multi_world(extra: &[(&'static str, &'static str)]) -> MultiEnvWorld {
         dev,
         test,
         prod,
-        _arm: arm,
+        arm,
     }
 }
 
@@ -277,6 +280,37 @@ async fn unreadable_vault_shows_not_read_instead_of_missing() {
     assert!(html.contains(">Not read<"));
     let (_, csv) = w.get("/environments.csv").await;
     assert!(csv.contains("kv-payments-prod,NOT READ,"));
+    // However Azure spells its name.
+    let w = multi_world(&[]).await;
+    w.arm.state.vaults.lock().unwrap()[0]["name"] = json!("KV-Payments-Prod");
+    w.dev.put("api-token", "dev-val");
+    *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains(">Not read<"), "{html}");
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("KV-Payments-Prod,NOT READ,"), "{csv}");
+
+    // The same in the other two, and nobody knows about production, so it
+    // is no more than in sync where it was read.
+    let w = multi_world(&[]).await;
+    w.dev.put("api-token", "dev-val");
+    w.test.put("api-token", "test-val");
+    *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, html) = w.get("/environments").await;
+    assert!(
+        html.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("env-parity\"> In sync where read"),
+        "{html}"
+    );
+    assert!(
+        html.contains("tile-label\">In sync where read</span>"),
+        "{html}"
+    );
+    assert!(!html.contains("badge-ok\">In sync"), "{html}");
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("api-token,In sync where read,"), "{csv}");
 }
 
 #[tokio::test]
@@ -296,6 +330,12 @@ async fn secret_detail_shows_sibling_environments_and_prefill_links_work() {
         html.contains("/v/kv-payments-dev/secrets/shared-api-key/copy?to_vault=kv-payments-prod")
     );
 
+    // The link says where the copy goes, not "this vault".
+    for (env, vault) in [("test", "kv-payments-test"), ("prod", "kv-payments-prod")] {
+        let link = format!(">Copy to {env}<span class=\"visually-hidden\">: {vault}</span></a>");
+        assert!(html.contains(&link), "{html}");
+    }
+
     // Following the pre-filled Create link populates #name.
     let (status, new_html) = w
         .get("/v/kv-payments-prod/secrets/-/new?name=shared-api-key")
@@ -309,6 +349,568 @@ async fn secret_detail_shows_sibling_environments_and_prefill_links_work() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(copy_html.contains("value=\"kv-payments-prod\" selected"));
+}
+
+/// A secret's page and the Set form ask the other vaults for one name each,
+/// however much is in them, and a vault that doesn't answer holds neither up.
+#[tokio::test]
+async fn other_environments_are_asked_for_the_one_name() {
+    let mut w = multi_world(&[]).await;
+    for kv in [&w.dev, &w.test, &w.prod] {
+        kv.put("api-key", "x");
+        kv.put("other", "x");
+    }
+    w.test.put_with("api-key", "x", |v| v.enabled = false);
+    let page = "/v/kv-payments-dev/secrets/api-key";
+    let form = "/environments/set?vaults=kv-payments-dev,kv-payments-test&name=api-key";
+    for (path, vaults) in [(page, &[&w.test, &w.prod][..]), (form, &[&w.dev, &w.test])] {
+        for kv in [&w.dev, &w.test, &w.prod] {
+            kv.log.lock().unwrap().clear();
+        }
+        let (status, html) = w.get(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Disabled") || html.contains("will add a new version"));
+        for kv in vaults {
+            let log = kv.log.lock().unwrap();
+            assert_eq!(log.len(), 1, "{path}: {log:?}");
+            assert!(log[0].ends_with("/secrets/api-key/versions"), "{log:?}");
+        }
+    }
+
+    w.state.fanout = keyring::azure::fanout::Limits {
+        concurrency: 8,
+        vault_timeout: std::time::Duration::from_millis(300),
+        deadline: std::time::Duration::from_millis(400),
+    };
+    w.app = keyring::app(w.state.clone());
+    *w.prod.delay.lock().unwrap() = std::time::Duration::from_secs(60);
+    let (status, html) = w.get(page).await;
+    assert_eq!(status, StatusCode::OK);
+    let unread = html.matches(">Not read<").count();
+    assert_eq!(unread, 4, "one vault's four cells: {html}");
+    assert!(html.contains("Disabled"), "the others still show");
+}
+
+/// What the results page makes of each answer that a vault can give, and
+/// where it leads. The other vault is written all the same.
+#[tokio::test]
+async fn each_answer_of_a_vault_is_said_as_what_it_is() {
+    let get = Method::GET;
+    let put = Method::PUT;
+    let versions = "/secrets/api-key/versions";
+    let here = "/v/kv-payments-prod";
+    for (method, path, status, code, outcome, says, leads) in [
+        (
+            &put,
+            "$",
+            403,
+            "ForbiddenByRbac",
+            "Refused",
+            "Needs Key Vault Secrets Officer",
+            "/my-access",
+        ),
+        (
+            &get,
+            versions,
+            403,
+            "ForbiddenByRbac",
+            "Refused",
+            "Needs Key Vault Secrets Officer",
+            "/my-access",
+        ),
+        (
+            &get,
+            versions,
+            500,
+            "InternalError",
+            "Failed",
+            "wasn&#39;t written",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsDeletedButRecoverable",
+            "Deleted",
+            "A deleted secret called api-key",
+            "/secrets/-/deleted",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsBeingRecovered",
+            "Failed",
+            "is being recovered",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "ObjectIsBeingDeleted",
+            "Failed",
+            "is being deleted",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            409,
+            "Conflict",
+            "Failed",
+            "Key Vault is busy with a secret",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            400,
+            "BadParameter",
+            "Failed",
+            "Key Vault refused it (BadParameter)",
+            "",
+        ),
+        (
+            &put,
+            "$",
+            500,
+            "InternalError",
+            "Unknown",
+            "",
+            "/secrets/api-key",
+        ),
+    ] {
+        let w = multi_world(&[]).await;
+        let part = if path == "$" {
+            "/secrets/api-key$"
+        } else {
+            path
+        };
+        let fault = (method.clone(), part.to_owned(), status, code);
+        w.prod.fail_each.lock().unwrap().push(fault);
+        let (got, html) = w
+            .post(
+                "/environments/set",
+                &[
+                    ("vaults", "kv-payments-dev,kv-payments-prod"),
+                    ("name", "api-key"),
+                    ("env-vault-1", "kv-payments-dev"),
+                    ("env-val-1", "for-dev"),
+                    ("env-vault-2", "kv-payments-prod"),
+                    ("env-val-2", "for-prod"),
+                    ("enabled", "1"),
+                ],
+            )
+            .await;
+        let said = format!("{method} {path} {status} {code}");
+        assert_eq!(got, StatusCode::OK, "{said}");
+        assert_eq!(w.dev.version_count("api-key"), 1, "{said}");
+        let row = html.split("item-name\">kv-payments-prod<").nth(1).unwrap();
+        let row = row.split("</tr>").next().unwrap();
+        assert!(row.contains(&format!(">{outcome}</span>")), "{said}: {row}");
+        assert!(row.contains(says), "{said}: {row}");
+        let link = format!("href=\"{here}{leads}\"");
+        assert_eq!(row.contains("href="), !leads.is_empty(), "{said}: {row}");
+        assert!(leads.is_empty() || row.contains(&link), "{said}: {row}");
+        // This form is spent, so what failed has a new one, for it alone.
+        let again = "href=\"/environments/set?vaults=kv-payments-prod&#38;name=api-key\"";
+        assert_eq!(html.contains(again), outcome == "Failed", "{said}: {html}");
+        assert!(
+            !html.contains("private detail"),
+            "{said}: Azure's own words"
+        );
+    }
+}
+
+/// Beside a secret, each other environment has what is known of it there. A
+/// vault that couldn't be read isn't said to have no expiry and no owner, nor
+/// is a certificate's own secret.
+#[tokio::test]
+async fn an_environment_that_wasnt_read_isnt_said_to_have_none() {
+    let w = multi_world(&[]).await;
+    w.dev.put("api-key", "x");
+    w.test.add_cert("api-key", true, "UEZY");
+    let refused = (Method::GET, "/versions".to_owned(), 403, "ForbiddenByRbac");
+    w.prod.fail_each.lock().unwrap().push(refused);
+    let list = (Method::GET, "/secrets$".to_owned(), 403, "ForbiddenByRbac");
+    w.prod.fail_each.lock().unwrap().push(list);
+    let (status, html) = w.get("/v/kv-payments-dev/secrets/api-key").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = |vault: &str| -> String {
+        let table = html.split("id=\"env-siblings-caption\"").nth(1).unwrap();
+        let row = table.split("<tr>").find(|r| r.contains(vault)).unwrap();
+        row.split("</tr>").next().unwrap().to_owned()
+    };
+    let prod = row("kv-payments-prod");
+    assert_eq!(prod.matches(">Not read<").count(), 4, "{prod}");
+    let test = row("kv-payments-test");
+    assert!(test.contains(">Belongs to a certificate<"), "{test}");
+    assert_eq!(test.matches(">On the certificate<").count(), 3, "{test}");
+    assert!(!prod.contains(">None<") && !test.contains(">None<"));
+    // One that was read, and has none, does say so.
+    assert!(row("kv-payments-dev").contains(">None<"));
+}
+
+/// What the form was checked against may be a minute old, so each vault's
+/// secret is looked at again just before it is written. One that would end up
+/// with too many tags, or with no owner where one is needed, is left as it
+/// is, and the other vault is written.
+#[tokio::test]
+async fn a_vault_that_changed_since_the_form_is_checked_again() {
+    let owned = |v: &mut support::keyvault::Version| {
+        v.tags.insert("owner".into(), "ops@example.com".into());
+    };
+    for (what, says) in [
+        ("tags", "would pass Key Vault&#39;s 15 tags"),
+        ("owner", "It has no owner to keep"),
+    ] {
+        let w = multi_world(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+        w.dev.put_with("api-key", "old", owned);
+        w.prod.put_with("api-key", "old", owned);
+        // Both are read, and kept, as they are now.
+        let (_, html) = w.get("/search?q=api-key").await;
+        assert!(html.contains("api-key"), "{html}");
+        {
+            let mut secrets = w.prod.secrets.lock().unwrap();
+            let v = secrets.get_mut("api-key").unwrap();
+            let tags = &mut v.versions.last_mut().unwrap().tags;
+            match what {
+                "tags" => (0..14).for_each(|n| {
+                    tags.insert(format!("t{n}"), "x".into());
+                }),
+                _ => tags.clear(),
+            }
+        }
+        let (status, html) = w
+            .post(
+                "/environments/set",
+                &[
+                    ("vaults", "kv-payments-dev,kv-payments-prod"),
+                    ("name", "api-key"),
+                    ("env-vault-1", "kv-payments-dev"),
+                    ("env-val-1", "for-dev"),
+                    ("env-vault-2", "kv-payments-prod"),
+                    ("env-val-2", "for-prod"),
+                    ("description", "One more tag"),
+                    ("enabled", "1"),
+                ],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{what}: {html}");
+        assert!(html.contains(says), "{what}: {html}");
+        let now = |v: &support::keyvault::KvState| v.current("api-key").unwrap().value;
+        assert_eq!(
+            (now(&w.dev), now(&w.prod)),
+            ("for-dev".into(), "old".into())
+        );
+    }
+}
+
+/// The form says what each vault has. A value set, or a secret made, by
+/// somebody else since then isn't replaced by one that was meant for that.
+#[tokio::test]
+async fn a_value_set_since_the_form_was_opened_is_kept() {
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let open = format!("/environments/set?vaults={vaults}&name=api-key");
+    let fields = |html: &str| -> Vec<(String, String)> {
+        let kept = ["vaults", "saw_name", "env-saw-1", "env-saw-2"].map(|f| {
+            let value = support::hidden_value(html, f).unwrap_or_else(|| panic!("{f}: {html}"));
+            (f.to_owned(), value)
+        });
+        let typed = [
+            ("name", "api-key"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "for-dev"),
+            ("env-vault-2", "kv-payments-prod"),
+            ("env-val-2", "for-prod"),
+            ("enabled", "1"),
+        ];
+        let typed = typed.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        kept.into_iter().chain(typed).collect()
+    };
+    for there in [false, true] {
+        let w = multi_world(&[]).await;
+        if there {
+            w.prod.put("api-key", "old");
+        }
+        let (_, html) = w.get(&open).await;
+        let first = fields(&html);
+        let saw = &first.iter().find(|(k, _)| k == "env-saw-2").unwrap().1;
+        assert_eq!(saw == "none", !there, "{saw}");
+        w.prod.put("api-key", "a colleague's");
+        let f: Vec<_> = first.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let (_, html) = w.post("/environments/set", &f).await;
+        let now = |v: &support::keyvault::KvState| v.current("api-key").unwrap().value;
+        assert_eq!(now(&w.dev), "for-dev", "{html}");
+        assert_eq!(now(&w.prod), "a colleague's", "{html}");
+        assert!(html.contains(">Changed since<"), "{html}");
+        let why = if there {
+            "set a new value"
+        } else {
+            "created it"
+        };
+        assert!(html.contains(&format!("Somebody {why} here")), "{html}");
+        // The form again, for that vault, shows it as it is and may replace it.
+        let again = "/environments/set?vaults=kv-payments-prod&#38;name=api-key";
+        assert!(html.contains(again), "{html}");
+        let (_, html) = w
+            .get("/environments/set?vaults=kv-payments-prod&name=api-key")
+            .await;
+        assert!(html.contains("Exists, last changed"), "{html}");
+        let saw = support::hidden_value(&html, "env-saw-1").unwrap();
+        let f = [
+            ("vaults", "kv-payments-prod"),
+            ("saw_name", "api-key"),
+            ("name", "api-key"),
+            ("env-saw-1", saw.as_str()),
+            ("env-vault-1", "kv-payments-prod"),
+            ("env-val-1", "mine-after-all"),
+            ("enabled", "1"),
+        ];
+        let (_, html) = w.post("/environments/set", &f).await;
+        assert_eq!(now(&w.prod), "mine-after-all", "{html}");
+    }
+    // Details that changed are kept or merged, as the form says. And what the
+    // form showed says nothing of another name, typed over that one.
+    let w = multi_world(&[]).await;
+    w.prod.put("api-key", "old");
+    let (_, html) = w.get(&open).await;
+    {
+        let mut secrets = w.prod.secrets.lock().unwrap();
+        let v = secrets.get_mut("api-key").unwrap().versions.last_mut();
+        let v = v.unwrap();
+        v.tags.insert("team".into(), "ops".into());
+        v.updated += 5;
+    }
+    let f = fields(&html);
+    let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let (_, said) = w.post("/environments/set", &f).await;
+    let now = w.prod.current("api-key").unwrap();
+    assert_eq!((&*now.value, &*now.tags["team"]), ("for-prod", "ops"));
+    assert!(!said.contains("Changed since"), "{said}");
+    w.prod.put("other-key", "old");
+    let mut f = fields(&html);
+    f.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "other-key".into();
+    let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let (_, said) = w.post("/environments/set", &f).await;
+    assert_eq!(
+        w.prod.current("other-key").unwrap().value,
+        "for-prod",
+        "{said}"
+    );
+}
+
+/// Where Azure refuses, My access is told which secret, if there is one: what
+/// is turned on or asked for there leads back to it.
+#[tokio::test]
+async fn a_refused_vault_leads_to_my_access_for_a_secret_that_is_there() {
+    for there in [true, false] {
+        let w = multi_world(&[]).await;
+        if there {
+            w.prod.put("api-key", "old");
+        }
+        *w.prod.fault.lock().unwrap() = Some(support::fault::Fault::writes(
+            support::fault::Broken::Status(403),
+        ));
+        let fields = [
+            ("vaults", "kv-payments-prod"),
+            ("name", "api-key"),
+            ("env-vault-1", "kv-payments-prod"),
+            ("env-val-1", "for-prod"),
+            ("enabled", "1"),
+        ];
+        let (_, html) = w.post("/environments/set", &fields).await;
+        assert!(html.contains(">Refused<"), "{html}");
+        let item = "/my-access?back=%2Fv%2Fkv-payments-prod%2Fsecrets%2Fapi-key\"";
+        assert_eq!(html.contains(item), there, "{html}");
+        assert_eq!(html.contains("/my-access\""), !there, "{html}");
+    }
+}
+
+/// What the form says is read then, and not from a list that another page
+/// kept: the write is held to it.
+#[tokio::test]
+async fn the_forms_notes_are_never_from_a_kept_list() {
+    let w = multi_world(&[]).await;
+    w.dev.put("api-key", "old");
+    // Search keeps each vault's lists for a minute.
+    let (_, html) = w.get("/search?q=api-key").await;
+    assert!(html.contains("api-key"), "{html}");
+    w.prod.put("api-key", "a colleague's");
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let (_, html) = w
+        .get(&format!("/environments/set?vaults={vaults}&name=api-key"))
+        .await;
+    assert_eq!(html.matches("Exists, last changed").count(), 2, "{html}");
+    assert!(!html.contains("Not in this vault yet"), "{html}");
+}
+
+/// Shown again after a mistake, the form is at an address that has its vaults,
+/// so that a sign-in in between doesn't lead to another application's.
+#[tokio::test]
+async fn the_set_form_keeps_its_vaults_in_its_address() {
+    let w = multi_world(&[]).await;
+    let open = "/environments/set?vaults=kv-payments-prod&name=api-key";
+    let action = "action=\"/environments/set?vaults=kv-payments-prod&#38;name=api-key\"";
+    let (_, html) = w.get(open).await;
+    assert!(html.contains(action), "{html}");
+    let fields = [
+        ("vaults", "kv-payments-prod"),
+        ("name", "api-key"),
+        ("env-vault-1", "kv-payments-prod"),
+        ("env-val-1", ""),
+    ];
+    let (status, html) = w.post(open, &fields).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains(action), "{html}");
+}
+
+/// Each mistake is named beside its field, and nothing is written.
+#[tokio::test]
+async fn each_mistake_on_the_set_form_is_named_beside_its_field() {
+    let w = multi_world(&[]).await;
+    let good = [
+        ("vaults", "kv-payments-dev,kv-payments-prod"),
+        ("name", "api-key"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "for-dev"),
+        ("env-vault-2", "kv-payments-prod"),
+        ("env-val-2", "for-prod"),
+        ("enabled", "1"),
+    ];
+    let long = "x".repeat(300);
+    let huge = "x".repeat(26_000);
+    for (field, value, beside, says) in [
+        ("name", "not a name", "name", "letters, numbers and hyphens"),
+        ("content_type", &long, "content_type", "at most 255"),
+        (
+            "content_type",
+            "application/vnd.keyring.login+json;v=1",
+            "content_type",
+            "structured content types can&#39;t be set here",
+        ),
+        (
+            "not_before",
+            "2027-02-30",
+            "not_before",
+            "Enter a real date",
+        ),
+        ("expires", "2027-02-30", "expires", "real date"),
+        ("expires", "2020-01-01", "expires", "already passed"),
+        ("description", &long, "description", "up to 256 characters"),
+        ("owner", "nobody", "owner", "one plain email address"),
+        ("notify", "nobody", "notify", "plain email address"),
+        ("reveal", "sometimes", "reveal", "Pick a reveal limit"),
+        ("env-val-2", &huge, "env-val-2", "Key Vault&#39;s limit"),
+        ("env-vault-2", "", "env-val-1", "incomplete"),
+        (
+            "env-vault-2",
+            "kv-elsewhere",
+            "env-val-1",
+            "no longer available",
+        ),
+        (
+            "env-vault-2",
+            "kv-payments-dev",
+            "env-val-1",
+            "More than one value",
+        ),
+        ("env-val-2", "for-dev", "allow_duplicate", "the same value"),
+    ] {
+        let mut form = good.to_vec();
+        form.retain(|(k, _)| *k != field);
+        form.push((field, value));
+        let (status, html) = w.post("/environments/set", &form).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}={value:.20}"
+        );
+        let error = html.split(&format!("id=\"{beside}-error\"")).nth(1);
+        let error = error.unwrap_or_else(|| panic!("{field}={value:.20}: no error at {beside}"));
+        let error = error.split("</p>").next().unwrap().to_lowercase();
+        assert!(
+            error.contains(&says.to_lowercase()),
+            "{field}={value:.20}: {error}"
+        );
+        assert!(!html.contains("for-prod"), "a value isn't sent back");
+    }
+    assert_eq!(
+        (
+            w.dev.version_count("api-key"),
+            w.prod.version_count("api-key")
+        ),
+        (0, 0)
+    );
+}
+
+/// The page of results came from the form, so to reload it, or go Back to it,
+/// is to send the form again. What somebody has set since stays.
+#[tokio::test]
+async fn the_set_form_sent_again_writes_nothing() {
+    use support::browser::untouched_form;
+    let w = multi_world(&[]).await;
+    let set = "/environments/set";
+    let page = format!("{set}?vaults=kv-payments-dev,kv-payments-prod&name=api-key");
+    let filled = |html: &str| {
+        let mut form = untouched_form(html, set);
+        form.retain(|(k, _)| k != "csrf");
+        for (id, v) in [("env-val-1", "for-dev"), ("env-val-2", "for-prod")] {
+            form.iter_mut().find(|(k, _)| k == id).unwrap().1 = v.into();
+        }
+        form
+    };
+    let form = filled(&w.get(&page).await.1);
+    let send = async |form: &[(String, String)]| {
+        let fields: Vec<_> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        w.post(set, &fields).await
+    };
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    w.prod.put("api-key", "set by a colleague");
+
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(html.contains("This form was sent already"), "{html}");
+    assert!(html.contains("/environments?vaults="), "{html}");
+    assert_eq!(
+        w.prod.current("api-key").unwrap().value,
+        "set by a colleague"
+    );
+    assert_eq!(
+        (
+            w.dev.version_count("api-key"),
+            w.prod.version_count("api-key")
+        ),
+        (1, 2)
+    );
+
+    // Refused by every vault, it wrote nothing, so it can be sent again.
+    let form = filled(&w.get(&page).await.1);
+    for kv in [&w.dev, &w.prod] {
+        *kv.fail_method.lock().unwrap() = Some(Method::PUT);
+        *kv.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    }
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    for kv in [&w.dev, &w.prod] {
+        *kv.fail.lock().unwrap() = None;
+    }
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(w.dev.version_count("api-key"), 2);
+
+    // One with a mistake in it wrote nothing either.
+    let mut wrong = filled(&w.get(&page).await.1);
+    wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "not a name".into();
+    let (status, _) = send(&wrong).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "api-key".into();
+    let (status, html) = send(&wrong).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(w.prod.version_count("api-key"), 4);
 }
 
 #[tokio::test]
@@ -439,9 +1041,12 @@ async fn set_across_environments_enforces_password_policy_owner_reveal_carry_and
             ],
         )
         .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(reason_html.contains("Why are you making this change?"));
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reason_html.contains("href=\"#reason\">Give a reason of 5 to 200 characters."));
     assert!(!reason_html.contains("StrongDevPass1234"));
+    assert!(reason_html.contains("alex@example.com"), "the rest is kept");
+    let now = w.dev.current("db-pass").map(|v| v.value);
+    assert_ne!(now.as_deref(), Some("StrongDevPass1234"), "nothing saved");
 
     // Weak password + missing owner refused with reason supplied.
     let (status, err_html) = w
@@ -503,6 +1108,193 @@ async fn set_across_environments_enforces_password_policy_owner_reveal_carry_and
     assert!(w.prod.current("db-pass").is_none());
 }
 
+/// Two vaults with the same secrets but for one thing each. What differs is
+/// said, by itself, on the page and in the CSV, and what may differ without
+/// mattering isn't.
+#[tokio::test]
+async fn each_thing_that_differs_is_named_by_itself() {
+    type Edit = fn(&mut support::keyvault::Version);
+    let w = multi_world(&[]).await;
+    let now = support::now_unix();
+    let usual: Edit = |v| {
+        v.content_type = Some("text/plain".into());
+        v.tags.insert("owner".into(), "ann@example.com".into());
+        v.exp = Some(support::now_unix() + 200 * DAY);
+    };
+    let cases: [(&str, Edit, &str, &str, &str); 12] = [
+        ("same", |_| {}, "In sync", "", "Active"),
+        (
+            "type",
+            |v| v.content_type = Some("json".into()),
+            "Metadata differs",
+            "Content type differs",
+            "Active",
+        ),
+        (
+            "type-case",
+            |v| v.content_type = Some("TEXT/Plain".into()),
+            "In sync",
+            "",
+            "Active",
+        ),
+        (
+            "owner",
+            |v| {
+                v.tags.insert("owner".into(), "bo@example.com".into());
+            },
+            "Metadata differs",
+            "Owner differs",
+            "Active",
+        ),
+        (
+            "owner-case",
+            |v| {
+                v.tags.insert("owner".into(), "Ann@Example.com".into());
+            },
+            "In sync",
+            "",
+            "Active",
+        ),
+        (
+            "limit",
+            |v| {
+                v.tags.insert("keyring-reveal".into(), "none".into());
+            },
+            "Metadata differs",
+            "Reveal limit differs",
+            "Active",
+        ),
+        (
+            "off",
+            |v| v.enabled = false,
+            "Needs attention",
+            "Enabled state differs",
+            "Disabled",
+        ),
+        (
+            "expired",
+            |v| v.exp = Some(support::now_unix() - DAY),
+            "Needs attention",
+            "",
+            "Expired",
+        ),
+        (
+            "soon",
+            |v| v.exp = Some(support::now_unix() + 5 * DAY),
+            "Needs attention",
+            "",
+            "Expires within 30 days",
+        ),
+        (
+            "later",
+            |v| v.nbf = Some(support::now_unix() + 5 * DAY),
+            "In sync",
+            "",
+            "Not active yet",
+        ),
+        (
+            "old",
+            |v| v.created = support::now_unix() - 400 * DAY,
+            "Needs attention",
+            "",
+            "Stale",
+        ),
+        (
+            "tags",
+            |v| {
+                v.tags.insert("env".into(), "x".into());
+                v.exp = Some(support::now_unix() + 300 * DAY);
+            },
+            "In sync",
+            "",
+            "Active",
+        ),
+    ];
+    for (name, edit, ..) in &cases {
+        for (vault, change) in [(&w.dev, None), (&w.test, Some(edit))] {
+            vault.put_with(name, "x", |v| {
+                (v.created, v.updated) = (now - DAY, now - DAY);
+                usual(v);
+                if let Some(change) = change {
+                    change(v);
+                }
+            });
+        }
+    }
+    let both = "vaults=kv-payments-dev,kv-payments-test";
+    let (_, html) = w.get(&format!("/environments?{both}")).await;
+    let (_, csv) = w.get(&format!("/environments.csv?{both}")).await;
+    for (name, _, parity, note, status) in &cases {
+        let line = csv.lines().find(|l| l.starts_with(&format!("{name},")));
+        let line: Vec<&str> = line.expect(name).split(',').collect();
+        assert_eq!(&line[1..4], [*parity, *note, "Active"], "{name}");
+        assert_eq!(&line[7], status, "{name}");
+        let at = html.find(&format!("<th scope=\"row\" class=\"item-name\">{name}<"));
+        let row = &html[at.expect(name)..];
+        let row = &row[..row.find("</tr>").unwrap()];
+        assert!(row.contains(parity), "{name}: {row}");
+        for other in cases.iter().map(|c| c.3).filter(|n| !n.is_empty()) {
+            assert_eq!(row.contains(other), other == *note, "{name}: {row}");
+        }
+    }
+    // The CSV is of the rows that the page is showing.
+    for filter in [
+        "q=owner-case",
+        "tag=owner%3Dbo@example.com",
+        "parity=drift",
+        "parity=attention",
+    ] {
+        let (_, html) = w.get(&format!("/environments?{both}&{filter}")).await;
+        let (_, csv) = w.get(&format!("/environments.csv?{both}&{filter}")).await;
+        for (name, ..) in &cases {
+            let on = html.contains(&format!("class=\"item-name\">{name}<"));
+            let listed = csv.lines().any(|l| l.starts_with(&format!("{name},")));
+            assert_eq!(on, listed, "{filter}: {name}");
+        }
+        let rows = csv.lines().count() - 1;
+        assert!((1..cases.len()).contains(&rows), "{filter} left {rows}");
+    }
+}
+
+/// The password policy holds for each environment's own value. One that
+/// doesn't meet it is marked as that environment's, and none are written.
+#[tokio::test]
+async fn a_weak_value_for_one_environment_stops_them_all() {
+    let w = multi_world(&[("KEYRING_PASSWORD_POLICY", "min=12,upper,digit")]).await;
+    let post = async |test_value: &str| {
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "StrongDevPass1234"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", test_value),
+            ("owner", "alex@example.com"),
+            ("notify", "ops@example.com"),
+            ("enabled", "1"),
+        ];
+        w.post("/environments/set", &fields).await
+    };
+    let (status, html) = post("Short1").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains("id=\"env-val-2-error\""), "{html}");
+    assert!(!html.contains("id=\"env-val-1-error\""), "{html}");
+    assert!(!html.contains("Short1") && !html.contains("StrongDevPass1234"));
+    assert!(w.dev.current("db-pass").is_none() && w.test.current("db-pass").is_none());
+
+    let (status, html) = post("StrongTestPass5678").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    for (vault, value) in [
+        (&w.dev, "StrongDevPass1234"),
+        (&w.test, "StrongTestPass5678"),
+    ] {
+        let now = vault.current("db-pass").unwrap();
+        assert_eq!(now.value, value);
+        assert_eq!(now.tags["owner"], "alex@example.com");
+        assert_eq!(now.tags["notify"], "ops@example.com");
+    }
+}
+
 #[tokio::test]
 async fn matrix_ignores_unrelated_key_list_failures() {
     let w = multi_world(&[]).await;
@@ -535,7 +1327,7 @@ async fn set_binds_values_by_vault_name_and_never_shifts_on_missing_vault() {
     // Simulate `kv-payments-test` disappearing from the user's visible vaults
     // between GET and POST: `env-val-2` (intended for test) MUST be rejected,
     // never shifted into `kv-payments-prod`!
-    w._arm
+    w.arm
         .state
         .vaults
         .lock()
@@ -694,7 +1486,10 @@ async fn the_set_form_says_what_blank_keeps_even_after_an_error() {
     let (_, html) = w
         .get("/environments/set?vaults=kv-payments-dev,kv-payments-prod&name=db-pass")
         .await;
-    assert!(html.contains("keeps what each vault has now"), "{html}");
+    assert!(
+        html.contains("what you leave blank here stays as it is"),
+        "{html}"
+    );
     assert!(html.contains("will add a new version"));
     let (status, html) = w
         .post(
@@ -710,14 +1505,12 @@ async fn the_set_form_says_what_blank_keeps_even_after_an_error() {
     assert!(html.contains("will add a new version"), "{html}");
 }
 
-/// Each vault gets one event that says who stopped it: Azure (`denied`) or
-/// Keyring (`refused`).
-#[tokio::test]
-async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
-    let ingest = support::ingestion::start().await;
-    let identity = support::start_identity().await;
+async fn with_sink(
+    ingest: &support::ingestion::MockIngestion,
+    identity: &support::MockIdentity,
+) -> MultiEnvWorld {
     let leak = |s: String| -> &'static str { s.leak() };
-    let w = multi_world(&[
+    multi_world(&[
         (
             "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
             support::IDENTITY_CLIENT_ID,
@@ -732,7 +1525,66 @@ async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
         ("KEYRING_AUDIT_STREAM", support::ingestion::STREAM),
         ("KEYRING_TEST_AUDIT_INGESTION_URL", leak(ingest.url())),
     ])
-    .await;
+    .await
+}
+
+/// The request has an event of its own, beside each vault's: what came of it
+/// as a whole. Denied is only for one that Azure refused in every vault, and
+/// one that may have been written isn't "none".
+#[tokio::test]
+async fn the_events_own_ending_is_of_all_its_vaults() {
+    let refused = Some((403, "ForbiddenByRbac"));
+    let firewall = Some((403, "ForbiddenByFirewall"));
+    let bad = Some((400, "BadParameter"));
+    let unclear = Some((500, "InternalError"));
+    for (dev, test, outcome, code) in [
+        (None, None, "success", ""),
+        (refused, None, "failed", "partly_written"),
+        (refused, refused, "denied", "none_written"),
+        (bad, bad, "failed", "none_written"),
+        (refused, bad, "failed", "none_written"),
+        (refused, firewall, "failed", "none_written"),
+        (refused, unclear, "failed", "partly_written"),
+    ] {
+        let ingest = support::ingestion::start().await;
+        let identity = support::start_identity().await;
+        let w = with_sink(&ingest, &identity).await;
+        for (vault, fails) in [(&w.dev, dev), (&w.test, test)] {
+            if let Some((status, code)) = fails {
+                let refusal = (Method::PUT, "/secrets/db-pass".into(), status, code);
+                vault.fail_each.lock().unwrap().push(refusal);
+            }
+        }
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "NewDev!11"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", "NewTest!22"),
+            ("enabled", "1"),
+        ];
+        let (status, html) = w.post("/environments/set", &fields).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        w.state.audit_sink.as_ref().unwrap().shutdown().await;
+        let rows = ingest.state.rows();
+        let own: Vec<_> = (rows.iter())
+            .filter(|r| r["Action"] == "secret.multi_env_set")
+            .collect();
+        assert_eq!(own.len(), 1, "{rows:?}");
+        let f = |k: &str| own[0][k].as_str().unwrap_or_default();
+        let ended = (f("Outcome"), f("ReasonCode"));
+        assert_eq!(ended, (outcome, code), "{dev:?} {test:?}");
+    }
+}
+
+/// Each vault gets one event that says who stopped it: Azure (`denied`) or
+/// Keyring (`refused`).
+#[tokio::test]
+async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = with_sink(&ingest, &identity).await;
     w.dev.fail_each.lock().unwrap().push((
         Method::GET,
         "/secrets/db-pass/versions".into(),
@@ -779,6 +1631,52 @@ async fn each_vaults_event_says_whether_azure_or_keyring_refused() {
     );
 }
 
+/// A vault that is closed to Keyring's network isn't one that needs a role.
+#[tokio::test]
+async fn a_firewall_is_not_called_a_missing_role() {
+    for method in [Method::GET, Method::PUT] {
+        let w = multi_world(&[]).await;
+        let path = "/secrets/db-pass".into();
+        let refusal = (method.clone(), path, 403, "ForbiddenByFirewall");
+        w.dev.fail_each.lock().unwrap().push(refusal);
+        let fields = [
+            ("vaults", "kv-payments-dev,kv-payments-test"),
+            ("name", "db-pass"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "NewDev!11"),
+            ("env-vault-2", "kv-payments-test"),
+            ("env-val-2", "NewTest!22"),
+            ("enabled", "1"),
+        ];
+        let (status, html) = w.post("/environments/set", &fields).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        let html = html.replace("&#39;", "'");
+        assert!(
+            html.contains("firewall doesn't let Keyring in"),
+            "{method}: {html}"
+        );
+        assert!(
+            !html.contains("Needs Key Vault Secrets Officer"),
+            "{method}: {html}"
+        );
+    }
+}
+
+/// A bookmark of a group can outlive it: a group needs two vaults. An empty
+/// file, or page, would say that there are no secrets in it.
+#[tokio::test]
+async fn a_group_that_is_gone_is_said_to_be() {
+    let w = multi_world(&[]).await;
+    let (status, html) = w.get("/environments?group=billing").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = html.replace("&#39;", "'");
+    assert!(html.contains("There's no group called"), "{html}");
+    let (_, csv) = w.get("/environments.csv?group=billing").await;
+    assert!(csv.contains("NOT READ") && csv.contains("billing"), "{csv}");
+    let (_, csv) = w.get("/environments.csv?group=payments").await;
+    assert!(!csv.contains("No group"), "{csv}");
+}
+
 /// A typed expiry is checked against the start date the secret keeps.
 #[tokio::test]
 async fn an_expiry_before_the_kept_start_date_is_refused() {
@@ -797,4 +1695,349 @@ async fn an_expiry_before_the_kept_start_date_is_refused() {
     let (_, html) = w.post("/environments/set", &fields).await;
     assert!(html.contains("start date would be on or after"), "{html}");
     assert_eq!(w.prod.current("db-pass").unwrap().value, "old");
+}
+
+/// Key Vault's own limits, to the last tag and character: what fits is
+/// written, and one more is refused before anything is.
+#[tokio::test]
+async fn the_most_tags_and_the_longest_value_fit() {
+    // The description, owner, notify and reveal limit count as tags too.
+    let names: Vec<String> = (1..=15).map(|i| format!("tag-name-{i}")).collect();
+    let values: Vec<String> = (1..=15).map(|i| format!("tag-value-{i}")).collect();
+    let tags: Vec<String> = (1..=15).map(|i| format!("t{i}")).collect();
+    let most = "v".repeat(25_600);
+    let over = "v".repeat(25_601);
+    for (rows, limit, value, fits, says) in [
+        (15, "", most.as_str(), true, ""),
+        (14, "copy-only", "x1", true, ""),
+        (15, "copy-only", "x1", false, "This has 16."),
+        (0, "", over.as_str(), false, "is over 25600 characters"),
+    ] {
+        let w = multi_world(&[]).await;
+        let mut fields = vec![
+            ("vaults", "kv-payments-dev"),
+            ("name", "full"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", value),
+            ("reveal", limit),
+            ("enabled", "1"),
+        ];
+        for i in 0..rows {
+            fields.push((names[i].as_str(), tags[i].as_str()));
+            fields.push((values[i].as_str(), "x"));
+        }
+        let (status, html) = w.post("/environments/set", &fields).await;
+        let written = w.dev.current("full");
+        if fits {
+            assert_eq!(status, StatusCode::OK, "{rows} tags");
+            let v = written.expect("written");
+            assert_eq!(v.value, value);
+            assert_eq!(v.tags.len(), rows + usize::from(!limit.is_empty()));
+        } else {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(html.contains(says), "{rows} tags");
+            assert!(written.is_none());
+        }
+    }
+}
+
+/// A long comparison is paged like the other lists. The tiles and the CSV
+/// still count every secret, and a page keeps the filters.
+#[tokio::test]
+async fn a_long_comparison_is_paged() {
+    let w = multi_world(&[]).await;
+    for i in 0..130 {
+        w.dev.put(&format!("s{i:03}"), "x");
+    }
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let rows = |html: &str| html.matches("data-filter-text=").count();
+    let (_, html) = w
+        .get(&format!("/environments?vaults={vaults}&parity=missing"))
+        .await;
+    assert_eq!(rows(&html), 100);
+    assert!(
+        html.contains("<span class=\"tile-n\">130</span><span class=\"tile-label\">Total secrets")
+    );
+    assert!(html.contains("Page 1 of 2, secrets 1 to 100"), "{html}");
+    let next = "/environments?vaults=kv-payments-dev%2Ckv-payments-prod&#38;q=&#38;tag=&#38;parity=missing&#38;page=2";
+    assert!(
+        html.contains(&format!("<a href=\"{next}\">Next</a>")),
+        "{html}"
+    );
+    let (_, html) = w.get(&next.replace("&#38;", "&")).await;
+    assert_eq!(rows(&html), 30);
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    assert!(csv.contains("s000") && csv.contains("s129"));
+}
+
+/// The comparison's own links stay with the vaults picked.
+#[tokio::test]
+async fn the_comparison_links_keep_its_vaults() {
+    let w = multi_world(&[]).await;
+    let (_, html) = w
+        .get("/environments?vaults=kv-payments-dev,kv-payments-prod&q=nothing-like-this")
+        .await;
+    for path in ["/environments/set", "/environments"] {
+        assert!(
+            html.contains(&format!(
+                "href=\"{path}?vaults=kv-payments-dev%2Ckv-payments-prod\""
+            )),
+            "{path}"
+        );
+    }
+}
+
+/// A vault whose write got no clear answer is its own outcome, neither
+/// written nor "not written", with a link to check.
+#[tokio::test]
+async fn a_vault_with_no_clear_answer_is_unknown() {
+    let w = multi_world(&[]).await;
+    w.dev.fail_each.lock().unwrap().push((
+        Method::PUT,
+        "/secrets/db-pass".into(),
+        500,
+        "InternalServerError",
+    ));
+    let fields = [
+        ("vaults", "kv-payments-dev,kv-payments-test"),
+        ("name", "db-pass"),
+        ("env-vault-1", "kv-payments-dev"),
+        ("env-val-1", "NewDev!11"),
+        ("env-vault-2", "kv-payments-test"),
+        ("env-val-2", "NewTest!22"),
+        ("enabled", "1"),
+    ];
+    let (status, html) = w.post("/environments/set", &fields).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("1 environment written, 1 unknown."), "{html}");
+    assert!(html.contains(">Unknown<"), "{html}");
+    assert!(
+        html.contains("<a href=\"/v/kv-payments-dev/secrets/db-pass\">Open in kv-payments-dev</a>"),
+        "{html}"
+    );
+}
+
+/// The form never promises a write the save will refuse, and a name a
+/// certificate holds isn't "missing".
+#[tokio::test]
+async fn names_that_cannot_be_set_here_say_so_before_the_save() {
+    let w = multi_world(&[]).await;
+    w.dev.put("web-tls", "plain");
+    w.test.put_with("web-tls", "{}", |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+    });
+    w.prod.add_cert("web-tls", true, "UEZY");
+    let vaults = "kv-payments-dev,kv-payments-test,kv-payments-prod";
+    let (_, html) = w
+        .get(&format!("/environments/set?vaults={vaults}&name=web-tls"))
+        .await;
+    assert_eq!(html.matches("will add a new version").count(), 1, "{html}");
+    assert!(!html.contains("will create"), "{html}");
+    assert!(html.contains("Exists as a Login secret"), "{html}");
+    assert!(
+        html.contains("Belongs to a certificate, so it can"),
+        "{html}"
+    );
+
+    let (_, html) = w.get(&format!("/environments?vaults={vaults}")).await;
+    assert!(
+        html.contains("href=\"/v/kv-payments-prod/certificates/web-tls\""),
+        "{html}"
+    );
+    assert!(!html.contains(">Missing</span></div>"), "{html}");
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    assert!(csv.contains("Belongs to a certificate"), "{csv}");
+    assert!(!csv.contains("Missing"), "{csv}");
+    // Held by certificates everywhere: still not "will create".
+    let (_, html) = w
+        .get("/environments/set?vaults=kv-payments-prod&name=WEB-TLS")
+        .await;
+    assert!(
+        html.contains("Belongs to a certificate, so it can"),
+        "{html}"
+    );
+}
+
+/// With an owner required, a blank Owner keeps each vault's own. It is only
+/// refused where there is none to keep.
+#[tokio::test]
+async fn a_required_owner_can_be_the_one_each_vault_has() {
+    let w = multi_world(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    for (kv, owner) in [(&w.dev, "dev@example.com"), (&w.prod, "ops@example.com")] {
+        kv.put_with("db-pass", "old", |v| {
+            v.tags.insert("owner".into(), owner.into());
+        });
+    }
+    w.test.put("db-pass", "old");
+    let fields = |names: &'static [&'static str]| {
+        let mut f = vec![
+            (
+                "vaults",
+                "kv-payments-dev,kv-payments-test,kv-payments-prod",
+            ),
+            ("name", "db-pass"),
+            ("enabled", "1"),
+        ];
+        let ids = [
+            ("env-vault-1", "env-val-1", "New!1"),
+            ("env-vault-2", "env-val-2", "New!2"),
+            ("env-vault-3", "env-val-3", "New!3"),
+        ];
+        for (name, (vault, val, value)) in names.iter().zip(ids) {
+            f.push((vault, *name));
+            f.push((val, value));
+        }
+        f
+    };
+    // One of the three has none to keep: nothing is written anywhere.
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &fields(&["kv-payments-dev", "kv-payments-test", "kv-payments-prod"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("db-pass has none to keep in kv-payments-test."),
+        "{html}"
+    );
+    assert_eq!(w.dev.version_count("db-pass"), 1);
+    // The other two keep their own.
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &fields(&["kv-payments-dev", "kv-payments-prod"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("2 environments written"), "{html}");
+    let owner = |kv: &KvState| kv.current("db-pass").unwrap().tags["owner"].clone();
+    assert_eq!(owner(&w.dev), "dev@example.com");
+    assert_eq!(owner(&w.prod), "ops@example.com");
+}
+
+/// The masked box is one line, so a browser joins a pasted PEM key's lines.
+/// That is refused rather than stored broken.
+#[tokio::test]
+async fn a_pem_key_that_lost_its_line_breaks_is_refused() {
+    let w = multi_world(&[]).await;
+    let set = async |value: &str| {
+        let fields = [
+            ("vaults", "kv-payments-dev"),
+            ("name", "signing"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", value),
+            ("enabled", "1"),
+        ];
+        w.post("/environments/set", &fields).await
+    };
+    let (status, html) = set("-----BEGIN PRIVATE KEY----- MIIEabc -----END PRIVATE KEY-----").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("lost its line breaks"), "{html}");
+    assert!(!html.contains("MIIEabc"), "never the value");
+    assert!(w.dev.current("signing").is_none());
+    // A whole one, from something other than a browser's box, is fine.
+    let whole = "-----BEGIN PRIVATE KEY-----\nMIIEabc\n-----END PRIVATE KEY-----\n";
+    let (status, _) = set(whole).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.dev.current("signing").unwrap().value, whole);
+    // On one line on purpose, with its breaks written out, as in a service
+    // account's JSON.
+    let json =
+        r#"{"private_key": "-----BEGIN PRIVATE KEY-----\nMIIEabc\n-----END PRIVATE KEY-----\n"}"#;
+    let (status, _) = set(json).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.dev.current("signing").unwrap().value, json);
+}
+
+/// A saved comparison says which of its vaults it left out, on the page and
+/// in the file, so it never looks whole without them.
+#[tokio::test]
+async fn vaults_left_out_of_a_comparison_are_named() {
+    let w = multi_world(&[]).await;
+    w.dev.put("db-pass", "x");
+    let vaults = "kv-payments-dev,KV-GONE,kv-gone,kv-payments-dev,not%20a%20name";
+    let (status, html) = w.get(&format!("/environments?vaults={vaults}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Not compared, because it isn't one"),
+        "{html}"
+    );
+    assert_eq!(
+        html.matches("<span class=\"item-name\">KV-GONE</span>")
+            .count(),
+        1
+    );
+    let (_, csv) = w.get(&format!("/environments.csv?vaults={vaults}")).await;
+    let last = csv.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("KV-GONE,NOT READ,Not one of the vaults you can see"),
+        "{csv}"
+    );
+    assert_eq!(csv.matches("NOT READ").count(), 1, "{csv}");
+
+    // The page's own links ask for the same vaults, so the file it offers
+    // and the page a filter leads to still name what is left out.
+    let link = |html: &str, start: &str| {
+        let at = html.find(&format!("href=\"{start}")).expect(start) + "href=\"".len();
+        html[at..at + html[at..].find('"').unwrap()].replace("&#38;", "&")
+    };
+    let (_, csv) = w.get(&link(&html, "/environments.csv?")).await;
+    assert!(csv.contains("KV-GONE,NOT READ"), "{csv}");
+    let (_, filtered) = w
+        .get(&link(&html, "/environments?vaults=").replace("parity=", "parity=missing"))
+        .await;
+    assert!(filtered.contains("Not compared, because it isn't one"));
+    let (_, cleared) = w.get(&link(&filtered, "/environments?vaults=")).await;
+    assert!(cleared.contains("Not compared, because it isn't one"));
+    // The filter form sends them too.
+    assert!(html.contains("name=\"vaults\" value=\"kv-payments-dev,KV-GONE\""));
+}
+
+fn without_tags(html: &str) -> String {
+    let tag = regex::Regex::new("<[^>]+>").unwrap();
+    tag.replace_all(html, "").into_owned()
+}
+
+/// A group by name, in any case, and the cap: the vaults past it are named
+/// on the page and in the file, and production can be among them.
+#[tokio::test]
+async fn a_group_can_be_picked_and_a_large_one_is_capped() {
+    let w = multi_world(&[]).await;
+    w.dev.put("db-pass", "x");
+    let (_, html) = w.get("/environments?group=PAYMENTS").await;
+    assert!(html.contains("aria-current=\"page\">payments "));
+    assert!(html.contains(">db-pass<"));
+    let (_, html) = w.get("/environments?group=nothing").await;
+    assert!(html.contains("No vaults selected"), "{html}");
+
+    let rows = (0..9)
+        .map(|i| {
+            let mut v = support::vault_row(&format!("kv-app{i}"), "sub-nonprod", true);
+            v["tags"] = json!({"app": "big", "env": if i == 4 { "prod" } else { "dev" }});
+            v
+        })
+        .collect();
+    *w.arm.state.vaults.lock().unwrap() = rows;
+    let (_, html) = w.get("/environments?group=big").await;
+    let text = without_tags(&html);
+    let said = "Showing the first 8 vaults in this selection. Not compared: kv-app4. Use";
+    assert!(text.contains(said), "{text}");
+    assert!(
+        html.contains("href=\"/environments.csv?group=big&#38;"),
+        "{html}"
+    );
+    let (_, csv) = w.get("/environments.csv?group=big").await;
+    assert!(
+        csv.contains("kv-app4,NOT READ,Past the 8 vaults one comparison holds"),
+        "{csv}"
+    );
+
+    // With no groups it is every vault: too many to name them all.
+    let rows = (10..33).map(|i| support::vault_row(&format!("kv-{i}"), "sub-nonprod", true));
+    *w.arm.state.vaults.lock().unwrap() = rows.collect();
+    let (_, html) = w.get("/environments").await;
+    let text = without_tags(&html);
+    assert!(text.contains("Not compared: kv-18, kv-19, "), "{text}");
+    assert!(text.contains(", kv-29 and 3 more. Use"), "{text}");
 }

@@ -44,6 +44,9 @@ param notifyDomain string
 @description('Where ACS keeps its data at rest. One of the ACS data locations, such as Australia, Europe or United States.')
 param dataLocation string = 'Australia'
 
+@description('For your own domain: its DNS records are verified. Azure refuses to link one before that, so the first deployment, which makes the domain, leaves it unlinked. An Azure-managed domain is always linked.')
+param domainVerified bool = true
+
 @description('Principal (object) ID of Keyring\'s user-assigned managed identity. It gets the two-action custom role on the Communication Services resource, and nothing else.')
 param identityPrincipalId string
 
@@ -80,7 +83,7 @@ resource communication 'Microsoft.Communication/communicationServices@2023-04-01
   tags: tags
   properties: {
     dataLocation: dataLocation
-    linkedDomains: [domain.id]
+    linkedDomains: azureManaged || domainVerified ? [domain.id] : []
   }
 }
 

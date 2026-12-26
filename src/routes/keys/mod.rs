@@ -5,7 +5,6 @@ pub(super) mod delete;
 pub(super) mod edit;
 
 use askama::Template;
-use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -14,18 +13,17 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::keys::{KeyBundle, KeyItem, KeysApi, RotationPolicy};
+use crate::azure::keys::{KeyBundle, KeyItem, KeysApi, RotateAt, RotationPolicy, iso_words};
 use crate::azure::secrets::{ExpiryState, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, PageError, PageResult, Problem};
-use crate::routes::forms::ToggleForm;
 use crate::routes::hints::Action;
-use crate::routes::items::{CommonListFilter, ItemMeta, tag_suggestions};
-use crate::routes::lifecycle::{Kind, redirect_with};
+use crate::routes::items::{CommonListFilter, ItemMeta, ShowOption, tag_suggestions};
+use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
-use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{self, azure_problem, checked_name, vault_path};
 
 /// The page for a key that belongs to a certificate. Key Vault makes and
 /// changes these keys itself, so Keyring won't change them directly.
@@ -38,10 +36,10 @@ pub(super) fn managed_problem(shell: Shell, vault: &str, name: &str) -> Halt {
             "This key belongs to a certificate",
             format!("This key belongs to the certificate {name}. Change it from the certificate."),
         )
-        .with_next(NextStep::Retry(vault_path(
-            vault,
-            &format!("/certificates/{name}"),
-        ))),
+        .with_next(NextStep::Go {
+            url: vault_path(vault, &format!("/certificates/{name}")),
+            label: "Open the certificate",
+        }),
     )
     .into()
 }
@@ -108,6 +106,10 @@ pub(super) struct KeyRow {
     pub expires: String,
     pub expires_note: String,
     pub expiry: ExpiryState,
+    /// Its start date, with how far off, when it has one that is still to
+    /// come. Until then Key Vault won't sign, encrypt or wrap with it. Set
+    /// outside Keyring.
+    pub starts: Option<String>,
     /// Tags, without the description, owner and notify.
     pub tags: Vec<(String, String)>,
     /// The note in the `description` tag, or empty.
@@ -130,7 +132,7 @@ impl KeyRow {
 
     pub(super) fn from_item(k: &KeyItem, now: i64) -> Self {
         let a = &k.attributes;
-        let meta = ItemMeta::from_item(k.name(), k.tags());
+        let meta = ItemMeta::from_item(k.name(), k.tags(), "");
         Self {
             name: k.name().to_owned(),
             version: k.version().to_owned(),
@@ -144,6 +146,10 @@ impl KeyRow {
                 .map(|e| dates::relative_days(e, now))
                 .unwrap_or_default(),
             expiry: a.expiry_state(now),
+            starts: a.not_before.filter(|n| *n > now).map(|n| {
+                let left = dates::relative_days(n, now);
+                format!("{} ({left})", dates::format_datetime(n))
+            }),
             tags: meta.tags,
             description: meta.description,
             owners: meta.owners,
@@ -165,6 +171,10 @@ impl KeyRow {
 pub(super) struct KeyFilter {
     #[serde(flatten)]
     pub common: CommonListFilter,
+    /// `expiring` (within 30 days, not yet expired), `expired` or
+    /// `disabled`.
+    #[serde(default)]
+    pub show: String,
     #[serde(default)]
     pub page: Option<usize>,
 }
@@ -173,14 +183,22 @@ impl KeyFilter {
     pub(super) fn matches(&self, r: &KeyRow, upn: Option<&str>) -> bool {
         self.common
             .matches(&r.filter_text, &r.filter_tags, &r.owners, None, upn)
+            && match self.show.as_str() {
+                "expiring" => r.is_expiring(),
+                "expired" => r.is_expired(),
+                "disabled" => !r.enabled,
+                "ownerless" => r.owners.is_ownerless() && !r.managed,
+                _ => true,
+            }
     }
 
     fn page_url(&self, vault: &str, page: usize) -> String {
-        self.common.page_url(vault, "/keys", "", page)
+        let extra = format!("&show={}", crate::auth::return_to::encode(&self.show));
+        self.common.page_url(vault, "/keys", &extra, page)
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.common.is_empty()
+        self.common.is_empty() && self.show.is_empty()
     }
 }
 
@@ -192,7 +210,12 @@ struct ListPage {
     vault: String,
     rows: Vec<KeyRow>,
     total: usize,
+    expired: usize,
+    expiring: usize,
+    disabled: usize,
+    managed: usize,
     filter: KeyFilter,
+    show_options: Vec<ShowOption>,
     pager: Pager,
     /// Suggestions for the tag filter, from this vault's keys.
     tag_options: Vec<String>,
@@ -208,6 +231,9 @@ pub(super) async fn list(
     Query(filter): Query<KeyFilter>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
+    if let Some(item) = vault_ctx::open_by_name(Kind::Key, &vault, &filter.common.open) {
+        return Ok(item);
+    }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
         list_api.list(),
@@ -216,11 +242,13 @@ pub(super) async fn list(
     let items = match items {
         Ok(i) => i,
         Err(e) => {
-            return Err(azure_problem(
+            return Err(vault_ctx::list_problem(
                 shell,
                 &e,
                 Need::ReadKeys,
-                &vault_path(&vault, "/keys"),
+                Kind::Key,
+                &vault,
+                &filter.common.open,
             ));
         }
     };
@@ -231,6 +259,10 @@ pub(super) async fn list(
         .map(|k| KeyRow::from_item(k, now).mark_stale(after, now))
         .collect();
     let total = all.len();
+    let expired = all.iter().filter(|r| r.is_expired()).count();
+    let expiring = all.iter().filter(|r| r.is_expiring()).count();
+    let disabled = all.iter().filter(|r| !r.enabled).count();
+    let managed = all.iter().filter(|r| r.managed).count();
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
@@ -243,6 +275,16 @@ pub(super) async fn list(
     let (rows, pager) = paginate(matching, filter.page, "keys", |p| {
         filter.page_url(&vault, p)
     });
+    let show_options = ShowOption::list(
+        &[
+            ("", "All keys"),
+            ("expiring", "Expiring within 30 days"),
+            ("expired", "Expired"),
+            ("disabled", "Disabled"),
+            ("ownerless", "No owner"),
+        ],
+        &filter.show,
+    );
     Ok(render(&ListPage {
         hints,
         pager,
@@ -250,7 +292,12 @@ pub(super) async fn list(
         vault,
         rows,
         total,
+        expired,
+        expiring,
+        disabled,
+        managed,
         filter,
+        show_options,
         tag_options,
         tag_suggest,
     })
@@ -262,21 +309,28 @@ pub(super) struct RotationView {
     pub notify_before: String,
     pub expiry: String,
     pub any: bool,
+    /// It goes by an expiry date that the current version doesn't have.
+    pub stuck: bool,
 }
 
 impl RotationView {
-    fn from_policy(p: &RotationPolicy) -> Self {
-        let days = |d: Option<u32>| d.map(|d| format!("{d} days")).unwrap_or_default();
-        let rotate_after = match (p.rotate_after_days(), p.rotate_before_expiry_days()) {
-            (Some(d), _) => format!("{d} days after each version is made"),
-            (_, Some(d)) => format!("{d} days before each version expires"),
-            _ => String::new(),
+    fn from_policy(p: &RotationPolicy, expires: bool) -> Self {
+        let words = |d: Option<&str>| d.map(iso_words).unwrap_or_default();
+        let rotate_after = match p.rotate_at() {
+            Some(RotateAt::AfterCreate(d)) => {
+                format!("{} after each version is made", iso_words(&d))
+            }
+            Some(RotateAt::BeforeExpiry(d)) => {
+                format!("{} before each version expires", iso_words(&d))
+            }
+            None => String::new(),
         };
         Self {
             any: !p.is_key_vault_default()
                 && (!p.lifetime_actions.is_empty() || p.expiry().is_some()),
-            notify_before: days(p.notify_before_days()),
-            expiry: days(p.expiry_days()),
+            notify_before: words(p.notify_before()),
+            expiry: words(p.expiry()),
+            stuck: !rotate_after.is_empty() && !p.rotates(expires),
             rotate_after,
         }
     }
@@ -377,7 +431,13 @@ pub(super) async fn detail(
         }
     };
     let (rotation, rotation_note) = match rotation {
-        Ok(p) => (Some(RotationView::from_policy(&p)), None),
+        Ok(p) => (
+            Some(RotationView::from_policy(
+                &p,
+                bundle.attributes.expires.is_some(),
+            )),
+            None,
+        ),
         Err(AzureError::Status { status: 404, .. }) => (None, None),
         Err(e) => {
             tracing::warn!(vault = %vault, key = %name, error = %e, "couldn't read key rotation policy");
@@ -386,7 +446,7 @@ pub(super) async fn detail(
                 Some(section_note(
                     &e,
                     "the rotation policy",
-                    Need::ManageKeys.role(),
+                    Need::ReadKeys.role(),
                 )),
             )
         }
@@ -411,56 +471,23 @@ pub(super) async fn detail(
     .into_response())
 }
 
-/// Ask before disabling. A key that belongs to a certificate is refused
-/// here too.
-pub(super) async fn disable_form(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let (checked, used_by) = tokio::join!(
-        unmanaged_key(&state, &session, &vault, &name, shell),
-        crate::routes::used_by::for_item(&state, &session, &vault, Kind::Key, &name),
-    );
-    let (_, shell) = checked?;
-    Ok(crate::routes::lifecycle::disable_page(
-        shell,
-        &vault,
-        Kind::Key,
-        &name,
-        used_by,
-    ))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Enable or disable the current version, like the secrets page does.
-pub(super) async fn toggle(
-    State(state): State<AppState>,
-    session: CurrentSession,
-    shell: Shell,
-    Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<ToggleForm>,
-) -> PageResult {
-    let (vault, shell) = current_vault(&session, shell, &vault)?;
-    let (name, shell) = checked_name(&name, shell)?;
-    let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(enable) = f.enable() else {
-        return Err(PageError::new(shell, Problem::not_found()).into());
-    };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (bundle, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
-    let path = vault_path(&vault, &format!("/keys/{name}"));
-    let body = crate::azure::secrets::UpdateProperties::enabled(enable);
-    match guard
-        .write(api(&state, &session, &vault).update(&name, bundle.version(), &body))
-        .await
-    {
-        Ok(_) => {
-            let done = if enable { "Enabled" } else { "Disabled" };
-            Ok(redirect_with(&state, &path, format!("{done} {name}.")))
-        }
-        Err(e) => Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
+    /// A key is active from its start, that second included.
+    #[test]
+    fn a_key_starts_later_only_until_it_starts() {
+        let now = 1_790_000_000;
+        let starts = |nbf: i64| {
+            let item = serde_json::json!({
+                "kid": "https://kv.vault.azure.net/keys/k",
+                "attributes": {"enabled": true, "nbf": nbf},
+            });
+            KeyRow::from_item(&serde_json::from_value(item).unwrap(), now).starts
+        };
+        assert_eq!(starts(now - 1), None);
+        assert_eq!(starts(now), None);
+        assert!(starts(now + 1).is_some());
     }
 }

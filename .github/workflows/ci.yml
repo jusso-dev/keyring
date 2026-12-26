@@ -239,6 +239,11 @@ jobs:
           done
           exit $status
 
+      # A build doesn't run a template's own rules, such as the one that
+      # Keyring is never open to the whole internet. This does, on the runner.
+      - name: Check what the templates refuse and make
+        run: python3 tools/bicep/check.py
+
   terraform:
     name: terraform validate
     runs-on: ubuntu-24.04

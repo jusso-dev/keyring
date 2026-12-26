@@ -3,8 +3,8 @@
 //! Nothing here is written to disk. Restarting Keyring signs everyone out.
 //! Running more than one copy needs sticky sessions.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,12 +26,13 @@ pub const PENDING_UPLOAD_TTL: Duration = Duration::from_secs(10 * 60);
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How long a vault's list of names and properties is reused by search and
-/// the expiry dashboard before Key Vault is asked again.
+/// the expiry dashboard before Key Vault is asked again, and how long the
+/// list of vaults is before Resource Graph is.
 pub const LIST_TTL: Duration = Duration::from_secs(60);
 
-/// How long the signed-in person's own permissions at a scope are reused
-/// to grey out buttons before ARM is asked again. See
-/// [`crate::routes::hints`].
+/// Most one-use forms a session remembers having acted on.
+const MAX_SPENT_FORMS: usize = 100;
+
 /// Most sessions one person (by object ID, else `sub`) has at once. A new
 /// sign-in past this ends their session idle the longest, so a script that
 /// signs in over and over can't fill memory, and an old session left on
@@ -40,7 +41,14 @@ pub const MAX_SESSIONS_PER_USER: usize = 20;
 /// Most sessions in all. Past this, once expired ones are gone, the
 /// session idle the longest is ended.
 pub const MAX_SESSIONS: usize = 10_000;
+
+/// How long the signed-in person's own permissions at a scope are reused
+/// to grey out buttons before ARM is asked again. See
+/// [`crate::routes::hints`].
 pub const PERMISSIONS_TTL: Duration = Duration::from_secs(5 * 60);
+/// Most scopes whose permissions one session keeps. Each item's page has its
+/// own, whether or not there is an item.
+const MAX_SCOPES: usize = 500;
 
 /// The person's permissions at one scope, as last read. `None` means
 /// "don't hint": an access policy vault, where they don't cover data
@@ -95,6 +103,12 @@ pub struct PendingImport {
     /// Rows the preview showed that won't be written, with why.
     pub skipped: Vec<SkippedSecret>,
     pub created: Instant,
+}
+
+/// A short name for a claims challenge, to know it again by. The challenge
+/// itself can be 4 KB, too much to carry round in a cookie.
+pub fn challenge_tag(claims: &str) -> String {
+    super::crypto::short_tag(claims)
 }
 
 /// A row of an import that won't be written. Never holds the value.
@@ -205,7 +219,6 @@ pub struct UserTokens {
     pub refresh_token: Option<Secret>,
 }
 
-/// One signed-in session.
 /// What the next sign-in asks Entra for after a refusal (#294).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignInRecovery {
@@ -241,12 +254,21 @@ struct ListCache {
     map: HashMap<String, CachedList>,
 }
 
+struct CachedVaults {
+    read_at: Instant,
+    vaults: Arc<Vec<crate::azure::vaults::Vault>>,
+}
+
+/// The generation a list of vaults was asked under, and the list.
+type ToldVaults = (u64, Arc<Vec<crate::azure::vaults::Vault>>);
+
 #[derive(Default)]
 struct PermissionsCache {
     generation: u64,
     map: HashMap<String, CachedPermissions>,
 }
 
+/// One signed-in session.
 pub struct Session {
     browse: Mutex<Option<BrowseCache>>,
     pub user: User,
@@ -269,12 +291,21 @@ pub struct Session {
     /// challenge from one refusal is never sent for another, and
     /// `/auth/start` reads both parts at once. See [`SignInRecovery`].
     recovery: Mutex<Option<SignInRecovery>>,
-    /// This session came from a sign-in that asked Entra for MFA, and no
-    /// on-behalf-of exchange has worked since. Set by the sign-in callback
-    /// from the sealed login cookie, never from the request; cleared by the
-    /// first exchange that works. While set, an MFA refusal shows a page
-    /// instead of looping.
-    mfa_asked: AtomicBool,
+    /// When a new sign-in was last what a refusal wanted.
+    sign_in_wanted: Mutex<Option<Instant>>,
+    /// The services, one bit each, that no on-behalf-of exchange has worked for
+    /// since this session's sign-in asked Entra for MFA. All of them are set by
+    /// the sign-in callback, from the sealed login cookie and never from the
+    /// request, and each is cleared by its own first exchange that works. While
+    /// a service's is set, its MFA refusal shows a page instead of looping.
+    mfa_asked: AtomicU8,
+    /// The same, for as long as the session lasts: what a service such as
+    /// Azure Resource Manager wants is known only once it is asked, after the
+    /// exchange for its token has worked.
+    signed_in_for_mfa: AtomicBool,
+    /// The tag ([`challenge_tag`]) of the service's own challenge that this
+    /// session's sign-in passed on to Entra, if any.
+    challenge_asked: Mutex<Option<String>>,
     /// `acrs` and `auth_time` from the verified ID token, for step-up. See
     /// [`crate::auth::step_up`].
     sign_in: Mutex<SignInFacts>,
@@ -282,6 +313,9 @@ pub struct Session {
     pending_upload: Mutex<Option<PendingUpload>>,
     /// A secrets import between "preview" and "import". Memory only.
     pending_import: Mutex<ImportSlot>,
+    /// One-use forms acted on already, the latest last.
+    /// See [`Self::take_form`].
+    spent_forms: Mutex<VecDeque<String>>,
     /// Each vault's list, read in full, for [`LIST_TTL`], with a generation
     /// counter so a read started before a change can't put its stale answer
     /// back. See [`CachedList`].
@@ -290,6 +324,14 @@ pub struct Session {
     /// [`PERMISSIONS_TTL`], with a generation counter so a read started before
     /// a drop can't put its stale answer back.
     permissions: Mutex<PermissionsCache>,
+    /// The vaults the person can see, as last listed, for [`LIST_TTL`].
+    /// Dropped with the permissions, and under the same generation: a role
+    /// may show more vaults, or fewer.
+    vaults: Mutex<Option<CachedVaults>>,
+    /// Held while the vaults are listed, for others who want the same list
+    /// to wait for it. Inside is what they waited for, with the generation it
+    /// was asked under. See [`crate::azure::vaults::recent_vaults`].
+    pub(crate) listing_vaults: tokio::sync::Mutex<Option<ToldVaults>>,
     tokens: Mutex<UserTokens>,
     created: Instant,
     /// Nanoseconds since [`created`](Self::created) when last touched.
@@ -331,6 +373,30 @@ impl Session {
         }
     }
 
+    /// Entra or a service refused, and a new sign-in is what it wants. That
+    /// one must follow this session, not a sign-out: what to ask for is in
+    /// [`Self::recovery`].
+    pub fn want_sign_in(&self) {
+        *lock(&self.sign_in_wanted) = Some(Instant::now());
+    }
+
+    /// PIM or Azure wants multifactor authentication in the sign-in. Has the
+    /// next one ask for it, unless this one did: then another would only lead
+    /// back here, and this is false.
+    pub fn want_mfa(&self) -> bool {
+        if self.signed_in_for_mfa() {
+            return false;
+        }
+        self.set_recovery(None, true);
+        self.want_sign_in();
+        true
+    }
+
+    /// True if one was wanted at `since` or after it.
+    pub fn sign_in_wanted_since(&self, since: Instant) -> bool {
+        lock(&self.sign_in_wanted).is_some_and(|at| at >= since)
+    }
+
     pub fn claims_challenge(&self) -> Option<String> {
         self.recovery().and_then(|r| r.claims)
     }
@@ -339,20 +405,47 @@ impl Session {
     /// sign-in callback only.
     pub fn set_mfa_asked(&self) {
         self.mfa_asked
+            .store(u8::MAX, std::sync::atomic::Ordering::Relaxed);
+        self.signed_in_for_mfa
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// An exchange worked: the MFA sign-in did its job, so a later MFA
-    /// refusal is a new one and gets "Sign in again" with the MFA ask.
-    pub fn clear_mfa_asked(&self) {
-        self.mfa_asked
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+    /// True if this session's sign-in asked Entra for MFA.
+    pub fn signed_in_for_mfa(&self) -> bool {
+        self.signed_in_for_mfa
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// True if this session's sign-in asked Entra for MFA and no exchange
-    /// has worked since.
-    pub fn mfa_asked(&self) -> bool {
-        self.mfa_asked.load(std::sync::atomic::Ordering::Relaxed)
+    /// The challenge that the sign-in asked Entra to meet, from the sealed
+    /// sign-in cookie. Called by the sign-in callback only.
+    pub fn set_challenge_asked(&self, tag: Option<String>) {
+        *lock(&self.challenge_asked) = tag;
+    }
+
+    /// This session's sign-in asked Entra to meet these very `claims`. One
+    /// before it may have, but its tokens are gone.
+    pub fn was_challenged_with(&self, claims: &str) -> bool {
+        lock(&self.challenge_asked).as_ref() == Some(&challenge_tag(claims))
+    }
+
+    /// An exchange for this service worked: the MFA sign-in did its job there,
+    /// so a later MFA refusal by it is a new one and gets "Sign in again" with
+    /// the MFA ask.
+    pub fn clear_mfa_asked(&self, service: usize) {
+        self.mfa_asked
+            .fetch_and(!(1 << service), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// True if this session's sign-in asked Entra for MFA and no exchange for
+    /// `service` has worked since. `None` for the person's own token: true
+    /// until an exchange for any service has worked. After that the sign-in did
+    /// its job, and what Entra asks for now is new.
+    pub fn mfa_asked(&self, service: Option<usize>) -> bool {
+        let left = self.mfa_asked.load(std::sync::atomic::Ordering::Relaxed);
+        match service {
+            Some(s) => left & (1 << s) != 0,
+            None => left == u8::MAX,
+        }
     }
 
     /// How the person signed in, from the verified ID token.
@@ -371,8 +464,10 @@ impl Session {
         *lock(&self.pending_upload) = Some(upload);
     }
 
-    pub fn forget_pending_upload(&self) {
-        lock(&self.pending_upload).take();
+    /// Drop any upload waiting in this session. False when there was none:
+    /// it may have been sent already.
+    pub fn forget_pending_upload(&self) -> bool {
+        lock(&self.pending_upload).take().is_some()
     }
 
     fn matching_upload<'a>(
@@ -436,11 +531,12 @@ impl Session {
     }
 
     /// Drop any import waiting in this session, and any preview still
-    /// running: one that finishes later isn't kept.
-    pub fn forget_pending_import(&self) {
+    /// running: one that finishes later isn't kept. False when none was
+    /// waiting: it may have been sent already.
+    pub fn forget_pending_import(&self) -> bool {
         let mut slot = lock(&self.pending_import);
         slot.generation = slot.generation.wrapping_add(1);
-        slot.import = None;
+        slot.import.take().is_some()
     }
 
     /// Remember the chosen vault. The caller checks the name is valid.
@@ -486,6 +582,31 @@ impl Session {
         {
             v.id = Some(id);
         }
+    }
+
+    /// Take the one-use `id` of a form, just before doing what it asks.
+    /// False when it was taken before: a browser sends a form again when
+    /// somebody reloads the page that answered it, or goes back to it.
+    pub(crate) fn take_form(&self, id: &str) -> bool {
+        let mut spent = lock(&self.spent_forms);
+        if spent.iter().any(|s| s == id) {
+            return false;
+        }
+        if spent.len() >= MAX_SPENT_FORMS {
+            spent.pop_front();
+        }
+        spent.push_back(id.to_owned());
+        true
+    }
+
+    /// Give a form's one-use `id` back: nothing it asked for was done, so it
+    /// may be sent again.
+    pub(crate) fn release_form(&self, id: &str) {
+        lock(&self.spent_forms).retain(|s| s != id);
+    }
+
+    pub(crate) fn form_is_spent(&self, id: &str) -> bool {
+        lock(&self.spent_forms).iter().any(|s| s == id)
     }
 
     /// The list read from `vault` within the last [`LIST_TTL`], if any.
@@ -582,11 +703,43 @@ impl Session {
             .map(|c| c.perms.clone())
     }
 
-    /// Drop every permission read, after a role was turned on or off.
+    /// Drop every permission read, and the list of vaults, after a role was
+    /// turned on or off.
     pub(crate) fn forget_permissions(&self) {
         let mut cache = lock(&self.permissions);
         cache.generation = cache.generation.wrapping_add(1);
         cache.map.clear();
+        *lock(&self.vaults) = None;
+    }
+
+    /// The vaults the person can see, if they were listed within the last
+    /// [`LIST_TTL`].
+    pub(crate) fn cached_vaults_at(
+        &self,
+        now: Instant,
+    ) -> Option<Arc<Vec<crate::azure::vaults::Vault>>> {
+        lock(&self.vaults)
+            .as_ref()
+            .filter(|c| now.saturating_duration_since(c.read_at) < LIST_TTL)
+            .map(|c| c.vaults.clone())
+    }
+
+    /// Keep the list of vaults, unless the permissions were dropped since
+    /// `generation` was taken. See [`Self::keep_permissions_at`].
+    pub(crate) fn keep_vaults_at(
+        &self,
+        vaults: Arc<Vec<crate::azure::vaults::Vault>>,
+        now: Instant,
+        generation: u64,
+    ) {
+        // Held until the list is in place, so it can't be dropped between.
+        let cache = lock(&self.permissions);
+        if generation == cache.generation {
+            *lock(&self.vaults) = Some(CachedVaults {
+                read_at: now,
+                vaults,
+            });
+        }
     }
 
     /// Take this before reading permissions from Azure, and hand it to
@@ -608,6 +761,9 @@ impl Session {
         let mut cache = lock(&self.permissions);
         if generation != cache.generation {
             return;
+        }
+        if cache.map.len() >= MAX_SCOPES {
+            cache.map.clear();
         }
         cache.map.insert(
             scope.to_ascii_lowercase(),
@@ -635,6 +791,11 @@ impl Session {
         lock(&self.lists)
             .map
             .retain(|_, c| now.saturating_duration_since(c.read_at) < LIST_TTL);
+        lock(&self.vaults).take_if(|c| now.saturating_duration_since(c.read_at) >= LIST_TTL);
+        // Whoever waited for it has it by now.
+        if let Ok(mut told) = self.listing_vaults.try_lock() {
+            *told = None;
+        }
     }
 
     fn last_seen(&self) -> Instant {
@@ -731,8 +892,10 @@ impl Session {
     }
 
     /// True when the form's token is this session's, whichever vault it
-    /// was rendered for. Only for forms that don't act on a vault: signing
-    /// out and switching vaults.
+    /// was rendered for. Only for forms that aren't about the vault being
+    /// looked at: signing out, switching vaults, the generator, forgetting a
+    /// file; and Set across environments, which shows and names every vault
+    /// it writes to.
     pub fn csrf_matches_any(&self, presented: &str) -> bool {
         self.csrf_vault(presented).is_some()
     }
@@ -746,6 +909,15 @@ impl std::fmt::Debug for Session {
             .field("selected_vault", &self.selected_vault())
             .field("created", &self.created)
             .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// The person, whichever of their sessions this is: their object ID, or
+    /// `sub` without one. For limits on what one person can do; never shown.
+    pub(crate) fn who(&self) -> String {
+        let (is_oid, id) = owner_key(&self.user);
+        if is_oid { id } else { format!("sub:{id}") }
     }
 }
 
@@ -849,12 +1021,28 @@ impl SessionIndex {
     }
 }
 
-fn record_expired(session: &Session, sink: Option<&crate::audit::sink::AuditSink>) {
-    use crate::audit::{Action, AuditEvent, Outcome, record};
-    record(
-        AuditEvent::new(Action::SessionExpired, Outcome::Success).by(session),
-        sink,
-    );
+/// The reason code of a session ended by the same browser signing in again, as
+/// every step-up does.
+pub const REPLACED: &str = "replaced";
+/// The reason code of a session ended to make room for a new one. See
+/// [`MAX_SESSIONS_PER_USER`].
+pub const TOO_MANY_SESSIONS: &str = "too_many_sessions";
+
+/// The event for a session that ended other than by signing out: `why`, or
+/// `None` when it ran out of time.
+fn record_ended(
+    session: &Session,
+    why: Option<&'static str>,
+    sink: Option<&crate::audit::sink::AuditSink>,
+) {
+    crate::audit::record(ended(session, why), sink);
+}
+
+fn ended(session: &Session, why: Option<&'static str>) -> crate::audit::AuditEvent {
+    use crate::audit::{Action, AuditEvent, Outcome};
+    let mut ev = AuditEvent::new(Action::SessionExpired, Outcome::Success).by(session);
+    ev.reason_code = why.map(str::to_owned);
+    ev
 }
 
 fn rlock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -982,13 +1170,19 @@ impl SessionStore {
             azure_tokens: TokenCache::default(),
             selected_vault: Mutex::new(None),
             recovery: Mutex::new(None),
-            mfa_asked: AtomicBool::new(false),
+            sign_in_wanted: Mutex::new(None),
+            mfa_asked: AtomicU8::new(0),
+            signed_in_for_mfa: AtomicBool::new(false),
+            challenge_asked: Mutex::default(),
             sign_in: Mutex::new(SignInFacts::default()),
             pending_upload: Mutex::new(None),
             pending_import: Mutex::new(ImportSlot::default()),
+            spent_forms: Mutex::new(VecDeque::new()),
             lists: Mutex::new(ListCache::default()),
             browse: Mutex::new(None),
             permissions: Mutex::new(PermissionsCache::default()),
+            vaults: Mutex::new(None),
+            listing_vaults: tokio::sync::Mutex::new(None),
             tokens: Mutex::new(tokens),
             created: now,
             last_seen_ns: AtomicU64::new(0),
@@ -1014,8 +1208,11 @@ impl SessionStore {
             idx.insert(id.clone(), session.clone());
             (expired, evicted)
         };
-        for s in expired.iter().chain(&evicted) {
-            record_expired(s, self.sink());
+        for s in &expired {
+            record_ended(s, None, self.sink());
+        }
+        for s in &evicted {
+            record_ended(s, Some(TOO_MANY_SESSIONS), self.sink());
         }
         if !evicted.is_empty() {
             tracing::info!(
@@ -1037,13 +1234,8 @@ impl SessionStore {
             let removed = wlock(&self.sessions).remove(id);
             if let Some(session) = removed {
                 // Found by the browser that holds it, so its details belong.
-                use crate::audit::{Action, AuditEvent, Outcome, from_this_browser, record};
-                record(
-                    from_this_browser(
-                        AuditEvent::new(Action::SessionExpired, Outcome::Success).by(&session),
-                    ),
-                    self.sink(),
-                );
+                use crate::audit::{from_this_browser, record};
+                record(from_this_browser(ended(&session, None)), self.sink());
             }
             return None;
         }
@@ -1069,7 +1261,17 @@ impl SessionStore {
             s.drop_stale_permissions(now);
         }
         for s in &expired {
-            record_expired(s, self.sink());
+            record_ended(s, None, self.sink());
+        }
+    }
+
+    /// End the session that a new sign-in in the same browser takes the place
+    /// of, if there is one.
+    pub fn replace(&self, id: &str) {
+        if let Some(old) = self.remove(id) {
+            use crate::audit::{from_this_browser, record};
+            let why = (!old.expired_at(Instant::now())).then_some(REPLACED);
+            record(from_this_browser(ended(&old, why)), self.sink());
         }
     }
 
@@ -1108,6 +1310,24 @@ pub(crate) mod tests {
             expires_at: SystemTime::now() + Duration::from_secs(3600),
             refresh_token: Some(Secret::new("refresh-token-value")),
         }
+    }
+
+    /// The guard is there so that a sign-in with MFA can't lead back to itself.
+    /// For the person's own token it is over once that sign-in has worked for
+    /// any service, however many others were never asked.
+    #[test]
+    fn the_mfa_guard_ends_when_the_sign_in_has_worked() {
+        let store = SessionStore::default();
+        let id = store.create(user(), tokens());
+        let s = store.get(&id).unwrap();
+        assert!(!s.mfa_asked(None) && !s.mfa_asked(Some(1)));
+        s.set_mfa_asked();
+        assert!(s.mfa_asked(None) && s.mfa_asked(Some(0)) && s.mfa_asked(Some(3)));
+        s.clear_mfa_asked(2);
+        assert!(!s.mfa_asked(None));
+        assert!(!s.mfa_asked(Some(2)));
+        assert!(s.mfa_asked(Some(0)), "it never worked there");
+        assert!(s.signed_in_for_mfa());
     }
 
     #[test]
@@ -1149,6 +1369,130 @@ pub(crate) mod tests {
             "the longest idle went"
         );
         for id in [&ids[0], &ids[2], &other, &newest] {
+            assert!(store.get_at(id, later).is_some());
+        }
+    }
+
+    /// One of a person's sessions running out doesn't take the others out of
+    /// what is counted.
+    #[test]
+    fn the_sessions_left_after_one_runs_out_still_count() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let old = store.create_at(person(1), tokens(), t0);
+        let used = t0 + IDLE_TIMEOUT - Duration::from_secs(60);
+        let kept = store.create_at(person(1), tokens(), used);
+        let later = t0 + IDLE_TIMEOUT + Duration::from_secs(1);
+        let newer: Vec<String> = (0..MAX_SESSIONS_PER_USER)
+            .map(|_| store.create_at(person(1), tokens(), later))
+            .collect();
+        assert_eq!(store.len(), MAX_SESSIONS_PER_USER);
+        assert!(store.get_at(&old, later).is_none(), "ran out");
+        assert!(store.get_at(&kept, later).is_none(), "made room");
+        assert!(newer.iter().all(|id| store.get_at(id, later).is_some()));
+    }
+
+    /// Sessions made, used, signed out of and left for hours, in any order,
+    /// against a plain list of who has which. A session ends when it has run
+    /// out or made room for its person's newest, and never because somebody
+    /// else's did.
+    #[test]
+    fn the_store_agrees_with_a_plain_list() {
+        struct Known {
+            id: String,
+            who: usize,
+            made: Instant,
+            used: Instant,
+        }
+        let runs_out = |k: &Known| (k.made + ABSOLUTE_TIMEOUT).min(k.used + IDLE_TIMEOUT);
+        // The third has no object ID, and a `sub` that is the first's.
+        let people: [User; 3] = [person(1), person(2), {
+            let mut u = person(1);
+            u.subject.sub = u.subject.oid.take().unwrap();
+            u
+        }];
+        for seed in 0..200 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let store = SessionStore::default();
+            let mut known: Vec<Known> = Vec::new();
+            let mut ended: Vec<String> = Vec::new();
+            let mut now = Instant::now();
+            // Some histories are over in minutes, others take days.
+            let pace = 1 + rng.next(6);
+            for step in 0..150 {
+                now += Duration::from_secs([1, 20, 60, 600, 2_400, 5_000][rng.next(pace)]);
+                match rng.next(10) {
+                    0..5 => {
+                        let who = rng.next(people.len());
+                        let id = store.create_at(people[who].clone(), tokens(), now);
+                        known.retain(|k| runs_out(k) > now);
+                        let mine = known.iter().filter(|k| k.who == who);
+                        if mine.clone().count() == MAX_SESSIONS_PER_USER {
+                            let oldest = mine.min_by_key(|k| k.used).unwrap().id.clone();
+                            known.retain(|k| k.id != oldest);
+                            ended.push(oldest);
+                        }
+                        known.push(Known {
+                            id,
+                            who,
+                            made: now,
+                            used: now,
+                        });
+                    }
+                    5..8 if !known.is_empty() => {
+                        let at = rng.next(known.len());
+                        let lives = runs_out(&known[at]) > now;
+                        let got = store.get_at(&known[at].id, now);
+                        assert_eq!(got.is_some(), lives, "seed {seed}, step {step}");
+                        if let Some(s) = got {
+                            assert_eq!(s.user.subject, people[known[at].who].subject);
+                            known[at].used = now;
+                        } else {
+                            ended.push(known.remove(at).id);
+                        }
+                    }
+                    8 if !known.is_empty() => {
+                        let gone = known.remove(rng.next(known.len()));
+                        assert!(store.remove(&gone.id).is_some());
+                        ended.push(gone.id);
+                    }
+                    _ => {
+                        store.sweep_at(now);
+                        known.retain(|k| runs_out(k) > now);
+                    }
+                }
+                assert_eq!(store.len(), known.len(), "seed {seed}, step {step}");
+                let idx = rlock(&store.sessions);
+                assert!(known.iter().all(|k| idx.map.contains_key(&k.id)));
+                assert!(ended.iter().all(|id| !idx.map.contains_key(id)));
+                let mut owned: Vec<&String> = idx.by_owner.values().flatten().collect();
+                owned.sort();
+                let mut all: Vec<&String> = known.iter().map(|k| &k.id).collect();
+                all.sort();
+                assert_eq!(owned, all, "seed {seed}, step {step}");
+                assert!(idx.by_owner.values().all(|ids| !ids.is_empty()));
+            }
+        }
+    }
+
+    /// With room for no more, a sign-in ends whichever session was idle the
+    /// longest, whoever has it, and only that one.
+    #[test]
+    fn a_full_store_makes_room_for_one_more() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let at = |n: usize| t0 + Duration::from_millis(n as u64);
+        let ids: Vec<String> = (0..MAX_SESSIONS)
+            .map(|n| store.create_at(person(n), tokens(), at(n)))
+            .collect();
+        assert_eq!(store.len(), MAX_SESSIONS);
+        // The first is used again, so the second is now idle the longest.
+        let later = at(MAX_SESSIONS);
+        assert!(store.get_at(&ids[0], later).is_some());
+        let newest = store.create_at(person(MAX_SESSIONS), tokens(), later);
+        assert_eq!(store.len(), MAX_SESSIONS);
+        assert!(store.get_at(&ids[1], later).is_none());
+        for id in [&ids[0], &ids[2], &ids[MAX_SESSIONS - 1], &newest] {
             assert!(store.get_at(id, later).is_some());
         }
     }
@@ -1220,6 +1564,22 @@ pub(crate) mod tests {
             seen: None,
             created,
         }
+    }
+
+    /// Only the page that was made for a file can take it.
+    #[test]
+    fn an_upload_is_taken_once_by_its_own_id_and_vault() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        s.set_pending_upload(upload(t0));
+        for (vault, id) in [("kv-a", "up-2"), ("kv-a", ""), ("kv-b", "up-1")] {
+            assert!(s.take_pending_upload(vault, id).is_none(), "{vault} {id}");
+            assert!(s.pending_upload_name(vault, id).is_none(), "{vault} {id}");
+        }
+        assert_eq!(s.take_pending_upload("kv-a", "up-1").unwrap().name, "web");
+        assert!(s.take_pending_upload("kv-a", "up-1").is_none());
     }
 
     #[test]
@@ -1346,6 +1706,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_form_is_taken_once_and_the_oldest_are_forgotten() {
+        let store = SessionStore::default();
+        let id = store.create(user(), tokens());
+        let s = store.get(&id).unwrap();
+        let form = |n: usize| format!("form-{n}");
+        for n in 0..MAX_SPENT_FORMS {
+            assert!(s.take_form(&form(n)));
+        }
+        assert!((0..MAX_SPENT_FORMS).all(|n| !s.take_form(&form(n))));
+        assert!(s.take_form(&form(MAX_SPENT_FORMS)), "there is always room");
+        assert_eq!(lock(&s.spent_forms).len(), MAX_SPENT_FORMS);
+        assert!(!s.take_form(&form(1)));
+        s.release_form(&form(1));
+        assert!(!s.form_is_spent(&form(1)) && s.form_is_spent(&form(2)));
+        assert!(s.take_form(&form(1)));
+    }
+
+    #[test]
     fn a_read_begun_before_the_permissions_were_dropped_is_not_kept() {
         let store = SessionStore::default();
         let t0 = Instant::now();
@@ -1363,6 +1741,49 @@ pub(crate) mod tests {
         // A read begun after is kept as usual.
         s.keep_permissions_at(scope, None, t0, s.permissions_generation());
         assert!(s.cached_permissions_at(scope, t0).is_some());
+    }
+
+    #[test]
+    fn the_vaults_are_kept_a_minute_or_until_a_role_changes() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        let none = || Arc::new(Vec::new());
+        assert!(s.cached_vaults_at(t0).is_none());
+        s.keep_vaults_at(none(), t0, s.permissions_generation());
+        let last = t0 + LIST_TTL - Duration::from_millis(1);
+        assert!(s.cached_vaults_at(last).is_some());
+        assert!(s.cached_vaults_at(t0 + LIST_TTL).is_none());
+        // Swept from memory too, not only passed over.
+        s.drop_stale_lists(last);
+        assert!(s.cached_vaults_at(t0).is_some());
+        s.drop_stale_lists(t0 + LIST_TTL);
+        assert!(s.cached_vaults_at(t0).is_none());
+        // A list begun before a role was turned on isn't kept.
+        let before = s.permissions_generation();
+        s.keep_vaults_at(none(), t0, before);
+        s.forget_permissions();
+        assert!(s.cached_vaults_at(t0).is_none());
+        s.keep_vaults_at(none(), t0, before);
+        assert!(
+            s.cached_vaults_at(t0).is_none(),
+            "the stale answer was kept"
+        );
+    }
+
+    #[test]
+    fn a_session_keeps_only_so_many_scopes() {
+        let store = SessionStore::default();
+        let t0 = Instant::now();
+        let id = store.create_at(user(), tokens(), t0);
+        let s = store.get_at(&id, t0).unwrap();
+        for n in 0..3 * MAX_SCOPES {
+            let scope = format!("/vaults/kv/secrets/s{n}");
+            s.keep_permissions_at(&scope, None, t0, s.permissions_generation());
+            assert!(s.cached_permissions_at(&scope, t0).is_some(), "the latest");
+            assert!(lock(&s.permissions).map.len() <= MAX_SCOPES);
+        }
     }
 
     #[test]
@@ -1437,7 +1858,23 @@ pub(crate) mod tests {
         other.select_vault("kv-b".into());
         assert!(!s.csrf_matches_any(&other.csrf_token()));
         assert!(!s.csrf_matches_any("kv-b.forged"));
+        // Nor can a real one be moved to another vault by changing its name.
+        let moved = a.replacen("kv-a.", "kv-b.", 1);
+        assert_eq!(s.verify_csrf_for_vault(&moved, "kv-b"), Err(None));
+        assert!(!s.csrf_matches_any(&moved));
         assert_eq!(s.verify_csrf_for_vault("kv-a.forged", "kv-b"), Err(None));
+    }
+
+    /// Azure and the address bar spell a vault's name as they like.
+    #[test]
+    fn a_list_is_forgotten_however_the_vault_is_spelled() {
+        let store = SessionStore::default();
+        let s = store.get(&store.create(user(), tokens())).unwrap();
+        let now = Instant::now();
+        s.keep_list_at("kv-test", Vec::new(), now);
+        assert!(s.cached_list_at("KV-Test", now).is_some());
+        s.forget_list("KV-Test");
+        assert!(s.cached_list_at("kv-test", now).is_none());
     }
 
     #[test]

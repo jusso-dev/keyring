@@ -16,7 +16,7 @@ targetScope = 'resourceGroup'
 @description('Azure region. Defaults to the resource group\'s.')
 param location string = resourceGroup().location
 
-@description('Short name used in resource names, for example keyring-prod.')
+@description('Short name used in resource names, for example keyring-prod. The site is <name>.azurewebsites.net, so nobody else on Azure may have it.')
 @minLength(3)
 @maxLength(18)
 param name string
@@ -99,15 +99,15 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
-@description('Conditional Access authentication context ID (c1 to c99) that a reveal, private key download, rollback or purge needs. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Conditional Access authentication context ID (c1 to c99) that a sensitive action needs: showing, copying or sharing a secret, a private key download, a rollback, turning on a PIM role, loosening a reveal limit or a purge. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
 param stepUpAuthContext string = ''
 
-@description('Minutes since the person last signed in for a reveal, private key download, rollback or purge to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Minutes since the person last signed in for a sensitive action, as above, to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
 @minValue(0)
 @maxValue(720)
 param stepUpMaxAge int = 0
 
-@description('Ask for a reason before a secret value is shown or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
+@description('Ask for a reason before a secret is shown, copied or shared or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
 @allowed([
   ''
   'off'
@@ -152,7 +152,7 @@ param staleAfterDays int = 0
 @maxValue(365)
 param expiryWarnDays int = 0
 
-@description('Resource ID of a Log Analytics workspace to send the container\'s output and HTTP logs to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
+@description('Resource ID of a Log Analytics workspace to send the container\'s output to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
 param logAnalyticsWorkspaceId string = ''
 
 @description('Sign in to Entra with the app\'s managed identity instead of a client secret. Needs a federated credential on the app registration first (see docs/deploy.md). When true, no entra-client-secret is read from the config vault.')
@@ -166,7 +166,7 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals and private key downloads while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')
@@ -175,7 +175,10 @@ param notifyDomain string = ''
 @description('Where ACS keeps its data at rest, such as Australia, Europe or United States.')
 param notifyDataLocation string = 'Australia'
 
-@description('Which notices to send, separated by commas: expiry, access-requests, watched-reads, destructive, role-use, health. Empty sends none.')
+@description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
+param notifyDomainVerified bool = true
+
+@description('Which notices to send, separated by commas: access-requests, watched-reads, destructive, role-use, shares, health. Empty sends none. Expiry notices go through infra/alerts instead.')
 param notifyTypes string = ''
 
 @description('Addresses, separated by commas, for health and fallback notices.')
@@ -244,7 +247,9 @@ module config '../modules/config-vault.bicep' = {
 
 // The audit sink, in the workspace's own resource group and subscription,
 // which may be an existing Sentinel workspace elsewhere.
-var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '/subscriptions/none/resourceGroups/none/providers/Microsoft.OperationalInsights/workspaces/none', '/')
+// Without one, a real place all the same: a scope is worked out even for what
+// isn't deployed.
+var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '${resourceGroup().id}/providers/Microsoft.OperationalInsights/workspaces/none', '/')
 resource auditWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useAuditSink) {
   scope: resourceGroup(auditWorkspaceParts[2], auditWorkspaceParts[4])
   name: auditWorkspaceParts[8]
@@ -287,6 +292,7 @@ module notify '../modules/notify.bicep' = if (useNotify) {
     name: name
     notifyDomain: notifyDomain
     dataLocation: notifyDataLocation
+    domainVerified: notifyDomainVerified
     identityPrincipalId: config.outputs.identityPrincipalId
     tags: tags
   }
@@ -460,12 +466,11 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   properties: {
     workspaceId: logAnalyticsWorkspaceId
     logs: [
+      // Not AppServiceHTTPLogs, the front end's own request log: it records
+      // query strings, which hold search text and names people looked up, and
+      // has a column for cookies. Keyring logs each request without them.
       {
         category: 'AppServiceConsoleLogs'
-        enabled: true
-      }
-      {
-        category: 'AppServiceHTTPLogs'
         enabled: true
       }
     ]
@@ -481,6 +486,7 @@ resource localLogs 'Microsoft.Web/sites/config@2024-04-01' = if (empty(logAnalyt
         level: 'Information'
       }
     }
+    // For a Linux container this is its output, not a request log.
     httpLogs: {
       fileSystem: {
         enabled: true

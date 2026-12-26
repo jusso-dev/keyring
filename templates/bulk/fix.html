@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{#- One mistake in a bulk change (src/routes/bulk.rs): asks for it again, with
+    everything that was ticked in hidden fields, checked again on the way in. -#}
+{% block title %}{{ heading }} in {{ vault }} - Keyring{% endblock %}
+{% block content %}
+<div class="page-head">
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumbs_kind(vault, kind.base()) }}{{ ui::crumb_here("Change many") }}</ol></nav>
+<div class="title-row"><h1>{{ heading }}</h1></div>
+<p class="page-desc">Nothing has been changed yet. {% if field == "confirm_count" %}What you ticked is still ticked.{% else %}What you ticked is still ticked, and you'll see every change before anything is saved.{% endif %}</p>
+</div>
+{% call ui::error_summary(errors) %}{% endcall %}
+<details><summary>{{ crate::text::count(names.len(), kind.noun()) }} ticked</summary>
+<ul>{% for n in names %}<li class="item-name">{{ n }}</li>{% endfor %}</ul>
+</details>
+<form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/-/bulk{% if field == "confirm_count" %}/apply{% endif %}" class="stacked" novalidate>
+  <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  {% if field == "confirm_count" %}<input type="hidden" name="once" value="{{ p.once }}">{% endif %}
+  <input type="hidden" name="back" value="{{ p.back }}">
+  <input type="hidden" name="op" value="{{ p.op }}">
+  {% for n in names %}<input type="hidden" name="item" value="{{ n }}">{% if field == "confirm_count" %}{% if let Some(seen) = p.seen_of(n) %}<input type="hidden" name="seen" value="{{ seen }}">{% endif %}{% endif %}
+  {% endfor %}
+  {% let field_name = field %}
+  {% if field == "confirm_count" %}
+  {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty()) %}{% endcall %}{% endif %}
+  <label for="confirm_count">Type <strong>{{ names.len() }}</strong>, the number of {{ kind.plural() }} to disable, to confirm</label>
+  <input id="confirm_count" name="confirm_count" type="text" inputmode="numeric" required size="6"{% call ui::ident() %}{% endcall %}{% call ui::aria("confirm_count") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% elif field == "tag_name" %}
+  <label for="tag_name">Tag name</label>
+  <input id="tag_name" name="tag_name" type="text" maxlength="512" value="{{ p.tag_name }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("tag_name") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% if p.op == "tag_set" %}
+  <label for="tag_value">Tag value (optional)</label>
+  <input id="tag_value" name="tag_value" type="text" maxlength="256" value="{{ p.tag_value }}"{% call ui::ident() %}{% endcall %}>
+  {% endif %}
+  {% elif field == "description" %}
+  <label for="description">Description</label>
+  <input id="description" name="description" type="text" maxlength="256" value="{{ p.description }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("description") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% elif field == "owner" %}
+  <label for="owner">Owner</label>
+  <p class="field-help" id="owner-help">One email address.</p>
+  <input id="owner" name="owner" type="text" inputmode="email" maxlength="256" value="{{ p.owner }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("owner", "owner-help") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% elif field == "notify" %}
+  <label for="notify">Notify</label>
+  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} email addresses, commas between.</p>
+  <input id="notify" name="notify" type="text" inputmode="email" maxlength="256" value="{{ p.notify }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("notify", "notify-help") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% else %}
+  <label for="expires">Expiry date</label>
+  <p class="field-help" id="expires-help">In UTC: each one expires at the end of that day.</p>
+  <input id="expires" name="expires" type="date" value="{{ p.expires }}"{% call ui::aria("expires", "expires-help") %}{% endcall %}>
+  {% include "_field_error.html" %}
+  {% endif %}
+  <div class="actions">
+    {% if field == "confirm_count" %}<button type="submit" class="button-danger">{{ heading }}</button>{% else %}<button type="submit">Review changes</button>
+    {% if let Some((op, label)) = self.instead() %}<button type="submit" name="op" value="{{ op }}" class="button-secondary">{{ label }}</button>{% endif %}{% endif %}
+    <a href="{{ p.back }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

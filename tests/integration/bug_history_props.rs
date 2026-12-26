@@ -25,7 +25,7 @@ use keyring::config::{
 use keyring::dates;
 use keyring::defender::{Defender, RawAlert};
 use keyring::executive::clean_brand_text;
-use keyring::notify::access::{MAX_PER_PERSON, RequestLimit};
+use keyring::notify::access::{MAX_PER_PERSON, RequestLimit, Taken};
 use keyring::notify::rate::RateLimit;
 use keyring::notify::{Address, NotifyType};
 use keyring::password_policy::PasswordPolicy;
@@ -38,10 +38,10 @@ use keyring::x509;
 // Deterministic zero-dep property testing harness (SplitMix64 + shrinking)
 // ---------------------------------------------------------------------------
 
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn from_env(default_seed: u64) -> Self {
+    pub(crate) fn from_env(default_seed: u64) -> Self {
         let seed = std::env::var("PROPTEST_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -49,7 +49,7 @@ impl Rng {
         Self(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -57,7 +57,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn usize(&mut self, bound: usize) -> usize {
+    pub(crate) fn usize(&mut self, bound: usize) -> usize {
         if bound == 0 {
             0
         } else {
@@ -65,15 +65,15 @@ impl Rng {
         }
     }
 
-    fn i64(&mut self) -> i64 {
+    pub(crate) fn i64(&mut self) -> i64 {
         self.next_u64() as i64
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.usize(items.len())]
     }
 
-    fn utf8_string(&mut self, max_chars: usize) -> String {
+    pub(crate) fn utf8_string(&mut self, max_chars: usize) -> String {
         const INTERESTING: &[char] = &[
             'a', 'Z', '0', '9', '-', '_', '.', '/', '\\', '?', '#', '&', '=', '+', '@', ':', ';',
             ' ', '\t', '\r', '\n', '\0', '\x1f', '\x7f', '\u{00a0}', 'é', 'ü', 'İ', '日', '🔑',
@@ -99,13 +99,13 @@ impl Rng {
         s
     }
 
-    fn ascii_alnum(&mut self, min: usize, max: usize) -> String {
+    pub(crate) fn ascii_alnum(&mut self, min: usize, max: usize) -> String {
         const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let len = min + self.usize(max - min + 1);
         (0..len).map(|_| *self.pick(CHARS) as char).collect()
     }
 
-    fn guid(&mut self) -> String {
+    pub(crate) fn guid(&mut self) -> String {
         format!(
             "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
             self.next_u64() as u32,
@@ -117,7 +117,7 @@ impl Rng {
     }
 }
 
-fn cases() -> usize {
+pub(crate) fn cases() -> usize {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -496,59 +496,70 @@ fn prop_step_up_claims_always_contains_acrs() {
 // (commits eec3eb5 #312, 16a1df1 #282)
 // ---------------------------------------------------------------------------
 #[test]
-fn prop_rate_limit_and_request_limit_match_reference_model() {
-    let mut rng = Rng::from_env(0x100b);
+fn prop_request_limit_matches_reference_model() {
+    // RateLimit with per_window == 0 never allows and never fills map. (The
+    // rest of RateLimit is checked against a model in src/notify/rate.rs,
+    // where a test can set the time.)
     let window = Duration::from_secs(60);
-    let max_entries = 12;
-    let per_window = 3;
-    let rl = RateLimit::new(per_window, window, max_entries);
-
-    // RateLimit with per_window == 0 never allows and never fills map
     let zero_rl = RateLimit::new(0, window, 2);
     for i in 0..5 {
         let a = Address::parse(&format!("u{i}@example.com")).unwrap();
-        assert!(!zero_rl.allow(NotifyType::Expiry, &a));
+        assert!(!zero_rl.allow(NotifyType::Expiry, &a).sent());
     }
     assert_eq!(zero_rl.tracked(), 0);
 
-    // RequestLimit reference model equivalence
+    // RequestLimit reference model equivalence: the plain rules over a map
+    // of when each request was taken. How often each rule decided is
+    // counted, so the walk is known to reach all of them.
+    let mut rng = Rng::from_env(0x100b);
+    let max_entries = MAX_PER_PERSON + 5;
     let lim = RequestLimit::new(window, max_entries);
     let mut ref_map: HashMap<String, Instant> = HashMap::new();
-    let t0 = Instant::now();
-    let mut now = t0;
-
-    for _ in 0..500 {
-        now += Duration::from_secs(rng.usize(15) as u64);
-        let person = format!("p{}", rng.usize(4));
+    let mut now = Instant::now();
+    let mut decided: HashMap<&str, usize> = HashMap::new();
+    for _ in 0..4_000 {
+        // Quiet spells let the window pass; bursts fill it.
+        now += Duration::from_secs(if rng.usize(60) == 0 {
+            61
+        } else {
+            rng.usize(4) as u64
+        });
+        // One busy person, so their own limit is met before the map fills.
+        let person = if rng.usize(8) == 0 { "p1" } else { "p0" };
         let key = format!("{person}|v{}|r{}", rng.usize(6), rng.usize(4));
-        if rng.usize(5) == 0 {
+        if rng.usize(8) == 0 {
             lim.release(&key);
             ref_map.remove(&key);
             continue;
         }
-        // Reference semantics:
         ref_map.retain(|_, t| now.duration_since(*t) < window);
-        let ref_ok = if ref_map.contains_key(&key) || ref_map.len() >= max_entries {
-            false
+        let theirs = ref_map
+            .keys()
+            .filter(|k| k.split_once('|').is_some_and(|(p, _)| p == person))
+            .count();
+        let why = if ref_map.contains_key(&key) {
+            "asked already"
+        } else if ref_map.len() >= max_entries {
+            "full"
+        } else if theirs >= MAX_PER_PERSON {
+            "their most"
         } else {
-            let theirs = ref_map
-                .keys()
-                .filter(|k| k.split_once('|').map_or(k.as_str(), |(p, _)| p) == person)
-                .count();
-            if theirs >= MAX_PER_PERSON {
-                false
-            } else {
-                ref_map.insert(key.clone(), now);
-                true
-            }
+            ref_map.insert(key.clone(), now);
+            "taken"
         };
-        let got_ok = lim.take_at(&key, now);
-        assert_eq!(
-            got_ok, ref_ok,
-            "RequestLimit diverged from reference model on {key}"
-        );
+        *decided.entry(why).or_default() += 1;
+        // The page says which it was, so each has to be told apart.
+        let want = match why {
+            "taken" => Taken::Yes,
+            "asked already" => Taken::Already,
+            "full" => Taken::Full,
+            _ => Taken::TooMany,
+        };
+        assert_eq!(lim.take_at(&key, now), want, "{why}: {key}");
     }
-    let _ = rl;
+    for why in ["asked already", "full", "their most", "taken"] {
+        assert!(decided.get(why) > Some(&20), "{why}: {decided:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -920,16 +931,21 @@ fn prop_rbac_scope_boundaries_and_wildcard_roles() {
         let def = RoleDefinition {
             name: "00000000-0000-0000-0000-000000000001".into(),
             role_name: "Wild".into(),
-            data_actions: vec![pat.into()],
-            not_data_actions: Vec::new(),
+            sets: vec![PermissionSet {
+                data_actions: vec![pat.into()],
+                ..PermissionSet::default()
+            }],
         };
         assert!(def.has_key_vault_data_actions(), "missed {pat:?}");
     }
     let excluded = RoleDefinition {
         name: "00000000-0000-0000-0000-000000000002".into(),
         role_name: "Excluded".into(),
-        data_actions: vec!["*/vaults/keys/read".into()],
-        not_data_actions: vec!["Microsoft.KeyVault/vaults/keys/read".into()],
+        sets: vec![PermissionSet {
+            data_actions: vec!["*/vaults/keys/read".into()],
+            not_data_actions: vec!["Microsoft.KeyVault/vaults/keys/read".into()],
+            ..PermissionSet::default()
+        }],
     };
     assert!(!excluded.has_key_vault_data_actions());
 }

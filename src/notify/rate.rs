@@ -133,6 +133,24 @@ impl<K: Eq + Hash + Clone> BoundedWindowMap<K, u32> {
     }
 }
 
+/// Whether a mailbox can have another email of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Allowed {
+    Yes,
+    /// Yes, and no more after it within the window.
+    Last,
+    /// `first`: the first one refused within the window.
+    No {
+        first: bool,
+    },
+}
+
+impl Allowed {
+    pub fn sent(self) -> bool {
+        !matches!(self, Self::No { .. })
+    }
+}
+
 /// A fixed one-hour window per recipient and type.
 pub struct RateLimit {
     per_window: u32,
@@ -160,18 +178,30 @@ impl RateLimit {
         }
     }
 
-    /// The default: 20 an hour, 10,000 pairs.
-    pub fn hourly(per_hour: u32) -> Self {
-        Self::new(per_hour, Duration::from_secs(3600), DEFAULT_MAX_ENTRIES)
+    /// Most emails of one type to one mailbox in a window.
+    pub fn most(&self) -> u32 {
+        self.per_window
     }
 
-    /// Take one send for `to` and `kind`. False when over the limit.
-    pub fn allow(&self, kind: NotifyType, to: &Address) -> bool {
+    /// Take one send for `to` and `kind`, if there is one left.
+    pub fn allow(&self, kind: NotifyType, to: &Address) -> Allowed {
         self.allow_at(kind, to, Instant::now())
     }
 
-    fn allow_at(&self, kind: NotifyType, to: &Address, now: Instant) -> bool {
-        crate::lock(&self.seen).take((kind, to.mailbox_key()), now, self.window, self.per_window)
+    fn allow_at(&self, kind: NotifyType, to: &Address, now: Instant) -> Allowed {
+        let key = (kind, to.mailbox_key());
+        let mut seen = crate::lock(&self.seen);
+        let taken = seen.take(key.clone(), now, self.window, self.per_window);
+        match (taken, seen.get_mut(&key)) {
+            (true, Some((_, n))) if *n == self.per_window => Allowed::Last,
+            (true, _) => Allowed::Yes,
+            // One past the limit means that the first refusal was told of.
+            (false, Some((_, n))) if *n == self.per_window => {
+                *n += 1;
+                Allowed::No { first: true }
+            }
+            (false, _) => Allowed::No { first: false },
+        }
     }
 
     /// Return a send taken by [`allow`](Self::allow) for an email that was
@@ -182,7 +212,8 @@ impl RateLimit {
         if let Some(entry) = seen.get_mut(&(kind, to.mailbox_key()))
             && Instant::now().saturating_duration_since(entry.0) < self.window
         {
-            entry.1 = entry.1.saturating_sub(1);
+            // One past the limit is still the limit's worth of sends.
+            entry.1 = entry.1.min(self.per_window).saturating_sub(1);
         }
     }
 
@@ -196,6 +227,62 @@ impl RateLimit {
 mod tests {
     use super::*;
 
+    /// Against the plain rule: so many in an hour from the first, for each
+    /// mailbox and type, and nobody new once the map is full. An address in
+    /// other capitals or with a `+tag` is the same mailbox.
+    #[test]
+    fn prop_matches_the_rule_written_plainly() {
+        let window = Duration::from_secs(60);
+        let (per_window, most) = (3, 8);
+        let mut decided: HashMap<&str, usize> = HashMap::new();
+        for seed in 0..40 {
+            let r = &mut crate::test_rng::Rng(seed);
+            let limit = RateLimit::new(per_window, window, most);
+            let mut model: HashMap<(NotifyType, usize), (Instant, u32)> = HashMap::new();
+            let mut now = Instant::now();
+            for _ in 0..300 {
+                now += Duration::from_secs(if r.next(40) == 0 {
+                    60
+                } else {
+                    r.next(4) as u64
+                });
+                let who = r.next(6);
+                let to = [
+                    format!("user{who}@example.com"),
+                    format!("User{who}@EXAMPLE.com"),
+                    format!("user{who}+x{}@example.com", r.next(9)),
+                ];
+                let to = Address::parse(&to[r.next(3)]).unwrap();
+                let kind = [NotifyType::Expiry, NotifyType::Health][r.next(2)];
+                model.retain(|_, (first, _)| now.duration_since(*first) < window);
+                let full = model.len() >= most;
+                let why = match model.get_mut(&(kind, who)) {
+                    Some((_, n)) if *n >= per_window => "over",
+                    Some((_, n)) => {
+                        *n += 1;
+                        "another"
+                    }
+                    None if full => "full",
+                    None => {
+                        model.insert((kind, who), (now, 1));
+                        "first"
+                    }
+                };
+                *decided.entry(why).or_default() += 1;
+                let sent = matches!(why, "first" | "another");
+                assert_eq!(
+                    limit.allow_at(kind, &to, now).sent(),
+                    sent,
+                    "seed {seed}: {why}"
+                );
+                assert_eq!(limit.tracked(), model.len(), "seed {seed}");
+            }
+        }
+        for why in ["over", "another", "full", "first"] {
+            assert!(decided.get(why) > Some(&50), "{why}: {decided:?}");
+        }
+    }
+
     fn a(s: &str) -> Address {
         Address::parse(s).unwrap()
     }
@@ -205,47 +292,62 @@ mod tests {
         let r = RateLimit::new(2, Duration::from_secs(3600), 100);
         let t0 = Instant::now();
         let alex = a("alex@example.com");
-        assert!(r.allow_at(NotifyType::Expiry, &alex, t0));
-        assert!(r.allow_at(NotifyType::Expiry, &alex, t0));
-        assert!(!r.allow_at(NotifyType::Expiry, &alex, t0));
+        assert!(r.allow_at(NotifyType::Expiry, &alex, t0).sent());
+        assert!(r.allow_at(NotifyType::Expiry, &alex, t0).sent());
+        assert!(!r.allow_at(NotifyType::Expiry, &alex, t0).sent());
         // Another type and another person have their own count.
-        assert!(r.allow_at(NotifyType::Health, &alex, t0));
-        assert!(r.allow_at(NotifyType::Expiry, &a("sam@example.com"), t0));
+        assert!(r.allow_at(NotifyType::Health, &alex, t0).sent());
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("sam@example.com"), t0)
+                .sent()
+        );
         let later = t0 + Duration::from_secs(3600);
-        assert!(r.allow_at(NotifyType::Expiry, &alex, later));
+        assert!(r.allow_at(NotifyType::Expiry, &alex, later).sent());
     }
 
     #[test]
     fn case_and_plus_tags_share_one_limit_and_one_entry() {
         let r = RateLimit::new(2, Duration::from_secs(3600), 100);
         let t0 = Instant::now();
-        assert!(r.allow_at(NotifyType::Expiry, &a("alex@example.com"), t0));
-        assert!(r.allow_at(NotifyType::Expiry, &a("Alex@Example.com"), t0));
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("alex@example.com"), t0)
+                .sent()
+        );
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("Alex@Example.com"), t0)
+                .sent()
+        );
         for same in [
             "ALEX@example.com",
             "alex+1@example.com",
             "Alex+x+y@example.com",
         ] {
-            assert!(!r.allow_at(NotifyType::Expiry, &a(same), t0), "{same}");
+            assert!(
+                !r.allow_at(NotifyType::Expiry, &a(same), t0).sent(),
+                "{same}"
+            );
         }
         assert_eq!(r.tracked(), 1);
         // A different mailbox is still its own.
-        assert!(r.allow_at(NotifyType::Expiry, &a("alexa@example.com"), t0));
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("alexa@example.com"), t0)
+                .sent()
+        );
     }
 
     #[test]
     fn a_send_given_back_can_be_taken_again() {
         let r = RateLimit::new(1, Duration::from_secs(3600), 100);
         let alex = a("alex@example.com");
-        assert!(r.allow(NotifyType::Expiry, &alex));
-        assert!(!r.allow(NotifyType::Expiry, &alex));
+        assert!(r.allow(NotifyType::Expiry, &alex).sent());
+        assert!(!r.allow(NotifyType::Expiry, &alex).sent());
         r.give_back(NotifyType::Expiry, &a("Alex+x@example.com"));
-        assert!(r.allow(NotifyType::Expiry, &alex));
+        assert!(r.allow(NotifyType::Expiry, &alex).sent());
         // Nothing to give back for a pair never taken, and never below zero.
         r.give_back(NotifyType::Health, &alex);
         r.give_back(NotifyType::Health, &alex);
-        assert!(r.allow(NotifyType::Health, &alex));
-        assert!(!r.allow(NotifyType::Health, &alex));
+        assert!(r.allow(NotifyType::Health, &alex).sent());
+        assert!(!r.allow(NotifyType::Health, &alex).sent());
     }
 
     #[test]
@@ -253,15 +355,27 @@ mod tests {
         let r = RateLimit::new(5, Duration::from_secs(3600), 3);
         let t0 = Instant::now();
         for n in 0..3 {
-            assert!(r.allow_at(NotifyType::Expiry, &a(&format!("u{n}@example.com")), t0));
+            assert!(
+                r.allow_at(NotifyType::Expiry, &a(&format!("u{n}@example.com")), t0)
+                    .sent()
+            );
         }
-        assert!(!r.allow_at(NotifyType::Expiry, &a("new@example.com"), t0));
+        assert!(
+            !r.allow_at(NotifyType::Expiry, &a("new@example.com"), t0)
+                .sent()
+        );
         assert_eq!(r.tracked(), 3);
         // A known pair still works.
-        assert!(r.allow_at(NotifyType::Expiry, &a("u0@example.com"), t0));
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("u0@example.com"), t0)
+                .sent()
+        );
         // Once the old windows pass, room is made.
         let later = t0 + Duration::from_secs(3601);
-        assert!(r.allow_at(NotifyType::Expiry, &a("new@example.com"), later));
+        assert!(
+            r.allow_at(NotifyType::Expiry, &a("new@example.com"), later)
+                .sent()
+        );
         assert_eq!(r.tracked(), 1);
     }
 }

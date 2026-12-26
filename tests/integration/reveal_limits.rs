@@ -108,6 +108,17 @@ async fn an_old_version_follows_the_current_versions_limit() {
     );
 }
 
+/// The limit is on the current version, so one set while an older version was
+/// being read counts too.
+#[tokio::test]
+async fn a_limit_set_while_an_old_version_is_read_still_refuses() {
+    let (w, old) = seeded("env", "test", &[]).await;
+    *w.kv.state.tags_after_value_read.lock().unwrap() = Some(limit("none"));
+    let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[("version", &old)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains(REFUSED) && !html.contains(OLD), "{html}");
+}
+
 #[tokio::test]
 async fn copy_only_keeps_the_value_off_the_screen() {
     let (w, old) = seeded("keyring-reveal", "copy-only", &[]).await;
@@ -170,6 +181,11 @@ async fn a_tag_added_between_the_list_and_the_read_still_refuses() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(html.contains(REFUSED));
     assert!(!html.contains(VALUE));
+    // Key Vault's log has a read, so the page doesn't deny it.
+    assert!(
+        html.contains("Keyring read it from Key Vault") && !html.contains("Nothing was read."),
+        "{html}"
+    );
     // And copy-only on the read turns the page copy only.
     *w.kv.state.tags_on_value_read.lock().unwrap() = Some(limit("copy-only"));
     let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
@@ -192,7 +208,7 @@ async fn the_limit_comes_before_step_up_and_the_reason() {
     let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(
-        html.contains(REFUSED),
+        html.contains(REFUSED) && html.contains("Nothing was read."),
         "not the reason or step-up page: {html}"
     );
     let (s, html) = post(
@@ -203,6 +219,16 @@ async fn the_limit_comes_before_step_up_and_the_reason() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(html.contains(REFUSED), "{html}");
+    // So does the limit of the version that is asked for.
+    let old =
+        w.kv.state
+            .put_with("db-password", OLD, |v| v.tags = limit("none"));
+    w.kv.state.put("db-password", VALUE);
+    let (s, html) = post(&w, &format!("{SECRET}/reveal"), &[("version", &old)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(html.contains(REFUSED), "{html}");
+    let (_, html) = post(&w, &format!("{SECRET}/reveal"), &[]).await;
+    assert!(!html.contains(REFUSED), "the current one has none: {html}");
     // A bad form token still comes first.
     let res = {
         use tower::ServiceExt;
@@ -257,6 +283,19 @@ async fn copy_to_another_vault_none_is_refused_before_the_read() {
     assert!(target.current("db-copy").is_none());
     let (s, _) = w.page(&format!("{SECRET}/copy")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// A limit set between the check and the read refuses the copy too, and
+/// nothing is written.
+#[tokio::test]
+async fn copy_to_another_vault_none_set_before_the_read_is_refused() {
+    let (w, source, target) = two("copy-only").await;
+    *source.tags_on_value_read.lock().unwrap() = Some(limit("none"));
+    let to = [("to_vault", "kv-prod"), ("to_name", "db-copy")];
+    let (s, html) = post(&w, &format!("{SECRET}/copy"), &to).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains(REFUSED) && html.contains("Keyring read it from Key Vault"));
+    assert!(target.current("db-copy").is_none());
 }
 
 #[tokio::test]
@@ -608,6 +647,89 @@ async fn a_limit_on_the_backing_secret_also_refuses_the_download() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{html}");
     assert!(!html.contains("UEZY"));
+}
+
+/// Set on the certificate while its key was being read: what was read is
+/// dropped.
+#[tokio::test]
+async fn a_limit_set_on_the_certificate_during_the_download_counts() {
+    for (then, status) in [
+        (None, StatusCode::OK),
+        (Some("none"), StatusCode::FORBIDDEN),
+    ] {
+        let w = support::world().await;
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        if let Some(limit_to) = then {
+            let set: support::keyvault::Then = Box::new(move |s| {
+                let mut all = s.certs.lock().unwrap();
+                all.get_mut("web-tls").unwrap().versions[0].tags = limit(limit_to);
+            });
+            let version = w.kv.state.current("web-tls").unwrap().version;
+            let read: &'static str =
+                Box::leak(format!("/secrets/web-tls/{version}").into_boxed_str());
+            *w.kv.state.then.lock().unwrap() = Some((read, set));
+        }
+        let to = "/v/kv-test/certificates/web-tls/download-key";
+        let (s, html) = post(&w, to, &[("confirm_name", "web-tls")]).await;
+        assert!(
+            w.kv.state.then.lock().unwrap().is_none(),
+            "the key was read"
+        );
+        assert_eq!(s, status, "{html}");
+    }
+}
+
+/// Each form that can loosen a limit asks for the fresh sign-in, and the
+/// reason, that seeing the value would.
+#[tokio::test]
+async fn no_form_loosens_a_limit_without_step_up_and_a_reason() {
+    for setting in [
+        ("KEYRING_STEP_UP_AUTH_CONTEXT", "c1"),
+        ("KEYRING_REQUIRE_REASON", "reveal"),
+    ] {
+        let w = support::world_with(&[setting]).await;
+        w.kv.state
+            .put_with("db-password", VALUE, |v| v.tags = limit("none"));
+        w.kv.state.add_cert("web-tls", true, "UEZY");
+        let cert_tags = |set: bool| {
+            let mut all = w.kv.state.certs.lock().unwrap();
+            let v = &mut all.get_mut("web-tls").unwrap().versions[0];
+            if set {
+                v.tags = limit("none");
+            }
+            v.tags.clone()
+        };
+        cert_tags(true);
+        for (path, more) in [
+            ("/v/kv-test/secrets/db-password/edit", None),
+            (
+                "/v/kv-test/secrets/db-password/value",
+                Some(("value", "N3w-Value-For-It")),
+            ),
+            ("/v/kv-test/certificates/web-tls/details", None),
+        ] {
+            let (_, html) = w.page(path).await;
+            let mut f = support::browser::untouched_form(&html, path);
+            f.retain(|(k, _)| k != "csrf");
+            let reveal = f
+                .iter_mut()
+                .find(|(k, _)| k == "reveal")
+                .expect("the control");
+            assert_eq!(reveal.1, "none", "{path}");
+            reveal.1 = String::new();
+            f.retain(|(k, _)| more.is_none_or(|(m, _)| k != m));
+            f.extend(more.map(|(k, v)| (k.to_owned(), v.to_owned())));
+            let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+            let (s, html) = post(&w, path, &f).await;
+            assert!(s.is_client_error(), "{path} {s}: {html}");
+            let asks = ["Confirm it&#39;s you", "needs a reason of"]
+                .iter()
+                .any(|a| html.contains(a));
+            assert!(asks, "{path} {setting:?}: {html}");
+            assert_eq!(current_tags(&w)["keyring-reveal"], "none", "{path}");
+            assert_eq!(cert_tags(false)["keyring-reveal"], "none", "{path}");
+        }
+    }
 }
 
 #[tokio::test]

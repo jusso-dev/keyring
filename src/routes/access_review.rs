@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 
 use crate::AppState;
@@ -34,13 +34,17 @@ use crate::azure::secrets::now_ts;
 use crate::azure::used_by::{self, Caller};
 use crate::csv::CsvWriter;
 use crate::dates;
-use crate::expiry::{Item, ItemType};
+use crate::expiry::{Group, Item, ItemType};
 use crate::owner;
 use crate::rotation::Rotation;
 use crate::routes::access::{self, Access, Entry, Origin, PolicyRow};
 use crate::routes::assets::render;
+use crate::routes::lifecycle::Kind;
+use crate::routes::paging::{PageQuery, Pager, paginate};
 use crate::routes::shell::{Section, Shell};
-use crate::routes::used_by::{CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE};
+use crate::routes::used_by::{
+    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, first_event,
+};
 use crate::routes::vault_ctx;
 
 /// Most access entries in one CSV cell, before "and N more".
@@ -61,6 +65,10 @@ pub(crate) struct Usage {
     pub workspaces: usize,
     pub answered: usize,
     pub newest: String,
+    /// Time of the first event from the vault that any workspace has.
+    pub oldest: String,
+    /// Unix seconds of that event, when it leaves part of the 90 days out.
+    since: Option<i64>,
     answers: Vec<Answer>,
 }
 
@@ -77,12 +85,18 @@ impl Usage {
             review::DAYS,
             self.answered,
             self.workspaces,
+            &self.oldest,
             &self.newest,
         )
     }
 
+    /// The day the vault's log starts, when that is later than the 90 days.
+    pub(crate) fn since(&self) -> Option<String> {
+        self.since.map(dates::format_date)
+    }
+
     pub(crate) fn limits(&self) -> &'static str {
-        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. Listing an item or reading its properties isn't counted. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events."
+        "Only allowed reads of a secret's value, reads of a certificate's backing secret (its private key) and key operations (sign, verify, wrap, unwrap, encrypt, decrypt) that the vault's diagnostic setting sends to Log Analytics are counted. Events can take a while to arrive, and nothing from before the setting was turned on, or past the workspace's retention, is there. The log is read from the table the setting names now, and from the other one for the time before that starts. Listing an item or reading its properties isn't counted. When a vault logs to more than one workspace, each has its own copy of the log, so counts are the highest any one of them has, and can be low if one is missing events."
     }
 
     /// The callers of one item, from every workspace that answered.
@@ -124,7 +138,7 @@ impl Usage {
             return if gaps {
                 UseCell::NotKnown
             } else {
-                UseCell::NoneFound
+                UseCell::NoneFound { since: self.since }
             };
         }
         UseCell::Callers {
@@ -139,8 +153,9 @@ impl Usage {
 pub(crate) enum UseCell {
     /// The log couldn't tell, or some of it is missing and nothing was found.
     NotKnown,
-    /// Every workspace answered in full and none had a use of it.
-    NoneFound,
+    /// Every workspace answered in full and none had a use of it, since
+    /// the vault's first event when that leaves part of the period out.
+    NoneFound { since: Option<i64> },
     Callers {
         callers: Vec<CallerRow>,
         /// More callers than [`review::MAX_PER_ITEM`].
@@ -151,10 +166,24 @@ pub(crate) enum UseCell {
 }
 
 impl UseCell {
+    /// What the page says for [`Self::NoneFound`].
+    pub(crate) fn none_found(&self) -> String {
+        match self {
+            Self::NoneFound { since: Some(t) } => {
+                format!("None found since {}", dates::format_date(*t))
+            }
+            _ => "None found".to_owned(),
+        }
+    }
+
     fn csv(&self) -> String {
         match self {
             Self::NotKnown => "NOT KNOWN: see the notes at the end".into(),
-            Self::NoneFound => "None found in the available logs".into(),
+            Self::NoneFound { since: None } => "None found in the available logs".into(),
+            Self::NoneFound { since: Some(t) } => format!(
+                "None found in the available logs, whose first event is from {}",
+                dates::iso_date(*t)
+            ),
             Self::Callers {
                 callers,
                 more,
@@ -190,8 +219,9 @@ impl UseCell {
 pub(crate) enum AccessCell {
     NotKnown,
     /// No assignment is made on the item itself: what reaches it is the
-    /// vault's.
-    AsVault,
+    /// vault's. False when only the active ones could be read, so somebody may
+    /// be eligible for a role on it.
+    AsVault(bool),
     Own(Vec<Entry>),
 }
 
@@ -201,14 +231,13 @@ pub(crate) struct Row {
     pub name: String,
     pub enabled: bool,
     pub expires: String,
-    pub expires_note: String,
+    pub expired: bool,
     pub expires_iso: String,
     pub owner: owner::Display,
     pub owner_raw: String,
     pub notify: String,
     pub description: String,
     pub changed: String,
-    pub changed_note: String,
     pub changed_iso: String,
     pub days: String,
     pub band: Band,
@@ -252,10 +281,15 @@ pub(crate) struct Report {
 /// Pre-indexed view of a vault's access assignments and policies so per-item
 /// review rows are built in O(1) amortized instead of O(I * E).
 struct AccessIndex {
+    /// Eligible assignments on single items weren't read.
+    eligible_unread: bool,
     unavailable: bool,
     assignments_unavailable: bool,
-    /// Pre-formatted vault-wide entries (excluding item-scoped entries).
-    vault_wide_entries: Vec<String>,
+    /// Pre-formatted vault-wide entries (excluding item-scoped entries) that
+    /// reach each kind of item.
+    vault_wide_secret: Vec<String>,
+    vault_wide_cert: Vec<String>,
+    vault_wide_key: Vec<String>,
     /// Pre-formatted access policies per item kind (only when `!access.rbac`).
     policies_secret: Vec<String>,
     policies_cert: Vec<String>,
@@ -266,7 +300,7 @@ struct AccessIndex {
 
 impl AccessIndex {
     fn build(access: &Access) -> Self {
-        let mut vault_wide_entries = Vec::new();
+        let mut vault_wide = Vec::new();
         let mut by_item: std::collections::HashMap<(ItemType, String), Vec<Entry>> =
             std::collections::HashMap::new();
         if access.unavailable.is_none() && access.assignments_unavailable.is_none() {
@@ -293,7 +327,7 @@ impl AccessIndex {
                         }
                     }
                 } else {
-                    vault_wide_entries.push(entry_text(e));
+                    vault_wide.push(e);
                 }
             }
         }
@@ -304,14 +338,24 @@ impl AccessIndex {
                 access
                     .policies
                     .iter()
-                    .filter_map(|p| policy_text(p, kind))
+                    .flat_map(|p| policy_texts(p, kind))
                     .collect()
             }
         };
+        let reaching = |kind: ItemType| -> Vec<String> {
+            vault_wide
+                .iter()
+                .filter(|e| e.reaches(collections(kind)))
+                .map(|e| entry_text(e))
+                .collect()
+        };
         Self {
+            eligible_unread: access.eligible_on_items_unread,
             unavailable: access.unavailable.is_some(),
             assignments_unavailable: access.assignments_unavailable.is_some(),
-            vault_wide_entries,
+            vault_wide_secret: reaching(ItemType::Secret),
+            vault_wide_cert: reaching(ItemType::Certificate),
+            vault_wide_key: reaching(ItemType::Key),
             policies_secret: collect_policies(ItemType::Secret),
             policies_cert: collect_policies(ItemType::Certificate),
             policies_key: collect_policies(ItemType::Key),
@@ -324,6 +368,14 @@ impl AccessIndex {
             ItemType::Secret => &self.policies_secret,
             ItemType::Certificate => &self.policies_cert,
             ItemType::Key => &self.policies_key,
+        }
+    }
+
+    fn vault_wide(&self, kind: ItemType) -> &[String] {
+        match kind {
+            ItemType::Secret => &self.vault_wide_secret,
+            ItemType::Certificate => &self.vault_wide_cert,
+            ItemType::Key => &self.vault_wide_key,
         }
     }
 
@@ -341,6 +393,7 @@ impl AccessIndex {
             .iter()
             .filter_map(|k| self.by_item.get(&(*k, name.clone())))
             .flatten()
+            .filter(|e| e.reaches(collections(kind)))
             .cloned()
             .collect()
     }
@@ -351,7 +404,7 @@ impl AccessIndex {
         }
         let own = self.own(kind, name);
         if own.is_empty() {
-            AccessCell::AsVault
+            AccessCell::AsVault(!self.eligible_unread)
         } else {
             AccessCell::Own(own)
         }
@@ -362,7 +415,8 @@ impl AccessIndex {
             return "NOT KNOWN: see the notes at the end".into();
         }
         let policies = self.policies(kind);
-        let total = policies.len() + self.vault_wide_entries.len() + own.len();
+        let vault_wide = self.vault_wide(kind);
+        let total = policies.len() + vault_wide.len() + own.len();
         let mut out = String::new();
         let mut written = 0usize;
         let mut push_part = |s: &str| -> bool {
@@ -381,7 +435,7 @@ impl AccessIndex {
                 break;
             }
         }
-        for v in &self.vault_wide_entries {
+        for v in vault_wide {
             if !push_part(v) {
                 break;
             }
@@ -426,6 +480,14 @@ fn access_cell(access: &Access, kind: ItemType, name: &str) -> AccessCell {
     AccessIndex::build(access).access_cell(kind, name)
 }
 
+fn collections(kind: ItemType) -> &'static [&'static str] {
+    access::collections(match kind {
+        ItemType::Secret => Kind::Secret,
+        ItemType::Certificate => Kind::Certificate,
+        ItemType::Key => Kind::Key,
+    })
+}
+
 fn policy_kind(kind: ItemType) -> &'static str {
     match kind {
         ItemType::Secret => "Secrets",
@@ -437,7 +499,8 @@ fn policy_kind(kind: ItemType) -> &'static str {
 fn entry_text(e: &Entry) -> String {
     let mut s = format!("{} ({}): {}", e.principal_id, e.principal_type, e.role);
     if e.eligible {
-        s.push_str(", eligible");
+        s.push_str(", ");
+        s.push_str(&e.assigned().to_lowercase());
     }
     if e.can_grant {
         s.push_str(", can grant itself access");
@@ -453,13 +516,34 @@ fn entry_text(e: &Entry) -> String {
     s
 }
 
-fn policy_text(p: &PolicyRow, kind: ItemType) -> Option<String> {
-    let (_, words) = p.lines.iter().find(|(k, _)| *k == policy_kind(kind))?;
-    let mut s = format!("{}: access policy, {words}", p.object_id);
-    if !p.application_id.is_empty() {
-        s.push_str(&format!(", only through app {}", p.application_id));
-    }
-    Some(s)
+/// What a policy allows on an item of `kind`. For a certificate that is
+/// also what it allows on the secret that holds its private key and on its
+/// key, as [`AccessIndex::own`] does for roles.
+fn policy_texts(p: &PolicyRow, kind: ItemType) -> Vec<String> {
+    let through: &[(ItemType, &str)] = match kind {
+        ItemType::Certificate => &[
+            (ItemType::Certificate, ""),
+            (
+                ItemType::Secret,
+                " (on its secret, which holds the private key)",
+            ),
+            (ItemType::Key, " (on its key)"),
+        ],
+        ItemType::Secret => &[(ItemType::Secret, "")],
+        ItemType::Key => &[(ItemType::Key, "")],
+    };
+    let line = |k: ItemType| p.lines.iter().find(|(l, _)| *l == policy_kind(k));
+    through
+        .iter()
+        .filter_map(|(k, on)| {
+            let (_, words) = line(*k)?;
+            let mut s = format!("{}: access policy, {words}{on}", p.object_id);
+            if !p.application_id.is_empty() {
+                s.push_str(&format!(", only through app {}", p.application_id));
+            }
+            Some(s)
+        })
+        .collect()
 }
 
 /// Plain words for an error that stopped the whole "used by" read, as the
@@ -547,11 +631,16 @@ async fn read_usage(
             let url = state.config.loganalytics_url.clone();
             let ws = by_key.get(&key).cloned();
             let q = q.clone();
+            // What the report can do without is given up a little early.
+            let until = tokio::time::Instant::now() + ws_limits.vault_timeout * 4 / 5;
             async move {
                 let Some(ws) = ws else {
                     return (Err(AzureError::Unreadable), None);
                 };
-                (review::query(&azure, &sess, &url, &ws, &q).await, None)
+                (
+                    review::query(&azure, &sess, &url, &ws, &q, until).await,
+                    None,
+                )
             }
         },
         ws_limits,
@@ -560,7 +649,7 @@ async fn read_usage(
     let mut u = u;
     let m = workspaces.len();
     u.workspaces = m;
-    let (mut denied, mut failed, mut missing) = (0, 0, 0);
+    let (mut denied, mut failed, mut missing, mut gone) = (0, 0, 0, 0);
     let mut failure = None;
     for (_, r) in fanned.read {
         match r {
@@ -570,22 +659,26 @@ async fn read_usage(
             Err(e) => {
                 tracing::warn!(error = %e, "access review workspace query failed");
                 failed += 1;
-                failure.get_or_insert(e);
+                gone += usize::from(crate::routes::used_by::is_gone(&e));
+                crate::routes::used_by::keep_worse(&mut failure, e);
             }
         }
     }
     // Workspaces not reached in time.
     failed += fanned.skipped.len();
     u.answered = u.answers.len() + missing;
-    if denied == m {
+    if denied > 0 && denied + gone == m {
         return u.unavailable(
             "You don't have access to the Log Analytics workspace this vault logs to, so Keyring can't tell who used its items.",
             HINT_WORKSPACE,
         );
     }
     if u.answered == 0 {
-        if let Some(e) = failure {
-            return usage_failed(u, &e);
+        // One that is gone isn't the one to go by when another was only slow.
+        let slow = !fanned.skipped.is_empty();
+        if let Some(e) = failure.filter(|e| !(slow && crate::routes::used_by::is_gone(e))) {
+            let (why, hint) = crate::routes::used_by::workspace_failure_reason(&e, "these items");
+            return u.unavailable(why, hint);
         }
         return u.unavailable(
             "Log Analytics didn't answer in time, so Keyring can't tell who used these items. Refresh the page to try again.",
@@ -596,9 +689,11 @@ async fn read_usage(
         .answers
         .iter()
         .map(|a| a.newest.as_str())
-        .max()
+        .max_by_key(|t| dates::log_time_key(t))
         .unwrap_or_default()
         .to_owned();
+    u.oldest = first_event(u.answers.iter().map(|a| a.oldest.as_str()));
+    u.since = audit::starts_late(&u.oldest, review::DAYS, now_ts());
     let with_events = u
         .answers
         .iter()
@@ -671,17 +766,13 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
             name: i.name.clone(),
             enabled: i.enabled,
             expires: i.expires_text(),
-            expires_note: i.expires_note(now),
+            expired: Group::of(i.expires, now) == Group::Expired,
             expires_iso: i.expires.map(dates::iso_date).unwrap_or_default(),
             owner: owner::Display::of_owner(i.owner()),
             owner_raw: i.owner().to_owned(),
             notify: i.notify().to_owned(),
             description: i.description().to_owned(),
             changed: i.created.map(dates::format_date).unwrap_or_default(),
-            changed_note: i
-                .created
-                .map(|c| dates::relative_days(c, now))
-                .unwrap_or_default(),
             changed_iso: i.created.map(dates::iso_date).unwrap_or_default(),
             days: i
                 .created
@@ -717,14 +808,20 @@ pub(crate) fn to_csv(r: &Report) -> String {
     for row in &r.rows {
         let (own, own_entries): (String, &[Entry]) = match &row.access {
             AccessCell::NotKnown => ("NOT KNOWN: see the notes at the end".to_owned(), &[]),
-            AccessCell::AsVault => ("As the vault".to_owned(), &[]),
+            AccessCell::AsVault(true) => ("As the vault".to_owned(), &[]),
+            AccessCell::AsVault(false) => (
+                "As the vault. NOT KNOWN: who is eligible for a role on it".to_owned(),
+                &[],
+            ),
             AccessCell::Own(list) => (
                 list.iter().map(entry_text).collect::<Vec<_>>().join("; "),
                 list.as_slice(),
             ),
         };
         let (status, by, last) = match &row.rotation {
-            Some(rot) => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
+            Some(rot) if rot.reported => (rot.status.label(), rot.by.as_str(), rot.last.as_str()),
+            // Only the `rotation` tag, which may be a note of any kind.
+            Some(rot) => ("No result", rot.by.as_str(), ""),
             None => ("Not tagged", "", ""),
         };
         w.field(&r.vault);
@@ -749,7 +846,28 @@ pub(crate) fn to_csv(r: &Report) -> String {
     for n in notes(r) {
         w.not_read(&r.vault, &n, CSV_COLUMNS);
     }
+    if let Some(looked_at) = looked_at(r) {
+        w.status_row(&r.vault, "LOOKED AT", &looked_at, CSV_COLUMNS);
+    }
     w.into_string()
+}
+
+/// What the "Used by" column was worked out from, and what such a log can't
+/// show. The file may be read long after, by somebody who never saw the page.
+fn looked_at(r: &Report) -> Option<String> {
+    let coverage = r.usage.coverage()?;
+    Some(format!(
+        "Used by: {} {}",
+        coverage.trim_start_matches("Looked at: "),
+        r.usage.limits()
+    ))
+}
+
+/// What a log that starts inside the 90 days leaves out.
+pub(crate) fn starts(day: &str) -> String {
+    format!(
+        "The first event from this vault in the last 90 days is from {day}. If its log starts there, the report can't tell who used anything before then."
+    )
 }
 
 /// Everything the report couldn't read, in plain words, for the CSV.
@@ -766,8 +884,8 @@ fn notes(r: &Report) -> Vec<String> {
     for n in &r.usage.notes {
         out.push(format!("Used by: {n}"));
     }
-    if let Some(c) = r.usage.coverage() {
-        out.push(format!("Used by: {c}"));
+    if let Some(day) = r.usage.since() {
+        out.push(format!("Used by: {}", starts(&day)));
     }
     if let Some(u) = &r.access.unavailable {
         out.push(format!("Access: {}", u.message));
@@ -786,7 +904,12 @@ fn notes(r: &Report) -> Vec<String> {
 struct ReviewPage {
     shell: Shell,
     vault: String,
+    /// With one page of the rows: a vault of thousands is a page of
+    /// megabytes otherwise. The CSV has them all.
     report: Report,
+    /// Every row there is.
+    total: usize,
+    pager: Pager,
     access: Access,
     csv_url: String,
     access_url: String,
@@ -797,11 +920,20 @@ pub(super) async fn page(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
+    Query(asked): Query<PageQuery>,
 ) -> crate::routes::error::PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Access, &vault)?;
     let mut report = read(&state, &session, &vault).await;
     let access = std::mem::take(&mut report.access);
+    let total = report.rows.len();
+    let here = vault_ctx::vault_path(&vault, "/access/review");
+    let (rows, pager) = paginate(report.rows, asked.page, "items", |p| {
+        format!("{here}?page={p}#review-items-heading")
+    });
+    report.rows = rows;
     Ok(render(&ReviewPage {
+        total,
+        pager,
         csv_url: vault_ctx::vault_path(&vault, "/access/review.csv"),
         access_url: vault_ctx::vault_path(&vault, "/access"),
         shell,
@@ -841,7 +973,10 @@ mod tests {
             origin,
             scope: scope.into(),
             eligible: false,
+            eligible_from: None,
             can_grant: false,
+            role_unread: false,
+            reach: access::Reach::ALL,
             has_condition: false,
             overdue_share: None,
         }
@@ -874,7 +1009,7 @@ mod tests {
         }
         assert!(matches!(
             access_cell(&access, ItemType::Certificate, "other"),
-            AccessCell::AsVault
+            AccessCell::AsVault(true)
         ));
         let all = access_all(&access, ItemType::Secret, "db");
         assert!(all.starts_with("=a (User)") && all.contains("b (User)") && !all.contains("c ("));
@@ -906,6 +1041,27 @@ mod tests {
         );
     }
 
+    /// Azure keeps a vault's access policies when it moves to RBAC, where
+    /// they allow nothing.
+    #[test]
+    fn an_rbac_vaults_old_policies_arent_access() {
+        let policy = PolicyRow {
+            object_id: "old-app".into(),
+            application_id: String::new(),
+            lines: vec![("Secrets", "Get".into())],
+            reads_secret_values: true,
+        };
+        for rbac in [true, false] {
+            let access = Access {
+                rbac,
+                policies: vec![policy.clone()],
+                ..Access::default()
+            };
+            let all = access_all(&access, ItemType::Secret, "db");
+            assert_eq!(all.contains("old-app"), !rbac, "{all}");
+        }
+    }
+
     #[test]
     fn long_access_lists_are_capped_with_a_count() {
         let access = Access {
@@ -926,11 +1082,55 @@ mod tests {
             answers: vec![Answer::default()],
             ..Usage::default()
         };
-        assert!(matches!(u.of(ItemType::Secret, "x"), UseCell::NoneFound));
+        assert!(matches!(
+            u.of(ItemType::Secret, "x"),
+            UseCell::NoneFound { since: None }
+        ));
         u.notes.push("one workspace couldn't be read".into());
         assert!(matches!(u.of(ItemType::Secret, "x"), UseCell::NotKnown));
         let u = Usage::default().unavailable("no log", "");
         assert!(matches!(u.of(ItemType::Key, "x"), UseCell::NotKnown));
+    }
+
+    /// Each list is within the limit, but a certificate's two together
+    /// aren't: the cell is cut and says there are more.
+    #[test]
+    fn callers_of_a_certificate_are_cut_after_its_two_lists_are_added() {
+        let used = |from: usize, n: usize| review::ItemUse {
+            callers: (from..from + n)
+                .map(|i| Caller {
+                    upn: String::new(),
+                    app_id: String::new(),
+                    object_id: format!("p{i}"),
+                    managed: false,
+                    reads: 1,
+                    last: "2026-11-01T00:00:00Z".into(),
+                    client_info: String::new(),
+                    ip: String::new(),
+                })
+                .collect(),
+            capped: false,
+        };
+        let cell = |keys: usize| {
+            let mut a = Answer::default();
+            a.items
+                .insert((review::SECRET.into(), "x".into()), used(0, 1));
+            a.items
+                .insert((review::KEY.into(), "x".into()), used(1, keys));
+            let u = Usage {
+                answers: vec![a],
+                ..Usage::default()
+            };
+            match u.of(ItemType::Certificate, "X") {
+                UseCell::Callers { callers, more, .. } => (callers.len(), more),
+                _ => panic!("callers"),
+            }
+        };
+        assert_eq!(
+            cell(review::MAX_PER_ITEM - 1),
+            (review::MAX_PER_ITEM, false)
+        );
+        assert_eq!(cell(review::MAX_PER_ITEM), (review::MAX_PER_ITEM, true));
     }
 
     #[test]

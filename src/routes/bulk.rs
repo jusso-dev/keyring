@@ -26,7 +26,7 @@ use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 use crate::audit::{self, ItemEvents, Outcome, Refusal};
@@ -35,15 +35,17 @@ use crate::azure::AzureError;
 use crate::azure::certs::CertsApi;
 use crate::azure::keys::KeysApi;
 use crate::azure::secrets::{
-    DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, UpdateSecret, now_ts,
+    Attributes, DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, now_ts,
 };
+use crate::azure::write_lock::NoClaim;
 use crate::dates;
 use crate::routes::assets::render;
-use crate::routes::batch::{self, Deadlines, Ran};
+use crate::routes::batch::{self, Deadlines, Failure, Ran};
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::hints;
 use crate::routes::lifecycle::Kind;
-use crate::routes::secrets::form::{MAX_TAGS, new_expiry, one_tag};
+use crate::routes::secrets::form::{MAX_KEY_TAG_NAME, MAX_TAGS, new_expiry, one_tag, value_len};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{self, azure_problem, check_csrf, is_valid_object_name};
@@ -164,7 +166,12 @@ impl Op {
 #[derive(Default)]
 struct Posted {
     csrf: String,
+    /// See [`once_id`].
+    once: String,
     items: Vec<String>,
+    /// What the review showed of an item, by its name in lower case. See
+    /// [`stamp`].
+    seen: BTreeMap<String, String>,
     op: String,
     tag_name: String,
     tag_value: String,
@@ -173,6 +180,9 @@ struct Posted {
     notify: String,
     expires: String,
     confirm_count: String,
+    /// The list that the items were ticked on, filters and all. See
+    /// [`list_back`].
+    back: String,
 }
 
 impl std::fmt::Debug for Posted {
@@ -191,7 +201,13 @@ impl Posted {
             let v = v.into_owned();
             match k.as_ref() {
                 "csrf" => p.csrf = v,
+                "once" => p.once = v,
                 "item" => p.items.push(v),
+                "seen" => {
+                    if let Some(item) = p.items.last() {
+                        p.seen.insert(item.to_ascii_lowercase(), v);
+                    }
+                }
                 "op" => p.op = v,
                 "tag_name" => p.tag_name = v,
                 "tag_value" => p.tag_value = v,
@@ -200,17 +216,28 @@ impl Posted {
                 "notify" => p.notify = v,
                 "expires" => p.expires = v,
                 "confirm_count" => p.confirm_count = v,
+                "back" => p.back = v,
                 _ => {}
             }
         }
         p
     }
 
+    /// What the review showed of `name`, for the hidden field after its name.
+    fn seen_of(&self, name: &str) -> Option<&String> {
+        self.seen.get(&name.to_ascii_lowercase())
+    }
+
     /// The change asked for, checked. Expiry is refused for certificates,
     /// whose dates come from the certificate itself.
     fn op(&self, kind: Kind, now: Timestamp, rules: crate::owner::Rules<'_>) -> Result<Op, String> {
         match self.op.as_str() {
-            "tag_set" => one_tag(&self.tag_name, &self.tag_value).map(|(k, v)| Op::SetTag(k, v)),
+            "tag_set" => match one_tag(&self.tag_name, &self.tag_value)? {
+                (k, _) if kind == Kind::Key && value_len(&k) > MAX_KEY_TAG_NAME => Err(format!(
+                    "Tag names on a key can be up to {MAX_KEY_TAG_NAME} characters."
+                )),
+                (k, v) => Ok(Op::SetTag(k, v)),
+            },
             "tag_remove" => one_tag(&self.tag_name, "").map(|(k, _)| Op::RemoveTag(k)),
             "description_set" => match crate::description::clean(&self.description)? {
                 Some(n) => Ok(Op::SetNote(n)),
@@ -222,6 +249,7 @@ impl Posted {
             "description_remove" => Ok(Op::RemoveNote),
             "owner_set" => match crate::owner::clean_owner(&self.owner, rules)? {
                 Some(a) => Ok(Op::SetOwner(a)),
+                None if rules.require => Err("Type the owner's address to set.".into()),
                 None => Err(
                     "Type the owner's address to set. To take it off, choose Remove the owner."
                         .into(),
@@ -249,6 +277,19 @@ impl Posted {
             "disable" => Ok(Op::Disable),
             "" => Err("Choose what to change.".into()),
             _ => Err("Choose one of the changes in the list.".into()),
+        }
+    }
+
+    /// The field on the form that this change is typed into, for a mistake in
+    /// it. `None` for one that takes nothing, or that isn't in the list.
+    fn field(&self) -> Option<&'static str> {
+        match self.op.as_str() {
+            "tag_set" | "tag_remove" => Some("tag_name"),
+            "description_set" => Some("description"),
+            "owner_set" => Some("owner"),
+            "notify_set" => Some("notify"),
+            "expiry" => Some("expires"),
+            _ => None,
         }
     }
 
@@ -290,12 +331,37 @@ impl Posted {
 pub(crate) struct Current {
     pub name: String,
     pub version: String,
+    /// When the current version was made.
+    pub created: Option<Timestamp>,
     pub enabled: bool,
     pub expires: Option<Timestamp>,
     pub not_before: Option<Timestamp>,
     pub tags: BTreeMap<String, String>,
     /// A certificate's backing secret or key.
     pub managed: bool,
+    /// A certificate that was never issued, which Key Vault has as disabled.
+    pub unissued: bool,
+}
+
+impl Current {
+    fn of(name: &str, version: &str, a: &Attributes, tags: &BTreeMap<String, String>) -> Self {
+        Self {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            created: a.created,
+            enabled: a.is_enabled(),
+            expires: a.expires,
+            not_before: a.not_before,
+            tags: tags.clone(),
+            managed: false,
+            unissued: false,
+        }
+    }
+
+    fn managed(mut self, managed: Option<bool>) -> Self {
+        self.managed = managed.unwrap_or(false);
+        self
+    }
 }
 
 /// Why an item is left alone.
@@ -304,6 +370,7 @@ pub(crate) enum Blocked {
     Managed,
     TooManyTags,
     StartsAfter,
+    Unissued,
 }
 
 /// What will happen to one item.
@@ -451,6 +518,12 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
         },
         Op::Enable | Op::Disable => {
             let on = *op == Op::Enable;
+            if cur.unissued {
+                return Plan::Blocked(
+                    Blocked::Unissued,
+                    "No certificate has been issued for it, so there is nothing to turn on or off. Its page says how its request is going.".into(),
+                );
+            }
             if cur.enabled == on {
                 return Plan::NoChange(if on {
                     "Already enabled.".into()
@@ -470,6 +543,21 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
         }
     };
     Plan::Change(words, body)
+}
+
+/// A short name for the part of `cur` that `op` changes, as the review showed
+/// it, for the apply step to tell that somebody changed it in between. For a
+/// change that is about the value, that is which version it is for.
+fn stamp(op: &Op, cur: &Current) -> String {
+    let tag = |k: &str| format!("{:?}", cur.tags.get(k));
+    crate::auth::crypto::short_tag(&match op {
+        Op::SetTag(k, _) | Op::RemoveTag(k) => tag(k),
+        Op::SetNote(_) | Op::RemoveNote => tag(crate::description::TAG),
+        Op::SetOwner(_) | Op::RemoveOwner => tag(crate::owner::OWNER_TAG),
+        Op::SetNotify(_) | Op::RemoveNotify => tag(crate::owner::NOTIFY_TAG),
+        Op::Expiry(_) => format!("{:?} {:?}", cur.created, cur.expires),
+        Op::Enable | Op::Disable => format!("{:?}", cur.created),
+    })
 }
 
 fn tag_text(k: &str, v: &str) -> String {
@@ -527,52 +615,30 @@ impl Vault {
 
     /// Every item of `kind`, from the list call: names and properties.
     async fn list(&self, kind: Kind) -> Result<Vec<Current>, AzureError> {
+        let of = Current::of;
         Ok(match kind {
-            Kind::Secret => self
-                .secrets()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                })
-                .collect(),
-            Kind::Certificate => self
-                .certs()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: false,
-                })
-                .collect(),
-            Kind::Key => self
-                .keys()
-                .list()
-                .await?
-                .into_iter()
-                .map(|i| Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                })
-                .collect(),
+            Kind::Secret => {
+                let all = self.secrets().list().await?;
+                all.iter()
+                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed))
+                    .collect()
+            }
+            Kind::Certificate => {
+                // As the list that they were ticked on.
+                let all = self.certs().list_with_pending().await?;
+                all.iter()
+                    .map(|i| Current {
+                        unissued: i.unissued(),
+                        ..of(i.name(), i.version(), &i.attributes, i.tags())
+                    })
+                    .collect()
+            }
+            Kind::Key => {
+                let all = self.keys().list().await?;
+                all.iter()
+                    .map(|i| of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed))
+                    .collect()
+            }
         })
     }
 
@@ -580,42 +646,24 @@ impl Vault {
     /// use. For a secret that is the versions list, which never carries a
     /// value.
     async fn read(&self, kind: Kind, name: &str) -> Result<Current, AzureError> {
+        let none = BTreeMap::new();
         Ok(match kind {
             Kind::Secret => {
                 let i = self.secrets().properties(name).await?;
-                Current {
-                    name: i.name().to_owned(),
-                    version: i.version().to_owned(),
-                    enabled: i.attributes.is_enabled(),
-                    expires: i.attributes.expires,
-                    not_before: i.attributes.not_before,
-                    tags: i.tags().clone(),
-                    managed: i.managed.unwrap_or(false),
-                }
+                Current::of(i.name(), i.version(), &i.attributes, i.tags()).managed(i.managed)
             }
             Kind::Certificate => {
                 let b = self.certs().get_cert(name, None).await?;
+                let tags = b.tags.as_ref().unwrap_or(&none);
                 Current {
-                    name: name.to_owned(),
-                    version: b.version().to_owned(),
-                    enabled: b.attributes.is_enabled(),
-                    expires: b.attributes.expires,
-                    not_before: b.attributes.not_before,
-                    tags: b.tags.clone().unwrap_or_default(),
-                    managed: false,
+                    unissued: b.unissued(),
+                    ..Current::of(name, b.version(), &b.attributes, tags)
                 }
             }
             Kind::Key => {
                 let b = self.keys().get(name, None).await?;
-                Current {
-                    name: name.to_owned(),
-                    version: b.version().to_owned(),
-                    enabled: b.attributes.is_enabled(),
-                    expires: b.attributes.expires,
-                    not_before: b.attributes.not_before,
-                    tags: b.tags.clone().unwrap_or_default(),
-                    managed: b.managed.unwrap_or(false),
-                }
+                let tags = b.tags.as_ref().unwrap_or(&none);
+                Current::of(name, b.version(), &b.attributes, tags).managed(b.managed)
             }
         })
     }
@@ -627,17 +675,11 @@ impl Vault {
         body: UpdateProperties,
     ) -> Result<(), AzureError> {
         match kind {
-            Kind::Secret => {
-                let body = UpdateSecret {
-                    content_type: None,
-                    attributes: body.attributes,
-                    tags: body.tags,
-                };
-                self.secrets()
-                    .update(&cur.name, &cur.version, &body)
-                    .await
-                    .map(|_| ())
-            }
+            Kind::Secret => self
+                .secrets()
+                .update(&cur.name, &cur.version, &body)
+                .await
+                .map(|_| ()),
             Kind::Certificate => self
                 .certs()
                 .update(&cur.name, &cur.version, &body)
@@ -667,6 +709,139 @@ fn bad_form(shell: Shell, kind: Kind, vault: &str, message: String) -> Halt {
     .into()
 }
 
+/// A posted form that is fit to act on.
+struct Checked {
+    vault: String,
+    shell: Shell,
+    p: Posted,
+    op: Op,
+    names: Vec<String>,
+}
+
+/// `back` when it is this list with a filter, and the plain list if not.
+fn list_back(kind: Kind, vault: &str, back: &str) -> String {
+    let list = kind.list_url(vault);
+    let query = back.strip_prefix(&list).and_then(|q| q.strip_prefix('?'));
+    let Some(query) = query.filter(|_| crate::auth::return_to::sanitise(Some(back)) == back) else {
+        return list;
+    };
+    // A page of the whole list is found from where the pages before it ended,
+    // which a change to the vault forgets. A filter finds its pages anew.
+    let filters = url::form_urlencoded::parse(query.as_bytes());
+    if filters
+        .into_iter()
+        .any(|(k, v)| k != "page" && !v.is_empty())
+    {
+        back.to_owned()
+    } else {
+        list
+    }
+}
+
+/// The checks both posts start with: the vault, the form token, the change
+/// asked for, and the items it is for.
+fn checked(
+    state: &AppState,
+    session: &CurrentSession,
+    shell: Shell,
+    kind: Kind,
+    vault: &str,
+    body: &Bytes,
+    now: Timestamp,
+) -> Result<Checked, Halt> {
+    let (vault, shell) = vault_ctx::path_vault(session, shell, kind.section(), vault)?;
+    let mut p = Posted::parse(body);
+    p.back = list_back(kind, &vault, &p.back);
+    let shell = check_csrf(session, &vault, &p.csrf, shell)?;
+    let op = p.op(kind, now, crate::owner::Rules::of(&state.config));
+    match (op, p.items(kind)) {
+        (Ok(op), Ok(names)) => Ok(Checked {
+            vault,
+            shell,
+            p,
+            op,
+            names,
+        }),
+        // A slip in the one thing that was typed: it is asked for again, with
+        // everything that was ticked still ticked.
+        (Err(m), Ok(names))
+            if p.field().is_some() && !(kind == Kind::Certificate && p.op == "expiry") =>
+        {
+            audit::refuse(Refusal::InvalidRequest);
+            let field = p.field().unwrap_or_default();
+            Err(fix_page(shell, vault, kind, p, names, field, m).into())
+        }
+        (Err(m), _) | (_, Err(m)) => Err(bad_form(shell, kind, &vault, m)),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "bulk/fix.html")]
+struct FixPage {
+    shell: Shell,
+    vault: String,
+    kind: Kind,
+    names: Vec<String>,
+    field: &'static str,
+    heading: String,
+    p: Posted,
+    errors: FieldErrors,
+}
+
+impl FixPage {
+    /// The change that the message says to choose instead: a button that
+    /// posts the same ticks with it in place of this one.
+    fn instead(&self) -> Option<(&'static str, &'static str)> {
+        // A tag name with changes of its own, or the field one is typed in.
+        let (what, set) = match self.field {
+            "tag_name" => (self.p.tag_name.trim(), self.p.op == "tag_set"),
+            field => (field, false),
+        };
+        match (what, set) {
+            ("description", true) => Some(("description_set", "Set the description")),
+            ("description", false) => Some(("description_remove", "Remove the description")),
+            ("owner", true) => Some(("owner_set", "Set the owner")),
+            ("owner", false) if self.shell.require_owner => None,
+            ("owner", false) => Some(("owner_remove", "Remove the owner")),
+            ("notify", true) => Some(("notify_set", "Set the notify list")),
+            ("notify", false) => Some(("notify_remove", "Remove the notify list")),
+            _ => None,
+        }
+    }
+}
+
+fn fix_page(
+    shell: Shell,
+    vault: String,
+    kind: Kind,
+    p: Posted,
+    names: Vec<String>,
+    field: &'static str,
+    message: String,
+) -> Response {
+    let these = crate::text::count(names.len(), kind.noun());
+    let heading = match p.op.as_str() {
+        "tag_set" => format!("Add or change a tag on {these}"),
+        "tag_remove" => format!("Remove a tag from {these}"),
+        "description_set" => format!("Set the description on {these}"),
+        "owner_set" => format!("Set the owner on {these}"),
+        "notify_set" => format!("Set the notify list on {these}"),
+        "disable" => format!("Disable {these}"),
+        _ => format!("Set the expiry date on {these}"),
+    };
+    let page = render(&FixPage {
+        shell,
+        vault,
+        kind,
+        names,
+        field,
+        heading,
+        p,
+        errors: FieldErrors::one(field, message),
+    });
+    no_store((StatusCode::UNPROCESSABLE_ENTITY, page).into_response())
+}
+
 /// One row of the review page.
 pub(crate) struct ReviewRow {
     pub name: String,
@@ -686,12 +861,15 @@ pub(crate) enum RowKind {
 #[template(path = "bulk/review.html")]
 struct ReviewPage {
     shell: Shell,
+    /// See [`once_id`].
+    once: String,
     vault: String,
     kind: Kind,
     change: String,
     rows: Vec<ReviewRow>,
-    /// Names that will be changed, in the form's hidden fields.
-    changing: Vec<String>,
+    /// Names that will be changed, each with its [`stamp`], in the form's
+    /// hidden fields.
+    changing: Vec<(String, String)>,
     disable: bool,
     op: String,
     tag_name: String,
@@ -700,15 +878,20 @@ struct ReviewPage {
     owner: String,
     notify: String,
     expires: String,
+    back: String,
 }
 
 impl ReviewPage {
-    fn noun_for(&self, n: usize) -> String {
-        if n == 1 {
-            format!("1 {}", self.kind.noun())
-        } else {
-            format!("{n} {}", self.kind.plural())
-        }
+    /// The change and how many it is for: "Set the owner on 2 secrets",
+    /// "Remove the owner from 1 key", "Disable 3 certificates".
+    fn asked(&self) -> String {
+        let joined = match self.op.as_str() {
+            "enable" | "disable" => " ",
+            op if op.ends_with("_remove") => " from ",
+            _ => " on ",
+        };
+        let these = crate::text::count(self.changing.len(), self.kind.noun());
+        format!("{}{joined}{these}", self.change)
     }
 }
 
@@ -722,18 +905,14 @@ pub(crate) async fn review<K: Which>(
     body: Bytes,
 ) -> PageResult {
     let kind = K::KIND;
-    let (vault, shell) = vault_ctx::path_vault(&session, shell, kind.section(), &vault)?;
-    let p = Posted::parse(&body);
-    let shell = check_csrf(&session, &vault, &p.csrf, shell)?;
     let now = now_ts();
-    let op = match p.op(kind, now, crate::owner::Rules::of(&state.config)) {
-        Ok(op) => op,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
-    let names = match p.items(kind) {
-        Ok(n) => n,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
+    let Checked {
+        vault,
+        shell,
+        p,
+        op,
+        names,
+    } = checked(&state, &session, shell, kind, &vault, &body, now)?;
     let all = match Vault::new(&state, &session, &vault).list(kind).await {
         Ok(all) => all,
         Err(err) => {
@@ -764,7 +943,7 @@ pub(crate) async fn review<K: Which>(
             },
             Some(cur) => match plan(kind, &op, cur) {
                 Plan::Change(why, _) => {
-                    changing.push(cur.name.clone());
+                    changing.push((cur.name.clone(), stamp(&op, cur)));
                     ReviewRow {
                         name: cur.name.clone(),
                         kind: RowKind::Change,
@@ -785,25 +964,25 @@ pub(crate) async fn review<K: Which>(
         };
         rows.push(row);
     }
-    Ok(no_store(
-        render(&ReviewPage {
-            shell,
-            vault,
-            kind,
-            change: op.describe(),
-            rows,
-            changing,
-            disable: op == Op::Disable,
-            op: p.op,
-            tag_name: p.tag_name,
-            tag_value: p.tag_value,
-            description: p.description,
-            owner: p.owner,
-            notify: p.notify,
-            expires: p.expires,
-        })
-        .into_response(),
-    ))
+    let page = render(&ReviewPage {
+        shell,
+        once: once_id(&session, ""),
+        vault,
+        kind,
+        change: op.describe(),
+        rows,
+        changing,
+        disable: op == Op::Disable,
+        op: p.op,
+        tag_name: p.tag_name,
+        tag_value: p.tag_value,
+        description: p.description,
+        owner: p.owner,
+        notify: p.notify,
+        expires: p.expires,
+        back: p.back,
+    });
+    Ok(no_store(page.into_response()))
 }
 
 /// How one item ended.
@@ -817,7 +996,8 @@ pub(crate) enum Done {
     Failed,
     /// Not sent: Keyring ran out of time first.
     NotStarted,
-    /// Sent, but Keyring stopped waiting for the answer.
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
     Unknown,
 }
 
@@ -837,6 +1017,9 @@ struct ResultsPage {
     rows: Vec<ResultRow>,
     changed: usize,
     not_changed: usize,
+    /// Items that may or may not have been changed.
+    unknown: usize,
+    back: String,
 }
 
 /// What one item's work came to.
@@ -845,6 +1028,9 @@ enum Worked {
     NoChange(String),
     Blocked(String),
 }
+
+/// For an item that isn't as the review showed it.
+const CHANGED_SINCE: &str = "Somebody changed it after the review that you confirmed, so it was left as it is. Tick it again to see what would happen now.";
 
 /// The second post, from the review page: change each item. Checks the
 /// whole form again, since it comes back from the browser.
@@ -856,75 +1042,82 @@ pub(crate) async fn apply<K: Which>(
     body: Bytes,
 ) -> PageResult {
     let kind = K::KIND;
-    let (vault, shell) = vault_ctx::path_vault(&session, shell, kind.section(), &vault)?;
-    let p = Posted::parse(&body);
-    let shell = check_csrf(&session, &vault, &p.csrf, shell)?;
     let now = now_ts();
-    let op = match p.op(kind, now, crate::owner::Rules::of(&state.config)) {
-        Ok(op) => op,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
-    let names = match p.items(kind) {
-        Ok(n) => n,
-        Err(m) => return Err(bad_form(shell, kind, &vault, m)),
-    };
+    let Checked {
+        vault,
+        shell,
+        mut p,
+        op,
+        names,
+    } = checked(&state, &session, shell, kind, &vault, &body, now)?;
     if op == Op::Disable && p.confirm_count.trim() != names.len().to_string() {
         audit::refuse(Refusal::TypedNameMismatch);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "The number didn't match",
-                format!(
-                    "Nothing was disabled. To confirm, type {} exactly, the number of {} to disable.",
-                    names.len(),
-                    kind.plural()
-                ),
-            )
-            .returning_to(&kind.list_url(&vault)),
-        )
-        .into());
+        let message = format!(
+            "Nothing was disabled. To confirm, type {} exactly, the number of {} to disable.",
+            names.len(),
+            kind.plural()
+        );
+        p.once = once_id(&session, &p.once);
+        return Err(fix_page(shell, vault, kind, p, names, "confirm_count", message).into());
     }
+    let see = match kind {
+        Kind::Secret => "See the secrets",
+        Kind::Certificate => "See the certificates",
+        Kind::Key => "See the keys",
+    };
+    let shell = spend_once(&session, &p.once, shell, (&p.back, see))?;
 
     let api = Vault::new(&state, &session, &vault);
     let work_op = op.clone();
-    let items: Vec<(String, String)> = names.iter().map(|n| (n.clone(), n.clone())).collect();
+    let items: Vec<(String, (String, Option<String>))> = names
+        .iter()
+        .map(|n| (n.clone(), (n.clone(), p.seen_of(n).cloned())))
+        .collect();
     let ran = batch::run_each(
         items,
         ItemEvents::for_request(action(kind), state.audit_sink.clone()),
         Deadlines::STANDARD,
-        move |name: String| {
+        &state.stopping,
+        move |(name, seen): (String, Option<String>)| {
             let api = api.clone();
             let op = work_op.clone();
             async move {
                 // A secret with no versions comes back as a 404 that no
                 // call sent, so say so in the item's event.
-                if kind == Kind::Certificate {
+                let (writes, who) = (&api.azure.writes, api.session.who());
+                let guard = if kind == Kind::Certificate {
                     let certs = api.certs();
-                    api.azure
-                        .writes
-                        .reconcile_certificate_if_pending(&api.url, &name, || certs.pending(&name))
-                        .await;
-                }
-                let guard = api.azure.writes.acquire(&api.url, &name).await?;
+                    writes
+                        .acquire_certificate(&who, &api.url, &name, || certs.pending(&name))
+                        .await?
+                } else {
+                    writes.acquire(&who, &api.url, &name).await?
+                };
                 let cur = api
                     .read(kind, &name)
                     .await
                     .inspect_err(audit::note_azure_error)?;
                 match plan(kind, &op, &cur) {
+                    Plan::Change(..) if seen.is_some_and(|s| s != stamp(&op, &cur)) => {
+                        audit::refuse(Refusal::InvalidRequest);
+                        Ok(Worked::Blocked(CHANGED_SINCE.into()))
+                    }
                     Plan::Change(words, body) => {
-                        guard.write(api.write(kind, &cur, body)).await?;
+                        guard
+                            .write(api.write(kind, &cur, body))
+                            .await
+                            .map_err(Failure::of_write)?;
                         Ok(Worked::Changed(words))
                     }
                     Plan::NoChange(words) => {
-                        audit::end(Outcome::Success, "no_change");
+                        audit::end(Outcome::Success, audit::NO_CHANGE);
                         Ok(Worked::NoChange(words))
                     }
                     Plan::Blocked(why, words) => {
                         audit::refuse(match why {
                             Blocked::Managed => Refusal::ManagedItem,
                             Blocked::TooManyTags => Refusal::TagLimit,
-                            Blocked::StartsAfter => Refusal::InvalidRequest,
+                            Blocked::StartsAfter | Blocked::Unissued => Refusal::InvalidRequest,
                         });
                         Ok(Worked::Blocked(words))
                     }
@@ -942,17 +1135,25 @@ pub(crate) async fn apply<K: Which>(
             ResultRow { name, done, why }
         })
         .collect();
-    let changed = rows.iter().filter(|r| r.done == Done::Changed).count();
-    audit::note_changed(
+    let named = |done: Done| -> Vec<String> {
         rows.iter()
-            .filter(|r| r.done == Done::Changed)
+            .filter(|r| r.done == done)
             .map(|r| r.name.clone())
-            .collect(),
-    );
+            .collect()
+    };
+    let (changed, unsure) = (named(Done::Changed), named(Done::Unknown));
+    let (changed, unknown) = {
+        let counts = (changed.len(), unsure.len());
+        audit::note_changed(changed, unsure);
+        counts
+    };
     let failed: Vec<&ResultRow> = rows
         .iter()
         .filter(|r| !matches!(r.done, Done::Changed | Done::NoChange))
         .collect();
+    if changed + unknown == 0 {
+        session.0.release_form(&p.once);
+    }
     // The request's own event says how the change as a whole went.
     if !failed.is_empty() {
         let outcome = if changed == 0 && failed.iter().all(|r| r.done == Done::Denied) {
@@ -960,14 +1161,15 @@ pub(crate) async fn apply<K: Which>(
         } else {
             Outcome::Failed
         };
-        let code = if changed == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if changed + unknown == 0 {
             "none_changed"
         } else {
             "partly_changed"
         };
         audit::end(outcome, code);
     }
-    let not_changed = rows.len() - changed;
+    let not_changed = rows.len() - changed - unknown;
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -977,21 +1179,25 @@ pub(crate) async fn apply<K: Which>(
             rows,
             changed,
             not_changed,
+            unknown,
+            back: p.back,
         })
         .into_response(),
     ))
 }
 
 /// The result and its reason, never Azure's message.
-fn outcome(kind: Kind, ran: Ran<Worked, AzureError>) -> (Done, String) {
+fn outcome(kind: Kind, ran: Ran<Worked, Failure>) -> (Done, String) {
     match ran {
         Ran::Done(Ok(Worked::Changed(w))) => (Done::Changed, w),
         Ran::Done(Ok(Worked::NoChange(w))) => (Done::NoChange, w),
         Ran::Done(Ok(Worked::Blocked(w))) => (Done::Blocked, w),
-        Ran::Done(Err(e)) => failed(kind, &e),
+        Ran::Done(Err(Failure::NotDone(e))) => failed(kind, &e),
+        Ran::Done(Err(Failure::InDoubt)) => (Done::Unknown, batch::in_doubt(kind.noun())),
         Ran::NotStarted => (
             Done::NotStarted,
-            "Not sent: Keyring ran out of time. Select the rest and try again.".into(),
+            "Not sent: Keyring ran out of time, or is restarting. Select the rest and try again."
+                .into(),
         ),
         Ran::Unknown => (
             Done::Unknown,
@@ -1004,13 +1210,10 @@ fn outcome(kind: Kind, ran: Ran<Worked, AzureError>) -> (Done, String) {
 }
 
 fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
+    if let Some(claim) = NoClaim::of(e) {
+        return (Done::Failed, claim.says().into());
+    }
     match e {
-        AzureError::Status {
-            code: Some(code), ..
-        } if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
-            Done::Failed,
-            crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
-        ),
         AzureError::Status { status: 404, .. } => (
             Done::NotFound,
             format!(
@@ -1018,12 +1221,13 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
                 kind.noun()
             ),
         ),
+        e if e.blocked_by_network() => (Done::Failed, crate::azure::fanout::FIREWALL.to_owned()),
         AzureError::Status {
             status: 401 | 403, ..
         } => (
             Done::Denied,
             format!(
-                "Azure said you can't change this {}. That needs the {} role.",
+                "Azure said you can't change this {}. That needs the {} role, or an access policy that allows it.",
                 kind.noun(),
                 hint(kind).need().role()
             ),
@@ -1039,10 +1243,7 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
                 None => format!("Key Vault answered {status}."),
             },
         ),
-        AzureError::Token(_) => (
-            Done::Denied,
-            "Keyring couldn't get a token for Key Vault as you. Sign in again.".into(),
-        ),
+        AzureError::Token(t) => (Done::Failed, format!("{}.", t.in_short())),
         _ => (Done::Failed, "Keyring couldn't reach Key Vault.".into()),
     }
 }
@@ -1050,6 +1251,78 @@ fn failed(kind: Kind, e: &AzureError) -> (Done, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::token::TokenError;
+
+    /// Each way that one item can go has its own result and its own words,
+    /// and none of them are Azure's.
+    #[test]
+    fn each_answer_for_an_item_is_said_as_what_it_is() {
+        let azure = |status, code: Option<&str>| {
+            Failure::NotDone(AzureError::Status {
+                status,
+                code: code.map(Into::into),
+                message: Some("private detail".into()),
+            })
+        };
+        let token = || Failure::NotDone(AzureError::Token(TokenError::SignInAgain));
+        let network = || Failure::NotDone(AzureError::Network("refused".into()));
+        for (failure, done, says) in [
+            (
+                azure(404, Some("SecretNotFound")),
+                Done::NotFound,
+                "There's no key with this name now.",
+            ),
+            (
+                azure(401, None),
+                Done::Denied,
+                "That needs the Key Vault Crypto Officer role, or an access policy",
+            ),
+            (
+                azure(403, Some("Forbidden")),
+                Done::Denied,
+                "That needs the Key Vault Crypto Officer role, or an access policy",
+            ),
+            // No role gets through a firewall.
+            (
+                azure(403, Some("ForbiddenByFirewall")),
+                Done::Failed,
+                "The vault's firewall doesn't let Keyring in",
+            ),
+            (
+                azure(429, Some("Throttled")),
+                Done::Failed,
+                "Key Vault was too busy.",
+            ),
+            (
+                azure(400, Some("BadParameter")),
+                Done::Failed,
+                "Key Vault answered 400 (BadParameter).",
+            ),
+            (azure(409, None), Done::Failed, "Key Vault answered 409."),
+            (
+                azure(400, Some("a code\nwith <b>")),
+                Done::Failed,
+                "Key Vault answered 400 (unrecognised).",
+            ),
+            (token(), Done::Failed, "Sign in again."),
+            (network(), Done::Failed, "couldn't reach Key Vault"),
+            (
+                Failure::InDoubt,
+                Done::Unknown,
+                "Open the key to see whether it changed",
+            ),
+        ] {
+            let what = format!("{failure:?}");
+            let (result, words) = outcome(Kind::Key, Ran::Done(Err(failure)));
+            assert_eq!(result, done, "{what}: {words}");
+            assert!(words.contains(says), "{what}: {words}");
+            assert!(!words.contains("private detail"), "{what}: {words}");
+        }
+        let (result, words) = outcome(Kind::Key, Ran::NotStarted);
+        assert!(result == Done::NotStarted && words.starts_with("Not sent"));
+        let (result, words) = outcome(Kind::Key, Ran::Unknown);
+        assert!(result == Done::Unknown && words.contains("stopped waiting"));
+    }
 
     fn cur(tags: &[(&str, &str)]) -> Current {
         Current {
@@ -1283,6 +1556,30 @@ mod tests {
         let tags = body.tags.unwrap();
         assert_eq!(tags["env"], "prod");
         assert_eq!(tags["owner"], "alex@example.com");
+        let other = Op::SetOwner("sam@example.com".into());
+        let owned = Current {
+            tags: tags.clone(),
+            ..Current::default()
+        };
+        let Plan::Change(why, _) = plan(Kind::Secret, &other, &owned) else {
+            panic!()
+        };
+        assert_eq!(why, "Replaces its owner.");
+        for (op, on, says) in [
+            (Op::Enable, false, "Enables it."),
+            (Op::Disable, true, "Disables it."),
+            (Op::Enable, true, "Already enabled."),
+            (Op::Disable, false, "Already disabled."),
+        ] {
+            let cur = Current {
+                enabled: on,
+                ..Current::default()
+            };
+            let (Plan::Change(why, _) | Plan::NoChange(why)) = plan(Kind::Secret, &op, &cur) else {
+                panic!()
+            };
+            assert_eq!(why, says);
+        }
         let with = Current {
             tags: tags.clone(),
             ..cur.clone()

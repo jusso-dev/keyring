@@ -59,8 +59,11 @@ On the secret's page, beside its tags, when any of the three tags is set:
 
 - The date is shown in UTC as a date, like every other date in Keyring. A date-time with an offset is turned into UTC first, so it can land on the day before or after.
 - The status is a badge with a glyph and a word: OK (ok style), Failed (error style), or Unknown (neutral).
-- Anything outside the formats above shows as **unknown**, never hidden and never guessed: a missing tag, an empty name, a date that doesn't parse (such as `02-11-2026` or `2026-02-31`), or a status other than `ok` or `failed` (such as `OK` or `done`).
+- With only the `rotation` tag set there is no such line, as many teams use the tag for a note of their own. It is listed with the secret's other tags.
+- Otherwise, anything outside the formats above shows as **unknown**, never hidden and never guessed: a missing tag, an empty name, a date that doesn't parse (such as `02-11-2026` or `2026-02-31`), or a status other than `ok` or `failed` (such as `OK` or `done`).
 - The name has control characters and text-direction characters removed and is cut to 64 characters, with an ellipsis. All tag text is escaped.
 - The three tags stay in the normal tag list as well.
 
 On the expiry dashboard, a **Rotation failed** table lists secrets whose `rotation-status` is exactly `failed`, with the vault, the rotator's name and the last attempt. It follows the dashboard's vault, type and tag filters, and shows only when there is something in it.
+
+The access review has the rotator, its last run and its status for each item, on the page and in the CSV file, where an item with only the `rotation` tag says `No result`.

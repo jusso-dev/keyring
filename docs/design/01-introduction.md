@@ -8,10 +8,10 @@ This document records the design of Keyring: what it is for, how it is built, wh
 - the platform teams who deploy Keyring into an Azure subscription and connect it to an Entra ID tenant;
 - the people who run it day to day.
 
-`docs/architecture.md` in the repository stays the short engineering reference, and the tests in `tests/docs.rs` read it. Where the two differ, the code is the source of truth, then `docs/architecture.md`, and this document should be corrected.
+`docs/architecture.md` in the repository stays the short engineering reference, and the tests in `tests/integration/docs.rs` read it. Where the two differ, the code is the source of truth, then `docs/architecture.md`, and this document should be corrected.
 
 ::: unconfirmed
-**Status.** Draft for review. Nobody has reviewed, approved or endorsed this design. The Key Vault REST calls and a browser run against a real tenant (17-11-2026) are confirmed. Sign-in and on-behalf-of in a deployed production instance, PIM, Conditional Access step-up, the deployments, the Sentinel content, the audit sink, email and the Event Grid webhook are built and tested against mock services only. So is everything added in version 1.1: request access, activity emails, reveal limits, the access review, the webhook subscription allow-list and secret sharing. Section 11.5 lists each open item.
+**Status.** Draft for review. Nobody has reviewed, approved or endorsed this design. The Key Vault REST calls and a browser run against a real tenant (17-11-2026) are confirmed. Sign-in and on-behalf-of in a deployed production instance, PIM, Conditional Access step-up, the deployments, the Sentinel content and the audit sink are built and tested against mock services only. Email from an Azure-managed domain and the Event Grid webhook ran against a real tenant on 18-11-2026. Of what version 1.1 added, the access review, the webhook subscription allow-list and secret sharing through PIM have run against mocks only. Section 11.5 lists each open item.
 :::
 
 ## Scope

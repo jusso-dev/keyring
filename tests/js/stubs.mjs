@@ -71,6 +71,7 @@ export class Element {
     // Layout sizes, for the table wrapper. Tests set them by hand.
     this.scrollWidth = 0;
     this.clientWidth = 0;
+    this.scrollLeft = 0;
     this.texts = []; // Every textContent set, in order, for live region checks.
     this._text = "";
     for (const [k, v] of Object.entries(attrs)) {
@@ -208,7 +209,7 @@ export class Element {
 
 // A fake clock. Timers only run when the test moves time on, so a test can
 // also model a background tab, where the clock moves but timers don't fire.
-class Clock {
+export class Clock {
   constructor() {
     this.now = 1_000_000;
     this.timers = new Map();
@@ -267,9 +268,8 @@ export class Clipboard {
 // children)` makes an element. Then run app.js (or `script`) against it.
 export function page(
   build,
-  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", storage } = {},
+  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", storage, tabs, clock = new Clock() } = {},
 ) {
-  const clock = new Clock();
   const doc = {
     activeElement: null,
     visibilityState: "visible",
@@ -286,6 +286,7 @@ export function page(
     querySelectorAll: (s) => bodyEl.querySelectorAll(s),
     addEventListener: Element.prototype.addEventListener,
     dispatch: Element.prototype.dispatch,
+    dispatchEvent: (e) => doc.dispatch(e.type),
   });
   // `*` matches any element in the stub.
   const qsa = Element.prototype.querySelectorAll;
@@ -293,13 +294,20 @@ export function page(
     return s === "*" ? [...this.descendants()] : qsa.call(this, s);
   };
   const assigned = [];
+  const replaced = [];
   const fetches = [];
   const win = {
     listeners: {},
     opener,
     closed: false,
     localStorage: storage,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
     location: { origin: "https://keyring.example", assign: (u) => assigned.push(u) },
+    history: { replaceState: (state, title, url) => replaced.push(url) },
     close() {
       this.closed = true;
     },
@@ -310,6 +318,23 @@ export function page(
     win.fetch = (url, opts) => {
       fetches.push({ url, opts });
       return (fetch || (() => Promise.resolve({ status: 204, redirected: false })))(url, opts);
+    };
+  }
+  // Other tabs of the same browser: pages given the same list. A message
+  // goes to every one but the sender. `asleep` holds a tab's messages.
+  if (tabs) {
+    win.BroadcastChannel = class {
+      constructor() {
+        tabs.push(this);
+        this.held = [];
+      }
+      postMessage(data) {
+        for (const t of tabs) if (t !== this) t.asleep ? t.held.push({ data }) : t.onmessage({ data });
+      }
+      wake() {
+        this.asleep = false;
+        for (const e of this.held.splice(0)) this.onmessage(e);
+      }
     };
   }
   const ctx = vm.createContext({
@@ -324,7 +349,7 @@ export function page(
   });
   // `script` may be a list, run in order, as the page's deferred scripts are.
   for (const name of [].concat(script)) vm.runInContext(SCRIPTS[name], ctx, { filename: `static/${name}` });
-  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, fetches, h };
+  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, replaced, fetches, h };
 }
 
 // Let promise callbacks run.

@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use support::{body_text, hidden_value, location};
 
 /// The hidden fields the edit form carries: the version it was opened on
@@ -136,34 +136,53 @@ async fn create_does_not_overwrite_an_existing_secret() {
     assert_eq!(w.kv.state.version_count("db-password"), 1);
 }
 
+/// A name that isn't free is said beside it, on the form as it was filled in.
+/// The value has to be entered again: it is never sent back.
+#[tokio::test]
+async fn a_name_that_isnt_free_keeps_the_form() {
+    let w = support::world().await;
+    for (code, says) in [
+        ("ObjectIsBeingRecovered", "is being recovered"),
+        ("ObjectIsBeingDeleted", "is being deleted"),
+        ("Conflict", "Key Vault is busy with a secret called db"),
+        ("ObjectIsDeletedButRecoverable", "is still being kept"),
+    ] {
+        let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, code);
+        *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+        let form = [
+            ("name", "db"),
+            ("value", "typed-Value-1"),
+            ("content_type", "text/typed"),
+            ("enabled", "on"),
+        ];
+        let res = w.post("/v/kv-test/secrets/-/new", &form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{code}");
+        let html = body_text(res).await;
+        assert!(html.contains(says), "{code}: {html}");
+        let named = html.contains("id=\"name-error\"");
+        let deleted = code == "ObjectIsDeletedButRecoverable";
+        assert_eq!(named, !deleted, "{code}: a deleted one has a notice");
+        assert_eq!(html.contains("Review and recover db"), deleted, "{code}");
+        assert!(html.contains("value=\"text/typed\""), "{code}: {html}");
+        assert!(!html.contains("typed-Value-1"), "{code}");
+        assert!(!html.contains("private detail"), "{code}");
+    }
+    // Key Vault says no more than "Conflict", and it is a deleted one.
+    w.kv.state.put("db", "x");
+    w.kv.state.soft_delete("db");
+    let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, "Conflict");
+    *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+    let form = [("name", "db"), ("value", "x"), ("enabled", "on")];
+    let html = body_text(w.post("/v/kv-test/secrets/-/new", &form).await).await;
+    assert!(html.contains("Review and recover db"), "{html}");
+    assert!(!html.contains("id=\"name-error\""), "{html}");
+}
+
 #[tokio::test]
 async fn create_offers_recovery_when_name_is_soft_deleted() {
     let w = support::world().await;
     w.kv.state.put("old-key", "x");
-    let res = w
-        .post(
-            "/v/kv-test/secrets/old-key/delete",
-            &[("confirm_name", "old-key")],
-        )
-        .await;
-    // Delete arrives in a later change; put the secret in the bin directly if needed.
-    if res.status() != StatusCode::SEE_OTHER {
-        let sec =
-            w.kv.state
-                .secrets
-                .lock()
-                .unwrap()
-                .remove("old-key")
-                .unwrap();
-        w.kv.state.deleted.lock().unwrap().insert(
-            "old-key".into(),
-            support::keyvault::Deleted {
-                secret: sec,
-                deleted: 1,
-                purge: 2,
-            },
-        );
-    }
+    w.kv.state.soft_delete("old-key");
     let res = w
         .post(
             "/v/kv-test/secrets/-/new",
@@ -916,4 +935,147 @@ async fn a_client_hanging_up_mid_write_does_not_lock_the_item() {
         )
         .await;
     assert_ne!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Every single write that Key Vault answers with a server error says it
+/// may have worked, and links to where that shows, never back to the form.
+#[tokio::test]
+async fn a_write_in_doubt_says_so_and_links_to_the_item() {
+    use axum::http::Method;
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-password", "old");
+    s.put("other", "old");
+    s.put("doomed", "old");
+    s.put("gone", "old");
+    s.soft_delete("gone");
+    s.add_key_with("app-key", "RSA", |_| {});
+    s.add_cert("web-tls", true, "UEZY");
+    let fail = |m: Method, path: &str| {
+        s.fail_each
+            .lock()
+            .unwrap()
+            .push((m, path.into(), 500, "InternalServerError"));
+    };
+    fail(Method::PUT, "/secrets/");
+    fail(Method::PATCH, "/secrets/");
+    fail(Method::DELETE, "/secrets/");
+    fail(Method::POST, "/recover");
+    fail(Method::POST, "/keys/");
+    fail(Method::PATCH, "/certificates/");
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "/v/kv-test/secrets/-/new",
+            vec![("name", "fresh"), ("value", "x"), ("enabled", "on")],
+            "/v/kv-test/secrets/fresh",
+        ),
+        (
+            "/v/kv-test/secrets/db-password/value",
+            vec![
+                ("value", "new"),
+                ("enabled", "on"),
+                ("version", &version),
+                ("updated", &updated),
+            ],
+            "/v/kv-test/secrets/db-password/versions",
+        ),
+        (
+            "/v/kv-test/secrets/other/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/secrets/other",
+        ),
+        (
+            "/v/kv-test/secrets/doomed/delete",
+            vec![("confirm_name", "doomed")],
+            "/v/kv-test/secrets",
+        ),
+        (
+            "/v/kv-test/secrets/-/deleted/gone/recover",
+            vec![],
+            "/v/kv-test/secrets/-/deleted",
+        ),
+        (
+            "/v/kv-test/keys/app-key/rotate",
+            vec![],
+            "/v/kv-test/keys/app-key",
+        ),
+        (
+            "/v/kv-test/certificates/web-tls/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/certificates/web-tls",
+        ),
+    ];
+    for (path, fields, check) in cases {
+        let res = w.post_seen(path, &fields).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{path}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("may or may not have been made"),
+            "{path}: {html}"
+        );
+        assert!(
+            html.contains(&format!("href=\"{check}\">Check it now</a>")),
+            "{path}: {html}"
+        );
+        assert!(!html.contains("Try again<"), "{path}: {html}");
+        assert!(!html.contains("private detail"), "{path}");
+    }
+}
+
+/// Key Vault keeps a start date once a version has one, so taking it off the
+/// form is refused with what to do instead, and nothing is sent.
+#[tokio::test]
+async fn a_start_date_cant_be_taken_off_a_version() {
+    let w = support::world().await;
+    w.kv.state
+        .put_with("db-password", "x", |v| v.nbf = Some(1_700_000_000));
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    let form = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("not_before", ""),
+        ("enabled", "1"),
+    ];
+    let res = w.post("/v/kv-test/secrets/db-password/edit", &form).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await.replace("&#39;", "'");
+    assert!(
+        html.contains("Key Vault can't remove the start date from a version."),
+        "{html}"
+    );
+    let now = w.kv.state.current("db-password").unwrap();
+    assert_eq!(now.nbf, Some(1_700_000_000));
+}
+
+/// Each version is on or off by itself. Somebody who read of a leaked value
+/// and pressed Disable doesn't turn off the new one that a colleague has set
+/// meanwhile, and think that the leaked one is off.
+#[tokio::test]
+async fn a_disable_is_of_the_version_that_was_on_the_page() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.put("db-password", "leaked");
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    assert!(page.contains("Older versions stay as they are"), "{page}");
+    let seen = support::hidden_value(&page, "version").expect("the version");
+    assert_eq!(seen, kv.current("db-password").unwrap().version);
+    kv.put("db-password", "new");
+    let path = "/v/kv-test/secrets/db-password/enabled";
+    let off = [("state", "off"), ("version", seen.as_str())];
+    let res = w.post(path, &off).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let said = body_text(res).await;
+    assert!(
+        said.contains("This secret changed since you opened it"),
+        "{said}"
+    );
+    assert!(kv.current("db-password").unwrap().enabled);
+    // The page as it is now turns off the one it shows.
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    let seen = support::hidden_value(&page, "version").unwrap();
+    let off = [("state", "off"), ("version", seen.as_str())];
+    assert_eq!(w.post(path, &off).await.status(), StatusCode::SEE_OTHER);
+    assert!(!kv.current("db-password").unwrap().enabled);
 }

@@ -21,19 +21,23 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 1. Choose the vault and select **Audit**.
 
-   "Who read or changed what in this vault, from its diagnostic logs. Up to 500 of the most recent events. Times are in UTC."
+   "Who read or changed what in this vault, from its diagnostic logs." It shows up to 500 of the most recent events, and times are in UTC.
 
    ![A vault's audit page.](../images/screenshots/audit.png)
 
-2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 30 days**), **Item**, **Action** and **Person**, then press Enter or select **Apply**.
+2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 31 days**), **Up to**, **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
 
-3. Select **Download CSV** for the events shown.
+   **Up to** is the last day to show. For October, pick **Last 31 days** and up to 31 October: that is as long as any month, so for a shorter one the first day or so is of the month before. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
+
+   With more than 500 events, **Older events** leads to the ones before those shown, and **Newest events** back.
+
+3. Select **Download CSV** for the events shown. Its last line says which vault, time and filters it is of.
 
 ### See who used one item
 
 4. On a secret, certificate or key, select **Who used it**.
 
-   The audit page opens filtered to that item for the last 30 days, headed **Who used** and the name.
+   The audit page opens filtered to that item for the last 31 days, headed **Who used** and the name.
 
 5. Read **Used by in the last 30 days** on the item's page, and before you set a new value, roll back, disable, rotate or delete.
 
@@ -53,21 +57,21 @@ This walkthrough shows how to find out who read or changed what: a vault's event
    | **Refused requests** | Requests Key Vault refused, counted by person and vault |
    | **Activity by one person** | Everything one person did. Fill in **Person** |
 
-8. Pick **When** and select **Run report**. Select **Download CSV** to save it.
+8. Pick **When**, and **Up to** for a time that has gone by, and select **Run report**. Select **Download CSV** to save it.
 
-   A report reads every vault you can see, so it can take up to a minute. Vaults and workspaces you can't read are listed, not hidden.
+   A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days.
 
 ### Read Keyring's own activity
 
 9. On a vault's audit page, select **Keyring activity** (shown only when your Keyring is set up with its own audit table).
 
-   "What people did in this vault through Keyring, from Keyring's own audit table, including what Keyring refused before Key Vault was asked." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring** or **Failed**, with a reason code; **Why** shows the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result.
+   "What people did in this vault through Keyring, and what Keyring refused." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring**, **Failed**, **Unknown** when Azure gave no clear answer, so it may have been done, or **Needs approval** when PIM is waiting for someone; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result. **Download CSV** gives the reason code, the reason and the ticket a column each.
 
 ### Read an audit row and check it against Key Vault's log
 
-10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status) and **From** (the caller's IP address).
+10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status beside any but **Allowed**) and **From** (the caller's IP address).
 
-11. To check a Keyring action against Key Vault, find the action's Keyring event (in **Keyring activity**, or Keyring's log) and note its `kv_request_id`. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
+11. To check a Keyring action against Key Vault, find the action's Keyring event in Keyring's own log or in the `KeyringAudit_CL` table, and note its `kv_request_id` (`KvRequestId` in the table). **Keyring activity** doesn't show it. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
 
     Not yet confirmed on a real tenant: that the ID lands in `CorrelationId` on both log tables. See the "Request ID joins to Key Vault's log" rows in [real-vault-checklist.md](../real-vault-checklist.md).
 
@@ -80,7 +84,8 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 | You can't read the workspace | "This vault's logs go to a Log Analytics workspace you can't read." Ask for Log Analytics Reader on it |
 | You can't read Keyring's own table | "Keyring's own audit events go to a Log Analytics workspace you can't read." |
 | Log Analytics consent is missing | **Your organisation needs to approve Keyring** on the audit page only |
-| More than 500 events | "Showing the 500 most recent events. Narrow the filters to see older ones." |
+| More than 500 events | "Showing the 500 most recent events", with **Older events** for the ones before. A report counted by person has no older ones to go to: pick a shorter time |
+| The vault's log is in a table on the Basic or Auxiliary plan | "This vault's logs are in a table that Keyring can't query." On the Analytics plan it can |
 
 ## What is recorded
 
@@ -92,7 +97,7 @@ Nothing. Reading audit pages, reports and CSVs writes no Keyring audit event.
 | --- | --- |
 | A reveal you just did isn't shown | Key Vault's events take a few minutes to arrive. Try again shortly |
 | A certificate create shows **Accepted** | Key Vault answered 202 Accepted. That is a success |
-| **Keyring activity** is missing | Your Keyring isn't set up with its own audit table, or it is in another workspace |
+| **Keyring activity** is missing | Whoever runs Keyring hasn't set `KEYRING_AUDIT_WORKSPACE_ID`, the workspace that holds Keyring's own audit table |
 
 ## Related walkthroughs
 

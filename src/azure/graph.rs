@@ -33,10 +33,16 @@ pub const MAX_RESULTS: usize = 10;
 pub const MAX_NAME_CHARS: usize = 120;
 /// Most IDs named in one `$filter=id in (...)` lookup, as Graph allows.
 pub const MAX_IDS_PER_LOOKUP: usize = 15;
+/// Most of those lookups for one page, one after another.
+const MAX_LOOKUPS: usize = 8;
 
-/// Graph's `ConsistencyLevel` header, which `$search` on directory objects
-/// needs.
-const EVENTUAL: [(&str, &str); 1] = [("ConsistencyLevel", "eventual")];
+/// What `$search` on directory objects needs: `ConsistencyLevel`, and the
+/// search that takes an `&`, which v1.0 otherwise refuses with a 400.
+/// <https://learn.microsoft.com/graph/known-issues>
+const SEARCH: [(&str, &str); 2] = [
+    ("ConsistencyLevel", "eventual"),
+    ("Prefer", "legacySearch=false"),
+];
 
 /// A person or a security group, as Graph returned them, checked.
 #[derive(Clone, PartialEq, Eq)]
@@ -125,9 +131,11 @@ impl GraphProblem {
     pub fn of(e: &AzureError) -> Self {
         match e {
             AzureError::Token(TokenError::ConsentNeeded) => Self::NoConsent,
-            AzureError::Token(TokenError::SignInAgain) => Self::SignInAgain,
+            AzureError::Token(TokenError::SignInAgain | TokenError::WantsMore { .. }) => {
+                Self::SignInAgain
+            }
             // Graph answers 403 Authorization_RequestDenied when the token
-            // lacks the permission.
+            // lacks the permission, and to a guest, who may not search.
             AzureError::Status { status: 403, .. } => Self::NoConsent,
             AzureError::Status { status: 429, .. } => Self::Busy,
             _ => Self::Unavailable,
@@ -137,9 +145,9 @@ impl GraphProblem {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoConsent => {
-                "Keyring can't search the directory: the app registration needs the delegated Microsoft Graph permissions User.ReadBasic.All and GroupMember.Read.All, with admin consent. Type the person's email address or object ID instead."
+                "Keyring can't search the directory. Either the app registration needs the delegated Microsoft Graph permissions User.ReadBasic.All and GroupMember.Read.All, with admin consent, or your account is a guest's, which can't search it: type the person's object ID instead."
             }
-            Self::SignInAgain => "Your sign-in needs refreshing. Sign out and in again.",
+            Self::SignInAgain => "Your sign-in needs refreshing. Sign in again.",
             Self::Busy => "Microsoft Graph is busy. Try again in a minute.",
             Self::Unavailable => {
                 "Keyring couldn't search the directory just now. Type the person's email address or object ID instead."
@@ -310,8 +318,8 @@ pub async fn search(azure: &AzureClient, session: &Session, graph_url: &str, q: 
         groups_search_url(graph_url, q),
     );
     let (users, groups) = tokio::join!(
-        azure.get_json_with::<Page<UserRow>>(session, Resource::Graph, &users_url, &EVENTUAL),
-        azure.get_json_with::<Page<GroupRow>>(session, Resource::Graph, &groups_url, &EVENTUAL),
+        azure.get_json_with::<Page<UserRow>>(session, Resource::Graph, &users_url, &SEARCH),
+        azure.get_json_with::<Page<GroupRow>>(session, Resource::Graph, &groups_url, &SEARCH),
     );
     let mut found = Found::default();
     match users {
@@ -388,15 +396,16 @@ pub async fn group_by_id(
     }
 }
 
-/// The one user whose `mail` or sign-in name is exactly `addr`, or `None`
-/// if there isn't exactly one. The address is already strictly parsed, so
+/// The one user whose `mail` or sign-in name is exactly `addr`. `None` when
+/// nobody has it, and `Some(None)` when more than one do: somebody's second
+/// account can have the same `mail`. The address is already strictly parsed, so
 /// it holds no quote; single quotes would be doubled for OData anyway.
 pub async fn user_by_address(
     azure: &AzureClient,
     session: &Session,
     graph_url: &str,
     addr: &Address,
-) -> Result<Option<Principal>, AzureError> {
+) -> Result<Option<Option<Principal>>, AzureError> {
     let a = addr.as_str().replace('\'', "''");
     let filter = format!("mail eq '{a}' or userPrincipalName eq '{a}'");
     let url = format!(
@@ -409,7 +418,11 @@ pub async fn user_by_address(
         .into_iter()
         .filter_map(UserRow::checked)
         .collect();
-    Ok((found.len() == 1).then(|| found.remove(0)))
+    Ok(match found.len() {
+        0 => None,
+        1 => Some(Some(found.remove(0))),
+        _ => Some(None),
+    })
 }
 
 /// A user or a security group in the person's tenant, by object ID: the
@@ -426,9 +439,10 @@ pub async fn principal_by_id(
     group_by_id(azure, session, graph_url, id).await
 }
 
-/// Display names for up to [`MAX_IDS_PER_LOOKUP`] object IDs, people and
-/// groups, in one call for each. IDs Graph doesn't return are left out.
-/// Failures leave the names out: the panel shows object IDs instead.
+/// Display names for object IDs, people and groups. IDs Graph doesn't
+/// return, and any past the first 120, are left out. Names that can't be read
+/// are left out too, and a lookup that gets neither people nor groups is the
+/// last: the page shows object IDs instead.
 pub async fn names(
     azure: &AzureClient,
     session: &Session,
@@ -439,11 +453,27 @@ pub async fn names(
         .iter()
         .filter(|i| is_guid(i))
         .map(|i| i.to_ascii_lowercase())
-        .take(MAX_IDS_PER_LOOKUP)
         .collect();
-    if ids.is_empty() {
-        return Vec::new();
+    let mut found = Vec::new();
+    for some in ids.chunks(MAX_IDS_PER_LOOKUP).take(MAX_LOOKUPS) {
+        let (named, answered) = names_of(azure, session, graph_url, some).await;
+        found.extend(named);
+        if !answered {
+            break;
+        }
     }
+    found
+}
+
+/// The names of up to [`MAX_IDS_PER_LOOKUP`] checked IDs, with one call for
+/// people and one for groups, and whether Graph answered either: groups need
+/// a consent of their own.
+async fn names_of(
+    azure: &AzureClient,
+    session: &Session,
+    graph_url: &str,
+    ids: &[String],
+) -> (Vec<Principal>, bool) {
     let list = ids
         .iter()
         .map(|i| format!("'{i}'"))
@@ -459,6 +489,7 @@ pub async fn names(
         azure.get_json::<Page<UserRow>>(session, Resource::Graph, &users),
         azure.get_json::<Page<GroupRow>>(session, Resource::Graph, &groups),
     );
+    let answered = u.is_ok() || g.is_ok();
     let mut out: Vec<Principal> = u
         .map(|p| p.value.into_iter().filter_map(UserRow::checked).collect())
         .unwrap_or_default();
@@ -472,7 +503,7 @@ pub async fn names(
         .unwrap_or_default(),
     );
     out.retain(|p| ids.contains(&p.id));
-    out
+    (out, answered)
 }
 
 #[cfg(test)]

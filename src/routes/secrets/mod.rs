@@ -27,7 +27,7 @@ use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, vault_path};
-pub(super) use crate::routes::vault_ctx::{azure_problem, checked_name};
+pub(super) use crate::routes::vault_ctx::{azure_problem, checked_name, write_problem};
 
 /// One row in the list, ready to show.
 pub(super) struct SecretRow {
@@ -66,7 +66,11 @@ pub(super) struct SecretRow {
 impl SecretRow {
     pub(super) fn from_item(item: &SecretItem, now: i64) -> Self {
         let a = &item.attributes;
-        let meta = ItemMeta::from_item(item.name(), item.tags());
+        let meta = ItemMeta::from_item(
+            item.name(),
+            item.tags(),
+            item.content_type.as_deref().unwrap_or_default(),
+        );
         Self {
             name: item.name().to_owned(),
             enabled: a.is_enabled(),
@@ -99,8 +103,12 @@ impl SecretRow {
     /// The content type as the pages show it: a Keyring type's name, from
     /// the content type alone (no value is read), or the content type as
     /// it is.
-    pub(super) fn type_shown(&self) -> String {
-        type_shown(&self.content_type)
+    pub(super) fn type_shown(&self) -> &str {
+        crate::secret_types::shown(&self.content_type)
+    }
+
+    pub(super) fn type_in_list(&self) -> &str {
+        crate::secret_types::in_list(&self.content_type)
     }
 
     pub(super) fn is_expired(&self) -> bool {
@@ -121,15 +129,6 @@ impl SecretRow {
     /// certificate's backing secret, which changes with the certificate.
     fn older_than(&self, days: u32, now: i64) -> bool {
         !self.managed && age::is_stale(self.created_at, days, now)
-    }
-}
-
-/// See [`SecretRow::type_shown`].
-pub(super) fn type_shown(content_type: &str) -> String {
-    use crate::secret_types::{ContentKind, classify};
-    match classify((!content_type.is_empty()).then_some(content_type)) {
-        ContentKind::Typed(t) => t.label().to_owned(),
-        _ => content_type.to_owned(),
     }
 }
 
@@ -188,6 +187,8 @@ impl SecretFilter {
             "expiring" => row.expiry == ExpiryState::Soon,
             "expired" => row.expiry == ExpiryState::Expired,
             "disabled" => !row.enabled,
+            // One that a certificate holds is the certificate's owner's.
+            "ownerless" => row.owners.is_ownerless() && !row.managed,
             _ => true,
         }
     }
@@ -211,6 +212,7 @@ struct ListPage {
     expired_count: usize,
     expiring_count: usize,
     disabled_count: usize,
+    managed_count: usize,
     /// Values unchanged past `KEYRING_STALE_AFTER_DAYS`.
     stale_count: usize,
     stale_after_days: u32,
@@ -256,6 +258,9 @@ pub(super) async fn list(
     Query(filter): Query<SecretFilter>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
+    if let Some(item) = vault_ctx::open_by_name(Kind::Secret, &vault, &filter.common.open) {
+        return Ok(item);
+    }
     let list_api = api(&state, &session, &vault);
     let (items, hints) = tokio::join!(
         async {
@@ -285,11 +290,13 @@ pub(super) async fn list(
     let (items, window) = match items {
         Ok(items) => items,
         Err(err) => {
-            return Err(azure_problem(
+            return Err(vault_ctx::list_problem(
                 shell,
                 &err,
                 Need::ReadSecrets,
-                &vault_path(&vault, "/secrets"),
+                Kind::Secret,
+                &vault,
+                &filter.common.open,
             ));
         }
     };
@@ -318,6 +325,7 @@ pub(super) async fn list(
     let expired_count = all.iter().filter(|r| r.is_expired()).count();
     let expiring_count = all.iter().filter(|r| r.is_expiring()).count();
     let disabled_count = all.iter().filter(|r| !r.enabled).count();
+    let managed_count = all.iter().filter(|r| r.managed).count();
     let (tag_suggest, tag_options) = tag_suggestions(
         all.iter()
             .map(|r| (r.tags.as_slice(), r.owners.owner.as_str())),
@@ -352,6 +360,7 @@ pub(super) async fn list(
             ("expiring", "Expiring within 30 days"),
             ("expired", "Expired"),
             ("disabled", "Disabled"),
+            ("ownerless", "No owner"),
         ],
         &filter.show,
     );
@@ -367,6 +376,7 @@ pub(super) async fn list(
         expired_count,
         expiring_count,
         disabled_count,
+        managed_count,
         stale_count,
         stale_after_days: after,
         stale_phrase: age::stale_phrase(after),
@@ -398,6 +408,8 @@ struct DetailPage {
     hints: crate::routes::hints::Hints,
     /// The Shared with panel, with `KEYRING_SHARING` on.
     shared_with: Option<crate::routes::share::SharedWith>,
+    /// An older version has a reveal limit, which a share would go round.
+    older_limited: bool,
     /// Sibling environments when this vault belongs to an environment group.
     siblings: Option<crate::routes::environments::SiblingsView>,
 }
@@ -411,46 +423,45 @@ pub(super) async fn detail(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let secrets = api(&state, &session, &vault);
-    let (item, used_by, access, hints, shared_with) = tokio::join!(
-        secrets.properties(&name),
+    let (versions, used_by, access, hints, shared_with, siblings) = tokio::join!(
+        secrets.versions(&name),
         crate::routes::used_by::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::access::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::hints::for_item(&state, &session, &vault, Kind::Secret, &name),
         crate::routes::share::for_item(&state, &session, &vault, &name),
+        crate::routes::environments::siblings_for_secret(&state, &session, &vault, &name),
     );
-    let item = match item {
-        Ok(item) => item,
+    let versions = versions.and_then(|v| {
+        if v.is_empty() {
+            Err(crate::azure::secrets::not_there())
+        } else {
+            Ok(v)
+        }
+    });
+    let versions = match versions {
+        Ok(v) => v,
         Err(err) => {
             let path = vault_path(&vault, &format!("/secrets/{name}"));
             return Err(azure_problem(shell, &err, Need::ReadSecrets, &path));
         }
     };
+    let (item, older) = (&versions[0], &versions[1..]);
+    let older_limited = older
+        .iter()
+        .any(|v| crate::routes::share::has_reveal_limit(v.tags()));
     let now = now_ts();
     let a = &item.attributes;
-    let row = SecretRow::from_item(&item, now).mark_stale(state.config.stale_after_days, now);
-    let siblings = if row.managed {
-        None
-    } else {
-        crate::routes::environments::siblings_for_secret(
-            &state,
-            &session,
-            &vault,
-            &name,
-            &row.content_type,
-            row.enabled && !row.limit.refuses_reveal(),
-        )
-        .await
-    };
+    let row = SecretRow::from_item(item, now).mark_stale(state.config.stale_after_days, now);
+    let can_copy = row.enabled && !row.limit.refuses_reveal();
+    let siblings = siblings
+        .filter(|_| !row.managed)
+        .map(|s| s.of_item(&row.content_type, can_copy));
     Ok(render(&DetailPage {
         version: item.version().to_owned(),
         created: a.created.map(dates::format_datetime).unwrap_or_default(),
         updated: a.updated.map(dates::format_datetime).unwrap_or_default(),
         not_before: a.not_before.map(dates::format_datetime).unwrap_or_default(),
-        recovery: crate::routes::lifecycle::Recovery::new(
-            a.recovery_level.as_deref(),
-            a.recoverable_days,
-        )
-        .sentence(Kind::Secret),
+        recovery: crate::routes::lifecycle::Recovery::of(a).sentence(Kind::Secret),
         rotation: crate::rotation::Rotation::from_tags(&row.tags),
         row,
         shell,
@@ -459,6 +470,7 @@ pub(super) async fn detail(
         access,
         hints,
         shared_with,
+        older_limited,
         siblings,
     })
     .into_response())
@@ -507,6 +519,7 @@ mod tests {
                 q: q.into(),
                 tag: tag.into(),
                 mine: String::new(),
+                open: String::new(),
             },
             show: show.into(),
             older: String::new(),
@@ -517,20 +530,20 @@ mod tests {
     #[test]
     fn types_show_by_name() {
         assert_eq!(
-            type_shown("application/vnd.keyring.login+json;v=1"),
+            crate::secret_types::shown("application/vnd.keyring.login+json;v=1"),
             "Login"
         );
         assert_eq!(
-            type_shown("application/vnd.keyring.ssh-key+json;v=1"),
+            crate::secret_types::shown("application/vnd.keyring.ssh-key+json;v=1"),
             "SSH private key"
         );
-        assert_eq!(type_shown("text/plain"), "text/plain");
+        assert_eq!(crate::secret_types::shown("text/plain"), "text/plain");
         // Unknown version: shown as it is.
         assert_eq!(
-            type_shown("application/vnd.keyring.login+json;v=9"),
+            crate::secret_types::shown("application/vnd.keyring.login+json;v=9"),
             "application/vnd.keyring.login+json;v=9"
         );
-        assert_eq!(type_shown(""), "");
+        assert_eq!(crate::secret_types::shown(""), "");
     }
 
     #[test]

@@ -15,7 +15,7 @@ Whoever runs Keyring sets the policy for the whole Keyring, with `KEYRING_PASSWO
 
 ## Before you start
 
-Open **Create a secret** to see whether your Keyring has a policy: if it does, the line "Keyring's password policy:" sits under the **Value** or **Password** field, saying what it asks for.
+Open **Create a secret** to see whether your Keyring has a policy: if it does, the line "Keyring's password policy:" sits above the **Value** or **Password** box, saying what it asks for.
 
 ## Steps
 
@@ -23,7 +23,7 @@ Open **Create a secret** to see whether your Keyring has a policy: if it does, t
 
 1. Open **Create a secret**, or **Set a new value** on a secret.
 
-2. Read the policy line under the field, such as "Keyring's password policy: at least 14 characters, an upper case letter, a lower case letter, a digit (0 to 9) and a symbol, such as ! # or %, no character more than 3 times in a row and not a common password. Checked when you save. The Azure CLI and portal don't apply it."
+2. Read the policy line above the box, such as "Keyring's password policy: at least 14 characters, an upper case letter, a lower case letter, a digit (0 to 9) and a symbol, such as ! # or %, no character more than 3 times in a row and not a common password. Checked when you save. The Azure CLI and portal don't apply it."
 
 3. Type the password, or select **Generate a value** and **Use this value**. The generator's defaults (24 characters, all four kinds of character) meet a policy like the one above nearly every time.
 
@@ -36,6 +36,7 @@ Open **Create a secret** to see whether your Keyring has a policy: if it does, t
 | Where | Checked |
 | --- | --- |
 | **Password** secrets (a plain secret), and the **Password** field of a **Login** | Yes, on create and on set a new value |
+| **Set across environments** | Yes, each value you type |
 | Every value imported from a file | Yes. A row that misses is skipped with "Its value doesn't meet Keyring's password policy." The rest is imported |
 | **Database**, **API key** and **SSH private key** secrets | No. Their fields are machine credentials, keys and passphrases |
 | Copy to another vault | No. It moves a value Keyring already holds |
@@ -83,7 +84,7 @@ Know what it does and doesn't do before you rely on it:
 
 Old versions follow the stricter of their own limit and the current version's. Rollback, **Set a new value**, import, certificate upload and copy to another vault carry the stricter limit onto the new version, so no Keyring step drops it by accident.
 
-Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried by rollback and import, copy only in a real browser, and whether a certificate's tag reaches its backing secret. See the "Reveal limit" and "Copy only in a real browser" rows of [real-vault-checklist.md](../real-vault-checklist.md), and "Does a certificate's tag reach its backing secret".
+Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried by rollback and import, and copy only in a real browser. See the "Reveal limit" and "Copy only in a real browser" rows of [real-vault-checklist.md](../real-vault-checklist.md).
 
 ## What Keyring checks
 
@@ -95,7 +96,7 @@ Not yet confirmed on a real tenant: a limit set with the CLI, the limit carried 
 | A reveal, copy or private key download on a limited item | **Not shown in Keyring**, before any value is read. "Nothing was read." |
 | A limit was set while Keyring was reading the value | **Not shown in Keyring**, saying Keyring read it from Key Vault and didn't show or keep it |
 | Loosening a limit without a reason, where one is asked for | "Loosening the reveal limit needs a reason of 5 to 200 characters." |
-| `keyring-reveal` typed as a tag name | "The keyring-reveal tag is set with the Reveal limit control on the item's Edit details, so loosening it is checked and recorded. Leave it out of Tags." |
+| `keyring-reveal` typed as a tag name | "The keyring-reveal tag is set with the Reveal limit control on a secret's or certificate's Edit details, so loosening it is checked and recorded. A key has no value to show, and no limit. Leave it out of Tags." |
 | `keyring-reveal` in a bulk change | "The keyring-reveal tag can't be changed in bulk." |
 
 ## What is recorded
@@ -110,8 +111,7 @@ A refusal by a reveal limit is the action's event (such as `secret.reveal`, `sec
 | --- | --- |
 | A connection string or key is refused | Create it as a **Database**, **API key** or **SSH private key** secret |
 | A password manager's suggestion is refused | The error says which rule it missed. Generate a longer one, or use Keyring's generator |
-| The browser says the value is too short before you save | The browser only knows the minimum length. The other rules are checked when you save |
-| **Copy value** does nothing | Copy needs JavaScript. With it off, a **Copy only** secret can't be copied in Keyring: use the Azure CLI |
+| **Copy value** opens a page with no **Copy** button | Copy needs JavaScript. With it off, a **Copy only** secret can't be copied in Keyring: use the Azure CLI |
 | A limit you didn't set appeared | Someone set `keyring-reveal` in the portal or CLI. Ask the item's owner |
 
 ## Related walkthroughs

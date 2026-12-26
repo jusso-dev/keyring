@@ -38,7 +38,19 @@ const GROUP_TAGS: [&str; 6] = [
 ];
 
 /// Common vault name suffixes mapped to their normalised environment label.
-const NAME_SUFFIXES: [(&str, &str); 15] = [
+/// The first that fits counts, so what only ends in `-prod` comes before it.
+const NAME_SUFFIXES: [(&str, &str); 27] = [
+    ("-non-production", "nonprod"),
+    ("-nonproduction", "nonprod"),
+    ("-non-prod", "nonprod"),
+    ("-nonprod", "nonprod"),
+    ("-non-prd", "nonprod"),
+    ("-nonprd", "nonprod"),
+    ("-pre-production", "preprod"),
+    ("-preproduction", "preprod"),
+    ("-pre-prod", "preprod"),
+    ("-pre-prd", "preprod"),
+    ("-preprd", "preprod"),
     ("-development", "dev"),
     ("-dev", "dev"),
     ("-testing", "test"),
@@ -54,7 +66,11 @@ const NAME_SUFFIXES: [(&str, &str); 15] = [
     ("-production", "prod"),
     ("-prod", "prod"),
     ("-prd", "prod"),
+    ("-dr", "dr"),
 ];
+
+/// [`EnvLabel::rank`] of production.
+const PRODUCTION: u8 = 40;
 
 /// A vault's environment label, from its ARM tags or inferred from its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,12 +103,10 @@ impl EnvLabel {
         }
     }
 
-    /// True when the label names a production environment.
+    /// True when the label names a production environment: `prod`, and
+    /// `Production AU` or `prod-01` too, but not `non-prod` or `prod test`.
     pub fn is_production(&self) -> bool {
-        matches!(
-            self.name.to_ascii_lowercase().as_str(),
-            "prod" | "prd" | "production" | "live"
-        )
+        self.rank() == PRODUCTION
     }
 
     /// True when no environment tag or standard suffix was found.
@@ -103,16 +117,37 @@ impl EnvLabel {
     /// Ordering rank so columns read left-to-right from lowest to highest
     /// environment: dev -> test/sit/qa -> uat/staging/preprod -> prod -> dr.
     pub fn rank(&self) -> u8 {
-        match self.name.to_ascii_lowercase().as_str() {
-            "local" | "sandbox" | "sbx" => 5,
-            "dev" | "development" => 10,
-            "test" | "tst" | "testing" | "qa" | "sit" => 20,
-            "uat" | "stage" | "staging" | "preprod" | "ppd" | "nonprod" => 30,
-            "prod" | "prd" | "production" | "live" => 40,
-            "dr" | "recovery" => 50,
-            "" => 70,
-            _ => 60,
+        const OTHER: u8 = 60;
+        if self.name.is_empty() {
+            return 70;
         }
+        let name = self.name.to_ascii_lowercase();
+        let mut before = "";
+        let mut lowest = OTHER;
+        // Of several words the lowest environment counts, so a copy of
+        // production for tests is a test vault.
+        for word in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            let rank = match word {
+                "" => continue,
+                "local" | "sandbox" | "sbx" => 5,
+                "dev" | "development" => 10,
+                "test" | "tst" | "testing" | "qa" | "sit" => 20,
+                "uat" | "stage" | "staging" | "preprod" | "preprd" | "preproduction" | "ppd"
+                | "nonprod" | "nonprd" | "nonproduction" => 30,
+                "prod" | "prd" | "production" | "live"
+                    if matches!(before, "non" | "not" | "no" | "pre") =>
+                {
+                    30
+                }
+                "prod" | "prd" | "production" | "live" => PRODUCTION,
+                "dr" | "recovery" => 50,
+                _ => OTHER,
+            };
+            lowest = lowest.min(rank);
+            before = word;
+        }
+        lowest
     }
 
     /// Short display text, or `"Unlabelled"` when none was found.
@@ -168,22 +203,26 @@ fn first_tag(tags: &BTreeMap<String, String>, candidates: &[&str]) -> Option<Str
     None
 }
 
-/// Split `<prefix>-<env>` on a known environment suffix, ignoring case.
+/// Split `<prefix>-<env>` on a known environment suffix, ignoring case. The
+/// recovery vault of an environment that is named too is that environment's:
+/// `kv-pay-prod-dr` holds production's secrets, and `kv-pay-non-prod-dr`
+/// doesn't.
 fn split_name_suffix(name: &str) -> Option<(&str, &'static str)> {
-    let lower = name.to_ascii_lowercase();
-    for (suffix, env) in NAME_SUFFIXES {
-        if lower.ends_with(suffix) && name.len() > suffix.len() {
-            let prefix = &name[..name.len() - suffix.len()];
-            if !prefix.is_empty() {
-                return Some((prefix, env));
-            }
-        }
+    fn last(name: &str) -> Option<(&str, &'static str)> {
+        let lower = name.to_ascii_lowercase();
+        NAME_SUFFIXES
+            .iter()
+            .find(|(suffix, _)| lower.ends_with(suffix) && name.len() > suffix.len())
+            .map(|(suffix, env)| (&name[..name.len() - suffix.len()], *env))
     }
-    // Also recognise `-dr` when it follows a non-empty prefix.
-    if lower.ends_with("-dr") && name.len() > 3 {
-        return Some((&name[..name.len() - 3], "dr"));
+    let (rest, env) = last(name)?;
+    let of = if env == "dr" { last(rest) } else { None };
+    match of {
+        Some((prefix, "prod")) => Some((prefix, "prod dr")),
+        Some((prefix, "preprod")) => Some((prefix, "preprod dr")),
+        Some((prefix, "nonprod")) => Some((prefix, "nonprod dr")),
+        _ => Some((rest, env)),
     }
-    None
 }
 
 /// Group key for a vault: explicit group tag first, otherwise the prefix
@@ -313,6 +352,9 @@ impl Parity {
 pub enum CellState {
     Present(Box<PresentCell>),
     Missing,
+    /// A certificate's backing secret holds the name, so it isn't missing
+    /// and can't be created or set there.
+    Managed,
     /// The vault couldn't be read (e.g. missing Key Vault Reader or firewall).
     NotRead,
 }
@@ -323,11 +365,11 @@ pub struct PresentCell {
     pub enabled: bool,
     pub expiry: ExpiryState,
     pub not_yet_valid: bool,
+    /// When the current version was made, and as a date.
+    pub created: Option<i64>,
     pub changed: String,
-    pub changed_note: String,
     pub stale: String,
     pub expires: String,
-    pub expires_note: String,
     pub content_type: String,
     pub type_shown: String,
     pub owners: OfItem,
@@ -386,6 +428,21 @@ pub struct MatrixRow {
 }
 
 impl MatrixRow {
+    /// Nothing is wrong where it was read, and not every vault was. That
+    /// isn't in sync: the one Keyring couldn't read may lack it.
+    fn in_sync_so_far(&self) -> bool {
+        self.parity == Parity::Complete
+            && self.cells.iter().any(|c| matches!(c, CellState::NotRead))
+    }
+
+    pub fn parity_label(&self) -> &'static str {
+        if self.in_sync_so_far() {
+            "In sync where read"
+        } else {
+            self.parity.label()
+        }
+    }
+
     pub fn drift_summary(&self) -> String {
         self.drift_notes.join("; ")
     }
@@ -409,7 +466,7 @@ impl MatrixRow {
     }
 }
 
-/// Summary counts across every row in the matrix (before filtering).
+/// How many rows there are of each parity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MatrixCounts {
     pub total: usize,
@@ -417,6 +474,19 @@ pub struct MatrixCounts {
     pub missing: usize,
     pub attention: usize,
     pub drift: usize,
+}
+
+impl MatrixCounts {
+    pub fn of(rows: &[MatrixRow]) -> Self {
+        let n = |p: Parity| rows.iter().filter(|r| r.parity == p).count();
+        Self {
+            total: rows.len(),
+            complete: n(Parity::Complete),
+            missing: n(Parity::Missing),
+            attention: n(Parity::Attention),
+            drift: n(Parity::Drift),
+        }
+    }
 }
 
 /// One vault column in the matrix.
@@ -433,7 +503,9 @@ pub struct MatrixColumn {
 pub struct Matrix {
     pub columns: Vec<MatrixColumn>,
     pub rows: Vec<MatrixRow>,
-    pub counts: MatrixCounts,
+    /// Names a certificate holds, in lower case, and the columns it holds
+    /// them in. A name held only by certificates has no row.
+    managed: BTreeMap<String, BTreeSet<usize>>,
 }
 
 fn secret_type_slug(content_type: &str) -> &'static str {
@@ -441,23 +513,6 @@ fn secret_type_slug(content_type: &str) -> &'static str {
     match classify((!content_type.is_empty()).then_some(content_type)) {
         ContentKind::Typed(t) => t.slug(),
         _ => "",
-    }
-}
-
-fn type_shown(content_type: &str) -> String {
-    use crate::secret_types::{ContentKind, classify};
-    match classify((!content_type.is_empty()).then_some(content_type)) {
-        ContentKind::Typed(t) => t.label().to_owned(),
-        _ => content_type.to_owned(),
-    }
-}
-
-fn expiry_state(expires: Option<i64>, now: i64) -> ExpiryState {
-    match expires {
-        None => ExpiryState::None,
-        Some(e) if e <= now => ExpiryState::Expired,
-        Some(e) if e - now <= 30 * 86_400 => ExpiryState::Soon,
-        Some(_) => ExpiryState::Ok,
     }
 }
 
@@ -471,7 +526,8 @@ fn limit_label(l: Limit) -> &'static str {
 
 impl Matrix {
     /// Build the cross-environment secret matrix from the selected vaults and
-    /// their read item lists. Certificate-managed backing secrets are omitted.
+    /// their read item lists. A certificate's backing secret gets no row of
+    /// its own, and is [`CellState::Managed`] in a row other vaults have.
     pub(crate) fn build(
         columns: Vec<MatrixColumn>,
         items_by_vault: &BTreeMap<String, Vec<Item>>,
@@ -481,6 +537,7 @@ impl Matrix {
         // Index secrets by canonical lowercase name while preserving the first
         // seen casing for display.
         let mut by_name: BTreeMap<String, (String, BTreeMap<usize, &Item>)> = BTreeMap::new();
+        let mut managed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (col_idx, col) in columns.iter().enumerate() {
             if col.read_error.is_some() {
                 continue;
@@ -489,10 +546,14 @@ impl Matrix {
                 continue;
             };
             for item in items {
-                if item.kind != ItemType::Secret || item.managed {
+                if item.kind != ItemType::Secret {
                     continue;
                 }
                 let key = item.name.to_ascii_lowercase();
+                if item.managed {
+                    managed.entry(key).or_default().insert(col_idx);
+                    continue;
+                }
                 let entry = by_name
                     .entry(key)
                     .or_insert_with(|| (item.name.clone(), BTreeMap::new()));
@@ -501,15 +562,15 @@ impl Matrix {
         }
 
         let mut rows = Vec::with_capacity(by_name.len());
-        let mut counts = MatrixCounts::default();
 
-        for (_, (display_name, present_map)) in by_name {
+        for (key, (display_name, present_map)) in by_name {
+            let held = managed.get(&key);
             let mut cells = Vec::with_capacity(columns.len());
             let mut has_missing = false;
             let mut has_attention = false;
             let mut copy_source: Option<String> = None;
             let mut type_slug = String::new();
-            let mut filter_parts = vec![display_name.to_ascii_lowercase()];
+            let mut filter_text = display_name.to_lowercase();
 
             let mut distinct_types: BTreeSet<String> = BTreeSet::new();
             let mut distinct_owners: BTreeSet<String> = BTreeSet::new();
@@ -523,6 +584,9 @@ impl Matrix {
                     continue;
                 }
                 match present_map.get(&col_idx) {
+                    None if held.is_some_and(|h| h.contains(&col_idx)) => {
+                        cells.push(CellState::Managed);
+                    }
                     None => {
                         has_missing = true;
                         cells.push(CellState::Missing);
@@ -532,7 +596,7 @@ impl Matrix {
                         let tag_map: BTreeMap<String, String> = item.tags.iter().cloned().collect();
                         let owners = OfItem::of(&tag_map);
                         let limit = reveal_limit::of(&tag_map);
-                        let exp = expiry_state(item.expires, now);
+                        let exp = ExpiryState::of(item.expires, now);
                         let stale = age::stale_badge(item.created, false, stale_after_days, now);
                         let description = item.description().to_owned();
                         let cell = PresentCell {
@@ -540,19 +604,12 @@ impl Matrix {
                             enabled: item.enabled,
                             expiry: exp,
                             not_yet_valid: item.not_before.is_some_and(|n| n > now),
+                            created: item.created,
                             changed: item.created.map(dates::format_date).unwrap_or_default(),
-                            changed_note: item
-                                .created
-                                .map(|c| dates::relative_days(c, now))
-                                .unwrap_or_default(),
                             stale,
                             expires: item.expires.map(dates::format_date).unwrap_or_default(),
-                            expires_note: item
-                                .expires
-                                .map(|e| dates::relative_days(e, now))
-                                .unwrap_or_default(),
                             content_type: item.content_type.clone(),
-                            type_shown: type_shown(&item.content_type),
+                            type_shown: crate::secret_types::shown(&item.content_type).to_owned(),
                             owners: owners.clone(),
                             limit,
                             tags: item.tags.clone(),
@@ -570,11 +627,13 @@ impl Matrix {
                                 type_slug = s.to_owned();
                             }
                         }
-                        if !description.is_empty() {
-                            filter_parts.push(description.to_ascii_lowercase());
-                        }
-                        for (k, v) in &item.tags {
-                            filter_parts.push(format!("{k}={v}").to_ascii_lowercase());
+                        let tags = item.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+                        let text =
+                            crate::routes::tag_rows::filter_text("", tags, &item.content_type);
+                        // Much the same in each vault, so once will do.
+                        if !filter_text.contains(&text) {
+                            filter_text.push('\n');
+                            filter_text.push_str(&text);
                         }
                         distinct_types.insert(cell.type_shown.to_ascii_lowercase());
                         distinct_owners.insert(owners.owner.to_ascii_lowercase());
@@ -586,6 +645,9 @@ impl Matrix {
             }
 
             let mut drift_notes = Vec::new();
+            if held.is_some() {
+                drift_notes.push("Belongs to a certificate in one or more vaults".to_owned());
+            }
             if present_count >= 2 {
                 if distinct_types.len() > 1 {
                     drift_notes.push("Content type differs".to_owned());
@@ -602,19 +664,14 @@ impl Matrix {
             }
 
             let parity = if has_missing {
-                counts.missing += 1;
                 Parity::Missing
             } else if has_attention {
-                counts.attention += 1;
                 Parity::Attention
             } else if !drift_notes.is_empty() {
-                counts.drift += 1;
                 Parity::Drift
             } else {
-                counts.complete += 1;
                 Parity::Complete
             };
-            counts.total += 1;
 
             rows.push(MatrixRow {
                 name: display_name,
@@ -623,7 +680,7 @@ impl Matrix {
                 cells,
                 copy_source,
                 type_slug,
-                filter_text: filter_parts.join(" "),
+                filter_text,
             });
         }
 
@@ -642,12 +699,25 @@ impl Matrix {
         Self {
             columns,
             rows,
-            counts,
+            managed,
         }
     }
 
+    /// Nothing to compare: no vaults are picked.
+    pub(crate) fn empty() -> Self {
+        Self::build(Vec::new(), &BTreeMap::new(), 0, 0)
+    }
+
+    /// Does a certificate hold `name` in the vault at column `idx`?
+    pub(crate) fn is_managed(&self, name: &str, idx: usize) -> bool {
+        self.managed
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|h| h.contains(&idx))
+    }
+
     /// Export the matrix to CSV (names and properties only, never values).
-    pub fn to_csv(&self) -> String {
+    /// `left_out` is each vault asked for that isn't a column, and why.
+    pub fn to_csv(&self, left_out: &[(String, &'static str)]) -> String {
         let total_cols = 3 + self.columns.len() * 4;
         let mut w = CsvWriter::with_header("", self.rows.len() * (total_cols * 16) + 256);
         w.raw("Secret");
@@ -668,7 +738,7 @@ impl Matrix {
 
         for row in &self.rows {
             w.field(&row.name);
-            w.field(row.parity.label());
+            w.field(row.parity_label());
             w.field(&row.drift_summary());
             for cell in &row.cells {
                 match cell {
@@ -680,6 +750,12 @@ impl Matrix {
                     }
                     CellState::Missing => {
                         w.raw("Missing");
+                        w.raw("");
+                        w.raw("");
+                        w.raw("");
+                    }
+                    CellState::Managed => {
+                        w.raw("Belongs to a certificate");
                         w.raw("");
                         w.raw("");
                         w.raw("");
@@ -701,6 +777,9 @@ impl Matrix {
             if let Some(why) = &col.read_error {
                 w.not_read(&col.vault, why, total_cols);
             }
+        }
+        for (vault, why) in left_out {
+            w.not_read(vault, why, total_cols);
         }
         w.into_string()
     }
@@ -725,6 +804,11 @@ pub struct SiblingEnv {
 }
 
 impl SiblingEnv {
+    /// The secret is there, so there is a page of it to open.
+    pub fn is_present(&self) -> bool {
+        matches!(self.state, CellState::Present(_))
+    }
+
     pub fn owner_display(&self) -> OwnerDisplay {
         match &self.state {
             CellState::Present(p) => p.owners.owner_shown(),
@@ -795,7 +879,6 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             rbac: true,
-            soft_delete: true,
             purge_protection: true,
             health: HealthProps::default(),
         }
@@ -825,6 +908,38 @@ mod tests {
         }
     }
 
+    /// The last part of a vault's name says its environment, when something
+    /// comes before it.
+    #[test]
+    fn a_name_ends_in_its_environment() {
+        for (name, parts) in [
+            ("kv-payments-prod", Some(("kv-payments", "prod"))),
+            ("KV-Payments-PROD", Some(("KV-Payments", "prod"))),
+            ("kv-payments-non-prod", Some(("kv-payments", "nonprod"))),
+            ("kv-payments-dr", Some(("kv-payments", "dr"))),
+            ("kv-payments-prod-dr", Some(("kv-payments", "prod dr"))),
+            ("kv-payments-prd-dr", Some(("kv-payments", "prod dr"))),
+            (
+                "kv-payments-non-prod-dr",
+                Some(("kv-payments", "nonprod dr")),
+            ),
+            (
+                "kv-payments-pre-prod-dr",
+                Some(("kv-payments", "preprod dr")),
+            ),
+            ("kv-payments-dev-dr", Some(("kv-payments-dev", "dr"))),
+            ("-prod-dr", Some(("-prod", "dr"))),
+            ("a-dr", Some(("a", "dr"))),
+            ("-dr", None),
+            ("-prod", None),
+            ("dr", None),
+            ("kv-dr-east", None),
+            ("kv-payments", None),
+        ] {
+            assert_eq!(split_name_suffix(name), parts, "{name}");
+        }
+    }
+
     #[test]
     fn env_label_prefers_tags_then_infers_from_name() {
         let tagged = vault("kv-alpha", &[("env", "staging")]);
@@ -850,6 +965,80 @@ mod tests {
 
         let unknown = vault("kv-shared", &[]);
         assert!(EnvLabel::of(&unknown).is_empty());
+    }
+
+    /// `non-prod` and `pre-prod` end in `-prod`, and are not production. Nor
+    /// is `kv-app-non` the workload.
+    #[test]
+    fn a_name_that_only_ends_in_prod_isnt_production() {
+        for (name, env, production) in [
+            ("kv-app-non-prod", "nonprod", false),
+            ("kv-app-nonprod", "nonprod", false),
+            ("KV-App-Non-Production", "nonprod", false),
+            ("kv-app-non-prd", "nonprod", false),
+            ("kv-app-pre-prod", "preprod", false),
+            ("kv-app-preprod", "preprod", false),
+            ("kv-app-pre-production", "preprod", false),
+            ("kv-app-preproduction", "preprod", false),
+            ("kv-app-pre-prd", "preprod", false),
+            ("kv-app-prod", "prod", true),
+            ("kv-app-production", "prod", true),
+        ] {
+            let v = EnvVault::from_vault(vault(name, &[]));
+            assert_eq!(v.env.name, env, "{name}");
+            assert_eq!(v.env.is_production(), production, "{name}");
+            let group = v.group.unwrap();
+            assert!(group.eq_ignore_ascii_case("kv-app"), "{name}: {group}");
+        }
+        // Together they are one group, in the order things are promoted.
+        let names = ["kv-app-prod", "kv-app-non-prod", "kv-app-dev"];
+        let groups = discover_groups(&names.map(|n| vault(n, &[])));
+        assert_eq!(groups.len(), 1);
+        let order: Vec<_> = groups[0].vaults.iter().map(|v| &v.vault.name).collect();
+        assert_eq!(order, ["kv-app-dev", "kv-app-non-prod", "kv-app-prod"]);
+    }
+
+    /// A label people write in their own words still says which environment
+    /// it is, and nothing short of production is taken for it.
+    #[test]
+    fn labels_in_other_words_are_recognised() {
+        let rank = |name: &str| {
+            EnvLabel {
+                name: name.into(),
+                inferred: false,
+            }
+            .rank()
+        };
+        for prod in [
+            "prod",
+            "PRD",
+            "Production",
+            "live",
+            "prod-01",
+            "Production AU",
+            "au/prod",
+            "prod_dr",
+            "PROD1",
+        ] {
+            assert_eq!(rank(prod), PRODUCTION, "{prod}");
+        }
+        for (name, want) in [
+            ("non-prod", 30),
+            ("Not Production", 30),
+            ("pre prod", 30),
+            ("nonproduction", 30),
+            ("prod test", 20),
+            ("dev copy of production", 10),
+            ("dev2", 10),
+            ("dr", 50),
+            ("productivity", 60),
+            ("delivery", 60),
+            ("shared", 60),
+            ("--", 60),
+            ("", 70),
+        ] {
+            assert_eq!(rank(name), want, "{name:?}");
+        }
     }
 
     #[test]
@@ -969,11 +1158,12 @@ mod tests {
         );
 
         let m = Matrix::build(cols, &items, now, 365);
-        assert_eq!(m.counts.total, 4);
-        assert_eq!(m.counts.missing, 1);
-        assert_eq!(m.counts.attention, 1);
-        assert_eq!(m.counts.drift, 1);
-        assert_eq!(m.counts.complete, 1);
+        let counts = MatrixCounts::of(&m.rows);
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.missing, 1);
+        assert_eq!(counts.attention, 1);
+        assert_eq!(counts.drift, 1);
+        assert_eq!(counts.complete, 1);
         // Sorted: missing, attention, drift, complete.
         assert_eq!(m.rows[0].name, "only-in-dev");
         assert_eq!(m.rows[0].parity, Parity::Missing);
@@ -986,9 +1176,31 @@ mod tests {
         assert_eq!(m.rows[3].name, "in-sync");
         assert_eq!(m.rows[3].parity, Parity::Complete);
 
-        let csv = m.to_csv();
+        let csv = m.to_csv(&[]);
         assert!(csv.contains("only-in-dev,Missing in an environment"));
         assert!(csv.contains("Missing"));
+    }
+
+    /// What a search looks in keeps each vault's fields apart, so words from
+    /// the end of one and the start of the next aren't a match.
+    #[test]
+    fn a_search_never_matches_across_two_vaults() {
+        let column = |vault: &str| MatrixColumn {
+            vault: vault.into(),
+            env: EnvLabel::of(&self::vault(vault, &[])),
+            read_error: None,
+        };
+        let item =
+            |vault: &str, tag: (&str, &str)| vec![secret(vault, "api-key", true, None, &[tag])];
+        let items = BTreeMap::from([
+            ("kv-dev".to_owned(), item("kv-dev", ("team", "red"))),
+            ("kv-prod".to_owned(), item("kv-prod", ("cost", "blue"))),
+        ]);
+        let columns = vec![column("kv-dev"), column("kv-prod")];
+        let row = &Matrix::build(columns, &items, 1_790_000_000, 365).rows[0];
+        let own = |tag| crate::routes::tag_rows::filter_text("", [tag], "text/plain");
+        let (dev, prod) = (own(("team", "red")), own(("cost", "blue")));
+        assert_eq!(row.filter_text, format!("api-key\n{dev}\n{prod}"));
     }
 
     #[test]

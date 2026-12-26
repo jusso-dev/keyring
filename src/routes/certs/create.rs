@@ -14,21 +14,23 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::certs::{
-    CreateCert, IssuerProps, KeyProps, LifetimeAction, LifetimeActionType, LifetimeTrigger, Policy,
-    SecretProps, SubjectAltNames, X509Props,
+    Cancelled, CreateCert, IssuerProps, KeyProps, LifetimeAction, LifetimeActionType,
+    LifetimeTrigger, Policy, SecretProps, SubjectAltNames, X509Props,
 };
 use crate::azure::secrets::Attributes;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageResult, rejection_message};
+use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
 use crate::routes::flash;
-use crate::routes::forms::{CsrfForm, FieldErrors};
-use crate::routes::lifecycle::redirect_with;
+use crate::routes::forms::FieldErrors;
+use crate::routes::lifecycle::{Kind, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
-use super::{api, current_vault, new_name_problem};
+use super::{api, current_vault, new_name_problem, not_free};
 
 /// Key Vault's limit on `days_before_expiry`: from 1 to 27 times the
 /// validity in months. From the REST reference for "Create Certificate",
@@ -99,8 +101,12 @@ impl Issuers {
     }
 }
 
-async fn load_issuers(certs: &crate::azure::certs::CertsApi<'_>) -> Issuers {
-    match certs.issuers().await {
+/// The issuers to offer on the form. Read in a task of its own, so a
+/// refusal of this read is never recorded as why a create didn't happen.
+async fn load_issuers(state: &AppState, session: &CurrentSession, vault: &str) -> Issuers {
+    let (state, session, vault) = (state.clone(), session.clone(), vault.to_owned());
+    let read = tokio::spawn(async move { api(&state, &session, &vault).issuers().await });
+    match read.await.unwrap_or(Err(AzureError::Unreadable)) {
         Ok(list) => Issuers {
             names: list
                 .iter()
@@ -217,7 +223,7 @@ pub(crate) fn build(
             "common_name",
             "Enter the main name, such as app.example.com.",
         );
-    } else if cn.len() > 64 {
+    } else if cn.chars().count() > 64 {
         errors.push(
             "common_name",
             "The main name can be up to 64 characters. Put longer names under other names.",
@@ -332,6 +338,7 @@ pub(crate) fn build(
                 }),
                 lifetime_actions,
                 issuer: Some(IssuerProps { name: Some(issuer) }),
+                attributes: None,
             },
             attributes: Attributes {
                 enabled: Some(true),
@@ -357,10 +364,6 @@ struct CreatePage {
 }
 
 impl CreatePage {
-    /// A problem with the tags, so the options open to show it.
-    fn tags_error(&self) -> bool {
-        self.errors.iter().any(|e| e.field.starts_with("tag"))
-    }
     fn key_choices(&self) -> &'static [(&'static str, &'static str)] {
         &KEY_CHOICES
     }
@@ -411,9 +414,8 @@ pub(crate) async fn form(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // The tag suggestions load beside the issuers, within their own limit.
-    let certs = api(&state, &session, &vault);
     let (issuers, suggest) = tokio::join!(
-        load_issuers(&certs),
+        load_issuers(&state, &session, &vault),
         tag_rows::for_vault(&state, &session, &vault),
     );
     let defaults = CreateForm {
@@ -450,7 +452,7 @@ pub(crate) async fn create(
         !issuer.is_empty() && !issuer.eq_ignore_ascii_case("Self")
     };
     let mut issuers = if need_issuers {
-        Some(load_issuers(&certs).await)
+        Some(load_issuers(&state, &session, &vault).await)
     } else {
         None
     };
@@ -467,7 +469,7 @@ pub(crate) async fn create(
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -476,9 +478,15 @@ pub(crate) async fn create(
     };
     // Creating over an existing name adds a version. Refuse, like secrets.
     // Key Vault may answer an unknown name with 404 or with an empty list.
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Certificate,
+        &vault,
+        &name,
+    )
+    .await?;
     match certs.versions(&name).await {
         Ok(v) if !v.is_empty() => {
             let errors = FieldErrors::one(
@@ -488,7 +496,7 @@ pub(crate) async fn create(
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -534,17 +542,13 @@ pub(crate) async fn create(
                 message,
             ))
         }
-        Err(AzureError::Status { status: 409, .. }) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "A deleted certificate called {name} is still being kept. Recover it from deleted certificates, or pick another name."
-                ),
-            );
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let why = not_free(&certs, &name, &e).await;
+            let errors = FieldErrors::one("name", why.says(Kind::Certificate, &name));
             let (issuers, suggest) = match issuers.take() {
                 Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                 None => tokio::join!(
-                    load_issuers(&certs),
+                    load_issuers(&state, &session, &vault),
                     tag_rows::for_vault(&state, &session, &vault),
                 ),
             };
@@ -555,7 +559,7 @@ pub(crate) async fn create(
                 let (issuers, suggest) = match issuers.take() {
                     Some(i) => (i, tag_rows::for_vault(&state, &session, &vault).await),
                     None => tokio::join!(
-                        load_issuers(&certs),
+                        load_issuers(&state, &session, &vault),
                         tag_rows::for_vault(&state, &session, &vault),
                     ),
                 };
@@ -568,14 +572,24 @@ pub(crate) async fn create(
                     Some(m),
                 ))
             }
-            None => Err(azure_problem(
+            None => Err(write_problem(
                 shell,
                 &e,
                 Need::ManageCertificates,
                 &vault_path(&vault, "/certificates/-/new"),
+                &vault_path(&vault, &format!("/certificates/{name}")),
             )),
         },
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CancelForm {
+    #[serde(default)]
+    csrf: String,
+    /// The ID of the request on the page the button was on.
+    #[serde(default)]
+    request: String,
 }
 
 /// Stop a pending create or renewal: ask Key Vault to cancel it, then
@@ -585,26 +599,86 @@ pub(crate) async fn cancel_pending(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<CsrfForm>,
+    Form(f): Form<CancelForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
     let path = vault_path(&vault, &format!("/certificates/{name}"));
     let certs = api(&state, &session, &vault);
+    match certs.pending(&name).await {
+        Ok(Some(op)) if op.id() == f.request => {}
+        Ok(Some(_)) => return Err(PageError::new(shell, another_request(&name, &path)).into()),
+        Ok(None) => return Err(PageError::new(shell, nothing_to_cancel(&name, &path)).into()),
+        Err(e) => {
+            return Err(azure_problem(shell, &e, Need::ManageCertificates, &path));
+        }
+    }
     match state
         .azure
         .writes
-        .cancel_certificate(&certs.vault_url, &name, certs.cancel_pending(&name))
+        .cancel_certificate(
+            &session.0.who(),
+            &certs.vault_url,
+            &name,
+            certs.cancel_pending(&name, &f.request),
+        )
         .await
     {
-        Ok(()) => Ok(redirect_with(
-            &state,
+        Ok(became) => {
+            let said = match became {
+                Cancelled::Stopped {
+                    by_issuer: true, ..
+                } => format!(
+                    "Cancelled the request for {name}. The issuer may still issue it, but it won't come to this vault. If you pay for each one, check with the issuer."
+                ),
+                Cancelled::Stopped {
+                    by_issuer: false, ..
+                } => {
+                    format!("Cancelled the request for {name}.")
+                }
+                Cancelled::Cleared => {
+                    format!("Removed the request for {name}. It had already stopped.")
+                }
+                Cancelled::Issued | Cancelled::Gone => {
+                    return Err(PageError::new(shell, nothing_to_cancel(&name, &path)).into());
+                }
+                Cancelled::Replaced => {
+                    return Err(PageError::new(shell, another_request(&name, &path)).into());
+                }
+            };
+            Ok(redirect_with(&state, &path, said))
+        }
+        Err(e) => Err(write_problem(
+            shell,
+            &e,
+            Need::ManageCertificates,
             &path,
-            format!("Cancelled the request for {name}."),
+            &path,
         )),
-        Err(e) => Err(azure_problem(shell, &e, Need::ManageCertificates, &path)),
     }
+}
+
+fn another_request(name: &str, page: &str) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "That request has ended",
+        format!(
+            "{name} has a newer request now, so Keyring cancelled nothing. Look at that one before you cancel it."
+        ),
+    )
+    .leading_to(page, "See the certificate")
+}
+
+fn nothing_to_cancel(name: &str, page: &str) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "Nothing to cancel",
+        format!(
+            "No request is waiting for {name} any more. It may have been issued, or cancelled already."
+        ),
+    )
+    .leading_to(page, "See the certificate")
 }
 
 #[cfg(test)]

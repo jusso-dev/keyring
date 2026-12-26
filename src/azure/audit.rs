@@ -98,7 +98,9 @@ fn workspaces_from(settings: SettingsList) -> Vec<Workspace> {
     let mut out: Vec<Workspace> = Vec::new();
     for s in settings.value {
         let p = s.properties;
+        // Azure's own examples have a blank one beside another destination.
         if let (true, Some(ws)) = (p.sends_audit(), p.workspace_id)
+            && !ws.trim().is_empty()
             && !out.iter().any(|w| w.resource_id.eq_ignore_ascii_case(&ws))
         {
             out.push(Workspace {
@@ -114,16 +116,21 @@ fn workspaces_from(settings: SettingsList) -> Vec<Workspace> {
 }
 
 /// An ARM resource ID Keyring will put into a URL path: starts with
-/// `/subscriptions/`, and only letters, digits and `/ - _ . ( )`. Rules out
+/// `/subscriptions/`, and only letters, digits and `/ - _ . ( )`. A resource
+/// group's may be of any alphabet. Rules out
 /// anything that could change the host or add a query (`@`, `?`, `#`,
 /// `:`, `\`) or climb the path (`..`).
 pub fn is_safe_resource_id(id: &str) -> bool {
     id.len() <= 1024
         && id.to_ascii_lowercase().starts_with("/subscriptions/")
         && !id.contains("..")
-        && id.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'(' | b')')
-        })
+        && id.chars().all(is_id_char)
+}
+
+/// A character of an ARM resource ID, resource group names included.
+/// <https://learn.microsoft.com/azure/azure-resource-manager/management/resource-name-rules>
+pub(crate) fn is_id_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '(' | ')')
 }
 
 /// Where a vault's audit logs go.
@@ -204,7 +211,8 @@ impl Range {
         match s {
             "1h" => Self::Hour,
             "7d" => Self::Week,
-            "30d" => Self::Month,
+            // 30 until the end of 2026, and in links from then.
+            "31d" | "30d" => Self::Month,
             _ => Self::Day,
         }
     }
@@ -213,7 +221,7 @@ impl Range {
             Self::Hour => "1h",
             Self::Day => "24h",
             Self::Week => "7d",
-            Self::Month => "30d",
+            Self::Month => "31d",
         }
     }
     pub fn label(self) -> &'static str {
@@ -221,12 +229,27 @@ impl Range {
             Self::Hour => "Last hour",
             Self::Day => "Last 24 hours",
             Self::Week => "Last 7 days",
-            Self::Month => "Last 30 days",
+            Self::Month => "Last 31 days",
         }
     }
     /// KQL timespan. A fixed constant, never user text.
     pub(crate) fn kql(self) -> &'static str {
         self.slug()
+    }
+    /// Whole days, for how far back a log should go. An hour counts as one.
+    pub(crate) fn days(self) -> u32 {
+        match self {
+            Self::Hour | Self::Day => 1,
+            Self::Week => 7,
+            // As long as any month, so that up to its last day is all of it.
+            Self::Month => 31,
+        }
+    }
+    pub(crate) fn seconds(self) -> i64 {
+        match self {
+            Self::Hour => 3_600,
+            _ => i64::from(self.days()) * 86_400,
+        }
     }
     /// ISO 8601 duration for the API's `timespan` parameter.
     pub fn iso(self) -> &'static str {
@@ -234,8 +257,67 @@ impl Range {
             Self::Hour => "PT1H",
             Self::Day => "P1D",
             Self::Week => "P7D",
-            Self::Month => "P30D",
+            Self::Month => "P31D",
         }
+    }
+}
+
+/// The time that a query is about: as long as [`Range`], up to now or to `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    pub range: Range,
+    /// Unix seconds. What is from then or later is left out.
+    pub end: Option<i64>,
+    /// The same, for the older part of it that the events shown so far don't
+    /// reach. It moves the start of the time no further back.
+    pub before: Option<i64>,
+}
+
+impl From<Range> for Period {
+    fn from(range: Range) -> Self {
+        Self {
+            range,
+            end: None,
+            before: None,
+        }
+    }
+}
+
+impl Period {
+    /// Where it starts, in KQL. Fixed text and a time that Keyring wrote.
+    pub(crate) fn start_kql(self) -> String {
+        match self.end {
+            None => format!("ago({})", self.range.kql()),
+            Some(t) => format!(
+                "datetime({}) - {}",
+                crate::dates::rfc3339(t),
+                self.range.kql()
+            ),
+        }
+    }
+
+    /// The API's `timespan`: a duration up to now, or two times.
+    pub fn iso(self) -> String {
+        match self.end {
+            None => self.range.iso().to_owned(),
+            Some(t) => {
+                let start = t - self.range.seconds();
+                format!(
+                    "{}/{}",
+                    crate::dates::rfc3339(start),
+                    crate::dates::rfc3339(t)
+                )
+            }
+        }
+    }
+
+    /// What is from then or later is left out.
+    pub(crate) fn last(self) -> Option<i64> {
+        self.end.into_iter().chain(self.before).min()
+    }
+
+    pub(crate) fn end_or(self, now: i64) -> i64 {
+        self.end.unwrap_or(now)
     }
 }
 
@@ -243,13 +325,15 @@ impl Range {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditQuery {
     pub vault: String,
-    pub range: Range,
+    pub period: Period,
     /// Item name (secret, certificate or key), exact match.
     pub item: Option<String>,
     /// Key Vault operation name, from [`OPERATIONS`] only.
     pub operation: Option<String>,
-    /// Who: part of a UPN, app ID or object ID.
+    /// Who: part of a UPN, app ID or object ID. See [`WHO_MATCHES_KQL`].
     pub person: Option<String>,
+    /// Only what is older than this (Unix seconds).
+    before: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -265,7 +349,7 @@ pub(crate) fn is_person(s: &str) -> bool {
 impl AuditQuery {
     pub fn new(
         vault: &str,
-        range: Range,
+        period: impl Into<Period>,
         item: &str,
         operation: &str,
         person: &str,
@@ -287,10 +371,11 @@ impl AuditQuery {
         }
         Ok(Self {
             vault: vault.to_owned(),
-            range,
+            period: period.into(),
             item: (!item.is_empty()).then(|| item.to_owned()),
             operation: (!operation.is_empty()).then(|| operation.to_owned()),
             person: (!person.is_empty()).then(|| person.to_owned()),
+            before: None,
         })
     }
 
@@ -303,76 +388,179 @@ impl AuditQuery {
         q.push_str(&format!("let itemName = {};\n", lit(&self.item)));
         q.push_str(&format!("let op = {};\n", lit(&self.operation)));
         q.push_str(&format!("let who = {};\n", lit(&self.person)));
-        let vault_filter = if resource_specific {
-            "_ResourceId endswith strcat('/vaults/', tolower(vaultName))"
-        } else {
-            "Resource =~ vaultName"
-        };
-        q.push_str(&kv_source_kql(
-            "",
+        q.push_str(&kv_vault_events_kql(
             resource_specific,
-            self.range.kql(),
-            vault_filter,
+            &self.period.start_kql(),
+            self.before.into_iter().chain(self.period.last()).min(),
         ));
+        q.push_str("let events = vaultEvents\n");
         q.push_str(kv_event_fields_kql(resource_specific));
+        q.push_str(&format!("| where isempty(who) or {WHO_MATCHES_KQL}\n"));
         q.push_str("| project TimeGenerated, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', ''))\n");
         q.push_str("| where isempty(itemName) or Item =~ itemName\n");
         q.push_str("| where isempty(op) or OperationName == op\n");
-        q.push_str("| where isempty(who) or Who contains who\n");
-        q.push_str(&format!("| order by TimeGenerated desc\n| take {MAX_ROWS}"));
+        q.push_str(&format!(
+            "| order by TimeGenerated desc\n| take {MAX_ROWS};\nunion events, {VAULT_SUMMARY_KQL}"
+        ));
         q
     }
 }
 
+/// The person filter, for a `who` that isn't empty: part of what `Who` shows
+/// (a person's UPN, an app's ID), or part of the caller's object ID, which
+/// `Who` leaves out for anyone with either. Object IDs only from eight
+/// characters, a GUID's first block: names such as `abe` are hex too, and
+/// would match strangers.
+pub(crate) const WHO_MATCHES_KQL: &str =
+    "Who contains who or (strlen(who) >= 8 and ObjectId contains who)";
+
 /// Shared KQL source header for Key Vault audit tables (`AZKVAuditLogs` or
-/// `AzureDiagnostics`). `prefix` is empty or `let <name> = `.
+/// `AzureDiagnostics`). `prefix` is empty or `let <name> = `, and `from` where
+/// the time starts, such as `ago(7d)`.
 pub(crate) fn kv_source_kql(
     prefix: &str,
     resource_specific: bool,
-    range: &str,
+    from: &str,
     vault_filter: &str,
 ) -> String {
     if resource_specific {
         format!(
             "{prefix}AZKVAuditLogs\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}\n\
              | where {vault_filter}\n"
         )
     } else {
         format!(
             "{prefix}AzureDiagnostics\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}\n\
              | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
              | where {vault_filter}\n"
         )
     }
 }
 
-/// Shared KQL column extraction (`Item`, `Who`, `Client`, `Status`) for
+/// The item in a request's path. A request about the vault itself goes
+/// through Azure Resource Manager, and has none.
+macro_rules! item_kql {
+    ($uri:literal) => {
+        concat!(
+            "| extend Item = extract(@'(?i)^/(?:deleted)?(?:secrets|keys|certificates)/([^/]+)', 1, tostring(parse_url(",
+            $uri,
+            ").Path))\n"
+        )
+    };
+}
+
+/// A field of `AzureDiagnostics` that not every workspace has a column for. The
+/// table takes 500: in one that is full, later fields go into the property bag
+/// `AdditionalFields`, by their names without the suffix that a column has.
+/// <https://learn.microsoft.com/azure/azure-monitor/reference/tables/azurediagnostics>
+macro_rules! optional_field {
+    ($name:literal, $suffix:literal) => {
+        concat!(
+            "tostring(column_ifexists('",
+            $name,
+            "_",
+            $suffix,
+            "', '')),\n    tostring(More['",
+            $name,
+            "'])"
+        )
+    };
+}
+
+/// Where [`optional_field`] looks second.
+macro_rules! more_fields {
+    () => {
+        "| extend More = parse_json(tostring(column_ifexists('AdditionalFields', '')))\n"
+    };
+}
+
+/// The caller's sign-in name, app ID, object ID and managed identity in
+/// `AzureDiagnostics`.
+macro_rules! diagnostics_claim {
+    (upn) => {
+        concat!(
+            optional_field!(
+                "identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn",
+                "s"
+            ),
+            ",\n    ",
+            optional_field!("identity_claim_upn", "s")
+        )
+    };
+    (app) => {
+        optional_field!("identity_claim_appid", "g")
+    };
+    (object) => {
+        concat!(
+            optional_field!(
+                "identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier",
+                "g"
+            ),
+            ",\n    ",
+            optional_field!("identity_claim_oid", "g")
+        )
+    };
+    (managed) => {
+        optional_field!("identity_claim_xms_mirid", "s")
+    };
+}
+
+/// Shared KQL column extraction (`Item`, `ObjectId`, `Who`, `Client`, `Status`) for
 /// `audit` and `audit_across`.
 pub(crate) fn kv_event_fields_kql(resource_specific: bool) -> &'static str {
     if resource_specific {
-        "| extend Item = tostring(split(tostring(parse_url(column_ifexists('RequestUri', '')).Path), '/')[2])\n\
-         | extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
+        concat!(
+            item_kql!("column_ifexists('RequestUri', '')"),
+            "| extend Claims = column_ifexists('Identity', dynamic(null)).claim\n\
          | extend Who = coalesce(\n\
              tostring(Claims['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn']),\n\
              tostring(Claims.upn),\n\
              tostring(Claims.appid),\n\
              tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
              tostring(Claims.oid))\n\
+         | extend ObjectId = coalesce(\n\
+             tostring(Claims['http://schemas.microsoft.com/identity/claims/objectidentifier']),\n\
+             tostring(Claims.oid))\n\
          | extend Client = tostring(column_ifexists('CallerIpAddress', ''))\n\
          | extend Status = toint(column_ifexists('HttpStatusCode', int(null)))\n"
+        )
     } else {
-        "| extend Item = tostring(split(tostring(parse_url(tostring(column_ifexists('requestUri_s', ''))).Path), '/')[2])\n\
-         | extend Who = coalesce(\n\
-             tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-             tostring(column_ifexists('identity_claim_upn_s', '')),\n\
-             tostring(column_ifexists('identity_claim_appid_g', '')),\n\
-             tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-             tostring(column_ifexists('identity_claim_oid_g', '')))\n\
+        concat!(
+            item_kql!("tostring(column_ifexists('requestUri_s', ''))"),
+            more_fields!(),
+            "| extend Who = coalesce(\n    ",
+            diagnostics_claim!(upn),
+            ",\n    ",
+            diagnostics_claim!(app),
+            ",\n    ",
+            diagnostics_claim!(object),
+            ")\n| extend ObjectId = coalesce(\n    ",
+            diagnostics_claim!(object),
+            ")\n\
          | extend Client = tostring(column_ifexists('CallerIPAddress', ''))\n\
          | extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n"
+        )
     }
+}
+
+macro_rules! diagnostics_caller {
+    () => {
+        concat!(
+            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n",
+            more_fields!(),
+            "| extend Upn = coalesce(\n    ",
+            diagnostics_claim!(upn),
+            ")\n| extend AppId = coalesce(\n    ",
+            diagnostics_claim!(app),
+            ")\n| extend ObjectId = coalesce(\n    ",
+            diagnostics_claim!(object),
+            ")\n| extend ManagedId = coalesce(\n    ",
+            diagnostics_claim!(managed),
+            ")\n"
+        )
+    };
 }
 
 /// Shared KQL caller-claims extraction for `used_by` and `access_review`.
@@ -404,46 +592,117 @@ pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool
                  tostring(Claims.oid))\n\
              | extend ManagedId = tostring(Claims.xms_mirid)\n"
         }
-        (false, true) => {
-            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-             | extend Upn = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
-             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
-             | extend ObjectId = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n\
-             | extend ClientInfo = tostring(column_ifexists('clientInfo_s', ''))\n\
+        (false, true) => concat!(
+            diagnostics_caller!(),
+            "| extend ClientInfo = tostring(column_ifexists('clientInfo_s', ''))\n\
              | extend CallerIp = tostring(column_ifexists('CallerIPAddress', ''))\n"
-        }
-        (false, false) => {
-            "| extend Status = toint(column_ifexists('httpStatusCode_d', real(null)))\n\
-             | extend Upn = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_xmlsoap_org_ws_2005_05_identity_claims_upn_s', '')),\n\
-                 tostring(column_ifexists('identity_claim_upn_s', '')))\n\
-             | extend AppId = tostring(column_ifexists('identity_claim_appid_g', ''))\n\
-             | extend ObjectId = coalesce(\n\
-                 tostring(column_ifexists('identity_claim_http_schemas_microsoft_com_identity_claims_objectidentifier_g', '')),\n\
-                 tostring(column_ifexists('identity_claim_oid_g', '')))\n\
-             | extend ManagedId = tostring(column_ifexists('identity_claim_xms_mirid_s', ''))\n"
-        }
+        ),
+        (false, false) => diagnostics_caller!(),
     }
 }
 
-/// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller queries.
-pub(crate) fn kv_vault_events_kql(resource_specific: bool, days: u32) -> String {
-    let vault_filter = if resource_specific {
-        "_ResourceId endswith strcat('/vaults/', tolower(vaultName));"
+/// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller
+/// queries, from `from` on. `before` (Unix seconds) leaves out what is no older.
+pub(crate) fn kv_vault_events_kql(
+    resource_specific: bool,
+    from: &str,
+    before: Option<i64>,
+) -> String {
+    let mut vault_filter = if resource_specific {
+        "_ResourceId endswith strcat('/vaults/', tolower(vaultName))".to_owned()
     } else {
-        "Resource =~ vaultName;"
+        "Resource =~ vaultName".to_owned()
     };
-    kv_source_kql(
-        "let vaultEvents = ",
-        resource_specific,
-        &format!("{days}d"),
-        vault_filter,
-    )
+    if let Some(t) = before {
+        vault_filter.push_str(&format!(
+            "\n| where TimeGenerated < datetime({})",
+            crate::dates::rfc3339(t)
+        ));
+    }
+    vault_filter.push(';');
+    kv_source_kql("let vaultEvents = ", resource_specific, from, &vault_filter)
+}
+
+/// What one table has of a vault's log.
+pub(crate) trait LogPart: Sized {
+    /// Time of the vault's first event in it, empty when there is none.
+    fn oldest(&self) -> &str;
+    /// With `earlier`, the log for the time before this one's first event.
+    fn after(self, earlier: Self) -> Self;
+    /// Some of what there may be wasn't read.
+    fn is_part(&self) -> bool;
+    fn mark_part(&mut self);
+}
+
+/// One workspace's log of one vault, for a query of the `days` up to `end`
+/// (Unix seconds).
+///
+/// A diagnostic setting sends to one of two tables, and changing which leaves
+/// everything before in the other. So when the table it names now doesn't go
+/// back far enough, the other is asked too, for the time before that.
+/// `ask(resource_specific, before)` runs the query.
+///
+/// The other table isn't waited for past `until`. Without it the answer is a
+/// part of the log, and says so, unless it has nothing: then the failure is
+/// the answer, as an empty log would be taken for one nobody is in.
+pub(crate) async fn both_tables<A: LogPart, F>(
+    resource_specific: bool,
+    (days, end): (u32, i64),
+    until: tokio::time::Instant,
+    ask: impl Fn(bool, Option<i64>) -> F,
+) -> Result<A, AzureError>
+where
+    F: Future<Output = Result<A, AzureError>>,
+{
+    let up_to_now = end >= crate::azure::secrets::now_ts() - 60;
+    let first = ask(resource_specific, None).await;
+    let before = match &first {
+        // A quiet day is common, and a change of table within it isn't. One
+        // that has gone by may be from before the change, or the day of it.
+        Ok(_) if days <= 1 && up_to_now => return first,
+        Ok(a) if a.oldest().is_empty() => end,
+        Ok(a) => {
+            let late = match days {
+                0 | 1 => starts_after(a.oldest(), end - DAY + DAY / 24),
+                _ => starts_late(a.oldest(), days, end),
+            };
+            match late {
+                Some(t) => t,
+                None => return first,
+            }
+        }
+        Err(e) if super::used_by::is_missing_table(e) || super::used_by::is_other_plan(e) => end,
+        Err(_) => return first,
+    };
+    let earlier = tokio::time::timeout_at(until, ask(!resource_specific, Some(before))).await;
+    // Nothing in it, and all of it was read.
+    let empty = |a: &A| a.oldest().is_empty() && !a.is_part();
+    match (first, earlier) {
+        (Ok(a), Ok(Ok(b))) if !empty(&b) => Ok(a.after(b)),
+        (Err(e), Ok(Ok(mut b))) if !empty(&b) => {
+            if super::used_by::is_other_plan(&e) {
+                b.mark_part();
+            }
+            Ok(b)
+        }
+        (Err(e), _) if super::used_by::is_other_plan(&e) => Err(e),
+        (Ok(mut a), other) if !a.oldest().is_empty() => {
+            let nothing_there = match other {
+                Ok(Ok(_)) => true,
+                Ok(Err(e)) => super::used_by::is_missing_table(&e),
+                Err(_) => false,
+            };
+            if !nothing_there {
+                a.mark_part();
+            }
+            Ok(a)
+        }
+        (_, Ok(Err(e))) if !super::used_by::is_missing_table(&e) => Err(e),
+        (_, Err(_)) => Err(AzureError::Network(
+            "Log Analytics didn't answer in time".into(),
+        )),
+        (first, _) => first,
+    }
 }
 
 /// A KQL string literal. Double-quoted, with `\` and `"` escaped and any
@@ -460,7 +719,10 @@ pub fn kql_string(v: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            // Unicode's own line breaks end a line as a control character does.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
             c => out.push(c),
         }
     }
@@ -703,7 +965,7 @@ pub(crate) fn outcome_kql() -> String {
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct QueryResult {
     #[serde(default)]
     pub(crate) error: Option<Value>,
@@ -742,17 +1004,45 @@ impl Table {
         }
     }
 
-    /// Extract the `VaultEvents` / `Newest` summary row from a union table.
-    pub(crate) fn vault_summary(&self) -> (Option<usize>, u64, String) {
-        let (vi, ni) = (self.col("VaultEvents"), self.col("Newest"));
-        let (events, newest) = self
-            .rows
-            .iter()
-            .find(|r| !row_text(r, vi).is_empty())
-            .map(|r| (row_text(r, vi).parse().unwrap_or(0), row_text(r, ni)))
-            .unwrap_or_default();
-        (vi, events, newest)
+    /// The row [`VAULT_SUMMARY_KQL`] adds to a union.
+    pub(crate) fn vault_summary(&self) -> VaultSummary {
+        let col = self.col("VaultEvents");
+        let row = self.rows.iter().find(|r| !row_text(r, col).is_empty());
+        let get = |name: &str| row.map_or(String::new(), |r| row_text(r, self.col(name)));
+        VaultSummary {
+            col,
+            events: get("VaultEvents").parse().unwrap_or(0),
+            oldest: get("Oldest"),
+            newest: get("Newest"),
+        }
     }
+}
+
+/// Added to what a query finds with `union`: how much of the vault's log there is in
+/// the period, whatever it holds. An empty list can then be told apart from
+/// logs that haven't arrived, or that don't go back far enough.
+pub(crate) const VAULT_SUMMARY_KQL: &str = "(vaultEvents | summarize VaultEvents = count(), Oldest = min(TimeGenerated), Newest = max(TimeGenerated))";
+
+pub(crate) struct VaultSummary {
+    /// The column that only this row has something in.
+    pub(crate) col: Option<usize>,
+    pub(crate) events: u64,
+    /// Times of the first and last event, as Log Analytics gave them.
+    pub(crate) oldest: String,
+    pub(crate) newest: String,
+}
+
+/// Where a log that starts at `oldest` leaves part of the `days` up to `end`
+/// out: the day it starts. `None` when it covers them, near enough, or when
+/// there is nothing to go by.
+pub(crate) fn starts_late(oldest: &str, days: u32, end: i64) -> Option<i64> {
+    starts_after(oldest, end - i64::from(days) * DAY + DAY)
+}
+
+const DAY: i64 = 86_400;
+
+fn starts_after(oldest: &str, t: i64) -> Option<i64> {
+    crate::dates::parse_rfc3339(oldest, true).filter(|first| *first > t)
 }
 
 pub(crate) struct EventCols {
@@ -817,12 +1107,25 @@ pub(crate) async fn run_kql(
         .await
 }
 
-fn parse_events(result: QueryResult) -> Vec<Event> {
+fn parse_events(result: QueryResult) -> VaultLog {
+    let partial = result.error.is_some();
     let Some(t) = result.tables.into_iter().next() else {
-        return Vec::new();
+        return VaultLog {
+            partial,
+            ..VaultLog::default()
+        };
     };
-    let cols = t.event_cols();
-    t.rows.iter().map(|r| cols.row(r)).collect()
+    let (cols, vault) = (t.event_cols(), t.vault_summary());
+    VaultLog {
+        events: t
+            .rows
+            .iter()
+            .filter(|r| row_text(r, vault.col).is_empty())
+            .map(|r| cols.row(r))
+            .collect(),
+        oldest: vault.oldest,
+        partial,
+    }
 }
 
 /// An HTTP status from a query result cell: a number, or a string of one.
@@ -849,31 +1152,128 @@ pub struct QueryRows<T> {
     pub partial: bool,
 }
 
+/// What one workspace has of a vault's log, for a time range and filters.
+#[derive(Debug, Default)]
+pub struct VaultLog {
+    pub events: Vec<Event>,
+    /// Time of the vault's first event in the range, whatever the filters.
+    pub oldest: String,
+    /// Log Analytics left some of the answer out.
+    pub partial: bool,
+}
+
+impl LogPart for VaultLog {
+    fn oldest(&self) -> &str {
+        &self.oldest
+    }
+
+    fn is_part(&self) -> bool {
+        self.partial
+    }
+
+    fn mark_part(&mut self) {
+        self.partial = true;
+    }
+
+    fn after(mut self, earlier: Self) -> Self {
+        self.events.extend(earlier.events);
+        if !earlier.oldest.is_empty() {
+            self.oldest = earlier.oldest;
+        }
+        self.partial |= earlier.partial;
+        self
+    }
+}
+
+/// Longest, from the start of the query, to wait for what a vault logged to its
+/// other table.
+const EARLIER_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub async fn query(
     azure: &AzureClient,
     session: &Session,
     loganalytics_url: &str,
     workspace: &Workspace,
     q: &AuditQuery,
-) -> Result<QueryRows<Vec<Event>>, AzureError> {
-    let result = run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &workspace.resource_id,
-        q.kql(workspace.resource_specific),
-        q.range.iso(),
+) -> Result<VaultLog, AzureError> {
+    let answer = both_tables(
+        workspace.resource_specific,
+        (
+            q.period.range.days(),
+            q.period.end_or(crate::azure::secrets::now_ts()),
+        ),
+        tokio::time::Instant::now() + EARLIER_LIMIT,
+        |resource_specific, before| {
+            let q = AuditQuery {
+                before,
+                ..q.clone()
+            };
+            async move {
+                run_kql(
+                    azure,
+                    session,
+                    loganalytics_url,
+                    &workspace.resource_id,
+                    q.kql(resource_specific),
+                    &q.period.iso(),
+                )
+                .await
+                .map(parse_events)
+            }
+        },
     )
-    .await?;
-    Ok(QueryRows {
-        partial: result.error.is_some(),
-        rows: parse_events(result),
-    })
+    .await;
+    match answer {
+        // Neither table is there until the first event reaches it.
+        Err(e) if super::used_by::is_missing_table(&e) => Ok(VaultLog::default()),
+        answer => answer,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Microsoft's own example of a setting that sends logs everywhere but to
+    /// Log Analytics has a workspace with no ID.
+    /// Two halves of a log are partial when either is, and start where the
+    /// earlier one does.
+    #[test]
+    fn an_earlier_log_goes_behind() {
+        for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+            let part = |partial, oldest: &str| VaultLog {
+                partial,
+                oldest: oldest.into(),
+                ..VaultLog::default()
+            };
+            let whole = part(a, "2026-11-20").after(part(b, "2026-11-01"));
+            assert_eq!(
+                (whole.partial, whole.oldest.as_str()),
+                (a || b, "2026-11-01")
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_workspace_isnt_one() {
+        let read = |workspace: Value| {
+            let settings: SettingsList = serde_json::from_value(serde_json::json!({"value": [{
+                "properties": {
+                    "storageAccountId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a",
+                    "workspaceId": workspace,
+                    "logs": [{"category": "AuditEvent", "enabled": true}],
+                }
+            }]}))
+            .unwrap();
+            audit_sinks_from(settings)
+        };
+        for blank in [serde_json::json!(""), serde_json::json!(" "), Value::Null] {
+            let sinks = read(blank);
+            assert_eq!((sinks.any, sinks.workspaces), (1, 0));
+        }
+        let sinks = read(serde_json::json!("/subscriptions/s/workspaces/w"));
+        assert_eq!((sinks.any, sinks.workspaces), (1, 1));
+    }
 
     #[test]
     fn picks_audit_workspaces() {
@@ -890,6 +1290,220 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert!(w[0].resource_specific);
         assert!(!w[1].resource_specific);
+    }
+
+    impl LogPart for String {
+        fn oldest(&self) -> &str {
+            self.trim_end_matches(" in part")
+        }
+
+        fn after(self, earlier: Self) -> Self {
+            format!("{earlier}+{self}")
+        }
+
+        fn is_part(&self) -> bool {
+            self.ends_with("in part")
+        }
+
+        fn mark_part(&mut self) {
+            self.push_str(" in part");
+        }
+    }
+
+    #[test]
+    fn a_period_ends_now_or_where_it_is_told_to() {
+        let end = crate::dates::parse_rfc3339("2026-12-01T00:00:00Z", false);
+        for (range, end, start, iso) in [
+            (Range::Week, None, "ago(7d)", "P7D"),
+            (
+                Range::Hour,
+                end,
+                "datetime(2026-12-01T00:00:00Z) - 1h",
+                "2026-11-30T23:00:00Z/2026-12-01T00:00:00Z",
+            ),
+            (
+                Range::Month,
+                end,
+                "datetime(2026-12-01T00:00:00Z) - 31d",
+                "2026-10-31T00:00:00Z/2026-12-01T00:00:00Z",
+            ),
+        ] {
+            let p = Period {
+                range,
+                end,
+                before: None,
+            };
+            assert_eq!((p.start_kql().as_str(), p.iso().as_str()), (start, iso));
+        }
+        // The other table's part of the log ends at whichever comes first.
+        let mut q = AuditQuery::new(
+            "kv-a",
+            Period {
+                range: Range::Week,
+                end,
+                before: None,
+            },
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+        for (before, says) in [
+            (None, "< datetime(2026-12-01T00:00:00Z)"),
+            (end.map(|t| t - 86_400), "< datetime(2026-11-30T00:00:00Z)"),
+            (end.map(|t| t + 86_400), "< datetime(2026-12-01T00:00:00Z)"),
+        ] {
+            q.before = before;
+            let k = q.kql(true);
+            assert!(k.contains(says), "{k}");
+            assert_eq!(k.matches("TimeGenerated <").count(), 1, "{k}");
+        }
+        // Older events of the same week: it starts where it did.
+        q.before = None;
+        q.period.before = end.map(|t| t - 3_600);
+        let k = q.kql(true);
+        assert!(k.contains("> datetime(2026-12-01T00:00:00Z) - 7d\n"), "{k}");
+        assert!(k.contains("< datetime(2026-11-30T23:00:00Z)"), "{k}");
+    }
+
+    /// Runs [`both_tables`] with an answer for each table, as the time of its
+    /// first event. Gives the answer and what was asked.
+    async fn asked(
+        now: Result<&'static str, AzureError>,
+        other: Option<Result<&'static str, AzureError>>,
+    ) -> (Result<String, AzureError>, Vec<(bool, Option<i64>)>) {
+        asked_of((30, crate::azure::secrets::now_ts()), now, other).await
+    }
+
+    async fn asked_of(
+        time: (u32, i64),
+        now: Result<&'static str, AzureError>,
+        other: Option<Result<&'static str, AzureError>>,
+    ) -> (Result<String, AzureError>, Vec<(bool, Option<i64>)>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let answers = std::sync::Mutex::new((Some(now), other));
+        let got = both_tables(
+            true,
+            time,
+            tokio::time::Instant::now() + std::time::Duration::from_millis(40),
+            |resource_specific, before| {
+                asked.lock().unwrap().push((resource_specific, before));
+                let mut a = answers.lock().unwrap();
+                let answer = if resource_specific {
+                    a.0.take()
+                } else {
+                    a.1.take()
+                };
+                async move {
+                    match answer {
+                        Some(a) => a.map(str::to_owned),
+                        None => std::future::pending().await,
+                    }
+                }
+            },
+        )
+        .await;
+        (got, asked.into_inner().unwrap())
+    }
+
+    /// The table a setting no longer sends to is asked only for what the
+    /// other doesn't have, and never holds up or replaces an answer.
+    #[tokio::test]
+    async fn the_other_table_is_asked_for_what_came_before() {
+        const OLD: &str = "2020-01-01T00:00:00Z";
+        // In the last 31 days whenever this runs.
+        let now = crate::azure::secrets::now_ts();
+        let t = now - 5 * 86_400;
+        let late: &'static str = crate::dates::rfc3339(t).leak();
+        let missing = || AzureError::Status {
+            status: 400,
+            code: Some("SEM0100".into()),
+            message: None,
+        };
+        let refused = || AzureError::Status {
+            status: 403,
+            code: None,
+            message: None,
+        };
+
+        let (got, asked_for) = asked(Ok(OLD), None).await;
+        assert_eq!(got.unwrap(), OLD);
+        assert_eq!(asked_for, [(true, None)], "it covers the period");
+
+        let (got, asked_for) = asked(Ok(late), Some(Ok(OLD))).await;
+        assert_eq!(got.unwrap(), format!("{OLD}+{late}"));
+        assert_eq!(asked_for, [(true, None), (false, Some(t))]);
+
+        for other in [Some(Ok("")), Some(Err(missing()))] {
+            let (got, _) = asked(Ok(late), other).await;
+            assert_eq!(got.unwrap(), late, "nothing came before");
+        }
+        for other in [Some(Err(refused())), None] {
+            let (got, _) = asked(Ok(late), other).await;
+            assert_eq!(got.unwrap(), format!("{late} in part"), "no telling");
+        }
+
+        // Cut short before it could say what it has: that isn't nothing.
+        let cut: &'static str = " in part";
+        let (got, _) = asked(Ok(late), Some(Ok(cut))).await;
+        assert_eq!(got.unwrap(), format!("{cut}+{late}"));
+        for first in [Ok(""), Err(missing())] {
+            let (got, _) = asked(first, Some(Ok(cut))).await;
+            assert!(got.unwrap().contains(cut));
+        }
+
+        // Nothing in the table the setting names, or no such table yet.
+        for first in [Ok(""), Err(missing())] {
+            let (got, asked_for) = asked(first, Some(Ok(OLD))).await;
+            assert!(got.unwrap().starts_with(OLD));
+            assert!(asked_for[1].1.unwrap() >= now);
+        }
+        // Nothing here, and no telling what is there: not an empty log.
+        for other in [Some(Err(refused())), None] {
+            for first in [Ok(""), Err(missing())] {
+                let (got, _) = asked(first, other.clone()).await;
+                let e = got.unwrap_err();
+                assert!(!crate::azure::used_by::is_missing_table(&e), "{e:?}");
+            }
+        }
+        let (got, _) = asked(Ok(""), Some(Err(missing()))).await;
+        assert_eq!(got.unwrap(), "", "there is no other table");
+        let (got, _) = asked(Err(missing()), Some(Err(missing()))).await;
+        assert!(crate::azure::used_by::is_missing_table(&got.unwrap_err()));
+
+        let (got, asked_for) = asked(Err(refused()), None).await;
+        assert!(got.is_err());
+        assert_eq!(asked_for.len(), 1);
+    }
+
+    /// The day that the setting changed has its morning in one table and its
+    /// afternoon in the other.
+    #[tokio::test]
+    async fn the_other_table_has_the_start_of_a_day_that_has_gone_by() {
+        let now = crate::azure::secrets::now_ts();
+        let at = |t: i64| -> &'static str { crate::dates::rfc3339(t).leak() };
+        let end = now - 10 * DAY;
+        let (noon, dawn) = (at(end - DAY / 2), at(end - DAY + 60));
+        let (got, asked_for) = asked_of((1, end), Ok(noon), Some(Ok(dawn))).await;
+        assert_eq!(got.unwrap(), format!("{dawn}+{noon}"));
+        assert_eq!(asked_for, [(true, None), (false, Some(end - DAY / 2))]);
+        // It starts with the day, or the day isn't over.
+        for (end, first) in [(end, dawn), (now, at(now - DAY / 2)), (now, "")] {
+            let (got, asked_for) = asked_of((1, end), Ok(first), None).await;
+            assert_eq!(got.unwrap(), first);
+            assert_eq!(asked_for.len(), 1, "{first}");
+        }
+    }
+
+    #[test]
+    fn a_log_starts_late_when_it_misses_more_than_a_day() {
+        let now = 1_800_000_000;
+        let at = |ago: i64| crate::dates::rfc3339(now - ago);
+        assert_eq!(starts_late(&at(30 * 86_400), 30, now), None);
+        assert_eq!(starts_late(&at(29 * 86_400), 30, now), None);
+        let t = now - 29 * 86_400 + 1;
+        assert_eq!(starts_late(&crate::dates::rfc3339(t), 30, now), Some(t));
+        assert_eq!(starts_late("", 30, now), None);
     }
 
     #[test]
@@ -914,6 +1528,26 @@ mod tests {
         );
         let none: SettingsList = serde_json::from_value(serde_json::json!({"value": []})).unwrap();
         assert_eq!(audit_sinks_from(none).any, 0);
+    }
+
+    /// Each filter on the page narrows the query, for either kind of table. One
+    /// left blank narrows nothing.
+    #[test]
+    fn every_filter_is_in_the_query() {
+        let q = AuditQuery::new("kv-test", Range::Day, "db", "SecretGet", "alex").unwrap();
+        for resource_specific in [true, false] {
+            let kql = q.kql(resource_specific);
+            for part in [
+                "let itemName = \"db\";",
+                "let op = \"SecretGet\";",
+                "let who = \"alex\";",
+                "| where isempty(itemName) or Item =~ itemName\n",
+                "| where isempty(op) or OperationName == op\n",
+                &format!("| where isempty(who) or {WHO_MATCHES_KQL}\n"),
+            ] {
+                assert!(kql.contains(part), "{part}\n{kql}");
+            }
+        }
     }
 
     #[test]
@@ -1011,6 +1645,43 @@ mod tests {
         }
     }
 
+    /// Read back by KQL's own rules, the literal is the whole of what went
+    /// in and nothing is left over. A line break would end it early.
+    #[test]
+    fn a_kql_string_reads_back_as_what_went_in() {
+        fn read(lit: &str) -> Option<(String, &str)> {
+            let mut out = String::new();
+            let mut chars = lit.strip_prefix('"')?.chars();
+            loop {
+                match chars.next()? {
+                    '"' => return Some((out, chars.as_str())),
+                    '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => return None,
+                    '\\' => out.push(match chars.next()? {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'u' => {
+                            let hex: String = chars.by_ref().take(4).collect();
+                            char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?
+                        }
+                        c @ ('\\' | '"') => c,
+                        _ => return None,
+                    }),
+                    c => out.push(c),
+                }
+            }
+        }
+        let pieces = [
+            "\"", "\\", "\n", "\r", "\t", "'", "`", ";", "|", "//", " ", "\0", "\u{7f}", "\u{85}",
+            "\u{2028}", "\u{2029}", "\u{200b}", "u0022", "x22", "a", "é", "🔑", "union *", "```",
+        ];
+        for seed in 0..5_000 {
+            let given = crate::test_rng::Rng(seed).text(&pieces, 9);
+            let lit = kql_string(&given);
+            assert_eq!(read(&lit), Some((given, "")), "seed {seed}: {lit}");
+        }
+    }
+
     #[test]
     fn resource_ids_that_could_change_the_url_are_refused() {
         assert!(is_safe_resource_id(
@@ -1031,6 +1702,22 @@ mod tests {
             "",
         ] {
             assert!(!is_safe_resource_id(bad), "{bad}");
+        }
+        // Letters and digits of any alphabet, as Azure allows in the name of a
+        // resource group, but none of the look-alikes of a slash or a dot.
+        let of = |rg: &str| format!("/subscriptions/s/resourceGroups/{rg}/providers/x");
+        for good in ["donn\u{e9}es", "\u{65e5}\u{672c}", "\u{0665}"] {
+            assert!(is_safe_resource_id(&of(good)), "{good}");
+        }
+        for bad in [
+            "a\u{ff0f}b",
+            "a\u{2024}b",
+            "a\u{200b}b",
+            "a\u{202e}b",
+            "a b",
+            "a%2Fb",
+        ] {
+            assert!(!is_safe_resource_id(&of(bad)), "{bad}");
         }
     }
 
@@ -1133,6 +1820,20 @@ mod tests {
     }
 
     #[test]
+    fn a_person_is_found_by_object_id_as_well_as_by_what_is_shown() {
+        let id = "aaaaaaaa-0000-0000-0000-000000000001";
+        let q = AuditQuery::new("kv-test", Range::Day, "", "", id).unwrap();
+        for table in [true, false] {
+            let k = q.kql(table);
+            let at = |s: &str| k.find(s).unwrap_or_else(|| panic!("{s} in {k}"));
+            let filter = format!("| where isempty(who) or {WHO_MATCHES_KQL}\n");
+            // `ObjectId` is a column until the projection drops it.
+            assert!(at("| extend ObjectId = ") < at(&filter));
+            assert!(at(&filter) < at("| project "));
+        }
+    }
+
+    #[test]
     fn kql_reads_the_status_and_result_type_of_both_tables() {
         let q = AuditQuery::new("kv-test", Range::Day, "", "", "").unwrap();
         let rs = q.kql(true);
@@ -1155,6 +1856,7 @@ mod tests {
         assert_eq!(status(Some(&serde_json::json!(202))), Some(202));
         assert_eq!(status(Some(&serde_json::json!(202.0))), Some(202));
         assert_eq!(status(Some(&serde_json::json!("202"))), Some(202));
+        assert_eq!(status(Some(&serde_json::json!(" 403 "))), Some(403));
         assert_eq!(status(Some(&serde_json::json!(null))), None);
         assert_eq!(status(Some(&serde_json::json!(""))), None);
         assert_eq!(status(Some(&serde_json::json!(70000))), None);
@@ -1169,7 +1871,7 @@ mod tests {
             "rows": [["2026-11-09T10:00:00Z", "alex@example.com", "SecretGet", "db-password", "OK", "203.0.113.5"]]
         }]}))
         .unwrap();
-        let e = parse_events(r);
+        let e = parse_events(r).events;
         assert_eq!(e[0].who, "alex@example.com");
         assert_eq!(e[0].operation, "SecretGet");
         assert_eq!((e[0].status, e[0].outcome()), (None, Outcome::Allowed));
@@ -1180,7 +1882,7 @@ mod tests {
             "rows": [["2026-11-17T03:12:45Z", "alex@example.com", "CertificateCreate", "web-tls", "Accepted", "203.0.113.5", 202, "Success"]]
         }]}))
         .unwrap();
-        let e = parse_events(r);
+        let e = parse_events(r).events;
         assert_eq!(e[0].status, Some(202));
         assert_eq!(e[0].result_type, "Success");
         assert_eq!(e[0].outcome(), Outcome::Accepted);

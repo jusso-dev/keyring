@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
+use crate::azure::client::acknowledged;
 use crate::azure::{AzureClient, AzureError, Resource};
 
 /// Key Vault data-plane REST API version shared by secrets, certificates and keys.
@@ -65,17 +66,15 @@ impl VaultClient<'_> {
             .await
     }
 
-    pub(crate) async fn call(&self, method: Method, path: &str) -> Result<(), AzureError> {
-        self.azure
-            .send(
-                self.session,
-                Resource::KeyVault,
-                method,
-                &self.url(path),
-                None,
-            )
-            .await
-            .map(|_| ())
+    /// Make a change whose answer isn't needed, but is checked to be Key
+    /// Vault's: the item, or for a purge nothing (`may_be_empty`).
+    async fn call(&self, method: Method, path: &str, may_be_empty: bool) -> Result<(), AzureError> {
+        let url = self.url(path);
+        let body = self
+            .azure
+            .send(self.session, Resource::KeyVault, method.clone(), &url, None)
+            .await?;
+        acknowledged(Resource::KeyVault, &method, &url, &body, may_be_empty)
     }
 
     pub(crate) async fn list_sorted<T: DeserializeOwned>(
@@ -83,10 +82,18 @@ impl VaultClient<'_> {
         path: &str,
         name: impl Fn(&T) -> &str,
     ) -> Result<Vec<T>, AzureError> {
-        let first = format!("{}&maxresults={MAX_RESULTS}", self.url(path));
-        let mut items: Vec<T> = self.collect(first).await?;
+        let mut items: Vec<T> = self.list_all(path).await?;
         items.sort_by(|a, b| cmp_ascii_ci(name(a), name(b)));
         Ok(items)
+    }
+
+    /// Every page of a list, in Key Vault's order.
+    pub(crate) async fn list_all<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Vec<T>, AzureError> {
+        self.collect(format!("{}&maxresults={MAX_RESULTS}", self.url(path)))
+            .await
     }
 
     pub(crate) async fn versions<T: DeserializeOwned>(
@@ -105,37 +112,18 @@ impl VaultClient<'_> {
     }
 
     pub(crate) async fn delete(&self, collection: &str, name: &str) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/{collection}/{name}"))
+        self.call(Method::DELETE, &format!("/{collection}/{name}"), false)
             .await
     }
 
-    pub(crate) async fn get_deleted<T: DeserializeOwned>(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<T, AzureError> {
-        self.get(&format!("/{deleted_collection}/{name}")).await
+    pub(crate) async fn recover(&self, collection: &str, name: &str) -> Result<(), AzureError> {
+        let path = format!("/deleted{collection}/{name}/recover");
+        self.call(Method::POST, &path, false).await
     }
 
-    pub(crate) async fn recover(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        self.call(
-            Method::POST,
-            &format!("/{deleted_collection}/{name}/recover"),
-        )
-        .await
-    }
-
-    pub(crate) async fn purge(
-        &self,
-        deleted_collection: &str,
-        name: &str,
-    ) -> Result<(), AzureError> {
-        self.call(Method::DELETE, &format!("/{deleted_collection}/{name}"))
-            .await
+    pub(crate) async fn purge(&self, collection: &str, name: &str) -> Result<(), AzureError> {
+        let path = format!("/deleted{collection}/{name}");
+        self.call(Method::DELETE, &path, true).await
     }
 }
 
@@ -288,6 +276,15 @@ mod tests {
             "http://127.0.0.1:5000/kv-test",
             "http://127.0.0.1:5000/kv-test/secrets?x"
         ));
+        // Percent-encoding that isn't a dot is ordinary.
+        assert!(same_vault(
+            v,
+            "https://kv-prod.vault.azure.net/secrets/a%20b"
+        ));
+        assert!(same_vault(
+            v,
+            "https://kv-prod.vault.azure.net/secrets/a%2Fb"
+        ));
     }
 
     #[test]
@@ -302,6 +299,14 @@ mod tests {
             "https://kv-other.vault.azure.net/secrets",
             "/secrets",
             "",
+            // What a URL parser would quietly tidy away.
+            "https://kv-prod.vault.azure.net/sec\nrets",
+            "https://kv-prod.vault.azure.net/secrets\u{7f}",
+            "https://kv-prod.vault.azure.net\\secrets",
+            "https://kv-prod.vault.azure.net/keys/../secrets",
+            "https://kv-prod.vault.azure.net/./secrets",
+            "https://kv-prod.vault.azure.net/keys/%2e%2e/secrets",
+            "https://kv-prod.vault.azure.net/keys/.%2E/secrets",
         ] {
             assert!(!same_vault(v, bad), "{bad}");
         }

@@ -13,9 +13,10 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::AzureError;
+use crate::azure::fanout::Limits;
 use crate::azure::secrets::now_ts;
-use crate::azure::vaults::{self, is_valid_vault_name};
+use crate::azure::vaults::{self, Vault, is_valid_vault_name};
+use crate::environments::EnvLabel;
 use crate::executive::{
     OrgSnapshot, ReportOptions, ReportScope, ReportTheme, default_period, format_generated_utc,
     safe_filename_slug, to_csv, to_json,
@@ -26,7 +27,8 @@ use crate::routes::every_vault::{self, MAX_VAULTS};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 
-/// Load an organisation-wide metadata snapshot for the signed-in user.
+/// Load an organisation-wide metadata snapshot for the signed-in user, of
+/// `all_vaults`, the ones that they can see.
 ///
 /// Reuses the session's short-lived metadata cache (`every_vault::read`).
 /// Only names and properties are read, never secret values.
@@ -34,13 +36,21 @@ pub(crate) async fn load_org_snapshot(
     state: &AppState,
     session: &CurrentSession,
     scope: ReportScope,
-) -> Result<OrgSnapshot, AzureError> {
+    all_vaults: &[Vault],
+    limits: Limits,
+) -> OrgSnapshot {
     let now = now_ts();
-    let all_vaults =
-        vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+    // Asked for production only, a vault nobody labelled would go missing
+    // without a word.
+    let left_out = all_vaults
+        .iter()
+        .filter(|v| is_valid_vault_name(&v.name) && !scope.matches_vault(v))
+        .filter(|v| scope == ReportScope::Production && EnvLabel::of(v).is_empty())
+        .count();
     let mut matching: Vec<_> = all_vaults
-        .into_iter()
+        .iter()
         .filter(|v| is_valid_vault_name(&v.name) && scope.matches_vault(v))
+        .cloned()
         .collect();
     matching.sort_by(|a, b| a.name.cmp(&b.name));
     let visible = matching.len();
@@ -54,7 +64,7 @@ pub(crate) async fn load_org_snapshot(
                 skipped: Vec::new(),
             }
         } else {
-            every_vault::read(state, session, wanted).await
+            every_vault::read_within(state, session, wanted, limits).await
         }
     };
     let (read, defender) = tokio::join!(
@@ -69,7 +79,7 @@ pub(crate) async fn load_org_snapshot(
         .cloned()
         .collect();
 
-    Ok(OrgSnapshot::build(
+    let mut snapshot = OrgSnapshot::build(
         &matching,
         &items,
         &read.skipped,
@@ -77,7 +87,15 @@ pub(crate) async fn load_org_snapshot(
         state.config.thresholds(),
         &defender,
         now,
-    ))
+    );
+    // Alerts on vaults that this report was told to leave out aren't lost.
+    if scope != ReportScope::All || snapshot.capped {
+        snapshot.defender.open_elsewhere = 0;
+    }
+    OrgSnapshot {
+        unlabelled_left_out: left_out,
+        ..snapshot
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -149,12 +167,10 @@ impl ReportQuery {
 #[template(path = "reports/executive.html")]
 struct ExecutiveBuilderPage {
     shell: Shell,
+    /// The period of a report that names none.
+    this_month: String,
     opts: ReportOptions,
     snap: OrgSnapshot,
-    generated_utc: String,
-    html_export_url: String,
-    csv_export_url: String,
-    json_export_url: String,
     continuous_url: String,
     themes: [ReportTheme; 6],
     scopes: [ReportScope; 3],
@@ -187,8 +203,9 @@ pub(super) async fn page(
     let shell = shell.at(Section::Reports);
     let now = now_ts();
     let opts = query.options(now);
-    let snap = match load_org_snapshot(&state, &session, opts.scope).await {
-        Ok(s) => s,
+    let url = &state.config.management_url;
+    let vaults = match vaults::list_vaults(&state.azure, &session.0, url).await {
+        Ok(v) => v,
         Err(e) => {
             return Err(PageError::new(
                 shell,
@@ -197,35 +214,19 @@ pub(super) async fn page(
             .into());
         }
     };
-    let generated_utc = format_generated_utc(now);
-
-    let html_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("html"))
-    );
-    let csv_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("csv"))
-    );
-    let json_export_url = format!(
-        "/reports/executive/export?{}",
-        opts.query_string(Some("json"))
-    );
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults, state.fanout).await;
     let continuous_url = format!(
         "{}/reports/executive?{}",
         state.config.base_url.trim_end_matches('/'),
-        opts.query_string(None)
+        opts.query_string()
     );
 
     Ok(no_store(
         render(&ExecutiveBuilderPage {
             shell,
+            this_month: default_period(now),
             opts,
             snap,
-            generated_utc,
-            html_export_url,
-            csv_export_url,
-            json_export_url,
             continuous_url,
             themes: ReportTheme::ALL,
             scopes: [
@@ -247,8 +248,9 @@ pub(super) async fn export(
     let shell = shell.at(Section::Reports);
     let now = now_ts();
     let opts = query.options(now);
-    let snap = match load_org_snapshot(&state, &session, opts.scope).await {
-        Ok(s) => s,
+    let url = &state.config.management_url;
+    let vaults = match vaults::list_vaults(&state.azure, &session.0, url).await {
+        Ok(v) => v,
         Err(e) => {
             return Err(PageError::new(
                 shell,
@@ -257,6 +259,7 @@ pub(super) async fn export(
             .into());
         }
     };
+    let snap = load_org_snapshot(&state, &session, opts.scope, &vaults, state.fanout).await;
     let generated_utc = format_generated_utc(now);
     let slug = safe_filename_slug(&opts.client_name, opts.white_label);
 
@@ -297,4 +300,65 @@ fn download_response(content_type: &'static str, disposition: &str, body: String
         res.headers_mut().insert(CONTENT_DISPOSITION, val);
     }
     no_store(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything but the branding is in a report nobody has set up yet.
+    /// Once the form is sent, a box counts only if it was ticked.
+    #[test]
+    fn each_box_turns_on_its_own_part() {
+        let parts = |q: &ReportQuery| {
+            let o = q.options(1_790_000_000);
+            [
+                o.white_label,
+                o.include_charts,
+                o.include_vaults,
+                o.include_environments,
+                o.include_actions,
+            ]
+        };
+        assert_eq!(
+            parts(&ReportQuery::default()),
+            [false, true, true, true, true]
+        );
+        let sent = ReportQuery {
+            submitted: "1".into(),
+            ..ReportQuery::default()
+        };
+        assert_eq!(parts(&sent), [false; 5]);
+        for part in 0..5 {
+            for (value, on) in [
+                ("1", true),
+                ("on", true),
+                ("True", true),
+                ("0", false),
+                ("False", false),
+            ] {
+                for submitted in ["", "1"] {
+                    let mut q = ReportQuery {
+                        submitted: submitted.into(),
+                        ..ReportQuery::default()
+                    };
+                    let boxes = [
+                        &mut q.white_label,
+                        &mut q.charts,
+                        &mut q.vaults,
+                        &mut q.envs,
+                        &mut q.actions,
+                    ];
+                    for (i, b) in boxes.into_iter().enumerate() {
+                        *b = if (i == part) == on { "1" } else { "0" }.into();
+                        if i == part {
+                            *b = value.into();
+                        }
+                    }
+                    let want: [bool; 5] = std::array::from_fn(|i| (i == part) == on);
+                    assert_eq!(parts(&q), want, "{part} {value} {submitted}");
+                }
+            }
+        }
+    }
 }

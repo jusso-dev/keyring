@@ -30,8 +30,7 @@ fn controls_have_labels(html: &str, path: &str) {
     }
 }
 
-/// Every id that `aria-describedby` points at must exist, and attribute
-/// quotes must balance (catches template edits that break markup).
+/// Every id that `aria-describedby` points at must exist.
 fn describedby_targets_exist(html: &str, path: &str) {
     for chunk in html.split("aria-describedby=\"").skip(1) {
         let ids = chunk.split('"').next().unwrap_or_default();
@@ -39,14 +38,6 @@ fn describedby_targets_exist(html: &str, path: &str) {
             assert!(
                 html.contains(&format!("id=\"{id}\"")),
                 "{path}: aria-describedby points at missing #{id}"
-            );
-        }
-    }
-    for line in html.lines() {
-        if line.trim_start().starts_with('<') && !line.contains("<script") {
-            assert!(
-                line.matches('"').count() % 2 == 0,
-                "{path}: unbalanced quotes in {line}"
             );
         }
     }
@@ -120,6 +111,33 @@ fn table_regions_are_named(html: &str, path: &str) {
     }
 }
 
+/// The text of the element with this id.
+fn text_by_id(html: &str, id: &str) -> Option<String> {
+    let at = html.find(&format!(" id=\"{id}\""))?;
+    let element = &html[html[..at].rfind('<')? + 1..];
+    let name = element.split([' ', '>']).next()?;
+    let inner = &element[element.find('>')? + 1..];
+    Some(text_of(&inner[..inner.find(&format!("</{name}>"))?]))
+}
+
+/// A screen reader lists the regions of a page by name, so two with the same
+/// one can't be told apart: a section and the table in it, say.
+fn regions_have_their_own_names(html: &str, path: &str) {
+    let mut seen = std::collections::BTreeMap::new();
+    let sections = tags(html, "<section ").into_iter();
+    for tag in sections.chain(tags(html, "<div class=\"table-wrap\"")) {
+        let Some(id) = attr(tag, "aria-labelledby") else {
+            continue;
+        };
+        let name = text_by_id(html, id)
+            .unwrap_or_else(|| panic!("{path}: nothing has the id {id}"))
+            .to_lowercase();
+        if let Some(other) = seen.insert(name.clone(), id) {
+            panic!("{path}: #{other} and #{id} are both named {name:?}");
+        }
+    }
+}
+
 /// Every `field-help` with an id is listed by some `aria-describedby`.
 fn help_text_is_linked(html: &str, path: &str) {
     for tag in tags(html, "<p class=\"field-help\"") {
@@ -138,12 +156,13 @@ fn help_text_is_linked(html: &str, path: &str) {
 }
 
 /// Fields that hold names, values or tags don't let a phone keyboard
-/// change what is typed.
+/// change what is typed. A reason is a sentence, so there it may help.
 fn identifier_fields_keep_case(html: &str, path: &str) {
     for prefix in ["<input", "<textarea"] {
         for tag in tags(html, prefix) {
             let kind = attr(tag, "type").unwrap_or("text");
-            if !matches!(kind, "text" | "search" | "password") {
+            let prose = matches!(attr(tag, "name"), Some("reason" | "justification"));
+            if prose || !matches!(kind, "text" | "search" | "password") {
                 continue;
             }
             for a in [
@@ -222,11 +241,17 @@ fn unnamed_controls_are_caught() {
     }
 }
 
-fn page_basics(html: &str, path: &str) {
+/// What every page has to have, whatever it is about. The route sweep asks it
+/// of every page it opens.
+pub(crate) fn page_basics(html: &str, path: &str) {
+    if let Some(problem) = support::browser::structure_problem(html) {
+        panic!("{path}: {problem}");
+    }
     describedby_targets_exist(html, path);
     labelledby_targets_exist(html, path);
     no_live_roles_on_load(html, path);
     table_regions_are_named(html, path);
+    regions_have_their_own_names(html, path);
     help_text_is_linked(html, path);
     identifier_fields_keep_case(html, path);
     assert!(
@@ -250,6 +275,21 @@ fn page_basics(html: &str, path: &str) {
         "{path}: title"
     );
     assert!(!html.contains('\u{2014}'), "{path}: no em dashes");
+    // Two of a landmark on a page are told apart by their names.
+    let mut names: Vec<&str> = html
+        .split("role=\"search\"")
+        .skip(1)
+        .map(|rest| {
+            let tag = rest.split('>').next().unwrap();
+            let name = tag.split("aria-label=\"").nth(1);
+            let name = name.and_then(|n| n.split('"').next());
+            name.unwrap_or_else(|| panic!("{path}: a search with no name"))
+        })
+        .collect();
+    let all = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all, "{path}: two searches of one name");
     controls_have_labels(html, path);
     controls_have_names(html, path);
 }
@@ -384,7 +424,12 @@ async fn disabled_buttons_keep_their_label_and_say_why() {
                 "{p}: a disabled button keeps its label"
             );
         }
-        assert!(html.contains("Needs Key Vault"), "{p}: the role, as text");
+        assert!(
+            html.split("-needs\">Needs <a href=\"/v/kv-test/my-access")
+                .skip(1)
+                .any(|rest| rest.split_once("\">").unwrap().1.starts_with("Key Vault")),
+            "{p}: the role, as text, and where to get it"
+        );
     }
 }
 
@@ -567,6 +612,28 @@ fn stylesheet_hides_revealed_values_in_print() {
     let css = include_str!("../../static/style.css");
     let print = css.split("@media print").nth(1).expect("a print rule");
     assert!(print.contains("[data-secret-value] { visibility: hidden; }"));
+}
+
+/// A list on paper can't be scrolled or opened, so nothing in it is cut off
+/// or left out, and it says what it was filtered by.
+#[test]
+fn a_printed_table_has_every_column_and_whole_names() {
+    let css = include_str!("../../static/style.css");
+    let (screen, print) = css.split_once("@media print").expect("a print rule");
+    // Each class that a narrow screen leaves out comes back.
+    let left_out = regex::Regex::new(r"\.(col-p[0-9])[^{]*\{ display: none; \}").unwrap();
+    let mut columns = 0;
+    for found in left_out.captures_iter(screen) {
+        columns += 1;
+        assert!(print.contains(&format!(".{}", &found[1])), "{}", &found[1]);
+    }
+    assert!(columns >= 4, "only {columns} columns are ever left out");
+    let unclipped = print.split('}').find(|r| r.contains(":is(.clip,")).unwrap();
+    assert!(unclipped.contains("overflow-wrap: anywhere"), "{unclipped}");
+    // With this off, a browser shrinks a page that is too wide for the sheet.
+    assert!(print.contains("html, body { overflow: visible; }"));
+    let hidden = print.split_once("{ display: none; }").unwrap().0;
+    assert!(hidden.contains(".filters-submit") && !hidden.contains(".filters,"));
 }
 
 #[tokio::test]
@@ -814,7 +881,7 @@ async fn access_review_states_keep_the_table_rules() {
     assert!(html.contains(
         "<th scope=\"row\" class=\"item-name\"><a href=\"/v/kv-test/secrets/db-password\">"
     ));
-    assert_eq!(html.matches("<th scope=\"col\">").count(), 9);
+    assert_eq!(html.matches("<th scope=\"col\"").count(), 8);
     // Callers and item access shown.
     *w.arm.state.diagnostics.lock().unwrap() = Some(support::settings_to("logs", true));
     *w.arm.state.workspace_events.lock().unwrap() = vec![(
@@ -878,4 +945,113 @@ async fn environments_pages_have_labels_headings_and_landmarks() {
     .await;
     page_basics(&html, "/environments/set error");
     assert!(html.contains("tabindex=\"-1\" data-error-summary"));
+}
+
+/// The reason asked for when a limit is loosened: its error is on the field,
+/// and it is only required when it is needed.
+#[tokio::test]
+async fn a_missing_reason_for_loosening_a_limit_is_on_its_field() {
+    let w = support::world_with(&[
+        ("KEYRING_REQUIRE_REASON", "reveal"),
+        ("KEYRING_REASON_TICKET_PATTERN", "CHG[0-9]{4}"),
+    ])
+    .await;
+    w.kv.state.put_with("db-password", "x", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    let path = "/v/kv-test/secrets/db-password/edit";
+    let (_, html) = w.page(path).await;
+    let tag = |html: &str, id: &str| {
+        let at = html.find(&format!("<input id=\"{id}\"")).unwrap();
+        html[at..at + html[at..].find('>').unwrap()].to_owned()
+    };
+    for id in ["reason", "ticket"] {
+        assert!(
+            !tag(&html, id).contains(" required"),
+            "{id}: only if loosened"
+        );
+    }
+    let field = |name: &str| support::hidden_value(&html, name).unwrap();
+    let (version, updated) = (field("version"), field("updated"));
+    let fields = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("enabled", "on"),
+        ("reveal", ""),
+    ];
+    let res = w.post(path, &fields).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = support::body_text(res).await;
+    for id in ["reason", "ticket"] {
+        let t = tag(&html, id);
+        assert!(t.contains("aria-invalid=\"true\""), "{t}");
+        assert!(t.contains(&format!(" {id}-error\"")), "{t}");
+        assert!(html.contains(&format!("id=\"{id}-error\"")), "{id}");
+        assert!(html.contains(&format!("href=\"#{id}\"")), "in the summary");
+    }
+}
+
+/// What is picked, or wrong, is said and not only shown.
+#[tokio::test]
+async fn state_is_never_only_a_colour() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "x");
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let (_, html) = w.page("/environments?parity=missing").await;
+    assert_eq!(html.matches(" tile-active").count(), 1);
+    assert!(html.contains("<a class=\"tile tile-active\" aria-current=\"true\""));
+    let (_, html) = w.page(&format!("/search?q={}", "a".repeat(101))).await;
+    assert!(html.contains("aria-describedby=\"q-help q-error\" aria-invalid=\"true\""));
+    assert!(html.contains("<p id=\"q-error\">That search is too long."));
+    let (_, html) = w.page("/search?q=db").await;
+    assert!(!html.contains("q-error") && !html.contains("aria-invalid"));
+    // Sharing is off, so the page has nothing about it.
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(html.contains("#access-and-sharing\">Access</a>"), "{html}");
+}
+
+/// A date is one in UTC, which can be a day off from the reader's own, so
+/// every field for one says so and none has to be typed by hand.
+#[tokio::test]
+async fn date_fields_are_pickers_and_say_utc() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let mut found = 0;
+    for path in [
+        "/v/kv-test/secrets",
+        "/v/kv-test/keys",
+        "/v/kv-test/secrets/-/new",
+        "/v/kv-test/secrets/db-password/edit",
+        "/v/kv-test/secrets/db-password/value",
+        "/v/kv-test/secrets/db-password/share",
+        "/v/kv-test/keys/-/new",
+        "/environments/set?vaults=kv-test&name=db-password",
+    ] {
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for input in tags(&html, "<input") {
+            let name = attr(input, "name").unwrap_or_default();
+            if !["expires", "not_before", "until"].contains(&name) {
+                continue;
+            }
+            found += 1;
+            assert_eq!(attr(input, "type"), Some("date"), "{path}: {input}");
+            let label = html
+                .split(&format!("<label for=\"{}\"", attr(input, "id").unwrap()))
+                .nth(1)
+                .and_then(|l| l.split("</label>").next())
+                .unwrap();
+            let help = attr(input, "aria-describedby").unwrap_or_default();
+            let said: String = help
+                .split_whitespace()
+                .filter_map(|id| html.split(&format!("id=\"{id}\"")).nth(1))
+                .filter_map(|p| p.split("</p>").next())
+                .collect();
+            assert!(
+                label.contains("UTC") || said.contains("UTC"),
+                "{path}: {name}: {said}"
+            );
+        }
+    }
+    assert_eq!(found, 12);
 }

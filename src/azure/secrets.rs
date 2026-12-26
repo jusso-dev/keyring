@@ -1,17 +1,18 @@
 //! Key Vault secrets REST API, called as the signed-in user.
 //!
-//! Secret values are only fetched by [`get_value`], and only when the
+//! Secret values are only fetched by [`SecretsApi::get_value`], and only when the
 //! person asks. Nothing here logs or caches a value.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, MAX_RESULTS, VaultClient, id_part};
-use crate::azure::{AzureClient, AzureError};
+use crate::azure::soft_delete::SoftDelete;
+use crate::azure::{AzureClient, AzureError, Resource};
 use crate::secret::Secret;
 
 pub use crate::azure::paging::API_VERSION;
@@ -27,7 +28,7 @@ pub fn now_ts() -> Timestamp {
 }
 
 /// How soon counts as "expiring soon".
-pub const EXPIRING_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const EXPIRING_SOON_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,18 +72,24 @@ pub enum ExpiryState {
     Expired,
 }
 
+impl ExpiryState {
+    pub fn of(expires: Option<Timestamp>, now: Timestamp) -> Self {
+        match expires {
+            None => Self::None,
+            Some(exp) if exp <= now => Self::Expired,
+            Some(exp) if crate::dates::within_days(exp, now, EXPIRING_SOON_DAYS) => Self::Soon,
+            Some(_) => Self::Ok,
+        }
+    }
+}
+
 impl Attributes {
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }
 
     pub fn expiry_state(&self, now: Timestamp) -> ExpiryState {
-        match self.expires {
-            None => ExpiryState::None,
-            Some(exp) if exp <= now => ExpiryState::Expired,
-            Some(exp) if exp - now <= EXPIRING_SOON.as_secs() as Timestamp => ExpiryState::Soon,
-            Some(_) => ExpiryState::Ok,
-        }
+        ExpiryState::of(self.expires, now)
     }
 
     pub fn not_yet_valid(&self, now: Timestamp) -> bool {
@@ -120,6 +127,13 @@ impl SecretItem {
     }
 }
 
+/// Does the secret with these versions belong to a certificate? Key Vault
+/// marks it, and one mark is enough: such a secret holds a private key, so
+/// it is never shown, copied, shared or written here.
+pub fn is_managed(versions: &[SecretItem]) -> bool {
+    versions.iter().any(|v| v.managed == Some(true))
+}
+
 /// A secret with its value. Only built when the value was asked for.
 pub struct SecretBundle {
     pub item: SecretItem,
@@ -151,29 +165,6 @@ impl From<BundleWire> for SecretBundle {
     }
 }
 
-/// A soft-deleted secret.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeletedSecretItem {
-    pub id: String,
-    #[serde(default)]
-    pub recovery_id: Option<String>,
-    #[serde(default)]
-    pub deleted_date: Option<Timestamp>,
-    #[serde(default)]
-    pub scheduled_purge_date: Option<Timestamp>,
-    #[serde(default)]
-    pub attributes: Attributes,
-    #[serde(default)]
-    pub content_type: Option<String>,
-}
-
-impl DeletedSecretItem {
-    pub fn name(&self) -> &str {
-        id_part(&self.id, "secrets", 0)
-    }
-}
-
 /// Versions are 32 hex characters.
 pub fn is_valid_version(v: &str) -> bool {
     v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit())
@@ -191,16 +182,15 @@ pub struct SecretsApi<'a> {
 pub(crate) struct Browse {
     // Numeric bookmarks stay usable. Only upstream-issued links enter this map.
     starts: std::sync::Mutex<BTreeMap<usize, String>>,
-    filtered: tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<SecretItem>>)>>,
+    /// The whole list as a filter last read it, and when that read began.
+    filtered: std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<SecretItem>>)>>,
 }
 
 impl Browse {
     pub(crate) fn expire_inventory(&self, now: std::time::Instant) {
-        if let Ok(mut filtered) = self.filtered.try_lock() {
-            filtered.take_if(|(at, _)| {
-                now.saturating_duration_since(*at) >= crate::auth::session::LIST_TTL
-            });
-        }
+        crate::lock(&self.filtered).take_if(|(at, _)| {
+            now.saturating_duration_since(*at) >= crate::auth::session::LIST_TTL
+        });
     }
 }
 
@@ -217,22 +207,25 @@ impl SecretsApi<'_> {
         continued: bool,
     ) -> Result<std::sync::Arc<Vec<SecretItem>>, AzureError> {
         let cache = self.session.secret_browse(vault);
-        let mut filtered = cache.filtered.lock().await;
         // Opening or refreshing a filter observes external vault writes.
         // Only later pages can reuse the short-lived metadata snapshot.
         if continued
-            && let Some((at, items)) = &*filtered
+            && let Some((at, items)) = &*crate::lock(&cache.filtered)
             && at.elapsed() < crate::auth::session::LIST_TTL
         {
             return Ok(items.clone());
         }
-        *filtered = None;
+        // Not under the lock: a large vault takes a while, and a filter that
+        // was changed again meanwhile shouldn't wait for this one.
+        let began = std::time::Instant::now();
         let items = std::sync::Arc::new(self.list().await?);
+        let mut kept = crate::lock(&cache.filtered);
         // Large inventories are usable for this request without pinning
         // every tag in session memory until expiry.
-        if items.len() <= 1000 {
-            *filtered = Some((std::time::Instant::now(), items.clone()));
+        if kept.as_ref().is_none_or(|(at, _)| *at <= began) {
+            *kept = (items.len() <= 1000).then(|| (began, items.clone()));
         }
+        drop(kept);
         Ok(items)
     }
 
@@ -326,6 +319,30 @@ impl SecretsApi<'_> {
             .await
     }
 
+    /// Whether this is a vault of the person's own organisation, going by
+    /// Key Vault: it took their token and answered, or refused them for want
+    /// of a role. A vault that doesn't exist can't be reached, and one of
+    /// another organisation turns the token down. Asks for one name, and
+    /// reads none.
+    pub async fn is_theirs(&self) -> bool {
+        let url = format!("{}&maxresults=1", self.client().url("/secrets"));
+        let asked = self
+            .azure
+            .send(self.session, Resource::KeyVault, Method::GET, &url, None)
+            .await;
+        match asked {
+            Ok(_) => true,
+            Err(AzureError::Status {
+                status: 403,
+                code: Some(code),
+                ..
+            }) => ["ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied"]
+                .iter()
+                .any(|c| code.eq_ignore_ascii_case(c)),
+            Err(_) => false,
+        }
+    }
+
     /// Properties of every version of one secret, newest first.
     pub async fn versions(&self, name: &str) -> Result<Vec<SecretItem>, AzureError> {
         self.client()
@@ -339,11 +356,7 @@ impl SecretsApi<'_> {
     pub async fn properties(&self, name: &str) -> Result<SecretItem, AzureError> {
         let versions = self.versions(name).await?;
         // Key Vault's current version is the most recently created one.
-        versions.into_iter().next().ok_or(AzureError::Status {
-            status: 404,
-            code: Some("SecretNotFound".into()),
-            message: None,
-        })
+        versions.into_iter().next().ok_or_else(not_there)
     }
 
     /// Read a secret's value. `version` of `None` means the current one.
@@ -372,33 +385,16 @@ impl SecretsApi<'_> {
         &self,
         name: &str,
         version: &str,
-        body: &UpdateSecret,
+        body: &impl Serialize,
     ) -> Result<SecretItem, AzureError> {
         self.client()
             .send(Method::PATCH, &format!("/secrets/{name}/{version}"), body)
             .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.client().delete("secrets", name).await
-    }
-
-    pub async fn list_deleted(&self) -> Result<Vec<DeletedSecretItem>, AzureError> {
-        self.client()
-            .list_sorted("/deletedsecrets", DeletedSecretItem::name)
-            .await
-    }
-
-    pub async fn get_deleted(&self, name: &str) -> Result<DeletedSecretItem, AzureError> {
-        self.client().get_deleted("deletedsecrets", name).await
-    }
-
-    pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.client().recover("deletedsecrets", name).await
-    }
-
-    pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.client().purge("deletedsecrets", name).await
+    /// Delete, and what can happen after it.
+    pub fn soft_delete(&self) -> SoftDelete<'_> {
+        SoftDelete::new(self.azure, self.session, &self.vault_url, "secrets")
     }
 }
 
@@ -516,6 +512,15 @@ impl UpdateProperties {
     }
 }
 
+/// A name with no versions: Key Vault answers its list with an empty one.
+pub(crate) fn not_there() -> AzureError {
+    AzureError::Status {
+        status: 404,
+        code: Some("SecretNotFound".into()),
+        message: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,6 +545,21 @@ mod tests {
     }
 
     #[test]
+    fn one_managed_version_makes_the_secret_managed() {
+        let v = |managed: Option<bool>| SecretItem {
+            id: "https://kv.vault.azure.net/secrets/x/1".into(),
+            attributes: Attributes::default(),
+            tags: None,
+            content_type: None,
+            managed,
+        };
+        assert!(!is_managed(&[]));
+        assert!(!is_managed(&[v(None), v(Some(false))]));
+        assert!(is_managed(&[v(Some(true)), v(None)]));
+        assert!(is_managed(&[v(None), v(Some(true))]), "an older version");
+    }
+
+    #[test]
     fn expiry_states() {
         let now = 1_000_000_000;
         let a = |exp: Option<i64>| Attributes {
@@ -548,7 +568,14 @@ mod tests {
         };
         assert_eq!(a(None).expiry_state(now), ExpiryState::None);
         assert_eq!(a(Some(now - 1)).expiry_state(now), ExpiryState::Expired);
+        assert_eq!(a(Some(now)).expiry_state(now), ExpiryState::Expired);
+        assert_eq!(a(Some(now + 1)).expiry_state(now), ExpiryState::Soon);
         assert_eq!(a(Some(now + 86_400)).expiry_state(now), ExpiryState::Soon);
+        // Any time of the day that a page says is "in 30 days".
+        let soon = (now / 86_400 + EXPIRING_SOON_DAYS) * 86_400;
+        assert_eq!(a(Some(soon)).expiry_state(now), ExpiryState::Soon);
+        assert_eq!(a(Some(soon + 86_399)).expiry_state(now), ExpiryState::Soon);
+        assert_eq!(a(Some(soon + 86_400)).expiry_state(now), ExpiryState::Ok);
         assert_eq!(
             a(Some(now + 90 * 86_400)).expiry_state(now),
             ExpiryState::Ok

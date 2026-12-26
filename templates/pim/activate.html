@@ -13,15 +13,16 @@
 <p class="muted">Keyring couldn't read this role's PIM settings, so it asks for a reason and offers up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}. PIM checks the request either way.</p>
 {% endif %}
 {% call ui::error_summary(errors) %}{% endcall %}
-<form method="post" action="{{ shell.vault_prefix() }}/my-access/activate" class="stacked" novalidate>
+<form method="post" action="{{ action }}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="once" value="{{ form.once }}">
   <input type="hidden" name="role" value="{{ ready.eligibility.role }}">
   <input type="hidden" name="scope" value="{{ ready.eligibility.scope }}">
   <input type="hidden" name="schedule" value="{{ ready.eligibility.schedule_id }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% let field_name = "minutes" %}
   <label for="minutes">How long</label>
-  <p class="field-help" id="minutes-help">Up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}, as PIM allows for this role.</p>
+  <p class="field-help" id="minutes-help">{% if ready.policy.is_some() %}Up to {{ crate::routes::pim::minutes_words(ready.max_minutes()) }}, as PIM allows for this role.{% else %}If PIM refuses a time, pick a shorter one.{% endif %}</p>
   <select id="minutes" name="minutes"{% call ui::aria("minutes", "minutes-help") %}{% endcall %}>
     {% for (m, words) in durations %}<option value="{{ m }}"{% if is_selected(m) %} selected{% endif %}>{{ words }}</option>{% endfor %}
   </select>

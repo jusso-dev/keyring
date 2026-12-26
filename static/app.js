@@ -70,7 +70,7 @@
         count.textContent = q && shown !== 0
           ? shown + " of " + rows.length + " " + noun + " on this page " +
             (shown === 1 ? "matches." : "match.") +
-            (paged ? " Press Filter to search every page." : "")
+            (paged ? " Choose Apply to search every page." : "")
           : "";
         if (empty && shown === 0) {
           empty.textContent = emptyText;
@@ -119,7 +119,7 @@
       var clip = navigator.clipboard;
       var ours = clip.readText
         ? clip.readText().then(function (now) {
-            return now === value;
+            return now.replace(/\r\n/g, "\n") === value; // Windows keeps LF as CRLF.
           }, function () {
             return true;
           })
@@ -208,7 +208,7 @@
           say(status, "Copied. Keyring will try to clear the clipboard in " + delay + " seconds.");
         }, function () {
           pending--;
-          if (!gone) say(status, "Couldn't copy. Select the value and copy it yourself.");
+          if (!gone) say(status, "Couldn't copy. Let this page use the clipboard and try again, or select the value if it's shown.");
         });
         copyWait = copyWait.then(function () { return done; });
       });
@@ -320,42 +320,62 @@
     var lead = Math.min(300, Math.floor(limit / 5));
     var deadline = 0;
     var state = "";
-    var region = document.createElement("div");
-    region.className = "idle-status";
-    region.setAttribute("role", "status");
-    var box = document.createElement("div");
-    box.className = "notice notice-warn idle-notice";
-    var text = document.createElement("p");
-    var stay = document.createElement("button");
-    stay.type = "button";
+    function make(tag, attrs, inside) {
+      var el = document.createElement(tag);
+      Object.keys(attrs).forEach(function (a) { el.setAttribute(a, attrs[a]); });
+      if (inside) inside.appendChild(el);
+      return el;
+    }
+    var region = make("div", { "class": "idle-status", role: "status" });
+    var box = make("div", { "class": "notice notice-warn idle-notice" }, region);
+    var text = make("p", { tabindex: "-1" }, box);
+    var stay = make("button", { type: "button" }, box);
     stay.textContent = "Stay signed in";
-    box.appendChild(text);
-    box.appendChild(stay);
-    region.appendChild(box);
     // Where focus goes once the notice closes, so it isn't lost. Outside the
     // live region, so it is read once.
-    var done = document.createElement("p");
-    done.className = "visually-hidden";
-    done.setAttribute("tabindex", "-1");
+    var done = make("p", { "class": "visually-hidden", tabindex: "-1" });
     var main = document.getElementById("main") || body;
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
-    function reset() {
-      deadline = Date.now() + limit * 1000;
+    function reset(at) {
+      deadline = at + limit * 1000;
       state = "";
       box.hidden = true;
       clearTimeout(text.keyringSay);
       text.textContent = "";
       done.textContent = "";
     }
+    // A page loaded in any tab keeps the session going. Each says when, and for
+    // which one: a tab signed out stays so when another signs in anew. One that
+    // was asleep is told late: count from then.
+    var mine = body.getAttribute("data-session");
+    var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
+    function used() {
+      reset(Date.now());
+      if (tabs) tabs.postMessage({ at: Date.now(), session: mine });
+    }
+    if (tabs) tabs.onmessage = function (e) {
+      if (e.data.at + limit * 1000 > deadline && (state !== "out" || e.data.session === mine)) {
+        reset(e.data.at);
+        check();
+      }
+    };
+    // A download leaves its page open, and keeps the session going all the same.
+    function asked(e) {
+      var ours = e.type === "submit" || (e.target.closest && e.target.closest("a[href^='/']:not([href*='#'])"));
+      if (ours && state !== "out") setTimeout(used, 2000);
+    }
+    document.addEventListener("click", asked);
+    document.addEventListener("submit", asked);
     function signedOut() {
+      document.dispatchEvent(new window.Event("keyring-signed-out")); // static/pins.js forgets its names.
+      if (document.activeElement === stay) text.focus();
       state = "out";
       stay.hidden = true;
       box.hidden = false;
       say(text, "You have been signed out because nothing happened for a while. " +
         "Reload the page to sign in again.");
     }
-
     function check() {
       var left = deadline - Date.now();
       if (left <= 0 && state !== "out") {
@@ -371,16 +391,13 @@
       }
     }
 
-    function failed() {
-      say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
-    }
-
+    var failed = function () { say(text, "Couldn't reach Keyring. Choose Stay signed in to try again."); };
     stay.addEventListener("click", function () {
       window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" })
         .then(function (res) {
           // An ended session is redirected to the sign-in page instead.
           if (res.status === 204) {
-            reset();
+            used();
             done.textContent = "You're still signed in.";
             done.focus();
           } else if (res.redirected || res.status === 401) {
@@ -391,7 +408,7 @@
         }, failed);
     });
 
-    reset();
+    used();
     setInterval(check, 15000);
     document.addEventListener("visibilitychange", check);
   }
@@ -403,25 +420,6 @@
   if (summary) {
     summary.focus();
   }
-
-  // A table wrapper is a tab stop, for keyboard scrolling, only while its
-  // table is wider than the box. Without this script every one is a stop.
-  var wraps = document.querySelectorAll("[data-table-wrap]");
-  var resizing = null;
-  function fit() {
-    wraps.forEach(function (w) {
-      if (w.scrollWidth > w.clientWidth) {
-        w.setAttribute("tabindex", "0");
-      } else {
-        w.removeAttribute("tabindex");
-      }
-    });
-  }
-  fit();
-  window.addEventListener("resize", function () {
-    clearTimeout(resizing);
-    resizing = setTimeout(fit, 150);
-  });
 
   // Characters left under a field with maxlength. Without the script the
   // line says the limit; the server checks it either way.
@@ -439,5 +437,13 @@
   document.querySelectorAll("form[data-live-filter]").forEach(liveFilter);
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
   document.querySelectorAll("[data-reveal]").forEach(reveal);
+  // Back to a shown value would post its form, and read the secret, again.
+  // Once it is left, its place in the history is where Hide goes. No sooner,
+  // or Safari would reload it by posting to the new address.
+  document.querySelectorAll("[data-hide-link]").forEach(function (link) {
+    if (window.history) window.addEventListener("pagehide", function () {
+      window.history.replaceState(null, "", link.href);
+    });
+  });
   idleNotice(document.body);
 })();

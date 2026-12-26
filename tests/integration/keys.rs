@@ -73,14 +73,38 @@ async fn detail_shows_public_key_as_pem_and_jwk() {
     assert!(html.contains(EC_PEM.lines().nth(1).unwrap()));
 }
 
+/// A start date is set in the portal or the CLI. Until it comes Key Vault
+/// won't sign, encrypt or wrap with the key, so "Active" would be wrong.
+#[tokio::test]
+async fn a_key_that_hasnt_started_isnt_active() {
+    let w = support::world().await;
+    let now = keyring::azure::secrets::now_ts();
+    let starts = now + 10 * 86_400 + 60;
+    w.kv.state
+        .add_key_with("next-key", "RSA", |v| v.nbf = Some(starts));
+    w.kv.state
+        .add_key_with("this-key", "RSA", |v| v.nbf = Some(now - 60));
+    let date = keyring::dates::format_datetime(starts);
+    for (key, waits) in [("next-key", true), ("this-key", false)] {
+        let (_, html) = w.page(&format!("/v/kv-test/keys/{key}")).await;
+        assert_eq!(html.contains(">Not active yet<"), waits, "{key}: {html}");
+        assert_eq!(html.contains(">Active<"), !waits, "{key}: {html}");
+        let says = format!(
+            "<dt>Active from</dt><dd>{date} (in 10 days). Until then it only decrypts, unwraps and verifies.</dd>"
+        );
+        assert_eq!(html.contains(&says), waits, "{key}: {html}");
+        assert_eq!(html.contains("Active from"), waits, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn create_with_defaults_in_one_step() {
     let w = support::world().await;
     let (_, html) = w.page("/v/kv-test/keys/-/new").await;
-    assert!(
-        html.contains("<details class=\"advanced\">"),
-        "advanced options tucked away"
-    );
+    // What has to be decided comes first, and the rest has a default.
+    let at = |id: &str| html.find(&format!(" id=\"{id}\"")).unwrap();
+    assert!(at("name") < at("key_type") && at("key_type") < at("expires"));
+    assert!(at("expires") < at("description") && at("tags") < at("ops"));
     let res = w
         .post("/v/kv-test/keys/-/new", &[("name", "app-key")])
         .await;
@@ -90,6 +114,55 @@ async fn create_with_defaults_in_one_step() {
     assert_eq!(body["kty"], "RSA");
     assert_eq!(body["key_size"], 3072);
     assert_eq!(body["key_ops"].as_array().unwrap().len(), 6);
+    // It works until the last second of the day that is picked.
+    let day = [("name", "to-2099"), ("expires", "2099-01-02")];
+    let res = w.post("/v/kv-test/keys/-/new", &day).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let body = w.kv.state.key_creates.lock().unwrap()[1].clone();
+    assert_eq!(body["attributes"]["exp"], 4_071_081_599_i64, "{body}");
+    // Not one of the boxes on the form.
+    let odd = [("name", "odd"), ("ops", "sign"), ("ops", "import")];
+    let res = w.post("/v/kv-test/keys/-/new", &odd).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_text(res)
+            .await
+            .contains("Pick operations from the list.")
+    );
+    assert_eq!(w.kv.state.key_creates.lock().unwrap().len(), 2);
+}
+
+/// Every key type on the form makes the key that it names, in software and
+/// in an HSM.
+#[tokio::test]
+async fn every_key_type_offered_makes_that_key() {
+    let w = support::world().await;
+    *w.kv.state.premium.lock().unwrap() = true;
+    let new = "/v/kv-test/keys/-/new";
+    let (_, html) = w.page(new).await;
+    let offered = support::browser::options(&html, "key_type");
+    assert_eq!(offered.len(), 7);
+    for (n, (value, words)) in offered.iter().enumerate() {
+        for hsm in [false, true] {
+            let name = format!("k{n}-{hsm}");
+            let mut form = vec![("name", name.as_str()), ("key_type", value)];
+            form.extend(hsm.then_some(("hsm", "on")));
+            let res = w.post(new, &form).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{value} {hsm}");
+            let made = w.kv.state.key_creates.lock().unwrap().pop().unwrap();
+            let (family, which) = value.split_once('-').unwrap();
+            let kty = format!("{family}{}", if hsm { "-HSM" } else { "" });
+            assert_eq!(made["kty"], kty, "{value}");
+            let (size, crv) = (&made["key_size"], &made["crv"]);
+            if family == "RSA" {
+                assert_eq!(size.to_string(), which);
+                assert!(crv.is_null() && words.contains(which), "{words}");
+            } else {
+                assert_eq!(crv, which);
+                assert!(size.is_null() && words.contains(which), "{words}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -146,9 +219,90 @@ async fn rotate_now_makes_a_new_version() {
         1,
         "confirm page changes nothing"
     );
-    let res = w.post("/v/kv-test/keys/app-key/rotate", &[]).await;
+    let seen = support::hidden_value(&html, "seen").expect("the version it is for");
+    let res = w
+        .post("/v/kv-test/keys/app-key/rotate", &[("seen", &seen)])
+        .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(w.kv.state.key_versions("app-key"), 2);
+    // The same page again, from a colleague's tab or a resend, or a post
+    // with no version: it was rotated already.
+    for seen in [seen.as_str(), ""] {
+        let res = w
+            .post("/v/kv-test/keys/app-key/rotate", &[("seen", seen)])
+            .await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(
+            body_text(res)
+                .await
+                .contains("This key changed since you opened it")
+        );
+    }
+    assert_eq!(w.kv.state.key_versions("app-key"), 2);
+}
+
+/// The version that a disabled key has stays disabled, whatever Key Vault
+/// makes of the new one.
+#[tokio::test]
+async fn rotating_a_disabled_key_says_what_stays_off() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.add_key_with("on", "RSA", |_| {});
+    kv.add_key_with("off", "RSA", |k| k.enabled = false);
+    let can = "can still be decrypted or verified";
+    for (name, off) in [("on", false), ("off", true)] {
+        let path = format!("/v/kv-test/keys/{name}/rotate");
+        let (_, html) = w.page(&path).await;
+        assert_eq!(html.contains(can), !off, "{html}");
+        assert_eq!(html.contains("This key is disabled now."), off, "{html}");
+        let seen = support::hidden_value(&html, "seen").unwrap();
+        let res = w.post(&path, &[("seen", &seen)]).await;
+        let html = w.landed(res).await;
+        assert!(html.contains("is now current"), "{html}");
+        let said = html.contains("The version before it is still disabled.");
+        assert_eq!(said, off, "{html}");
+        let works = html.contains("Older versions still work for decrypting");
+        assert_eq!(works, !off, "{html}");
+    }
+}
+
+/// A certificate's key and secret aren't anybody's to rotate or set, so
+/// nothing says to.
+#[tokio::test]
+async fn what_a_certificate_holds_gets_advice_that_fits() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let (_, html) = w.page("/v/kv-test/keys/web-tls").await;
+    assert!(
+        html.contains("This key belongs to the certificate"),
+        "{html}"
+    );
+    assert!(!html.contains("Rotation policy"), "{html}");
+    assert!(!html.contains("when someone rotates it"), "{html}");
+    let (_, html) = w.page("/v/kv-test/keys/web-tls/rotate").await;
+    let link = "href=\"/v/kv-test/certificates/web-tls\">Open the certificate</a>";
+    assert!(html.contains(link), "{html}");
+    for (path, fields) in [
+        (
+            "keys/-/new",
+            vec![
+                ("name", "web-tls"),
+                ("kty", "RSA"),
+                ("key_size", "2048"),
+                ("op-sign", "on"),
+                ("enabled", "on"),
+            ],
+        ),
+        (
+            "secrets/-/new",
+            vec![("name", "web-tls"), ("value", "x"), ("enabled", "on")],
+        ),
+    ] {
+        let res = w.post(&format!("/v/kv-test/{path}"), &fields).await;
+        let html = body_text(res).await;
+        assert!(html.contains("The certificate web-tls "), "{path}: {html}");
+        assert!(!html.contains("or open it"), "{path}: {html}");
+    }
 }
 
 #[tokio::test]
@@ -158,7 +312,7 @@ async fn rotation_policy_read_and_save() {
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;
     assert!(html.contains("No rotation policy"));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "create"),
@@ -182,7 +336,7 @@ async fn rotation_policy_read_and_save() {
     assert!(html.contains("value=\"90\"") && html.contains("value=\"365\""));
 
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[("rotate_days", "400"), ("expiry", "365")],
         )
@@ -370,7 +524,7 @@ async fn key_vault_default_policy_shows_as_none_and_saves_untouched() {
     );
     // Pressing Save on the untouched form works.
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "create"),
@@ -405,14 +559,16 @@ async fn before_expiry_policy_survives_a_notify_change() {
     assert!(
         html.contains("name=\"rotate_days\" type=\"number\" min=\"7\" max=\"36500\" value=\"30\"")
     );
-    assert!(html.contains("value=\"540\""));
+    assert!(html.contains("value=\"548\""));
+    assert!(html.contains("It's 18 months now, about 548 days. Leave 548 here to keep that."));
+    assert_eq!(html.matches("here to keep that").count(), 1, "{html}");
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_when", "expiry"),
                 ("rotate_days", "30"),
-                ("expiry", "540"),
+                ("expiry", "548"),
                 ("notify_before", "14"),
             ],
         )
@@ -434,6 +590,54 @@ async fn before_expiry_policy_survives_a_notify_change() {
     );
 }
 
+/// The key's page has each time in the policy's own words. One it can't put
+/// in words is still there, and not "Not automatically".
+#[tokio::test]
+async fn the_page_has_the_policy_in_its_own_words() {
+    let w = support::world().await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    for (after, before, expiry, says) in [
+        (
+            "P1Y",
+            "P1M",
+            "P18M",
+            [
+                "1 year after each version is made",
+                "18 months",
+                "1 month before expiry",
+            ],
+        ),
+        (
+            "PT240H",
+            "P10D",
+            "P1Y10D",
+            [
+                "PT240H after each version is made",
+                "1 year and 10 days",
+                "10 days before expiry",
+            ],
+        ),
+    ] {
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("app-key")
+            .unwrap()
+            .rotation = serde_json::json!({
+            "lifetimeActions": [
+                {"trigger": {"timeAfterCreate": after}, "action": {"type": "Rotate"}},
+                {"trigger": {"timeBeforeExpiry": before}, "action": {"type": "Notify"}}
+            ],
+            "attributes": {"expiryTime": expiry}
+        });
+        let (_, html) = w.page("/v/kv-test/keys/app-key").await;
+        for s in says {
+            assert!(html.contains(&format!("<dd>{s}</dd>")), "{s}: {html}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn policy_with_a_time_part_needs_replace() {
     let w = support::world().await;
@@ -451,13 +655,15 @@ async fn policy_with_a_time_part_needs_replace() {
     assert!(html.contains("parts this form can't show"), "{html}");
     assert!(html.contains("PT48H"));
     let fields = [("rotate_days", "90"), ("expiry", "365")];
-    let res = w.post("/v/kv-test/keys/app-key/rotation", &fields).await;
+    let res = w
+        .post_seen("/v/kv-test/keys/app-key/rotation", &fields)
+        .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body_text(res).await.contains("Tick the box to replace"));
     let mut with_replace = fields.to_vec();
     with_replace.push(("replace", "on"));
     let res = w
-        .post("/v/kv-test/keys/app-key/rotation", &with_replace)
+        .post_seen("/v/kv-test/keys/app-key/rotation", &with_replace)
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
@@ -470,7 +676,7 @@ async fn rotation_policy_400_keeps_the_form() {
     *w.kv.state.fail_method.lock().unwrap() = Some(axum::http::Method::PUT);
     *w.kv.state.fail.lock().unwrap() = Some((400, "BadParameter"));
     let res = w
-        .post(
+        .post_seen(
             "/v/kv-test/keys/app-key/rotation",
             &[
                 ("rotate_days", "90"),
@@ -531,9 +737,11 @@ async fn detail_says_when_a_section_couldnt_load() {
     assert!(!html.contains("No rotation policy"));
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;
-    assert!(html.contains(
-        "You can&#39;t see the rotation policy. That needs the Key Vault Crypto Officer role."
-    ));
+    assert!(
+        html.contains(
+            "You can&#39;t see the rotation policy. That needs the Key Vault Reader role."
+        )
+    );
     *w.kv.state.fail_path.lock().unwrap() = Some("/versions".into());
     *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
     let (_, html) = w.page("/v/kv-test/keys/app-key").await;
@@ -613,4 +821,77 @@ async fn deleted_list_pages_too() {
     let (_, html) = w.page("/v/kv-test/keys/-/deleted?page=2").await;
     assert_eq!(html.matches("<th scope=\"row\"").count(), 5);
     assert!(html.contains(">gone-104<"));
+}
+
+/// One person's open form can't undo what someone else saved since.
+#[tokio::test]
+async fn a_rotation_policy_changed_since_the_form_opened_is_not_overwritten() {
+    let w = support::world().await;
+    w.kv.state.add_key_with("app-key", "RSA", |_| {});
+    let path = "/v/kv-test/keys/app-key/rotation";
+    let (_, mine) = w.page(path).await;
+    let seen = support::hidden_value(&mine, "seen").unwrap();
+    let theirs = [
+        ("rotate_when", "create"),
+        ("rotate_days", "30"),
+        ("expiry", "90"),
+    ];
+    assert_eq!(
+        w.post_seen(path, &theirs).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let saved = || w.kv.state.keys.lock().unwrap()["app-key"].rotation.clone();
+    let after_theirs = saved();
+    for stale in [seen.as_str(), ""] {
+        let mine = [
+            ("seen", stale),
+            ("rotate_when", "create"),
+            ("rotate_days", "180"),
+            ("expiry", "365"),
+        ];
+        let res = w.post(path, &mine).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{stale:?}");
+        let html = body_text(res).await;
+        assert!(html.contains("changed since you opened it"), "{html}");
+        assert_eq!(saved(), after_theirs);
+    }
+}
+
+/// Any part of a rotation policy someone set is one, and what every key
+/// starts with isn't.
+#[tokio::test]
+async fn a_policy_with_any_part_set_is_shown() {
+    use serde_json::json;
+    let rotate = json!([{"trigger": {"timeAfterCreate": "P90D"}, "action": {"type": "Rotate"}}]);
+    let starts_with =
+        json!([{"trigger": {"timeBeforeExpiry": "P30D"}, "action": {"type": "Notify"}}]);
+    for (policy, shown) in [
+        (
+            json!({"lifetimeActions": starts_with, "attributes": {}}),
+            false,
+        ),
+        (json!({"lifetimeActions": [], "attributes": {}}), false),
+        (json!({"lifetimeActions": rotate, "attributes": {}}), true),
+        (
+            json!({"lifetimeActions": [], "attributes": {"expiryTime": "P1Y"}}),
+            true,
+        ),
+        (
+            json!({"lifetimeActions": rotate, "attributes": {"expiryTime": "P1Y"}}),
+            true,
+        ),
+    ] {
+        let w = support::world().await;
+        w.kv.state.add_key_with("app-key", "RSA", |_| {});
+        w.kv.state
+            .keys
+            .lock()
+            .unwrap()
+            .get_mut("app-key")
+            .unwrap()
+            .rotation = policy.clone();
+        let (_, html) = w.page("/v/kv-test/keys/app-key").await;
+        assert_eq!(html.contains("<dt>Rotates</dt>"), shown, "{policy}");
+        assert_eq!(html.contains("No rotation policy"), !shown, "{policy}");
+    }
 }

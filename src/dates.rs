@@ -53,6 +53,18 @@ pub fn iso_date(ts: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// `2026-11-09T14:05:00Z`.
+pub fn rfc3339(ts: i64) -> String {
+    let secs = ts.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        iso_date(ts),
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
 /// Parse `YYYY-MM-DD` to midnight UTC. `None` if it isn't a real date.
 pub fn parse_iso_date(s: &str) -> Option<i64> {
     let s = s.trim();
@@ -100,6 +112,13 @@ pub fn log_time(raw: &str) -> LogTime {
     })
 }
 
+/// `raw` in a form that sorts by time as text: without its `Z`. Log
+/// Analytics leaves trailing zeros off the fraction and `Z` sorts after
+/// `.`, so with it `09Z` would count as later than `09.5Z`.
+pub(crate) fn log_time_key(raw: &str) -> &str {
+    raw.strip_suffix('Z').unwrap_or(raw)
+}
+
 fn parse_log_time(raw: &str) -> Option<LogTime> {
     let body = raw.strip_suffix('Z')?;
     let (date, clock) = body.split_once('T')?;
@@ -135,9 +154,22 @@ fn parse_log_time(raw: &str) -> Option<LogTime> {
     })
 }
 
-/// "in 3 days", "today", "5 days ago". Whole days, rounded towards now.
+/// Days on the calendar, in UTC, from `now` to `ts`: 0 on the same date,
+/// whatever the hours. Everything here shows dates in UTC, so what is called
+/// "today" has today's date beside it.
+pub fn whole_days(ts: i64, now: i64) -> i64 {
+    ts.div_euclid(86_400) - now.div_euclid(86_400)
+}
+
+/// Is `ts` no more than `days` days off? Counted as [`relative_days`] says
+/// it, so what a page calls "in 30 days" is within 30 days on that page.
+pub fn within_days(ts: i64, now: i64, days: i64) -> bool {
+    whole_days(ts, now) <= days
+}
+
+/// "in 3 days", "today", "5 days ago", by the calendar ([`whole_days`]).
 pub fn relative_days(ts: i64, now: i64) -> String {
-    let days = ts.saturating_sub(now) / 86_400;
+    let days = whole_days(ts, now);
     match days {
         0 => "today".into(),
         1 => "in 1 day".into(),
@@ -242,6 +274,20 @@ mod tests {
     }
 
     #[test]
+    fn log_times_sort_in_order_whatever_the_length_of_the_fraction() {
+        let in_order = [
+            "2026-11-18T05:22:08.9999999Z",
+            "2026-11-18T05:22:09Z",
+            "2026-11-18T05:22:09.05Z",
+            "2026-11-18T05:22:09.5Z",
+            "2026-11-18T05:22:09.51Z",
+            "2026-11-18T05:22:09.512Z",
+            "2026-11-18T05:22:10Z",
+        ];
+        assert!(in_order.is_sorted_by(|a, b| log_time_key(a) < log_time_key(b)));
+    }
+
+    #[test]
     fn round_trips_known_dates() {
         assert_eq!(format_date(0), "1 Jan 1970");
         assert_eq!(format_date(951_782_400), "29 Feb 2000");
@@ -254,6 +300,10 @@ mod tests {
     #[test]
     fn rejects_bad_dates() {
         for bad in [
+            // Rust reads "+5" as a number, so each part must be digits.
+            "+026-05-01",
+            "2026-+5-01",
+            "2026-05-+1",
             "",
             "2026-02-30",
             "2026-13-01",
@@ -271,6 +321,17 @@ mod tests {
         let now = 1_000_000;
         assert_eq!(relative_days(now + 3 * 86_400, now), "in 3 days");
         assert_eq!(relative_days(now + 3600, now), "today");
+        // 1970-01-12, at 13:46. An expiry is the last second of its day.
+        let midnight = 11 * 86_400;
+        for (ts, now, says) in [
+            (midnight - 1, midnight, "1 day ago"),
+            (midnight - 1, midnight + 86_399, "1 day ago"),
+            (midnight + 86_399, midnight, "today"),
+            (midnight + 86_400, midnight + 86_399, "in 1 day"),
+            (midnight - 1, midnight - 86_400, "today"),
+        ] {
+            assert_eq!(relative_days(ts, now), says, "{ts} at {now}");
+        }
         assert_eq!(relative_days(now - 86_400, now), "1 day ago");
         assert_eq!(relative_days(now - 5 * 86_400, now), "5 days ago");
     }

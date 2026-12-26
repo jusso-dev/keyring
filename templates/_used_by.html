@@ -1,15 +1,16 @@
 {#- "Used by in the last 30 days", on an item's page and on the forms that
     change it. Advice only: whatever it says, the form below works. Needs
-    `used_by`. What was looked at and what the log can't show sit in a
+    `used_by`, and `changing`, false on the item's own page, whose tabs link
+    to every event. What was looked at and what the log can't show sit in a
     closed "How this is worked out" in every state; the advice and the
     consequence stay visible, and an empty list never reads as safe. -#}
 {%- import "_ui.html" as ui -%}
-<section aria-labelledby="used-by-heading" class="used-by">
+<section aria-labelledby="used-by-heading">
   <h2 id="used-by-heading">Used by in the last 30 days</h2>
-  <p class="muted">Who used this {{ used_by.noun }}, from Key Vault's audit log. <a href="{{ used_by.audit_url }}">See every event</a></p>
+  <p class="muted">Who used this {{ used_by.noun }}, from Key Vault's audit log.{% if changing %} <a href="{{ used_by.audit_url }}">See every event</a>{% endif %}</p>
   {% if let Some(why) = used_by.unavailable %}
   <div class="empty-state">
-    <p>{{ why }}{% if used_by.hint.is_empty() %} Check what uses this {{ used_by.noun }} before you change it.{% endif %} You can still go ahead.</p>
+    <p>{{ why }}{% if used_by.hint.is_empty() %} Check what uses this {{ used_by.noun }} before you change it.{% endif %}{% if changing %} This doesn't stop you making a change.{% endif %}</p>
     {% if !used_by.hint.is_empty() %}<p class="hint"><strong>What to ask for:</strong> {{ used_by.hint }}</p>{% endif %}
   </div>
   {% elif used_by.callers.is_empty() %}
@@ -36,6 +37,7 @@
   {% endcall %}
   {% if used_by.capped %}<p class="muted">Showing the {{ used_by.callers.len() }} most recent. <a href="{{ used_by.audit_url }}">See every event</a> for the rest.</p>{% endif %}
   {% endif %}
+  {% if let Some(day) = used_by.since %}{% if !used_by.callers.is_empty() %}<p class="muted">The first event from this vault in this period is from {{ day }}. If its log starts there, uses before then aren't counted.</p>{% endif %}{% endif %}
   {% for n in used_by.notes %}<p class="notice notice-warn">{{ n }}</p>{% endfor %}
   <details class="about"><summary>How this is worked out</summary><p>{% if let Some(c) = used_by.coverage() %}{{ c }} {% endif %}{{ used_by.limits() }}</p></details>
 </section>

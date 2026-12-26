@@ -7,8 +7,8 @@ None needs sign-in, and none shows an address, token or row.
 | Endpoint | Answers | Use |
 |---|---|---|
 | `/healthz` | `ok` while the process serves requests | Liveness and readiness probes (the templates set it) |
-| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | An availability test or alert on the audit sink. Degraded means a minute of failure with no success |
-| `/healthz/notify` | `status=ok`, `degraded` or `off`, with counts (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`); 503 while degraded | An availability test on email. A failing sender is never emailed about |
+| `/healthz/audit` | `status=ok`, `degraded` or `off`, with counts (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`); 503 while degraded | A probe from inside your network, or an alert on Keyring's log. The templates never let Azure Monitor's availability tests in. Degraded means a minute of failure with no success, or a full queue |
+| `/healthz/notify` | `status=ok`, `degraded` or `off`, with counts (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`); 503 while degraded | A probe from inside your network, as above. A failing sender is never emailed about |
 
 ## Logs
 
@@ -20,7 +20,7 @@ Keyring writes to standard output only, one line per entry, as `key=value` text 
 | Host | Where | Table |
 |---|---|---|
 | Container Apps | The workspace the template creates | `ContainerAppConsoleLogs_CL` (or `ContainerAppConsoleLogs`) |
-| App Service, with `logAnalyticsWorkspaceId` | That workspace | `AppServiceConsoleLogs`, `AppServiceHTTPLogs` |
+| App Service, with `logAnalyticsWorkspaceId` | That workspace | `AppServiceConsoleLogs` |
 | App Service, without it | The app's own file system, 7 days | None |
 | Audit sink, when on | Any workspace (`auditWorkspaceId`) | `KeyringAudit_CL`, typed columns, its own retention |
 
@@ -46,7 +46,7 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 |---|---|---|
 | `KEYRING_LOG_FORMAT` | `json` | Machine-parseable JSON Lines on stdout for fallback forensics if the DCR is unreachable |
 | `KEYRING_LOG_LEVEL` | `info` | Captures every request summary and every audit event without noisy debug chatter; audit events still write at every level |
-| `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count (for example `1` behind Front Door / Application Gateway) | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
+| `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count: `1` on App Service or Container Apps, `2` with Front Door or Application Gateway in front of either, `1` for a VM behind one | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
 | `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM` | Configured via `infra/modules/audit-sink.bicep` | Streams all 47 audit actions directly into typed `KeyringAudit_CL` columns via Managed Identity |
 | `KEYRING_AUDIT_REQUIRED` | `true` | Fails closed on secret reveals, copies, shares and private key downloads if the audit sink is degraded for more than 60 seconds |
 | `KEYRING_REQUIRE_REASON` | `reveal` (or `all` for strict change control) | Records free-text justification (`Reason`) and validated ticket (`Ticket`) on every sensitive audit row |
@@ -57,14 +57,14 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 
 | Stream | Azure table | What it adds for the SOC | Recommended retention |
 |---|---|---|---|
-| **A. Keyring Audit Events** | `KeyringAudit_CL` | Browser `ClientIp`, `UserAgent`, `SessionRef`, `Reason`, `Ticket`, pre-Azure refusals (`csrf`, `step_up_required`, `password_policy`, `reveal_limit`, `duplicate_value`), `secret.multi_env_set` and per-vault outcomes | 180–365 days interactive (Analytics tier), 2–7 years archive |
+| **A. Keyring Audit Events** | `KeyringAudit_CL` | Browser `ClientIp`, `UserAgent`, `SessionRef`, `Reason`, `Ticket`, pre-Azure refusals (`csrf`, `step_up_required`, `password_policy`, `reveal_limited`, `invalid_request` for a duplicate value), `secret.multi_env_set` and per-vault outcomes | 180–365 days interactive (Analytics tier), 2–7 years archive |
 | **B. Key Vault Audit Logs** | `AZKVAuditLogs` (preferred) or `AzureDiagnostics` | Ground-truth data-plane log covering Keyring, Azure Portal, CLI, SDKs and workload identities to detect Keyring bypass | 180-365 days interactive, 2-7 years archive |
 | **C. Entra ID Sign-In & PIM Logs** | `SigninLogs`, `AuditLogs` | MFA method, Conditional Access `acrs` step-up grant/deny, device compliance, risk level and PIM elevation approval chain | 90–180 days interactive |
 | **D. Keyring Runtime & Health** | `ContainerAppConsoleLogs` / `AppServiceConsoleLogs` + `/healthz/audit` | HTTP request timings/status codes (no query strings), fallback JSON audit lines, sink queue drops and 503 health probe alerts | 30–90 days interactive |
 
 ### Three deterministic SOC join keys
 
-1. **End-to-end call correlation (`KvRequestId == CorrelationId`)**: Joins Keyring's browser context (`ClientIp`, `UserAgent`, `Reason`, `Ticket`, `SessionRef`) to Azure Key Vault's `AZKVAuditLogs` row for the exact REST call.
+1. **End-to-end call correlation (`KvRequestId == CorrelationId`)**: Joins Keyring's browser context (`ClientIp`, `UserAgent`, `Reason`, `Ticket`, `SessionRef`) to Azure Key Vault's `AZKVAuditLogs` row for the REST call: for a reveal or a private key download, the read of the value; for anything else, the last call. Not yet confirmed on a real vault (see `docs/sentinel.md`).
 2. **Identity and Conditional Access posture (`ActorObjectId == UserId`)**: Joins `KeyringAudit_CL` to Entra `SigninLogs` and `AuditLogs` to verify whether MFA, step-up authentication context, or PIM elevation preceded a sensitive action.
 3. **Cookie-free session reconstruction (`SessionRef`)**: Reconstructs an entire user session across vaults and environments using an HMAC-SHA256 digest derived from `SESSION_SECRET`, without ever logging a session cookie.
 
@@ -143,8 +143,8 @@ With `health` in `KEYRING_NOTIFY_TYPES`, Keyring emails `KEYRING_NOTIFY_ADMINS` 
 |---|---|---|
 | Audit sink failing | Degraded for over five minutes | Check the identity still has Monitoring Metrics Publisher on the rule and the endpoint can be reached |
 | Audit sink recovered | Sending again after an emailed incident | Events dropped meanwhile are still on standard output |
-| Many refused requests | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) refused or denied events from one person, or one address with nobody signed in, in 15 minutes | Open the linked report and check whether it was them, a script, someone probing, a stolen session or a scanner |
-| Client secret expires soon | 30, 14, 7 and 1 days before `KEYRING_CLIENT_SECRET_EXPIRES` | Rotate the secret, or move to the managed identity |
+| Many refused requests | More than `KEYRING_NOTIFY_BURST_THRESHOLD` (default 20) refused or denied requests from one person, or one address with nobody signed in, in 15 minutes. A bulk change counts once | Open the linked report and check whether it was them, a script, someone probing, a stolen session or a scanner |
+| Client secret expires soon | 30, 14, 7 and 1 days before `KEYRING_CLIENT_SECRET_EXPIRES`, and on the day | Rotate the secret, or move to the managed identity |
 | Client secret has expired | The date has passed | As above; nobody can sign in until it is replaced |
 
 When email itself can't be sent, Keyring logs one `warn` line and `/healthz/notify` answers 503. Point a probe at both health endpoints to hear about either without email.
@@ -157,6 +157,22 @@ When email itself can't be sent, Keyring logs one `warn` line and `/healthz/noti
 | Federated credential | Nothing to rotate. The identity's tokens are short-lived and renewed by the platform. When replacing the identity, add a credential for the new one first, then delete the old one's | None |
 | Moving to the managed identity | Add the federated credential, redeploy with `useFederatedCredential=true` (Container Apps: two runs with `keepClientSecretEntry`), then delete the client secret | Removes the only long-lived credential |
 | `SESSION_SECRET` | Set a new value in the config vault and restart | Everyone is signed out; sign-ins in progress restart. `session_ref` values change |
+
+## Size
+
+One small container is enough for most organisations: the Container Apps template gives Keyring a quarter of a CPU and 512 MB. Measured with a release build on 26-12-2026, against stand-ins for Azure on the same machine (macOS, so take the figures as a guide):
+
+| What | Memory |
+| --- | --- |
+| Keyring with nobody signed in | About 11 MB |
+| Each signed-in person | About 3 KB |
+| Each person who opened Home, a search, the expiry pages or a report in the last minute | About 600 bytes for each secret, certificate and key they can see, with three tags on each |
+
+On Linux (64-bit Arm), as the container runs it (process 1, user 65532, a read-only file system), it took 9 MB at the start and 16 MB at most through 30,000 requests from 40 clients with nobody signed in, held to 48 MB in all.
+
+So 20 people searching 10,000 items in the same minute take about 120 MB. With 88,000 items in 40 vaults, a search took about 0.1 seconds once the vaults had been read. Reading them the first time depends on Key Vault: one request for every 25 items, six vaults at a time.
+
+Raise `memory` in `infra/container-apps/main.bicep` if many people work across very large estates at once. More copies (`replicas`) also spread people out, and need `writeLockAccount`.
 
 ## Upgrade
 

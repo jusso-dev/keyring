@@ -40,16 +40,16 @@ param configVaultName string
 @description('Resource ID of the VNet subnet for the VM NIC. No public IP is created; front Keyring with Application Gateway, Front Door Private Link or an internal load balancer.')
 param subnetId string
 
-@description('CIDR prefix allowed to reach port 3000 on the VM (for example your Application Gateway or reverse proxy subnet).')
-param allowedProxySourcePrefix string = 'VirtualNetwork'
+@description('IPv4 range of your reverse proxy (for example the Application Gateway subnet), the only one allowed to reach port 3000: one CIDR, /16 or narrower, not a service tag. With trustedProxyHops above 0 Keyring takes the browser\'s address from what the proxy adds, so anything else that reached the port could write a false one into the audit log.')
+param allowedProxySourcePrefix string
 
-@description('Optional Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2.')
+@description('Azure Compute Gallery image version resource ID built with infra/vm/packer/keyring.pkr.hcl. Leave empty to boot stock Azure Linux 3.0 Gen2, which has no Keyring on it: the VM starts, but nothing answers until you install it yourself.')
 param galleryImageId string = ''
 
-@description('VM SKU. Standard_DC2as_v5 supports both TrustedLaunch and ConfidentialVM (AMD SEV-SNP).')
-param vmSize string = 'Standard_DC2as_v5'
+@description('VM size. Azure runs TrustedLaunch only on ordinary sizes and ConfidentialVM only on the DC and EC families, so the default follows securityType.')
+param vmSize string = securityType == 'ConfidentialVM' ? 'Standard_DC2as_v5' : 'Standard_D2as_v5'
 
-@description('VM security posture: TrustedLaunch (Secure Boot + vTPM) or ConfidentialVM (AMD SEV-SNP encrypted memory, protecting in-memory OBO sessions from host inspection).')
+@description('VM security posture: TrustedLaunch (Secure Boot + vTPM) or ConfidentialVM (AMD SEV-SNP encrypted memory, protecting in-memory OBO sessions from host inspection). Microsoft doesn\'t list Azure Linux among the systems confidential VMs support, so ConfidentialVM needs a galleryImageId of your own on one it does.')
 @allowed([
   'TrustedLaunch'
   'ConfidentialVM'
@@ -176,7 +176,7 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals while the audit sink is degraded. Needs auditWorkspaceId.')
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink is degraded. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('ACS email domain: AzureManaged, a custom domain, or empty to disable email.')
@@ -184,6 +184,9 @@ param notifyDomain string = ''
 
 @description('Where ACS keeps data at rest.')
 param notifyDataLocation string = 'Australia'
+
+@description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
+param notifyDomainVerified bool = true
 
 @description('Comma-separated notice types.')
 param notifyTypes string = ''
@@ -225,6 +228,9 @@ param tags object = {}
 var identityName = '${name}-id'
 var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', identityName)
 var useAuditSink = !empty(auditWorkspaceId)
+var proxyCheck = contains(allowedProxySourcePrefix, '/') && !contains(allowedProxySourcePrefix, ':') && !contains(allowedProxySourcePrefix, ',') && parseCidr(allowedProxySourcePrefix).cidr >= 16 ? 'ok' : fail('allowedProxySourcePrefix must be your reverse proxy\'s own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork.')
+var confidentialSize = startsWith(toLower(vmSize), 'standard_dc') || startsWith(toLower(vmSize), 'standard_ec')
+var sizeCheck = confidentialSize == (securityType == 'ConfidentialVM') ? 'ok' : fail('vmSize ${vmSize} can\'t run securityType ${securityType}. ConfidentialVM needs a DC or EC size (such as Standard_DC2as_v5), and TrustedLaunch any other (such as Standard_D2as_v5).')
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
 var useNotify = !empty(notifyDomain)
 var notifyCheck = useNotify || (empty(notifyTypes) && empty(notifyAdmins) && empty(notifyAllowedDomains) && notifyRatePerHour == 0 && notifyBurstThreshold == 0 && !notifyAuditRecipients && !notifyOwnerOnRead) ? 'ok' : fail('The other notify settings need notifyDomain.')
@@ -248,7 +254,9 @@ module config '../modules/config-vault.bicep' = {
   }
 }
 
-var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '/subscriptions/none/resourceGroups/none/providers/Microsoft.OperationalInsights/workspaces/none', '/')
+// Without one, a real place all the same: a scope is worked out even for what
+// isn't deployed.
+var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '${resourceGroup().id}/providers/Microsoft.OperationalInsights/workspaces/none', '/')
 resource auditWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useAuditSink) {
   scope: resourceGroup(auditWorkspaceParts[2], auditWorkspaceParts[4])
   name: auditWorkspaceParts[8]
@@ -273,6 +281,7 @@ module notify '../modules/notify.bicep' = if (useNotify) {
     name: name
     notifyDomain: notifyDomain
     dataLocation: notifyDataLocation
+    domainVerified: notifyDomainVerified
     identityPrincipalId: config.outputs.identityPrincipalId
     tags: tags
   }
@@ -345,11 +354,12 @@ var envLines = concat(
 // user creation on stock images) and fixes ownership in runcmd so both Packer
 // gallery images and stock Azure Linux 3.0 images boot cleanly. Secrets are
 // never placed in customData; they are fetched at boot from the config vault
-// into tmpfs RAM by fetch-config-secrets.sh.
-var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
+// into tmpfs RAM by fetch-config-secrets.sh. Azure Linux's own firewall lets in
+// SSH only: the Packer image opens port 3000, and this does on a stock one.
+var cloudInit = '#cloud-config\nwrite_files:\n  - path: /etc/keyring/keyring.env\n    owner: root:root\n    permissions: "0640"\n    content: |\n      ${join(map(envLines, l => replace(l, '\\', '\\\\')), '\n      ')}\nruncmd:\n  - id -u keyring >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin keyring\n  - chown root:keyring /etc/keyring /etc/keyring/keyring.env\n  - chmod 0750 /etc/keyring\n  - chmod 0640 /etc/keyring/keyring.env\n  - |\n    f=/etc/systemd/scripts/ip4save; if [ -f $f ] && ! grep -q -- \'--dport 3000\' $f; then sed -i \'/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT\' $f && systemctl try-restart iptables; fi\n  - systemctl daemon-reload\n  - test -f /etc/systemd/system/keyring.service && systemctl enable --now keyring.service || true\n'
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-03-01' = {
-  name: '${name}-nsg'
+  name: '${name}-nsg${proxyCheck == 'ok' && sizeCheck == 'ok' ? '' : '-invalid'}'
   location: location
   tags: tags
   properties: {
@@ -474,8 +484,10 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
         disablePasswordAuthentication: true
         provisionVMAgent: true
         patchSettings: {
-          patchMode: 'AutomaticByPlatform'
-          assessmentMode: 'AutomaticByPlatform'
+          // Azure doesn't patch VMs made from a gallery image, nor stock Azure
+          // Linux 3. Build a new image instead (README.md).
+          patchMode: 'ImageDefault'
+          assessmentMode: 'ImageDefault'
         }
         ssh: {
           publicKeys: [
@@ -511,6 +523,6 @@ output privateIpAddress string = nic.properties.ipConfigurations[0].properties.p
 output configVaultName string = config.outputs.vaultName
 output identityClientId string = config.outputs.identityClientId
 output identityPrincipalId string = config.outputs.identityPrincipalId
-output checks string = '${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
+output checks string = '${proxyCheck} ${sizeCheck} ${privateVaultCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
 output auditRuleId string = useAuditSink ? audit!.outputs.ruleImmutableId : ''
 output notifyEndpoint string = useNotify ? notify!.outputs.endpoint : ''

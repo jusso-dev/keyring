@@ -25,7 +25,7 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 
 1. Open the secret, certificate or key, and select **Edit details**.
 
-   The form has **Description**, **Owner**, **Notify** and the **Tags** rows. A secret's form also has its dates, content type and **Enabled**; a certificate's or key's changes only these, with no new version.
+   The form has **Description**, **Owner**, **Notify** and the **Tags** rows. A secret's form also has its dates, content type, **Enabled** and **Reveal limit**, and a certificate's has **Reveal limit**. A certificate's or key's makes no new version.
 
    ![Edit details on a secret.](../images/guides/03-edit-details.png)
 
@@ -43,7 +43,7 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 
 4. Type up to 5 more addresses in **Notify**, separated by commas.
 
-   They are saved as the `notify` tag. These are the people to tell about the item. When your Keyring sends watched-read emails, these addresses are told each time someone reveals the item's value, downloads its private key, copies it to another vault or rolls it back (and the owner too, if your Keyring is set to tell owners). See [12 Notifications people receive](12-notifications.md).
+   They are saved as the `notify` tag. These are the people to tell about the item. When your Keyring sends watched-read emails, these addresses are told when someone else reveals the item's value, downloads its private key, copies it to another vault or rolls it back (and the owner too, if your Keyring is set to tell owners), in up to 4 emails an hour about one item. See [12 Notifications people receive](12-notifications.md).
 
 5. If the page says "This owner was set outside Keyring and isn't one plain address. It's kept as it is unless you change it.", leave the field alone to keep it, or replace it with one address.
 
@@ -67,7 +67,7 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 
     The page's address only says `mine=1`, never your address.
 
-11. Search for an owner from the search box (for example `owner=payments-team@example.com`), or type it into a **Tag** filter.
+11. Search for an owner from the search box (for example `owner=payments-team@example.com`), or type it into a **Tag** filter. For the ones that nobody looks after, pick **No owner** under **Status** on a list.
 
     This works, but the address then goes in the page's address, which your browser keeps in its history. **Owned by me** avoids that.
 
@@ -92,13 +92,13 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 | An address is outside the allowed domains | "The owner's address isn't in a domain Keyring is set to email", with the domains |
 | Notify holds more than 5 addresses | "Notify can hold up to 5 addresses." and "For more people, use a team address." |
 | Notify has an address that isn't plain | It names which one by place, such as "The second address in Notify isn't a plain email address", without quoting it |
-| The item already has 15 tags | "This already has 15 tags, the most Key Vault allows". Remove a tag first |
+| The item already has 15 tags | Adding a description, owner or notify says "This already has 15 tags, the most Key Vault allows". Adding a tag row says "Key Vault allows up to 15 tags, the description, owner and notify included." Remove a tag first |
 | You typed `description`, `owner` or `notify` as a tag name | "The description tag is set with the Description field." or "The owner and notify tags are set with the Owner and Notify fields." |
 | A tag holds a line break | "A tag name can't have a line break in it." Tags already set with a line break outside Keyring are listed, kept, and can only be changed in the portal or CLI |
 | Your Keyring needs an owner and Owner is empty | "Enter an owner. Keyring is set to need one on every item it creates or edits: the address of the person or team who looks after it." |
-| Someone changed the item after you opened the form | "This form changed since you opened it, so nothing was saved. Open it again, then make your change." |
+| Someone changed the item after you opened the form | **This secret changed since you opened it** (or certificate, or key): someone saved a change after you opened the form, "so nothing was saved" |
 
-With an owner required, Keyring refuses to create, upload, set a new value or edit details without one, skips import rows without an `owner`, refuses a copy that wouldn't bring one, and doesn't offer **Remove the owner** in a bulk change. Rotating, rolling back, enabling, disabling and renewal aren't checked. It is a Keyring rule: the Azure CLI and portal aren't limited by it.
+With an owner required, Keyring refuses to create, upload, set a new value or edit details without one, skips an import row without an `owner` unless the secret it goes onto has one, refuses a copy that wouldn't bring one, and doesn't offer **Remove the owner** in a bulk change. Rotating, rolling back, enabling, disabling and renewal aren't checked. It is a Keyring rule: the Azure CLI and portal aren't limited by it.
 
 ## What is recorded
 

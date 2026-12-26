@@ -67,6 +67,40 @@ test("arrow keys, Home and End rove between items and skip disabled ones", () =>
   assert.ok(end.defaultPrevented, "the page doesn't scroll");
 });
 
+test("Arrow Up on a closed menu opens it at the last item", () => {
+  const { box, summary, items, doc } = menuPage();
+  const e = menuKey(box)(summary, "ArrowUp");
+  assert.ok(box.open);
+  assert.equal(doc.activeElement, items[3]);
+  assert.ok(e.defaultPrevented, "the page doesn't scroll");
+});
+
+test("the menu leaves other keys to the browser", () => {
+  const { box, summary, items, doc, clock } = menuPage();
+  for (const mod of ["ctrlKey", "metaKey", "altKey"]) {
+    const e = box.dispatch("keydown", { key: "ArrowDown", target: summary, [mod]: true });
+    assert.equal(e.defaultPrevented, false, mod);
+    assert.equal(box.open, false, mod);
+  }
+  const key = menuKey(box);
+  assert.equal(key(summary, "Escape").defaultPrevented, false, "nothing to close");
+  assert.equal(key(summary, "Enter").defaultPrevented, false, "the browser opens it");
+  box.open = true;
+  // Space presses a button, and isn't a letter to look for.
+  assert.equal(key(items[1], " ").defaultPrevented, false);
+  assert.equal(key(items[1], "z").defaultPrevented, false, "no item starts with it");
+  clock.advance(1000);
+  assert.ok(key(items[0], "d").defaultPrevented);
+  assert.equal(doc.activeElement, items[1]);
+});
+
+test("a menu opened with focus already inside it leaves focus there", () => {
+  const { box, items, doc } = menuPage();
+  items[2].focus();
+  box.open = true;
+  assert.equal(doc.activeElement, items[2]);
+});
+
 test("typing letters jumps to an item by its first letters", () => {
   const { box, items, doc, clock } = menuPage();
   const key = menuKey(box);
@@ -161,6 +195,45 @@ test("arrow keys move the highlight, named by aria-activedescendant, and Enter p
   const e = key(input, "Enter");
   assert.ok(e.defaultPrevented, "Enter picks rather than submitting the form");
   assert.deepEqual(chosen, ["Casey"]);
+});
+
+test("the highlight goes round both ways, and the text cursor stays put", () => {
+  const { input, fill } = comboPage();
+  const at = () => input.getAttribute("aria-activedescendant");
+  fill(["Alex", "Blair", "Casey"]);
+  assert.ok(key(input, "ArrowUp").defaultPrevented);
+  assert.equal(at(), "o2", "up from nothing is the last");
+  assert.ok(key(input, "ArrowDown").defaultPrevented);
+  assert.equal(at(), "o0", "down from the last is the first");
+});
+
+test("Alt with an arrow opens and closes the list, and Tab closes it", () => {
+  const { input, box, fill } = comboPage();
+  const open = () => [!box.hidden, input.getAttribute("aria-expanded"), input.getAttribute("aria-activedescendant")];
+  const closed = [false, "false", null];
+  assert.equal(key(input, "ArrowDown", { altKey: true }).defaultPrevented, false, "nothing to open");
+  assert.deepEqual(open(), closed);
+  key(input, "ArrowDown");
+  assert.deepEqual(open(), closed, "an empty list stays closed");
+  fill(["Alex", "Blair"]);
+  key(input, "ArrowDown");
+  assert.ok(key(input, "ArrowUp", { altKey: true }).defaultPrevented);
+  assert.deepEqual(open(), closed);
+  assert.equal(key(input, "ArrowUp", { altKey: true }).defaultPrevented, false, "closed already");
+  assert.ok(key(input, "ArrowDown", { altKey: true }).defaultPrevented);
+  assert.deepEqual(open(), [true, "true", null], "open, with nothing highlighted");
+  key(input, "ArrowDown");
+  assert.equal(key(input, "Tab").defaultPrevented, false, "Tab still moves on");
+  assert.deepEqual(open(), closed);
+});
+
+test("the combobox leaves Ctrl and Command keys to the browser", () => {
+  const { input, fill } = comboPage();
+  fill(["Alex"]);
+  for (const mod of ["ctrlKey", "metaKey"]) {
+    assert.equal(key(input, "ArrowDown", { [mod]: true }).defaultPrevented, false, mod);
+    assert.equal(input.getAttribute("aria-activedescendant"), null, mod);
+  }
 });
 
 test("Enter with nothing highlighted is left to the form", () => {
@@ -270,4 +343,27 @@ test("the share picker is a combobox when behaviors.js is loaded", async () => {
   key(input, "Enter");
   assert.equal(main.querySelector("input[data-share-principal]").value, BLAIR);
   assert.equal(input.getAttribute("aria-expanded"), "false");
+});
+
+test("a form pressed twice is sent once, and again after a while", () => {
+  const { main, clock, win } = page(
+    (h) => [
+      h("form", { id: "save", method: "post", action: "/x" }),
+      h("form", { id: "find", method: "get", action: "/y" }),
+    ],
+    { script: "behaviors.js" },
+  );
+  const [save, find] = main.querySelectorAll("form");
+  const sent = (form) => !form.dispatch("submit").defaultPrevented;
+  assert.ok(sent(save), "the first press sends it");
+  assert.ok(!sent(save), "the second doesn't");
+  clock.advance(4000);
+  assert.ok(!sent(save), "nor one a little later");
+  clock.advance(1500);
+  assert.ok(sent(save), "later it is a new try");
+  assert.ok(!sent(save));
+  // Back to the page, which the browser may have kept as it was.
+  win.dispatch("pageshow");
+  assert.ok(sent(save), "back on the page it can be sent");
+  assert.ok(sent(find) && sent(find), "a search can be repeated at will");
 });

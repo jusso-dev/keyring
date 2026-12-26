@@ -78,6 +78,22 @@ fn stored(w: &support::World, name: &str) -> serde_json::Map<String, serde_json:
     serde_json::from_str(&v).unwrap()
 }
 
+/// Changing the type on the create form keeps the name typed so far.
+#[tokio::test]
+async fn the_type_links_keep_the_name() {
+    let w = support::world().await;
+    let base = "/v/kv-test/secrets/-/new";
+    let (_, html) = w.page(&format!("{base}?type=login")).await;
+    assert!(html.contains(&format!("<a href=\"{base}\">Password</a>")));
+    assert!(html.contains(&format!("<a href=\"{base}?type=database\">")));
+    let (_, html) = w.page(&format!("{base}?type=login&name=db-main")).await;
+    assert!(
+        html.contains(&format!("<a href=\"{base}?name=db-main\">Password</a>")),
+        "{html}"
+    );
+    assert!(html.contains(&format!("{base}?type=database&#38;name=db-main")));
+}
+
 #[tokio::test]
 async fn each_type_round_trips_create_reveal_set_and_roll_back() {
     let w = support::world().await;
@@ -284,6 +300,52 @@ async fn validation_errors_name_the_field_and_echo_no_secret_material() {
     assert!(w.kv.state.current("big-key").is_none());
 }
 
+/// The form for a new value has every field empty, and what is left so is saved
+/// so. It says that before anybody loses a URL by changing a password.
+#[tokio::test]
+async fn a_new_value_warns_that_blank_fields_are_saved_blank() {
+    let w = support::world().await;
+    let login = r#"{"url":"https://a.example","username":"sam","password":"p","notes":"n"}"#;
+    w.kv.state.put_with("shop", login, |v| {
+        v.content_type = Some("application/vnd.keyring.login+json;v=1".into());
+    });
+    let warns = "a field left blank is saved blank";
+    let (_, html) = w.page("/v/kv-test/secrets/shop/value").await;
+    assert!(html.contains(warns), "{html}");
+    assert!(!html.contains("a.example"), "the old value isn't read");
+    let (_, html) = w.page("/v/kv-test/secrets/-/new?type=login").await;
+    assert!(!html.contains(warns), "there is nothing to lose yet");
+    // Nothing cuts what is pasted to fit without a word.
+    let fields = html.split("name=\"secret_type\"").nth(1).unwrap();
+    let fields = fields.split("Expiry</h2>").next().unwrap();
+    assert!(!fields.contains("maxlength"), "{fields}");
+}
+
+/// A masked box holds one line, and the browser takes the line breaks out of
+/// what is pasted there, so a key would be saved broken.
+#[tokio::test]
+async fn a_pem_key_in_a_one_line_field_is_refused() {
+    let w = support::world().await;
+    let pem = "-----BEGIN PRIVATE KEY-----MIIabc-----END PRIVATE KEY-----";
+    let form = |key| {
+        [
+            ("name", "api"),
+            ("secret_type", "api-key"),
+            ("key", key),
+            ("enabled", "on"),
+        ]
+    };
+    let res = w.post("/v/kv-test/secrets/-/new", &form(pem)).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = support::body_text(res).await;
+    assert!(html.contains("lost its line breaks"), "{html}");
+    assert!(html.contains("id=\"key-error\"") && !html.contains("MIIabc"));
+    // One with its breaks written out is on one line on purpose.
+    let written = "-----BEGIN PRIVATE KEY-----\\nMIIabc\\n-----END PRIVATE KEY-----";
+    let res = w.post("/v/kv-test/secrets/-/new", &form(written)).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
 #[tokio::test]
 async fn malformed_typed_values_show_as_plain_with_a_warning() {
     let w = support::world().await;
@@ -319,9 +381,26 @@ async fn malformed_typed_values_show_as_plain_with_a_warning() {
             .await;
         assert_eq!(res.status(), StatusCode::OK, "case {i}");
         let html = body_text(res).await;
-        assert!(html.contains("isn't in that type's format"), "case {i}");
+        // A type that this Keyring doesn't know has no format to be out of,
+        // and a new value alone would leave it as it is.
+        let unknown = ct.contains("wifi") || !ct.ends_with("v=1");
+        let format = html.contains("isn't in that type's format");
+        let version = html.contains("this version of Keyring doesn't know");
+        assert_eq!((format, version), (!unknown, unknown), "case {i}: {html}");
         assert!(html.contains("id=\"secret-value\""), "case {i}: plain box");
         assert!(html.contains("MALFORMED"), "case {i}: value shown");
+        if unknown {
+            let path = format!("/v/kv-test/secrets/{name}/value");
+            let fields = [("value", "MALFORMED no more"), ("content_type", "")];
+            let mut fields: Vec<(&str, &str)> = fields.to_vec();
+            fields.push(("enabled", "on"));
+            let res = w.post(&path, &fields).await;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "case {i}");
+            let read = format!("/v/kv-test/secrets/{name}/reveal");
+            let html = body_text(w.post(&read, &[]).await).await;
+            assert!(html.contains("MALFORMED no more"), "case {i}: {html}");
+            assert!(!html.contains("doesn't know"), "case {i}: {html}");
+        }
     }
 }
 
@@ -374,6 +453,21 @@ async fn other_content_types_behave_as_before() {
         .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(w.kv.state.current("sneaky").is_none());
+    // The same on one that is there already.
+    w.kv.state.put("ordinary", "x");
+    for path in ["value", "edit"] {
+        let path = format!("/v/kv-test/secrets/ordinary/{path}");
+        let shown = crate::route_sweep::shown_by(&w, &path).await;
+        let mut form: Vec<(&str, &str)> = shown.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        form.push(("value", "y"));
+        form.push(("content_type", "application/vnd.keyring.login+json;v=1"));
+        let res = w.post(&path, &form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let html = body_text(res).await;
+        assert!(html.contains("Keyring&#39;s own secret types"), "{html}");
+        let now = w.kv.state.current("ordinary").unwrap();
+        assert_eq!((now.value.as_str(), now.content_type), ("x", None));
+    }
 }
 
 #[tokio::test]
@@ -420,13 +514,15 @@ async fn the_reason_page_never_carries_typed_fields() {
         post.extend(fields.iter().copied());
         markers.extend(fields.iter().map(|(_, v)| *v));
         let res = w.post("/v/kv-test/secrets/-/new", &post).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{slug}");
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{slug}");
         let html = body_text(res).await;
-        assert!(html.contains("Go back to the form"), "{slug}: sent back");
+        assert!(html.contains("href=\"#reason\""), "{slug}: {html}");
+        let kind = format!("name=\"secret_type\" value=\"{slug}\"");
+        assert!(html.contains(&kind), "{slug}: still that type: {html}");
         assert!(!html.contains("type=\"hidden\" name=\"password\""));
         for (k, v) in &fields {
             let shown = html.contains(*v) || html.contains(&escaped(v));
-            assert!(!shown, "{slug}: {k} written into the reason page");
+            assert!(!shown, "{slug}: {k} written into the page");
         }
     }
     // Set a new value is never carried either.
@@ -441,7 +537,7 @@ async fn the_reason_page_never_carries_typed_fields() {
             &[("key", "SETVALUEKEY"), ("endpoint", "SETVALUEEND")],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body_text(res).await;
     assert!(!html.contains("SETVALUEKEY") && !html.contains("SETVALUEEND"));
     assert!(w.kv.state.current("gated").is_none(), "nothing saved");

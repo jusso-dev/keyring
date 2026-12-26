@@ -19,9 +19,10 @@ fn block(name: &str) -> &'static str {
     &TEMPLATE[from..from + len]
 }
 
-/// Every `'Name'` inside `OperationName in (...)`.
+/// Every `'Name'` inside `OperationName in (...)` or `!in (...)`.
 fn operations_in(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let text = text.replace(" !in (", " in (");
     for part in text.split("OperationName in (").skip(1) {
         let list = &part[..part.find(')').expect("list is closed")];
         for name in list.split(',') {
@@ -95,7 +96,8 @@ fn template_reads_columns_the_way_the_audit_view_does() {
         let squashed_audit = squash(&audit);
         for line in template.split("\n| ") {
             let line = squash(line);
-            if line.contains("Status") {
+            // Nor does it go by when a row arrived: see the next test.
+            if line.contains("Status") || line.contains("ingestion_time") {
                 continue;
             }
             assert!(
@@ -104,6 +106,57 @@ fn template_reads_columns_the_way_the_audit_view_does() {
             );
         }
     }
+}
+
+/// The lists that Keyring's own pages ask for aren't somebody trying names.
+#[test]
+fn a_refused_list_is_no_refusal_to_count() {
+    let lists = operations_in(block("refusedQuery"));
+    assert_eq!(lists, ["SecretList", "CertificateList", "KeyList"]);
+    for op in &lists {
+        assert!(OPERATIONS.iter().any(|(known, _)| known == op), "{op}");
+    }
+    assert!(block("refusedQuery").contains("| where OperationName !in ("));
+}
+
+/// An Azure SDK first asks without a token, and Key Vault logs the 401. An
+/// alert for it would name nobody, beside the one for the read itself.
+#[test]
+fn a_request_with_no_token_is_neither_a_read_nor_a_purge() {
+    for name in ["readsQuery", "purgeQuery"] {
+        assert!(
+            block(name).contains("| where isnotempty(Who) or Status != 401\n"),
+            "{name}"
+        );
+    }
+    // The refusal rule counts 403 only.
+    assert!(block("refusedQuery").starts_with("| where Status == 403\n"));
+}
+
+/// Key Vault's log takes minutes to reach the workspace, so a rule that went
+/// by the time of the event would miss what arrived after it ran.
+#[test]
+fn every_rule_goes_by_when_a_row_arrived() {
+    for name in ["diagnosticsSource", "resourceSpecificSource"] {
+        let second = block(name).lines().nth(1).unwrap();
+        assert_eq!(second, "| where ingestion_time() > ago(ARRIVED)", "{name}");
+    }
+    let queries: Vec<&str> = TEMPLATE
+        .lines()
+        .filter(|l| l.trim_start().starts_with("query: '"))
+        .collect();
+    assert_eq!(queries.len(), 3);
+    for q in queries {
+        assert!(
+            q.contains("${sinceLastRun}") || q.contains("${lastQuarterHour}"),
+            "{q}"
+        );
+    }
+    // Longer than any of the evaluationFrequency values.
+    assert!(TEMPLATE.contains("var lookBack = 'PT2H'\n"));
+    assert!(TEMPLATE.contains("      windowSize: lookBack\n"));
+    // Azure Monitor takes no ingestion_time() in a rule that runs each minute.
+    assert!(!TEMPLATE.contains("'PT1M'"));
 }
 
 #[test]
@@ -126,7 +179,7 @@ fn template_puts_names_into_kql_only_as_json() {
     );
     assert!(TEMPLATE.contains("var namesLiteral = 'dynamic(${string(watchedSecretNames)})'"));
     for (i, line) in TEMPLATE.lines().enumerate() {
-        if line.contains("query:") || line.starts_with("var source") {
+        if line.contains("query:") || line.starts_with("var ") {
             assert!(
                 !line.contains("${vaultName}") && !line.contains("${watchedSecretNames"),
                 "line {} puts a raw parameter into KQL",
@@ -134,4 +187,30 @@ fn template_puts_names_into_kql_only_as_json() {
             );
         }
     }
+}
+
+/// Azure Linux's own firewall lets in SSH and nothing else, whatever the
+/// network security group says, so everything that sets a VM up opens
+/// Keyring's port in it.
+#[test]
+fn every_vm_opens_the_port_in_its_own_firewall() {
+    let packer = include_str!("../../infra/vm/packer/keyring.pkr.hcl");
+    let rule = "-A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT";
+    for (name, text) in [
+        ("keyring.pkr.hcl", packer),
+        ("main.bicep", include_str!("../../infra/vm/main.bicep")),
+        (
+            "cloud-init.yaml",
+            include_str!("../../infra/vm/cloud-init.yaml"),
+        ),
+        (
+            "main.tf",
+            include_str!("../../infra/terraform/stacks/vm/main.tf"),
+        ),
+    ] {
+        assert!(text.contains(rule), "{name}");
+        assert!(text.contains("/etc/systemd/scripts/ip4save"), "{name}");
+    }
+    // Two paths Azure Linux 3 doesn't have.
+    assert!(!packer.contains("/usr/sbin/waagent") && !packer.contains("sshd_config.d"));
 }

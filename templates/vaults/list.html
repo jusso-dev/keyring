@@ -1,5 +1,16 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
+{%- macro open_vault(bad_name) -%}
+<form method="get" action="/vaults" class="stacked" novalidate>
+  <label for="open">Vault name</label>
+  <p class="field-help" id="open-help">Azure lists a vault only if you can read the vault itself. Some roles, such as Key Vault Secrets User, let you use what's in it and no more. Type its name to open it.</p>
+  {%- if bad_name %}
+  <p class="field-error" id="open-error">A vault name is 3 to 24 letters, digits and hyphens. It starts with a letter and has no two hyphens together.</p>
+  {%- endif %}
+  <input id="open" name="open" type="text"{% call ui::ident() %}{% endcall %} aria-describedby="open-help{% if bad_name %} open-error{% endif %}"{% if bad_name %} aria-invalid="true"{% endif %}>
+  <div class="actions"><button type="submit" class="button-secondary">Open</button></div>
+</form>
+{%- endmacro -%}
 {% block title %}Vaults - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -14,20 +25,19 @@
 </div>
 {#- Pinned and recently opened, filled in by static/pins.js. -#}
 <div class="pins-box" data-pins hidden></div>
-<div class="commandbar">
-  <span class="cmd-item">{{ ui::icon("environments") }}<a class="button cmd" href="/environments">Compare environments</a></span>
-  <span class="cmd-item">{{ ui::icon("health") }}<a class="button cmd" href="/vault-health">Vault health</a></span>
-  <span class="cmd-item">{{ ui::icon("expiry") }}<a class="button cmd" href="/expiry">Expiry</a></span>
-</div>
 {% if total == 0 %}
 <div class="empty-state">
   <p><strong>You can't see any vaults yet.</strong></p>
   <p>Keyring lists the vaults your account can see in Azure. You'll need at least the Reader role on a vault, its resource group or its subscription.</p>
   <p class="hint"><strong>What to ask for:</strong> ask your admin for the Reader role where your team's vaults live, plus a Key Vault role (such as Key Vault Secrets User) on the vaults you need.</p>
 </div>
+<section aria-labelledby="open-heading">
+  <h2 id="open-heading">Open a vault by its name</h2>
+  {% call open_vault(bad_name) %}{% endcall %}
+</section>
 {% else %}
-<p class="notice">With audit logs off, nothing records who read or changed what, and Keyring's audit view has nothing to show. <a href="/vault-health">Vault health</a> checks this and more for every vault.</p>
-<form class="filters" method="get" action="/vaults" role="search" data-live-filter="vault-table">
+{% if self.any_audit_off() %}<p class="notice">With audit logs off, nothing records who read or changed what.</p>{% endif %}
+<form class="filters" method="get" action="/vaults" role="search" aria-label="Filters" data-live-filter="vault-table">
   <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ filter.q }}"{% call ui::ident() %}{% endcall %}></div>
   <div class="fpill"><label for="subscription">Subscription</label><select id="subscription" name="subscription">
       <option value="">All</option>
@@ -47,15 +57,15 @@
 </div>
 {% else %}
 {% call ui::table_wrap("vault-table-caption") %}
-<table id="vault-table" class="one-line">
+<table id="vault-table" class="one-line wrap-heads">
   <caption class="visually-hidden" id="vault-table-caption">Vaults you can see</caption>
   <thead>
     <tr>
       <th scope="col">Name</th>
       <th scope="col">Environment</th>
       <th scope="col">Subscription</th>
-      <th scope="col">Resource group</th>
-      <th scope="col" class="col-p3">Location</th>
+      <th scope="col" class="col-p4">Resource group</th>
+      <th scope="col" class="col-p4">Location</th>
       <th scope="col">Owners</th>
       <th scope="col" class="col-p3">Access model</th>
       <th scope="col">Soft delete</th>
@@ -67,22 +77,22 @@
   <tbody>
     {% for (v, audit) in vaults %}
     <tr data-filter-text="{{ v.name|lower }} {{ v.resource_group|lower }}">
-      <th scope="row" class="item-name nowrap">{{ v.name }}{% if selected.as_deref() == Some(v.name.as_str()) %} <span class="badge">Current</span>{% endif %}</th>
+      <th scope="row" class="item-name nowrap"><a href="/v/{{ v.name }}/secrets">{{ v.name }}</a>{% if selected.as_deref() == Some(v.name.as_str()) %} <span class="badge">Current</span>{% endif %}</th>
       {% let env_label = crate::environments::EnvLabel::of(v) %}
-      <td class="nowrap">{% if env_label.is_empty() %}<span class="muted">None</span>{% else %}<span class="badge {% if env_label.is_production() %}badge-warn{% else %}badge-muted{% endif %}">{{ env_label.name }}</span>{% endif %}</td>
-      <td class="cell-fluid"><span class="clip clip-md">{{ ui::or_none(v.subscription_name) }}</span></td>
-      <td class="cell-fluid">{% if v.resource_group.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(v.resource_group, "md", 22, "resource group") %}{% endcall %}{% endif %}</td>
-      <td class="nowrap col-p3">{{ ui::or_none(v.location) }}</td>
+      <td class="nowrap">{% if env_label.is_empty() %}<span class="muted">None</span>{% else %}{{ ui::env(env_label.name, env_label.is_production()) }}{% endif %}</td>
+      <td class="cell-fluid cell-who"><span class="clip clip-md">{{ ui::or_none(v.subscription_name) }}</span></td>
+      <td class="cell-fluid col-p4">{% if v.resource_group.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(v.resource_group, "md", 22, "resource group") %}{% endcall %}{% endif %}</td>
+      <td class="nowrap col-p4">{{ ui::or_none(v.location) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(crate::owner::vault_display(v.tags)) }}</td>
       <td class="nowrap col-p3">{% if v.rbac %}Azure RBAC{% else %}Access policies{% endif %}</td>
-      <td>{% if v.soft_delete %}On{% else %}<span class="badge badge-warn">Off</span>{% endif %}</td>
-      <td>{% if v.purge_protection %}On{% else %}Off{% endif %}</td>
+      <td>{% match v.health.soft_delete %}{% when Some(true) %}On{% when Some(false) %}<span class="badge badge-warn">Off</span>{% when None %}<span class="muted">Unknown</span>{% endmatch %}</td>
+      <td>{% if v.purge_protection %}On{% else %}<span class="badge badge-warn">Off</span>{% endif %}</td>
       <td class="nowrap">{% match audit %}{% when AuditBadge::On %}On{% when AuditBadge::Elsewhere %}On, not in Log Analytics{% when AuditBadge::Off %}<span class="badge badge-warn">Off</span>{% when AuditBadge::Unknown(why) %}<span class="muted">Unknown: {{ why }}</span>{% endmatch %}</td>
       <td>
         <form method="post" action="/vaults/select">
           <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
           <input type="hidden" name="name" value="{{ v.name }}">
-          <button type="submit" class="button-small">Open<span class="visually-hidden"> {{ v.name }}</span></button>
+          <button type="submit" class="button-secondary button-small">Open<span class="visually-hidden"> {{ v.name }}</span></button>
         </form>
       </td>
     </tr>
@@ -99,5 +109,9 @@
 </nav>
 {% endif %}
 {% endif %}
+<details class="about about-pick"{% if bad_name %} open{% endif %}>
+  <summary>Open a vault that isn't listed</summary>
+  {% call open_vault(bad_name) %}{% endcall %}
+</details>
 {% endif %}
 {% endblock %}

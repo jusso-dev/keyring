@@ -10,7 +10,7 @@
 | A4 | One Keyring instance, or several with sticky sessions | Sessions are lost between copies |
 | A5 | The deployment is in the Azure public cloud and one Entra tenant | Not supported (section 1.2) |
 | A6 | Entra and Key Vault behave as Microsoft's REST reference says | Found differences are recorded on the checklist and the mocks changed to match |
-| A7 | The list calls return the current version's `created` (age view) | The age view would need a versions call per secret; unconfirmed on a real vault |
+| A7 | The list calls return the current version's `created` (age view) | The age view would need a versions call per secret. Confirmed on a real vault on 22-11-2026 |
 
 ## Constraints
 
@@ -41,7 +41,7 @@
 | R10 | Sharing is turned on without step-up or the reason gate, and a stolen session shares secrets | Low | High | Turn step-up and `KEYRING_REQUIRE_REASON` on with sharing; Sentinel shares rule (T29) |
 | R11 | Plain shares (no PIM licence) are never revoked and keep access past their date | Medium without P2 | Medium | Overdue on the secret's page and the access review; use PIM where it is licensed (T30) |
 | R12 | `watched-reads` is turned on without `KEYRING_NOTIFY_ALLOWED_DOMAINS`, so tag writers choose who hears about reads | Medium | Low | Documented before the setting; the reader's IP address is left out without the allow-list (T26) |
-| R13 | `KEYRING_EVENTGRID_SUBSCRIPTIONS` left unset on a deployment not made from the templates | Low | Low | A warning at every start; the templates set it (T11) |
+| R13 | `KEYRING_EVENTGRID_SUBSCRIPTIONS` left unset where Event Grid delivers to Keyring | Low | Low | A warning at every start. The templates don't set it, as they refuse `expiry` (T11) |
 :::
 
 ## Decisions
@@ -55,7 +55,7 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 | D15 | Recover sends `Content-Length: 0` | A real vault answers 411 without it |
 | D16 | Pins in `localStorage`, not on the server | Keeps "store nothing" true |
 | D17 | The webhook checks `topic` | The token proves only that Event Grid delivered the event |
-| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice |
+| D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice. Two are the exception, as a second email is better than none: an expiry email, whose event Event Grid sends again when Keyring never heard that it was accepted, and the one about Keyring's own client secret, tried again each hour |
 | D19 | The description is counted in UTF-16 code units | Key Vault is a .NET service; browsers count the same units |
 | D20 | Request access emails the vault's owners and grants nothing | Keyring has no right to assign roles and must not gain one; the owners decide in Azure |
 | D21 | Watched-read emails go to `notify`, and to `owner` only with `KEYRING_NOTIFY_OWNER_ON_READ` | An owner may not want an email on every read; `notify` is the explicit opt-in |
@@ -69,11 +69,11 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 ## Confirmed and not yet confirmed on a real tenant
 
 ::: unconfirmed
-**Confirmed.** The Key Vault REST calls for secrets, certificates and keys, against real vaults on 11-11-2026 (by hand), 12-11-2026 and 13-11-2026 (`tests/real_vault.rs`), with five differences found and fixed. A browser run of Keyring against a real tenant on 17-11-2026.
+**Confirmed.** The Key Vault REST calls for secrets, certificates and keys, against real vaults on 11-11-2026 (by hand), 12-11-2026 and 13-11-2026 (`tests/real_vault.rs`), with five differences found and fixed. A browser run of Keyring against a real tenant on 17-11-2026. Email from an Azure-managed domain with the two-action role (shares, watched reads, deletes, bulk changes, access requests and expiry), and the Event Grid webhook's validation and delivery, on 18-11-2026. That a certificate's tags reach its backing secret, and that list calls give the current version's `created`, on 22-11-2026.
 
-**Built and tested against mocks only.** Sign-in and on-behalf-of in a production deployment; RBAC role behaviour; PIM activation and its ACRS challenge; Conditional Access step-up; the Bicep deployments; the Sentinel parser, rules and workbook; the audit sink (Logs Ingestion API, `Direct` rule, table, role); email through ACS (api-version 2025-09-01, repeatability, the two-action role, domains); the Event Grid webhook (token claims, `aud` form, `topic`, dead-lettering, the delivery header, the subscription allow-list).
+**Built and tested against mocks only.** Sign-in and on-behalf-of in a production deployment; RBAC role behaviour; PIM activation and its ACRS challenge; Conditional Access step-up; the Bicep deployments; the Sentinel parser, rules and workbook; the audit sink (Logs Ingestion API, `Direct` rule, table, role); email from a custom domain, and its repeatability on a retry; the rest of the Event Grid webhook (token claims, `topic`, dead-lettering, the delivery header, the subscription allow-list).
 
-**Added in version 1.1, all mocks only.** Request access and its emails; activity emails (watched reads, deletes and bulk changes, role use) and the vault owners read; reveal limits (including whether Key Vault copies a certificate's tags to its backing secret); the access review query; secret sharing: PIM `AdminAssign` with an end date at a secret's scope, the plain fallback and its exact error code, Revoke, Graph search with and without consent, guests, and the share emails.
+**Added in version 1.1, mocks only.** The role use and health emails; reveal limits in the browser; the access review query; secret sharing: PIM `AdminAssign` with an end date at a secret's scope, the plain fallback and its exact error code, Revoke, Graph search with and without consent, and guests.
 :::
 
 `docs/real-vault-checklist.md` holds a row for each, and its Record of runs is the place to record a result.

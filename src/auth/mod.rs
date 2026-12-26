@@ -82,10 +82,12 @@ pub async fn require_session(
     let return_to = return_to::sanitise(return_to.as_deref());
     let mut target = format!("/auth/sign-in?return_to={}", return_to::encode(&return_to));
     match (is_get, id.is_some()) {
-        (false, true) => target.push_str("&reason=unsaved"),
+        // Whether or not the cookie is still there: another tab may have been
+        // sent here first, or signed out, and taken it away.
+        (false, _) => target.push_str("&reason=unsaved"),
         (true, true) => target.push_str("&reason=expired"),
         // No session cookie at all: nobody was signed out.
-        (_, false) => {}
+        (true, false) => {}
     }
     let mut res = Redirect::to(&target).into_response();
     if id.is_some() {

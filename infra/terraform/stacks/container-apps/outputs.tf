@@ -8,6 +8,11 @@ output "fqdn" {
   description = "Container App FQDN."
 }
 
+output "default_domain" {
+  value       = var.config_only ? "" : azurerm_container_app_environment.this[0].default_domain
+  description = "The environment's default domain. With internal ingress, a private DNS zone of this name needs a wildcard A record for static_ip."
+}
+
 output "static_ip" {
   value       = var.config_only ? "" : azurerm_container_app_environment.this[0].static_ip_address
   description = "Container Apps environment static IP address."

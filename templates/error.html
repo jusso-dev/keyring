@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ problem.heading }} - Keyring{% endblock %}
+{#- This page has its own button for it. -#}
+{% block sign_in_again %}{% endblock %}
 {% block content %}
 <div class="panel narrow">
   <h1>{{ problem.heading }}</h1>
@@ -15,6 +17,17 @@
   <p>You can ask this vault's owners for {{ r.role }}. Keyring emails them your request; it can't grant access itself.</p>
   <p><a class="button" href="{{ r.url }}">Request access</a></p>
   {%- endif %}
-  <p><a class="button" href="{{ next_url }}">{{ next_label }}</a>{% if let Some((url, label)) = also %} <a href="{{ url }}">{{ label }}</a>{% endif %}</p>
+  {%- if let Some(o) = problem.open %}
+  <form method="get" action="{{ o.action }}" class="stacked" novalidate>
+    <label for="open">Open one {{ o.noun }} by its name</label>
+    <p class="field-help" id="open-help">You may have been given a single {{ o.noun }}{% if o.noun == "secret" && shell.sharing %}, such as one somebody shared with you{% endif %}. Then you can open it, though not the list.</p>
+    {%- if o.bad_name %}
+    <p class="field-error" id="open-error">A name is 1 to 127 letters, digits and hyphens, and doesn't start with a hyphen.</p>
+    {%- endif %}
+    <input id="open" name="open" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="open-help{% if o.bad_name %} open-error{% endif %}"{% if o.bad_name %} aria-invalid="true"{% endif %}>
+    <div class="actions"><button type="submit" class="button-secondary">Open</button></div>
+  </form>
+  {%- endif %}
+  <p><a class="button{% if problem.offer.is_some() || problem.request.is_some() %} button-secondary{% endif %}" href="{{ next_url }}">{{ next_label }}</a>{% if let Some((url, label)) = also %} <a href="{{ url }}">{{ label }}</a>{% endif %}</p>
 </div>
 {% endblock %}

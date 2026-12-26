@@ -16,6 +16,8 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `lifecycle.rs`, `lifecycle/handlers.rs`, `confirm.rs` | Delete, recover and purge for all three kinds, and typed confirmation |
 | `bulk.rs`, `batch.rs` | Bulk changes, and the four-at-a-time runner shared with import |
 | `tag_rows.rs` | Tag rows and their suggestions, the tag filter |
+| `environments.rs` | Environments, and setting a value across them |
+| `reports.rs` | The executive report and its exports |
 | `search.rs`, `every_vault.rs` | Search across vaults, and reading every vault's lists (shared with expiry and age) |
 | `expiry.rs`, `age.rs`, `vault_health.rs`, `defender.rs` | The expiry dashboard, age view, vault health and Defender alerts, each with CSV |
 | `audit.rs`, `audit_keyring.rs`, `audit_across.rs`, `used_by.rs` | Key Vault's log for a vault, Keyring activity, reports across vaults, the "Used by" panel |
@@ -40,7 +42,9 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `token.rs` | The `TokenBroker`: refresh and OBO exchange per resource (Key Vault, Management, Log Analytics, Graph), cached per session, one in flight at a time |
 | `client.rs` | The REST client: attaches the token, a fresh `x-ms-client-request-id`, retries once on 401, maps errors to status and code |
 | `secrets.rs`, `certs.rs`, `keys.rs`, `paging.rs` | Key Vault REST API 7.5. `nextLink` followed only on the same vault |
-| `vaults.rs` | Resource Graph vault and subscription queries, and one vault's tags (`vault_tags`) for activity emails |
+| `soft_delete.rs` | Delete, the deleted list, recover and purge, the same for all three kinds |
+| `vaults.rs` | Resource Graph vault and subscription queries, the list kept for a minute (`recent_vaults`), and one vault's tags (`vault_tags`) for activity emails |
+| `write_lock.rs` | Who is changing an item: a claim held in memory, or in Blob Storage between copies of Keyring, with the managed identity's token and not the person's |
 | `defender.rs` | Resource Graph queries for Defender for Key Vault's plan and alerts (`securityresources`) |
 | `audit.rs`, `audit_across.rs`, `audit_keyring.rs`, `used_by.rs` | Diagnostic settings through ARM, then Log Analytics queries. Filters reach KQL only as escaped `let` literals |
 | `authz.rs` | Role assignments, eligible assignments, role definitions, permissions, the vault resource (access model and policies) |
@@ -86,7 +90,9 @@ One file per area. Every POST route is either wrapped in `audited(Action, handle
 | `src/x509.rs`, `src/pkcs12.rs` | Reading certificate details and checking a PFX before upload |
 | `src/expiry.rs`, `src/age.rs`, `src/health.rs`, `src/defender.rs`, `src/dates.rs` | Expiry bands, age bands, vault health checks (including expiring soon, not cycled and Defender), Defender alert cleaning and counts, date handling |
 | `src/generator.rs` | Values from the operating system's secure random source |
-| `src/config.rs` | Every setting (appendix A) |
+| `src/config.rs`, `src/settings.rs` | Every setting (appendix A), and the names Keyring knows, so that a mistyped one is named at start |
+| `src/environments.rs` | Which vaults make a group, their order, and how a secret differs between them |
+| `src/executive.rs` | The executive report's figures and its CSV and JSON |
 
 ## Browser scripts
 
@@ -94,14 +100,15 @@ Pages work without JavaScript. The scripts are optional extras, served from Keyr
 
 | Script | Lines (cap) | What it does | Limits |
 |---|---|---|---|
-| `static/app.js` | 449 (450) | Copy and clipboard clearing, hiding a revealed value after 30 seconds, the filter-as-you-type, the idle notice and keep-alive | Browsers only allow a clipboard clear while the tab has focus; a failed clear is tried again on return |
+| `static/app.js` | 447 (under 450) | Copy and clipboard clearing, hiding a revealed value after 30 seconds, the filter-as-you-type, the idle notice and keep-alive | Browsers only allow a clipboard clear while the tab has focus; a failed clear is tried again on return |
+| `static/behaviors.js` | 298 (under 300) | What the other scripts share: menus, the picker's keyboard model, keeping focus when something goes, tab stops for tables that scroll, and sending a form once | No network, no storage. Text only through `textContent`. Without it the same markup works as plain links, lists and tables |
 | `static/pins.js` | 198 (200) | Pinned and recently opened items in `localStorage` (`keyring.pins`) | Every stored entry is rebuilt from checked names and must be a local `/v/...` path or is dropped. Cleared on sign-out |
-| `static/tags.js` | 130 (150) | Adds and removes tag rows, swaps a row's suggestion list | Builds rows with `createElement` and `textContent` only. Stops at 40 rows |
-| `static/share.js` | 137 (under 160) | The share picker: asks Keyring's own `/v/{vault}/share/people` and lists the people and groups it returns | Calls only that same-origin address; writes results with `textContent` only; no storage. Sharing works without it by typing an exact address or object ID |
+| `static/tags.js` | 147 (150) | Adds and removes tag rows, swaps a row's suggestion list | Builds rows with `createElement` and `textContent` only. Stops at 40 rows |
+| `static/share.js` | 155 (under 160) | The share picker: asks Keyring's own `/v/{vault}/share/people` and lists the people and groups it returns | Calls only that same-origin address; writes results with `textContent` only; no storage. Sharing works without it by typing an exact address or object ID |
 
 ## Templates
 
-Askama templates in `templates/`, compiled into the binary and escaped by default. Shared partials (`_ui.html`, `_access.html`, `_used_by.html`, `_pager.html`, `_field_error.html`) keep fields, tables and confirmation pages the same everywhere. The layout follows `design.md`: a top bar, a section navigation and one work area, with list, detail, form, decision and ledger page types. `templates/notify/` holds the email templates, each as plain text and HTML: the general notice, health, expiry, access request, activity and share notices.
+Askama templates in `templates/`, compiled into the binary and escaped by default. Shared partials (`_ui.html`, `_access.html`, `_used_by.html`, `_pager.html`, `_field_error.html`) keep fields, tables and confirmation pages the same everywhere. The layout follows `design.md`: a top bar, a section navigation and one work area, with list, detail, form, decision and ledger page types. `templates/notify/` holds the one email template, as plain text and HTML, that every notice fills in.
 
 ## Search and pins
 

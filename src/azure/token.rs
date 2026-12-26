@@ -141,6 +141,16 @@ pub struct TokenCache {
     /// The last failed exchange per resource, so callers that were waiting
     /// on it get the same answer instead of each trying again in turn.
     failed: Mutex<HashMap<Resource, (Instant, TokenError)>>,
+    /// The last failed refresh of the user's own token, for callers for any
+    /// resource that were waiting on it.
+    refresh_failed: Mutex<Option<(Instant, TokenError)>>,
+}
+
+/// `failure` for somebody who began to wait at `since`, if it came after that.
+fn failed_since(failure: Option<&(Instant, TokenError)>, since: Instant) -> Option<TokenError> {
+    failure
+        .filter(|(at, _)| *at >= since && at.elapsed() < FAILURE_MEMORY)
+        .map(|(_, e)| e.clone())
 }
 
 impl TokenCache {
@@ -166,10 +176,7 @@ impl TokenCache {
 
     /// The failure of a call that finished after `since`, if there was one.
     fn failure_since(&self, resource: Resource, since: Instant) -> Option<TokenError> {
-        crate::lock(&self.failed)
-            .get(&resource)
-            .filter(|(at, _)| *at >= since && at.elapsed() < FAILURE_MEMORY)
-            .map(|(_, e)| e.clone())
+        failed_since(crate::lock(&self.failed).get(&resource), since)
     }
 
     fn set_failure(&self, resource: Resource, err: Option<&TokenError>) {
@@ -184,9 +191,17 @@ impl TokenCache {
         }
     }
 
-    /// Forget a token, for example after Azure rejected it.
-    pub fn forget(&self, resource: Resource) {
-        crate::lock(&self.tokens).remove(&resource);
+    /// Forget a token Azure turned down. Only that one: when many calls are
+    /// refused at once, the first gets a new token, and the rest find it
+    /// here instead of throwing it away.
+    pub fn forget(&self, resource: Resource, refused: &AccessToken) {
+        let mut tokens = crate::lock(&self.tokens);
+        if tokens
+            .get(&resource)
+            .is_some_and(|t| t.expose() == refused.expose())
+        {
+            tokens.remove(&resource);
+        }
     }
 }
 
@@ -196,6 +211,9 @@ pub enum TokenError {
     /// The user must sign in again: their session ran out, or Entra wants
     /// fresh sign-in (MFA or a conditional access policy).
     SignInAgain,
+    /// The service refused, and said what it wants of the sign-in: the next
+    /// one asks for it. `code` is the service's.
+    WantsMore { code: String },
     /// Entra still wants a stronger sign-in (MFA) after a sign-in that
     /// already asked for it. Signing in again would loop, so the person is
     /// told what else to try. `code` is the OAuth error with the Entra
@@ -203,22 +221,48 @@ pub enum TokenError {
     MfaStillNeeded { code: String },
     /// An admin has to consent to Keyring calling this API for the user.
     ConsentNeeded,
+    /// A Conditional Access policy that signing in again won't meet, such as a
+    /// device that isn't compliant. A policy on one service, such as Key
+    /// Vault, is only asked about here, after a sign-in that went well.
+    PolicyNotMet { code: String },
     /// Entra refused for another reason. `code` is the OAuth error code.
     Refused { code: String },
     /// Couldn't reach Entra ID.
     Unreachable(String),
+    /// Keyring couldn't get the credential it proves itself with, from its
+    /// managed identity. Nothing to do with the person, or with Entra.
+    OwnIdentity(String),
+}
+
+impl TokenError {
+    /// The same for a row or a note: why this one thing couldn't be read or
+    /// written. No full stop, as it may be followed by more.
+    pub(crate) fn in_short(&self) -> &'static str {
+        match self {
+            Self::SignInAgain | Self::WantsMore { .. } => "Sign-in needs refreshing. Sign in again",
+            Self::MfaStillNeeded { .. } => "Entra ID keeps asking for a stronger sign-in",
+            Self::ConsentNeeded => "Your organisation hasn't approved Keyring for this yet",
+            Self::PolicyNotMet { .. } => "Your organisation's sign-in rules weren't met",
+            Self::Refused { .. } => "Entra ID wouldn't let Keyring act for you",
+            Self::Unreachable(_) => "Keyring couldn't reach Entra ID. Try again in a moment",
+            Self::OwnIdentity(_) => "Keyring couldn't sign in as itself. Tell whoever runs it",
+        }
+    }
 }
 
 impl fmt::Display for TokenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SignInAgain => f.write_str("user needs to sign in again"),
+            Self::WantsMore { code } => write!(f, "stronger sign-in wanted: {code}"),
             Self::MfaStillNeeded { code } => {
                 write!(f, "MFA still required after asking for it: {code}")
             }
             Self::ConsentNeeded => f.write_str("consent required"),
+            Self::PolicyNotMet { code } => write!(f, "sign-in policy not met: {code}"),
             Self::Refused { code } => write!(f, "token request refused: {code}"),
             Self::Unreachable(m) => write!(f, "token endpoint unreachable: {m}"),
+            Self::OwnIdentity(m) => write!(f, "no credential of Keyring's own: {m}"),
         }
     }
 }
@@ -264,9 +308,9 @@ fn token_error(failure: &TokenFailure, mfa_asked: bool) -> TokenError {
         }
         EntraAdvice::SignInAgain => TokenError::SignInAgain,
         EntraAdvice::ConsentNeeded => TokenError::ConsentNeeded,
-        EntraAdvice::Configuration { code } | EntraAdvice::PolicyNotMet { code } => {
-            TokenError::Refused { code }
-        }
+        EntraAdvice::PolicyNotMet { code } => TokenError::PolicyNotMet { code },
+        EntraAdvice::Configuration { code } => TokenError::Refused { code },
+        EntraAdvice::TryLater => TokenError::Unreachable(error),
         // Not expected on a back-channel request.
         EntraAdvice::Cancelled => TokenError::Refused { code: error },
     }
@@ -326,11 +370,15 @@ impl TokenBroker {
             Err(e) => Err(e),
         };
         cache.set_failure(resource, result.as_ref().err());
+        if matches!(result, Err(TokenError::SignInAgain)) {
+            session.want_sign_in();
+        }
         let token = result?;
         cache.put(resource, token.clone());
         // The loop guard covers only the sign-in that asked for MFA. Once
-        // an exchange works, a later MFA refusal is a new one.
-        session.clear_mfa_asked();
+        // an exchange for this service works, a later MFA refusal by it is a
+        // new one. Another service's says nothing of it.
+        session.clear_mfa_asked(resource.index());
         Ok(token)
     }
 
@@ -348,10 +396,16 @@ impl TokenBroker {
         }
         // One refresh at a time, so concurrent refreshes don't race on
         // which rotated refresh token is kept.
-        let _guard = session.azure_tokens.refreshing.lock().await;
+        let cache = &session.azure_tokens;
+        let started = Instant::now();
+        let _guard = cache.refreshing.lock().await;
         let tokens = session.tokens();
         if is_fresh(&tokens) {
             return Ok(tokens);
+        }
+        // As for an exchange: whoever waited on one that failed shares it.
+        if let Some(err) = failed_since(crate::lock(&cache.refresh_failed).as_ref(), started) {
+            return Err(err);
         }
         let Some(refresh) = tokens.refresh_token.as_ref() else {
             return Err(TokenError::SignInAgain);
@@ -360,13 +414,17 @@ impl TokenBroker {
         let ok = self
             .post(
                 session,
+                None,
                 &[
                     ("grant_type", "refresh_token"),
                     ("refresh_token", refresh.expose()),
                     ("scope", scope.as_str()),
                 ],
             )
-            .await?;
+            .await
+            .inspect_err(|e| {
+                *crate::lock(&cache.refresh_failed) = Some((Instant::now(), e.clone()));
+            })?;
         let refreshed = UserTokens {
             access_token: Secret::new(ok.access_token),
             expires_at: expiry_from(ok.expires_in.map(Duration::from_secs), SystemTime::now()),
@@ -387,6 +445,7 @@ impl TokenBroker {
         let ok = self
             .post(
                 session,
+                Some(resource),
                 &[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                     ("assertion", user_token.expose()),
@@ -402,12 +461,14 @@ impl TokenBroker {
         ))
     }
 
-    /// Send a token request. The client ID and the credential (the client
-    /// secret, or the managed identity's assertion) are added here, so every
-    /// request authenticates the same way.
+    /// Send a token request, for `resource` or to refresh the person's own. The
+    /// client ID and the credential (the client secret, or the managed
+    /// identity's assertion) are added here, so every request authenticates the
+    /// same way.
     async fn post(
         &self,
         session: &Session,
+        resource: Option<Resource>,
         fields: &[(&str, &str)],
     ) -> Result<TokenSuccess, TokenError> {
         let unreachable = |e: reqwest::Error| {
@@ -435,14 +496,19 @@ impl TokenBroker {
             });
         }
         match serde_json::from_slice::<TokenFailure>(&body) {
-            Ok(f) => {
-                let err = token_error(&f, session.mfa_asked());
+            Ok(mut f) => {
+                f.error = crate::auth::entra::error_of(status, &f.error).to_owned();
+                let err = token_error(&f, session.mfa_asked(resource.map(Resource::index)));
                 // What the next sign-in asks for, from this refusal alone:
                 // Entra's challenge if it sent one, and MFA if it wants it
                 // (see `routes::auth::start`). Replaces any older record,
                 // so a challenge from another refusal is never reused.
+                // One that no sign-in mends, such as consent, says nothing of
+                // it, and leaves what another service asked for.
                 let mfa = err == TokenError::SignInAgain && needs_mfa(&f.error_codes);
-                session.set_recovery(f.claims.as_deref(), mfa);
+                if err == TokenError::SignInAgain || f.claims.is_some() {
+                    session.set_recovery(f.claims.as_deref(), mfa);
+                }
                 // Only codes, and whether a claims challenge came back, are
                 // logged. Never the challenge itself or the description.
                 tracing::warn!(

@@ -3,11 +3,11 @@
 {% block title %}{% if let Some(r) = report %}{{ r.title() }} across vaults{% else %}Audit across vaults{% endif %} - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb_here("Audit across vaults") }}</ol></nav>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Audit across vaults") }}</ol></nav>
 <div class="title-row"><h1>Audit <span class="muted">across vaults</span></h1></div>
-<p class="page-desc">Fixed reports over every vault you can see, from their diagnostic logs. Up to 500 rows. Times are in UTC.</p>
+<p class="page-desc">Reports over every vault you can see, from their diagnostic logs. Times are in UTC.</p>
 {% call ui::about() %}
-<p>Logs are read from Log Analytics, as you. To see one vault's events with your own filters, open its audit page from a row or <a href="/vaults">from your vaults</a>.</p>
+<p>Logs are read from Log Analytics, as you. To see one vault's events with your own filters, open its audit page from a row or <a href="/vaults">from your vaults</a>. That is also where events are from before a vault's diagnostic setting last changed tables: these reports read the table it names now.</p>
 {% endcall %}
 </div>
 
@@ -25,11 +25,12 @@
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
-<form class="filters" method="get" action="/audit" role="search">
+<form class="filters" method="get" action="/audit" role="search" aria-label="Filters">
   <input type="hidden" name="report" value="{{ r.slug() }}">
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for g in ranges %}<option value="{{ g.slug() }}"{% if *g == range %} selected{% endif %}>{{ g.label() }}</option>{% endfor %}
     </select></div>
+  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
   {% if is_person_report() %}
   <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}" required{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
   {% endif %}
@@ -37,11 +38,13 @@
     <button type="submit" class="button-secondary">Run report</button>
   </div>
   {% if ran %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
+  {% let field_name = "until" %}{% include "_field_error.html" %}
   {% if is_person_report() %}{% let field_name = "person" %}{% include "_field_error.html" %}{% endif %}
 </form>
 
 {% if ran %}
-<p class="muted">Covers {{ vaults_read }} {% if vaults_read == 1 %}vault{% else %}vaults{% endif %} through {{ workspaces_read }} Log Analytics {% if workspaces_read == 1 %}workspace{% else %}workspaces{% endif %}.</p>
+{% if vaults_read > 0 %}<p class="muted">Covers {{ crate::text::count(vaults_read, "vault") }} through {{ crate::text::count(workspaces_read, "Log Analytics workspace") }}.</p>{% endif %}
+{% if !silent.is_empty() && !heard_nothing() %}<p class="notice">The log Keyring read has no event of any kind from <span class="item-name">{{ silent_vaults() }}</span> in this time range. {{ silent_note() }}</p>{% endif %}
 
 {% if capped_vaults %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so this covers the first {{ max_vaults }} by name. Open a vault's own audit page to see others.</p>{% endif %}
 
@@ -66,12 +69,13 @@
 </div>
 {% endif %}
 
-{% if capped %}<p class="notice notice-warn">Showing the first 500 rows. Pick a shorter time range to see the rest.</p>{% endif %}
+{% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
+{% if capped %}<p class="notice notice-warn">{% if let Some(url) = older_url %}Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}. <a href="{{ url }}">Older events</a>{% else %}Showing the first 500 rows. Pick a shorter time range to see the rest.{% endif %}</p>{% endif %}
 
 {% if is_grouped() %}
 {% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}
 {% if refusals.is_empty() %}
-<div class="empty-state"><p>No refused requests in this time range. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}The log Keyring read has no event of any kind from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}No refused requests in this time range{% if left_out() %}, in the logs that were read{% endif %}. New events can take a few minutes to arrive.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
@@ -80,7 +84,7 @@
   <tbody>
     {% for x in refusals %}
     <tr>
-      <th scope="row" class="cell-text"><span class="clip clip-lg">{{ x.who }}</span></th>
+      <th scope="row"><span class="clip clip-lg">{{ x.who }}</span></th>
       <td class="item-name nowrap">{{ ui::or_none(x.vault) }}</td>
       <td><span class="badge badge-error">{{ x.count }}</span></td>
       <td class="cell-time">{{ ui::when(x.last_when) }}</td>
@@ -91,10 +95,11 @@
   </tbody>
 </table>
 {% endcall %}
+{% if some_without_caller() %}<p class="muted">"No caller given" is a request with no token, or not one Key Vault could read. Azure's own SDKs send their first request without one and are refused (401) before they sign in, so a steady number of these is usual.</p>{% endif %}
 {% endif %}
 {% else %}
 {% if rows.is_empty() %}
-<div class="empty-state"><p>Nothing in this time range. Try a longer one. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}The log Keyring read has no event of any kind from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}Nothing in this time range{% if left_out() %}, in the logs that were read{% endif %}. Try a longer one. New events can take a few minutes to arrive.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
@@ -105,9 +110,9 @@
     <tr>
       <td class="cell-time">{{ ui::when(x.event.when) }}</td>
       <td class="item-name nowrap">{{ ui::or_none(x.vault) }}</td>
-      <td class="cell-text cell-fluid"><span class="clip clip-lg">{{ x.event.who }}</span></td>
-      <th scope="row" class="cell-text cell-fluid"><span class="clip clip-md">{{ x.event.what }}</span>{% if x.event.operation != x.event.what %}<span class="visually-hidden"> ({{ x.event.operation }})</span>{% endif %}</th>
-      <td class="cell-text item-name cell-fluid"><span class="clip clip-md">{{ ui::or_none(x.event.item) }}</span></td>
+      <td class="cell-fluid">{% call ui::clip_more(x.event.who, "lg", 14, "name") %}{% endcall %}</td>
+      <th scope="row"><span class="clip clip-lg">{{ x.event.what }}</span>{% if x.event.operation != x.event.what %}<span class="visually-hidden"> ({{ x.event.operation }})</span>{% endif %}</th>
+      <td class="item-name cell-fluid">{% if x.event.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(x.event.item, "lg", 14, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(x.event) %}{% endcall %}</td>
       <td class="mono small nowrap">{{ ui::or_none(x.event.client_ip) }}</td>
       <td class="nowrap">{% if !x.detail_url.is_empty() %}<a href="{{ x.detail_url }}">Vault audit<span class="visually-hidden"> for {{ x.event.item }} in {{ x.vault }}</span></a>{% endif %}</td>

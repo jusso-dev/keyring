@@ -20,14 +20,13 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
 use crate::routes::shell::Shell;
+use crate::routes::tag_rows;
 
 /// Longest search text, in characters. Key Vault names are at most 127,
 /// but nobody types that much to find one.
 pub const MAX_QUERY_CHARS: usize = 100;
 /// Most results shown. A broad search past this is asked to narrow.
 pub const MAX_RESULTS: usize = 500;
-
-const DAY: i64 = 86_400;
 
 #[derive(Debug, Default, Deserialize, Clone)]
 pub(super) struct SearchQuery {
@@ -52,71 +51,24 @@ pub(super) struct Status {
     pub within30: bool,
     /// Certificates only: their list shows a 90 day band too.
     pub within90: bool,
-    /// Secrets only, as on the secrets list.
     pub not_yet: bool,
     pub managed: bool,
 }
 
 impl Status {
     pub(super) fn of(i: &Item, now: i64) -> Self {
-        let left = i.expires.map(|e| e - now);
-        let expired = left.is_some_and(|d| d <= 0);
-        let within30 = !expired && left.is_some_and(|d| d <= 30 * DAY);
+        let expired = i.expires.is_some_and(|e| e <= now);
+        let within = |days| !expired && i.expires.is_some_and(|e| dates::within_days(e, now, days));
+        let within30 = within(30);
         Self {
             enabled: i.enabled,
             expired,
             within30,
-            within90: i.kind == ItemType::Certificate
-                && !expired
-                && !within30
-                && left.is_some_and(|d| d <= 90 * DAY),
-            not_yet: i.kind == ItemType::Secret && i.not_before.is_some_and(|n| n > now),
+            within90: i.kind == ItemType::Certificate && !within30 && within(90),
+            not_yet: i.not_before.is_some_and(|n| n > now),
             managed: i.managed,
         }
     }
-}
-
-/// Zero-allocation case-insensitive substring check for ASCII queries (with
-/// Unicode fallback when the query contains non-ASCII characters).
-fn contains_ci(haystack: &str, needle_lc: &str, ascii: bool) -> bool {
-    if needle_lc.is_empty() {
-        return true;
-    }
-    if ascii {
-        let h = haystack.as_bytes();
-        let n = needle_lc.as_bytes();
-        if n.len() > h.len() {
-            return false;
-        }
-        let first = n[0];
-        let max_i = h.len() - n.len();
-        for i in 0..=max_i {
-            if h[i].to_ascii_lowercase() == first && h[i..i + n.len()].eq_ignore_ascii_case(n) {
-                return true;
-            }
-        }
-        false
-    } else {
-        haystack.to_lowercase().contains(needle_lc)
-    }
-}
-
-/// Match `needle_lc` against `"{k}={v}"` without allocating a combined `String`
-/// for ASCII queries.
-fn tag_pair_contains_ci(k: &str, v: &str, needle_lc: &str, ascii: bool) -> bool {
-    if contains_ci(k, needle_lc, ascii) || contains_ci(v, needle_lc, ascii) {
-        return true;
-    }
-    if !ascii {
-        return format!("{k}={v}").to_lowercase().contains(needle_lc);
-    }
-    needle_lc.split_once('=').is_some_and(|(lk, lv)| {
-        let (kb, vb) = (k.as_bytes(), v.as_bytes());
-        kb.len() >= lk.len()
-            && vb.len() >= lv.len()
-            && kb[kb.len() - lk.len()..].eq_ignore_ascii_case(lk.as_bytes())
-            && vb[..lv.len()].eq_ignore_ascii_case(lv.as_bytes())
-    })
 }
 
 impl SearchQuery {
@@ -129,19 +81,15 @@ impl SearchQuery {
         self.text().chars().count() > MAX_QUERY_CHARS
     }
 
-    /// Case-insensitive substring of the name, a tag as `name=value`
-    /// (`owner` and `notify` included, so an address finds them), the
-    /// description, or the content type: the same match as each vault's
-    /// own list filter.
-    fn matches_text(&self, i: &Item, needle_lc: &str, ascii: bool) -> bool {
-        contains_ci(&i.name, needle_lc, ascii)
-            || i.tags
-                .iter()
-                .any(|(k, v)| tag_pair_contains_ci(k, v, needle_lc, ascii))
-            || contains_ci(&i.content_type, needle_lc, ascii)
+    /// The text is somewhere in what each vault's own list filter matches
+    /// ([`tag_rows::filter_text`]). `owner` and `notify` are tags too, so an
+    /// address finds them.
+    fn matches_text(i: &Item, needle_lc: &str) -> bool {
+        let tags = i.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        tag_rows::filter_text(&i.name, tags, &i.content_type).contains(needle_lc)
     }
 
-    fn matches_with(&self, i: &Item, now: i64, needle_lc: &str, ascii: bool) -> bool {
+    fn matches_with(&self, i: &Item, now: i64, needle_lc: &str) -> bool {
         if !self.kind.is_empty() && i.kind.slug() != self.kind {
             return false;
         }
@@ -152,14 +100,13 @@ impl SearchQuery {
             "disabled" => !s.enabled,
             _ => true,
         };
-        status_ok && self.matches_text(i, needle_lc, ascii)
+        status_ok && Self::matches_text(i, needle_lc)
     }
 
     #[cfg(test)]
     fn matches(&self, i: &Item, now: i64) -> bool {
         let needle_lc = self.text().to_lowercase();
-        let ascii = needle_lc.is_ascii();
-        self.matches_with(i, now, &needle_lc, ascii)
+        self.matches_with(i, now, &needle_lc)
     }
 }
 
@@ -265,15 +212,13 @@ pub(super) async fn page(
     };
     let read = every_vault::read(&state, &session, chosen.wanted).await;
     let now = now_ts();
-    out.tag_options =
-        crate::routes::tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
+    out.tag_options = tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
     let needle_lc = out.query.text().to_lowercase();
-    let ascii = needle_lc.is_ascii();
     let mut hits: Vec<&Item> = read
         .read
         .iter()
         .flat_map(|(_, v)| v.iter())
-        .filter(|i| out.query.matches_with(i, now, &needle_lc, ascii))
+        .filter(|i| out.query.matches_with(i, now, &needle_lc))
         .collect();
     hits.sort_by(|a, b| (&a.vault, a.kind, &a.name).cmp(&(&b.vault, b.kind, &b.name)));
     out.total = hits.len();
@@ -284,7 +229,7 @@ pub(super) async fn page(
             kind: i.kind,
             name: i.name.clone(),
             status: Status::of(i, now),
-            content_type: i.content_type.clone(),
+            content_type: crate::secret_types::in_list(&i.content_type).to_owned(),
             expires: i.expires.map(dates::format_date).unwrap_or_default(),
             expires_note: i
                 .expires
@@ -317,6 +262,8 @@ pub(super) async fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -434,6 +381,11 @@ mod tests {
         let mut s = item(ItemType::Secret, "s");
         s.not_before = Some(NOW + DAY);
         assert!(Status::of(&s, NOW).not_yet);
+        // At the second itself it has started, and has ended.
+        s.not_before = Some(NOW);
+        assert!(!Status::of(&s, NOW).not_yet);
+        s.expires = Some(NOW);
+        assert!(Status::of(&s, NOW).expired && !Status::of(&s, NOW).within30);
     }
 
     #[test]

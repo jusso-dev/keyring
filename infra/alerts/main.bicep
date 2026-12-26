@@ -46,7 +46,7 @@ param entraAudience string = ''
 @description('With keyring: addresses, separated by commas, for this vault\'s notices, sent in the keyring-notify delivery header. Keyring uses them only when KEYRING_NOTIFY_ALLOWED_DOMAINS is set, and checks each against it; otherwise it sends to KEYRING_NOTIFY_ADMINS. Empty sends to the admins.')
 param keyringRecipients string = ''
 
-@description('With keyring: resource ID of a blob container for events Event Grid gives up on (dead-lettering). Empty for none.')
+@description('With keyring: resource ID of a blob container for events Event Grid gives up on (dead-lettering). The topic\'s identity needs Storage Blob Data Contributor on it first: deploy without this, give the role to systemTopicPrincipalId, then deploy again with it. Empty for none.')
 param deadLetterContainerId string = ''
 
 @description('With actionGroup: email addresses to notify.')
@@ -131,4 +131,5 @@ module events '../modules/expiry-events.bicep' = {
 
 output actionGroupId string = toKeyring ? '' : actions.id
 output systemTopicName string = events.outputs.topicName
+output systemTopicPrincipalId string = events.outputs.topicPrincipalId
 output subscriptionName string = events.outputs.subscriptionName

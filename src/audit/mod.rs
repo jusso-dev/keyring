@@ -27,6 +27,7 @@
 pub mod sink;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -213,7 +214,8 @@ impl std::fmt::Display for Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Success,
-    /// Azure said no: a 401 or 403.
+    /// Azure said no: a 401 or 403, or PIM's 400 for the same
+    /// ([`crate::azure::pim::not_allowed`]).
     Denied,
     /// Keyring's own check said no. See [`Refusal`].
     Refused,
@@ -338,6 +340,10 @@ pub struct AuditEvent {
     /// How the share was made: `pim` (Azure removes it at the end date) or
     /// `plain` (a role assignment that stays until removed).
     pub share_path: Option<&'static str>,
+    /// Which request this is an event of: one can have many, as a bulk change
+    /// or an import does. For the observers in this process only, and never
+    /// written.
+    pub request: Option<u64>,
 }
 
 impl AuditEvent {
@@ -375,6 +381,7 @@ impl AuditEvent {
             share_principal_type: None,
             share_until: None,
             share_path: None,
+            request: None,
         }
     }
 
@@ -441,6 +448,8 @@ pub struct Facts<'a> {
     pub watched: Option<&'a crate::notify::activity::Watched>,
     /// Item names a bulk change changed, each already a checked name.
     pub changed: &'a [String],
+    /// Those it may have changed: Key Vault gave no clear answer.
+    pub unsure: &'a [String],
 }
 
 /// Several observers, each called in turn.
@@ -503,7 +512,6 @@ fn record_with(
         actor_upn = ev.actor_upn.as_deref(),
         session_ref = opt(&ev.session_ref),
         client_ip = opt(&ev.client_ip),
-        user_agent = ev.user_agent.as_deref(),
         vault = opt(&ev.vault),
         item_kind = ev.item_kind.map(tracing::field::display),
         item_name = opt(&ev.item_name),
@@ -524,8 +532,9 @@ fn record_with(
         share_path = ev.share_path.map(tracing::field::display),
         keyring_version = tracing::field::display(KEYRING_VERSION),
         instance = tracing::field::display(instance()),
-        // Last, so in the text format nothing typed can come before a
-        // real field.
+        // Last, so in the text format nothing the browser or a person sent
+        // can come before a real field.
+        user_agent = ev.user_agent.as_deref(),
         ticket = ev.ticket.as_deref(),
         reason = ev.reason.as_deref(),
         "audit"
@@ -560,6 +569,8 @@ struct DraftContext {
     vault: Option<String>,
     reason: Option<String>,
     ticket: Option<String>,
+    /// See [`AuditEvent::request`].
+    request: Option<u64>,
     /// Watches the request's events, when the health watcher is on.
     observer: Option<Arc<dyn Observe>>,
 }
@@ -573,6 +584,9 @@ struct Draft {
     outcome: Option<(Outcome, String)>,
     /// The last failed Azure call, used if nothing else says how it ended.
     azure: Option<(Outcome, String)>,
+    /// A change was sent that got no clear answer, by this request or by an
+    /// item's own part of it. For the page, not the event.
+    in_doubt: bool,
     ctx: DraftContext,
     item_name: Option<String>,
     /// The item's kind, for an action that isn't on one kind of item
@@ -580,6 +594,8 @@ struct Draft {
     item_kind: Option<&'static str>,
     item_version: Option<String>,
     kv_request_id: Option<String>,
+    /// See [`keep_kv_request`].
+    kv_request_kept: bool,
     role: Option<String>,
     role_scope: Option<String>,
     role_duration: Option<String>,
@@ -595,8 +611,10 @@ struct Draft {
     session: Option<Arc<Session>>,
     /// A watched item's recipients, for observers only.
     watched: Option<crate::notify::activity::Watched>,
-    /// Names a bulk change changed, for observers only.
+    /// Names a bulk change changed, and those it may have, for observers
+    /// only.
     changed: Vec<String>,
+    unsure: Vec<String>,
 }
 
 tokio::task_local! {
@@ -673,9 +691,10 @@ pub fn note_watched(w: crate::notify::activity::Watched) {
     note(|d| d.watched = Some(w));
 }
 
-/// The item names a bulk change changed. Each must be a checked name.
-pub fn note_changed(names: Vec<String>) {
-    note(|d| d.changed = names);
+/// The item names a bulk change changed, and those it may have. Each must
+/// be a checked name.
+pub fn note_changed(names: Vec<String>, unsure: Vec<String>) {
+    note(|d| (d.changed, d.unsure) = (names, unsure));
 }
 
 /// The person from a verified ID token, before any session is made for
@@ -726,7 +745,19 @@ pub(crate) fn reserve_required(sink: &Arc<sink::AuditSink>) -> bool {
 
 /// The `x-ms-client-request-id` of a Key Vault call just sent.
 pub fn note_kv_request(id: &str) {
-    note(|d| d.kv_request_id = Some(id.to_owned()));
+    note(|d| {
+        if !d.kv_request_kept {
+            d.kv_request_id = Some(id.to_owned());
+        }
+    });
+}
+
+/// The Key Vault call just answered is the one the event is about: the read
+/// of the value that is shown or downloaded. What Keyring checks after it
+/// keeps its own ID out of the event, so the event joins to the read in Key
+/// Vault's log.
+pub fn keep_kv_request() {
+    note(|d| d.kv_request_kept = true);
 }
 
 /// A PIM role request: the role GUID, the scope and, for an activation,
@@ -808,9 +839,30 @@ pub fn note_reason(given: &crate::reason::Given) {
 
 /// A failed Azure call. Only the status and code are kept.
 pub fn note_azure_error(err: &AzureError) {
-    let (outcome, code) = match err {
+    let (outcome, code) = of_azure_error(err);
+    note(|d| d.azure = Some((outcome, safe_code(&code))));
+}
+
+/// Do `work` without a word of it in the event: a look-up made after the call
+/// that the event is about, only to word the answer better.
+pub(crate) async fn aside<T>(work: impl Future<Output = T>) -> T {
+    let mut before = None;
+    note(|d| {
+        before = Some((d.azure.clone(), d.kv_request_id.clone(), d.kv_request_kept));
+    });
+    let out = work.await;
+    if let Some((azure, id, kept)) = before {
+        note(|d| (d.azure, d.kv_request_id, d.kv_request_kept) = (azure, id, kept));
+    }
+    out
+}
+
+/// How a call that ended so is recorded: `denied` when Azure or Entra said no,
+/// and `failed` for anything else, with their code, never their message.
+pub(crate) fn of_azure_error(err: &AzureError) -> (Outcome, String) {
+    match err {
         AzureError::Status { status, code, .. } => (
-            if matches!(status, 401 | 403) {
+            if matches!(status, 401 | 403) || crate::azure::pim::not_allowed(err) {
                 Outcome::Denied
             } else {
                 Outcome::Failed
@@ -818,18 +870,87 @@ pub fn note_azure_error(err: &AzureError) {
             code.clone().unwrap_or_else(|| format!("http_{status}")),
         ),
         AzureError::Token(TokenError::SignInAgain) => (Outcome::Failed, "sign_in_again".into()),
+        AzureError::Token(TokenError::WantsMore { code }) => (Outcome::Denied, code.clone()),
         AzureError::Token(TokenError::MfaStillNeeded { .. }) => {
             (Outcome::Denied, "mfa_still_needed".into())
         }
         AzureError::Token(TokenError::ConsentNeeded) => (Outcome::Denied, "consent_needed".into()),
-        AzureError::Token(TokenError::Refused { code }) => (Outcome::Denied, code.clone()),
+        AzureError::Token(TokenError::PolicyNotMet { code } | TokenError::Refused { code }) => {
+            (Outcome::Denied, entra_code(code))
+        }
         AzureError::Token(TokenError::Unreachable(_)) => {
             (Outcome::Failed, "entra_unreachable".into())
         }
+        AzureError::Token(TokenError::OwnIdentity(_)) => (Outcome::Failed, OWN_IDENTITY.into()),
         AzureError::Network(_) => (Outcome::Failed, "network".into()),
         AzureError::Unreadable => (Outcome::Failed, "unreadable".into()),
-    };
-    note(|d| d.azure = Some((outcome, safe_code(&code))));
+    }
+}
+
+/// Entra's own number out of `invalid_grant (AADSTS53003)`, which is the part
+/// that says why, and the error's name when it has none. As the page shows it,
+/// the whole isn't a reason code.
+fn entra_code(shown: &str) -> String {
+    let number = shown.split_once('(').and_then(|(_, n)| n.split_once(')'));
+    number.map_or(shown, |(n, _)| n).to_owned()
+}
+
+/// The reason code of a change that may have been made: it was sent, and
+/// Azure gave no clear answer.
+pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// The change just sent may have been made (see
+/// [`AzureError::may_have_applied`]). Takes the place of what
+/// [`note_azure_error`] noted for it, so the event doesn't read like one for
+/// a change that certainly wasn't.
+pub fn note_outcome_unknown() {
+    note(|d| {
+        d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.to_owned()));
+        d.in_doubt = true;
+    });
+}
+
+/// Ask Azure for a change with `ask`. Cut off before the answer, by a limit or
+/// by Keyring stopping, it is in doubt: Azure may be making it.
+pub async fn in_doubt_if_cut_off<T>(ask: impl std::future::Future<Output = T>) -> T {
+    /// Dropped, and not forgotten, when it was cut off.
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            note_outcome_unknown();
+        }
+    }
+    let asked = Asked;
+    let answer = ask.await;
+    std::mem::forget(asked);
+    answer
+}
+
+/// Whether [`note_outcome_unknown`] was said of this request, or of an item
+/// whose own part of it ([`ItemEvents::run`]) was cut off with it.
+pub fn is_outcome_unknown() -> bool {
+    CTX.try_with(|d| lock(d).in_doubt).unwrap_or(false)
+}
+
+/// The reason code of a request that ended before Keyring could answer it.
+/// Anything it had sent may have been done.
+pub const CANCELLED: &str = "cancelled";
+
+/// The reason code when Keyring's own credential, from its managed identity,
+/// couldn't be had. Entra ID wasn't asked.
+pub const OWN_IDENTITY: &str = "own_identity";
+
+/// The reason code of a change that wasn't sent, because another change to
+/// the item was in progress, or the shared claims couldn't be reached.
+pub const ITEM_BUSY: &str = "item_busy";
+
+/// The reason code of a success that had nothing to do: the item, or the
+/// role, was already as asked.
+pub const NO_CHANGE: &str = "no_change";
+
+/// See [`ITEM_BUSY`].
+pub fn note_item_busy() {
+    note(|d| d.azure = Some((Outcome::Failed, ITEM_BUSY.to_owned())));
 }
 
 /// Who and where the request in progress came from, kept so a request
@@ -871,7 +992,18 @@ impl ItemEvents {
         item: &str,
         work: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
+        self.run_with(None, item, work).await
+    }
+
+    /// The same, with the event's place in the queue taken beforehand.
+    pub(crate) async fn run_with<T, E>(
+        &self,
+        reservation: Option<sink::Reservation>,
+        item: &str,
+        work: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         let draft = Arc::new(Mutex::new(Draft {
+            reservation,
             action: Some(self.action),
             ctx: self.ctx.clone(),
             item_name: Some(item.to_owned()),
@@ -894,8 +1026,15 @@ impl ItemEvents {
                 .get_or_insert((Outcome::Failed, "failed".to_owned()));
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
         };
+        let reservation = d.reservation.take();
         if let Some(ev) = finish(d, status) {
-            record_to(ev, self.sink.as_deref(), observer.as_deref());
+            record_with(
+                reservation,
+                ev,
+                self.sink.as_deref(),
+                observer.as_deref(),
+                &Facts::default(),
+            );
         }
         res
     }
@@ -918,6 +1057,12 @@ impl ItemEvents {
     }
 }
 
+/// A number no other request in this process has.
+fn next_request() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Middleware, outside everything but the request log: hold a draft for
 /// the request and write its event when the request finishes, if the
 /// request was for an audited action.
@@ -931,6 +1076,7 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
             client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
                 .map(|ip| ip.to_string()),
             user_agent: user_agent(req.headers()),
+            request: Some(next_request()),
             observer: state.audit_observer(),
             ..DraftContext::default()
         },
@@ -949,12 +1095,14 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let session = d.session.take();
     let watched = d.watched.take();
     let changed = std::mem::take(&mut d.changed);
+    let unsure = std::mem::take(&mut d.unsure);
     let reservation = d.reservation.take();
     if let Some(ev) = finish(d, res.status()) {
         let facts = Facts {
             session: session.as_ref(),
             watched: watched.as_ref(),
             changed: &changed,
+            unsure: &unsure,
         };
         record_with(
             reservation,
@@ -982,6 +1130,10 @@ impl Drop for Pending {
             return;
         }
         let mut d = std::mem::take(&mut *lock(&self.draft));
+        // The draft here is the item's; the request's own is around it.
+        if d.in_doubt {
+            note(|request| request.in_doubt = true);
+        }
         let observer = d.ctx.observer.take();
         let reservation = d.reservation.take();
         if let Some(ev) = finish_cancelled(d) {
@@ -1000,7 +1152,7 @@ impl Drop for Pending {
 /// `cancelled`, unless a guard had already said how it ended.
 fn finish_cancelled(mut d: Draft) -> Option<AuditEvent> {
     d.outcome
-        .get_or_insert((Outcome::Failed, "cancelled".to_owned()));
+        .get_or_insert((Outcome::Failed, CANCELLED.to_owned()));
     finish(d, axum::http::StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -1011,10 +1163,13 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     let (outcome, reason_code) = match (d.outcome, d.azure) {
         (Some((o, r)), _) => (o, (!r.is_empty()).then_some(r)),
         _ if status.is_success() || status.is_redirection() => (Outcome::Success, None),
-        (None, Some((o, r))) => (o, Some(r)),
-        (None, None) if status == axum::http::StatusCode::GATEWAY_TIMEOUT => {
+        // Sent, and cut off before the answer: it may have been done.
+        (None, Some((o, r))) if r == OUTCOME_UNKNOWN => (o, Some(r)),
+        // Out of time, whatever a call before that had said.
+        _ if status == axum::http::StatusCode::GATEWAY_TIMEOUT => {
             (Outcome::Failed, Some("timeout".into()))
         }
+        (None, Some((o, r))) => (o, Some(r)),
         (None, None) if status.is_server_error() => (Outcome::Failed, Some("server_error".into())),
         (None, None) => (
             Outcome::Refused,
@@ -1049,13 +1204,15 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     ev.share_principal_type = d.share_principal_type;
     ev.share_until = d.share_until;
     ev.share_path = d.share_path;
+    ev.request = d.ctx.request;
     Some(ev)
 }
 
 /// The browser's address. With `hops` set, the address that many entries
 /// from the right of `X-Forwarded-For`, which the proxies in front of
 /// Keyring added. Otherwise, or if that entry isn't an address, the socket
-/// peer (the proxy itself, behind one).
+/// peer (the proxy itself, behind one). An entry the browser sent keeps its
+/// place whatever bytes are in it, so it can't hide the ones after it.
 pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, hops: u8) -> Option<IpAddr> {
     if hops == 0 {
         return peer;
@@ -1063,9 +1220,8 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, hops: u8) -> Option<
     let entries: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(str::trim)
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .map(|e| std::str::from_utf8(e).unwrap_or_default().trim())
         .collect();
     let hops = usize::from(hops);
     entries
@@ -1154,6 +1310,33 @@ mod tests {
 
     use super::*;
 
+    /// Outside a request there is no change it could be about.
+    /// The page shows `invalid_grant (AADSTS53003)`. The log keeps the part
+    /// that tells a policy from a broken app registration.
+    #[test]
+    fn entras_refusals_are_logged_by_their_number() {
+        for (shown, logged) in [
+            ("invalid_grant (AADSTS53003)", "AADSTS53003"),
+            ("invalid_client (AADSTS7000215)", "AADSTS7000215"),
+            ("invalid_resource", "invalid_resource"),
+        ] {
+            for e in [
+                TokenError::PolicyNotMet { code: shown.into() },
+                TokenError::Refused { code: shown.into() },
+            ] {
+                let (outcome, code) = of_azure_error(&AzureError::Token(e));
+                assert_eq!(outcome, Outcome::Denied);
+                assert_eq!(safe_code(&code), logged);
+            }
+        }
+    }
+
+    #[test]
+    fn no_request_has_no_unknown_outcome() {
+        note_outcome_unknown();
+        assert!(!is_outcome_unknown());
+    }
+
     #[test]
     fn action_names_are_dotted_and_unique() {
         let names: std::collections::BTreeSet<&str> =
@@ -1230,6 +1413,51 @@ mod tests {
         assert_eq!(client_ip(&HeaderMap::new(), peer, 1), peer);
     }
 
+    /// Whatever the browser sends, the address is the one the outermost of
+    /// Keyring's own proxies saw. Each proxy adds the address it was called
+    /// from, to the header it got or as one more.
+    #[test]
+    fn nothing_a_browser_sends_changes_its_address() {
+        let peer = Some("10.0.0.9".parse().unwrap());
+        for seed in 0..2_000 {
+            let mut rng = crate::test_rng::Rng(seed);
+            let mut headers: Vec<Vec<u8>> = (0..rng.next(3))
+                .map(|_| match rng.next(3) {
+                    0 => rng.bytes(12),
+                    1 => rng
+                        .text(&["1.2.3.4", ",", " ", "é", ":", "\"", "[::1]"], 6)
+                        .into(),
+                    _ => b"\xff".to_vec(),
+                })
+                .map(|v| v.into_iter().filter(|b| *b >= 32 && *b != 127).collect())
+                .collect();
+            let hops = 1 + rng.next(3);
+            let browser = format!("203.0.113.{}", rng.next(256));
+            for hop in 0..hops {
+                let from = if hop == 0 {
+                    browser.clone()
+                } else {
+                    format!("10.1.0.{hop}")
+                };
+                match headers.last_mut() {
+                    Some(last) if rng.next(4) > 0 => {
+                        last.extend_from_slice(format!(", {from}").as_bytes());
+                    }
+                    _ => headers.push(from.into_bytes()),
+                }
+            }
+            let mut h = HeaderMap::new();
+            for v in &headers {
+                h.append("x-forwarded-for", HeaderValue::from_bytes(v).unwrap());
+            }
+            assert_eq!(
+                client_ip(&h, peer, hops as u8),
+                browser.parse().ok(),
+                "seed {seed}: {h:?}"
+            );
+        }
+    }
+
     #[test]
     fn user_agent_is_cut() {
         let mut h = HeaderMap::new();
@@ -1266,6 +1494,16 @@ mod tests {
         let ev = finish(d, StatusCode::UNPROCESSABLE_ENTITY).unwrap();
         assert_eq!(ev.outcome, Outcome::Refused);
         assert_eq!(ev.reason_code.as_deref(), Some("typed_name_mismatch"));
+        // Out of time is what ended it, not a call that had failed before.
+        let mut d = draft(Some(Action::SecretCopyRead));
+        d.azure = Some((Outcome::Failed, "SecretNotFound".into()));
+        let ev = finish(d, StatusCode::GATEWAY_TIMEOUT).unwrap();
+        assert_eq!(ev.reason_code.as_deref(), Some("timeout"));
+        // Unless a change was with Azure at the time.
+        let mut d = draft(Some(Action::SecretDelete));
+        d.azure = Some((Outcome::Failed, OUTCOME_UNKNOWN.into()));
+        let ev = finish(d, StatusCode::GATEWAY_TIMEOUT).unwrap();
+        assert_eq!(ev.reason_code.as_deref(), Some(OUTCOME_UNKNOWN));
         // A failed Azure call the handler got past doesn't count.
         let mut d = draft(Some(Action::SecretCreate));
         d.azure = Some((Outcome::Failed, "SecretNotFound".into()));

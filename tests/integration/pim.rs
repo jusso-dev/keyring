@@ -17,7 +17,11 @@ const REVEAL: &str = "/v/kv-test/secrets/db-password/reveal";
 const FORM: &str = "/v/kv-test/my-access/activate";
 
 async fn world() -> support::World {
-    let w = support::world().await;
+    ready(support::world().await)
+}
+
+/// `w` with a vault Azure lists and a secret in it.
+fn ready(w: support::World) -> support::World {
     *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
     w.kv.state.put("db-password", "VALUE-1");
     w
@@ -73,6 +77,139 @@ fn form_fields<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     f
 }
 
+/// The roles a 403 page offers, least first, by GUID.
+const ROLES: [(&str, &str); 7] = [
+    ("Key Vault Reader", "21090545-7ca7-4776-b22c-e363652d74d2"),
+    ("Key Vault Secrets User", SECRETS_USER),
+    (
+        "Key Vault Certificate User",
+        "db79e9a7-68ee-4b58-9aeb-b90e7c24fcba",
+    ),
+    (
+        "Key Vault Secrets Officer",
+        "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
+    ),
+    ("Key Vault Certificates Officer", support::CERT_OFFICER),
+    (
+        "Key Vault Crypto Officer",
+        "14b46e9e-c2b7-41b4-b07b-48a6ebf60603",
+    ),
+    (
+        "Key Vault Administrator",
+        "00482a5a-887f-4fb3-b363-3b7fe8e74483",
+    ),
+];
+
+fn allows(role: &str, action: &str) -> bool {
+    support::role_data_actions(role).0.iter().any(|a| {
+        let mut parts = a.split('*');
+        let (start, end) = (parts.next().unwrap(), parts.next());
+        end.map_or(a == action, |e| {
+            action.starts_with(start) && action.ends_with(e)
+        })
+    })
+}
+
+/// Being eligible for a role that allows more than the page needs still
+/// lifts the refusal, so it is offered, but only when the smaller one isn't
+/// there. What each role allows comes from Microsoft's definitions. The
+/// Administrator role isn't one Keyring turns on.
+#[tokio::test]
+async fn a_larger_role_that_covers_it_is_offered_when_the_named_one_isnt_there() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let base = "Microsoft.KeyVault/vaults";
+    let read_values: &[&str] = &["secrets/getSecret/action", "secrets/readMetadata/action"];
+    for (path, named, needs) in [
+        ("secrets", "Key Vault Secrets User", read_values),
+        ("secrets/-/deleted", "Key Vault Secrets User", read_values),
+        (
+            "secrets/-/deleted/old-secret",
+            "Key Vault Secrets User",
+            read_values,
+        ),
+        ("certificates", "Key Vault Reader", &["certificates/read"]),
+        (
+            "certificates/-/deleted",
+            "Key Vault Reader",
+            &["certificates/read"],
+        ),
+        ("keys", "Key Vault Reader", &["keys/read"]),
+        ("keys/-/deleted", "Key Vault Reader", &["keys/read"]),
+        (
+            "secrets/-/deleted/old-secret/purge",
+            "Key Vault Secrets Officer",
+            &["secrets/purge/action"],
+        ),
+    ] {
+        let covers = |role: &str| needs.iter().all(|n| allows(role, &format!("{base}/{n}")));
+        assert!(covers(named), "{path}");
+        let eligible = |roles: &[(&str, &str)]| {
+            w.arm.state.authz.lock().unwrap().pim.eligible = roles
+                .iter()
+                .map(|(_, id)| (RG.into(), (*id).into(), SCHEDULE.into()))
+                .collect();
+        };
+        let page = format!("/v/kv-test/{path}");
+        for (role, id) in ROLES {
+            eligible(&[(role, id)]);
+            let (status, html) = w.page(&page).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+            assert!(
+                html.contains(&format!("the {named} role")),
+                "{path}: {html}"
+            );
+            let offered = html.contains(&format!("role={id}"));
+            let expected = covers(role) && role != "Key Vault Administrator";
+            assert_eq!(offered, expected, "{path}: {role}: {html}");
+            assert_eq!(
+                html.contains(&format!("eligible for {role} through")),
+                offered
+            );
+        }
+        // With all of them, the one the page names.
+        eligible(&ROLES);
+        let (_, html) = w.page(&page).await;
+        let id = ROLES.iter().find(|(r, _)| *r == named).unwrap().1;
+        assert!(html.contains(&format!("role={id}")), "{path}: {html}");
+    }
+}
+
+/// Among larger roles that would do: the one that reaches least, then the
+/// one that doesn't read secret values as well.
+#[tokio::test]
+async fn of_the_larger_roles_the_nearest_is_offered_then_the_least() {
+    let sub = "/subscriptions/sub-a";
+    let id = |role: &str| ROLES.iter().find(|(r, _)| *r == role).unwrap().1;
+    let (user, secrets, certs, keys) = (
+        "Key Vault Certificate User",
+        "Key Vault Secrets Officer",
+        "Key Vault Certificates Officer",
+        "Key Vault Crypto Officer",
+    );
+    let w = world().await;
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    for (list, eligible, offered) in [
+        ("secrets", [(sub, user), (RG, secrets)], secrets),
+        ("secrets", [(RG, secrets), (RG, user)], user),
+        ("certificates", [(RG, user), (RG, certs)], certs),
+        ("certificates", [(RG, user), (sub, certs)], user),
+        ("keys", [(RG, user), (RG, keys)], keys),
+        ("keys", [(sub, keys), (sub, secrets)], keys),
+    ] {
+        w.arm.state.authz.lock().unwrap().pim.eligible = eligible
+            .iter()
+            .map(|(scope, role)| ((*scope).into(), id(role).into(), SCHEDULE.into()))
+            .collect();
+        let (_, html) = w.page(&format!("/v/kv-test/{list}")).await;
+        assert!(
+            html.contains(&format!(">Activate {offered}</a>")),
+            "{list} {eligible:?}: {html}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn without_eligibility_the_403_page_is_unchanged() {
     let w = world().await;
@@ -123,6 +260,24 @@ async fn without_eligibility_the_403_page_is_unchanged() {
     assert_eq!(refused_page(&w).await, before, "another scope");
     assert!(!before.contains("Activate"));
     assert!(puts(&w).is_empty());
+}
+
+/// As a share: a role can't be turned on without the MFA Azure asks for.
+#[tokio::test]
+async fn azures_own_demand_for_mfa_leads_to_that_sign_in() {
+    use support::fault::{Broken, Fault, MFA_WANTED};
+    let w = eligible(pim_rules("PT7H", true, false, false)).await;
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::writes(Broken::WantsMfa(403)));
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let html = body_text(res).await;
+    assert!(html.contains(">Sign in again</a>"), "{html}");
+    let id = w.cookie.split('=').nth(1).unwrap();
+    let asked = w.state.sessions.get(id).unwrap().recovery().unwrap();
+    assert_eq!(
+        (asked.claims.as_deref(), asked.mfa),
+        (Some(MFA_WANTED), true)
+    );
 }
 
 #[tokio::test]
@@ -221,6 +376,8 @@ async fn approval_needed() {
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
     assert!(html.contains("Waiting for approval"), "{html}");
+    assert!(html.contains("is waiting for approval. PIM turns it on"));
+    assert!(!html.contains("PIM is still working on"), "{html}");
     assert!(html.contains("kv-approvers (Group)"));
     assert!(html.contains("portal.azure.com"));
     // My access reads it back from ARM: nothing kept by Keyring.
@@ -358,6 +515,22 @@ async fn request_refused() {
     let html = body_text(w.post(FORM, &form_fields(&[])).await).await;
     assert!(html.contains("Nothing was turned on"), "{html}");
 
+    // A word Keyring doesn't know is neither a yes nor a no.
+    for unknown in [
+        serde_json::json!({"properties": {"status": "SomethingNew"}}),
+        serde_json::json!({"properties": {}}),
+        serde_json::json!({}),
+    ] {
+        reply(&w, 201, unknown.clone());
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{unknown}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("Keyring can&#39;t tell if the role was turned on"),
+            "{unknown}: {html}"
+        );
+    }
+
     // A policy rule ARM names puts the person back on the form.
     reply(
         &w,
@@ -372,6 +545,228 @@ async fn request_refused() {
             .await
             .contains("won&#39;t allow this role for that long")
     );
+}
+
+/// PIM's own rules, when it checks something the form's copy of them didn't:
+/// each puts the person back on the form, on the field to change.
+#[tokio::test]
+async fn each_rule_pim_names_lands_on_its_field() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    for (rule, field, text) in [
+        ("ExpirationRule", "minutes", "Pick a shorter time."),
+        ("JustificationRule", "justification", "PIM wants a reason"),
+        (
+            "TicketingRule",
+            "ticket_number",
+            "PIM wants a ticket number",
+        ),
+        ("MfaRule", "minutes", "multifactor authentication"),
+    ] {
+        reply(
+            &w,
+            400,
+            serde_json::json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed",
+            "message": format!("The following policy rules failed: [\"{rule}\"]")}}),
+        );
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{rule}");
+        let html = body_text(res).await;
+        assert!(html.contains(text), "{rule}");
+        assert!(html.contains(&format!("id=\"{field}-error\"")), "{rule}");
+        assert!(!html.contains(rule), "never Azure's message");
+        assert!(html.contains("Fixing INC-42"), "what was typed is kept");
+        let way_on = html.split("href=\"/auth/sign-in?return_to=").nth(1);
+        assert_eq!(way_on.is_some(), rule == "MfaRule", "{rule}: {html}");
+        if let Some(back) = way_on {
+            // To the form for the same role, not to the address it was sent to.
+            let back = back.split('"').next().unwrap();
+            let to = format!("x?to={}", back.replace("&#38;", "&"));
+            let base = url::Url::parse("http://k/").unwrap();
+            let to = base.join(&to).unwrap();
+            let to = to.query_pairs().next().unwrap().1.into_owned();
+            let (status, html) = w.page(&to).await;
+            assert_eq!(status, StatusCode::OK, "{to}");
+            assert!(html.contains("Key Vault Secrets User"), "{to}: {html}");
+        }
+    }
+    // For MFA, the page leads to a sign-in that asks for it.
+    let res = w.get("/auth/start?return_to=%2F").await;
+    let url = support::location(&res);
+    assert!(url.contains("claims=") && url.contains("mfa"), "{url}");
+    // One that isn't the form's to fix ends on the result page.
+    reply(
+        &w,
+        400,
+        serde_json::json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed",
+        "message": "The following policy rules failed: [\"EligibilityRule\"]"}}),
+    );
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(body_text(res).await.contains("Nothing was turned on"));
+}
+
+/// The page somebody came from has its button back as soon as the role is on,
+/// though what Keyring knew of their roles is minutes old by then.
+#[tokio::test]
+async fn a_role_that_was_turned_on_shows_on_the_page_they_came_from() {
+    let already = serde_json::json!({"error": {"code": "RoleAssignmentExists", "message": "x"}});
+    for reply_with in [None, Some(already)] {
+        let w = eligible(pim_rules("PT8H", true, false, false)).await;
+        *w.kv.state.fail.lock().unwrap() = None;
+        let may = |roles: &[&str]| {
+            let all = roles
+                .iter()
+                .map(|r| support::role_data_actions(r))
+                .collect();
+            w.arm.state.authz.lock().unwrap().permissions = Some(all);
+        };
+        let shown = async || w.page("/v/kv-test/secrets/db-password").await.1;
+        may(&["Key Vault Reader"]);
+        assert!(shown().await.contains("id=\"reveal-needs\""));
+        may(&["Key Vault Reader", "Key Vault Secrets User"]);
+        assert!(shown().await.contains("id=\"reveal-needs\""), "still kept");
+        if let Some(body) = &reply_with {
+            reply(&w, 400, body.clone());
+        }
+        let res = w.post(FORM, &form_fields(&[])).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            !shown().await.contains("id=\"reveal-needs\""),
+            "{reply_with:?}"
+        );
+    }
+}
+
+/// What the form itself refuses, before anything is sent to PIM.
+#[tokio::test]
+async fn the_form_checks_the_reason_and_the_ticket() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let long = "x".repeat(65);
+    for (extra, field, text) in [
+        (
+            vec![("justification", "")],
+            "justification",
+            "Say why you need the role",
+        ),
+        (vec![("justification", "abc")], "justification", "5 to 200"),
+        (
+            vec![("ticket_system", "ServiceNow")],
+            "ticket_number",
+            "Give the ticket number as well as the system.",
+        ),
+        (
+            vec![("ticket_system", long.as_str()), ("ticket_number", "1")],
+            "ticket_system",
+            "Use up to 64 characters",
+        ),
+        (
+            vec![("ticket_number", long.as_str())],
+            "ticket_number",
+            "Use up to 64 characters",
+        ),
+    ] {
+        let res = w
+            .post(
+                FORM,
+                &form_fields(&[&[("minutes", "120")], &extra[..]].concat()),
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{extra:?}");
+        let html = body_text(res).await;
+        assert!(html.contains(text), "{extra:?}");
+        assert!(html.contains(&format!("id=\"{field}-error\"")), "{extra:?}");
+        assert_eq!(
+            html.matches("<p class=\"field-error\"").count(),
+            1,
+            "{extra:?}: only the one field"
+        );
+        assert!(
+            html.contains("<option value=\"120\" selected>"),
+            "the time picked is kept"
+        );
+        assert_eq!(html.matches(" selected>").count(), 1);
+    }
+    assert!(puts(&w).is_empty());
+    // PIM that doesn't ask for a reason gets none.
+    let w = eligible(pim_rules("PT8H", false, false, false)).await;
+    let res = w.post(FORM, &form_fields(&[("justification", "")])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("is on for the vault&#39;s whole resource group for 1 hour."),
+        "{html}"
+    );
+    assert!(!html.contains("already on"));
+}
+
+/// A server error or a dropped connection after the request was sent says
+/// nothing about whether PIM acted on it.
+#[tokio::test]
+async fn no_clear_answer_from_pim_is_not_called_a_failure() {
+    let mut w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let error = serde_json::json!({"error": {"code": "InternalServerError", "message": "private"}});
+    reply(&w, 500, error.clone());
+    let res = w.post(FORM, &form_fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Keyring can&#39;t tell if the role was turned on"),
+        "{html}"
+    );
+    assert!(html.contains("href=\"/v/kv-test/my-access\">Open My access</a>"));
+    assert!(!html.contains("private"));
+
+    w.arm.state.authz.lock().unwrap().pim.active = vec![(
+        VAULT.into(),
+        SECRETS_USER.into(),
+        "Activated".into(),
+        Some(support::rfc3339_utc(support::now_unix() + 3600)),
+    )];
+    let off = [("role", SECRETS_USER), ("scope", VAULT)];
+    let res = w.post("/v/kv-test/my-access/deactivate", &off).await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Keyring can&#39;t tell if the role was turned off"),
+        "{html}"
+    );
+    // A refusal is a refusal, and says so on My access. Waiting is neither.
+    let signed_in = w.cookie.clone();
+    for (status, body, says) in [
+        (
+            403,
+            serde_json::json!({"error": {"code": "AuthorizationFailed", "message": "private"}}),
+            "PIM didn&#39;t turn the role off. Azure gave the code AuthorizationFailed.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "Denied"}}),
+            "PIM didn&#39;t turn the role off. It answered Denied.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "PendingApproval"}}),
+            "Someone has to approve it first, so the role is still on.",
+        ),
+        (
+            201,
+            serde_json::json!({"properties": {"status": "Revoked"}}),
+            "Role turned off.",
+        ),
+        (
+            400,
+            serde_json::json!({"error": {"code": "ActiveDurationTooShort", "message": "x"}}),
+            "PIM keeps a role on for its first five minutes, so it&#39;s still on.",
+        ),
+    ] {
+        reply(&w, status, body);
+        let res = w.post("/v/kv-test/my-access/deactivate", &off).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let flash = support::flash_cookie(&res).expect("a message");
+        w.cookie = format!("{signed_in}; {flash}");
+        let (_, html) = w.page("/v/kv-test/my-access").await;
+        assert!(html.contains(says), "{html}");
+    }
 }
 
 #[tokio::test]
@@ -841,6 +1236,14 @@ async fn an_acrs_challenge_with_step_up_set() {
         "the justification isn't carried into the sign-in link"
     );
     assert_eq!(puts(&w).len(), 1, "one request, refused by PIM");
+    // The new sign-in takes the place of this one, so it asks for both: for
+    // PIM's alone, the form would ask for a step-up again, and so on.
+    let res = w.get("/auth/start?return_to=%2F").await;
+    let url = url::Url::parse(&location(&res)).unwrap();
+    let claims = url.query_pairs().find(|(k, _)| k == "claims").unwrap().1;
+    let claims: serde_json::Value = serde_json::from_str(&claims).unwrap();
+    assert_eq!(claims["access_token"]["acrs"]["value"], "c2");
+    assert_eq!(claims["id_token"]["acrs"]["value"], "c1");
 }
 
 /// A second schedule, for the same role at the subscription.
@@ -866,6 +1269,17 @@ async fn activation_is_tied_to_the_eligibility_the_form_showed() {
     let schedule = hidden_value(&form, "schedule").unwrap();
     assert_eq!(scope.to_lowercase(), VAULT.to_lowercase());
     assert!(form.contains("the vault kv-test"), "{form}");
+
+    // A link made for one that has gone opens on the nearest, and says so.
+    for (schedule, changed) in [(VAULT_SCHEDULE, false), ("/subscriptions/sub-a/gone", true)] {
+        let link = format!("{FORM}?role={SECRETS_USER}&scope={VAULT}&schedule={schedule}");
+        let (_, html) = w.page(&link).await;
+        assert_eq!(
+            html.contains("Your eligible roles changed"),
+            changed,
+            "{html}"
+        );
+    }
 
     // The vault eligibility goes before the form is posted. Only the
     // subscription is left: nothing is sent, and the form comes back
@@ -1018,7 +1432,78 @@ async fn already_on_names_no_duration() {
     let html = body_text(res).await;
     assert!(html.contains("This role is already on"), "{html}");
     assert!(html.contains("was already on"), "{html}");
+    // Azure says the same of one that is only now being turned off.
+    assert!(html.contains("Azure may still be ending it"), "{html}");
     assert!(!html.contains("for 1 hour"), "{html}");
+}
+
+/// Asked for twice, from two tabs or by two clicks.
+#[tokio::test]
+async fn a_role_asked_for_already_is_waiting_not_refused() {
+    for (status, code) in [
+        (400, "PendingRoleAssignmentRequest"),
+        (409, "RoleAssignmentRequestExists"),
+    ] {
+        for approval in [true, false] {
+            let w = eligible(pim_rules("PT8H", true, false, approval)).await;
+            reply(
+                &w,
+                status,
+                serde_json::json!({"error": {"code": code, "message": "x"}}),
+            );
+            let res = w.post(FORM, &form_fields(&[])).await;
+            assert_eq!(res.status(), StatusCode::OK, "{code}");
+            let html = body_text(res).await;
+            assert!(html.contains("You&#39;ve asked for this already"), "{html}");
+            assert_eq!(html.contains("is waiting for approval"), approval, "{html}");
+            assert_eq!(
+                html.contains("PIM is still working on"),
+                !approval,
+                "{html}"
+            );
+            assert!(!html.contains("refused"), "{html}");
+        }
+    }
+}
+
+/// What PIM's settings are isn't said when they couldn't be read.
+#[tokio::test]
+async fn settings_that_werent_read_are_not_guessed_at() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let (_, form) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert!(form.contains("as PIM allows for this role"), "{form}");
+    w.arm.state.authz.lock().unwrap().pim.policy_status = Some(500);
+    let (_, form) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    assert!(
+        form.contains("couldn't read this role's PIM settings"),
+        "{form}"
+    );
+    assert!(!form.contains("as PIM allows for this role"), "{form}");
+    let body =
+        serde_json::json!({"error": {"code": "RoleAssignmentRequestExists", "message": "x"}});
+    reply(&w, 409, body);
+    let html = body_text(w.post(FORM, &form_fields(&[])).await).await;
+    assert!(html.contains("You&#39;ve asked for this already"), "{html}");
+    assert!(html.contains("It may be waiting for approval"), "{html}");
+    assert!(!html.contains("is waiting for approval"), "{html}");
+}
+
+/// Azure keeps role assignments on a vault that goes by access policies, where
+/// they open nothing.
+#[tokio::test]
+async fn on_an_access_policy_vault_no_role_is_offered() {
+    for rbac in [true, false] {
+        let w = eligible(pim_rules("PT8H", true, false, false)).await;
+        *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", rbac)];
+        let (_, html) = w.page("/v/kv-test/my-access").await;
+        assert!(html.contains("Key Vault Secrets User"), "{html}");
+        assert_eq!(html.contains(">Activate</a>"), rbac, "{html}");
+        assert_eq!(
+            html.contains("none of the roles below opens"),
+            !rbac,
+            "{html}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1200,4 +1685,182 @@ async fn a_waiting_request_is_shown_when_eligibility_cannot_be_read() {
     assert!(waiting.contains("Key Vault Secrets User"), "{html}");
     assert_eq!(waiting.matches("<tr>").count(), 2, "header and one row");
     assert!(html.contains("portal.azure.com"));
+}
+
+/// What My access says when there is nothing odd about the roles, when one
+/// has yet to start, and when Azure won't list the active ones.
+#[tokio::test]
+async fn my_access_says_only_what_is_so() {
+    let w = world().await;
+    let (_, html) = w.page("/v/kv-test/my-access").await;
+    assert!(!html.contains("roles aren&#39;t shown"), "{html}");
+    let later = support::rfc3339_utc(support::now_unix() + 3 * 86_400);
+    let end = support::rfc3339_utc(support::now_unix() + 9 * 86_400);
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.active = vec![(
+            VAULT.into(),
+            SECRETS_USER.into(),
+            "Activated".into(),
+            Some(end),
+        )];
+        m.pim.active_starts = vec![Some(later)];
+        // The same request twice, as when somebody asks again.
+        let ask = |scope: &str| {
+            let waiting = "PendingApproval";
+            (
+                scope.to_owned(),
+                support::CERT_OFFICER.into(),
+                waiting.into(),
+            )
+        };
+        m.pim.pending = vec![ask(VAULT), ask(&VAULT.to_uppercase()), ask(RG)];
+    }
+    let (_, html) = w.page("/v/kv-test/my-access").await;
+    assert!(html.contains("Starting later"), "{html}");
+    assert!(!html.contains(">Deactivate</button>"), "{html}");
+    let waiting = html.split("Waiting for approval</h2>").nth(1).unwrap();
+    let rows = waiting.split("</table>").next().unwrap();
+    assert_eq!(rows.matches("<tr").count(), 1 + 2, "a head and two: {rows}");
+}
+
+/// Turning a role on or off is in the audit log as what PIM did about it,
+/// with the role, where it is, for how long, and why.
+#[tokio::test]
+async fn the_event_for_a_role_says_what_pim_did() {
+    use crate::audit_truth::{audited, events};
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = ready(audited(&ingest, &identity).await);
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.eligible = vec![(RG.into(), SECRETS_USER.into(), SCHEDULE.into())];
+        let rules = pim_rules("PT8H", true, true, false);
+        m.pim.policies.insert(SECRETS_USER.into(), rules);
+        let end = support::rfc3339_utc(support::now_unix() + 3600);
+        let on = (VAULT.into(), SECRETS_USER.into(), "Activated".into());
+        m.pim.active = vec![(on.0, on.1, on.2, Some(end))];
+    }
+    let is = |status: &str| serde_json::json!({"properties": {"status": status}});
+    let error = |code: &str| serde_json::json!({"error": {"code": code, "message": "x"}});
+    let on = form_fields(&[("ticket_system", "Jira"), ("ticket_number", "INC-42")]);
+    let off = vec![("role", SECRETS_USER), ("scope", VAULT)];
+    let unknown = keyring::audit::OUTCOME_UNKNOWN;
+    for (status, body, outcome, code) in [
+        (201, is("Provisioned"), "success", ""),
+        (201, is("PendingApproval"), "success", "PendingApproval"),
+        (201, is("Denied"), "denied", "Denied"),
+        (201, is("SomethingNew"), "failed", unknown),
+        (
+            403,
+            error("AuthorizationFailed"),
+            "denied",
+            "AuthorizationFailed",
+        ),
+        (500, error("InternalServerError"), "failed", unknown),
+    ] {
+        for (path, form, action) in [
+            (FORM, &on, "role.activate"),
+            ("/v/kv-test/my-access/deactivate", &off, "role.deactivate"),
+        ] {
+            let skip = ingest.state.rows().len();
+            reply(&w, status, body.clone());
+            w.post(path, form).await;
+            let rows = events(&w, &ingest, skip, 1).await;
+            let row = &rows[0];
+            let what = format!("{action} {status} {body}: {rows:#?}");
+            assert_eq!(rows.len(), 1, "{what}");
+            let text = |column: &str| row[column].as_str().unwrap_or_default();
+            assert_eq!(text("Action"), action, "{what}");
+            let ended = (text("Outcome"), text("ReasonCode"));
+            assert_eq!(ended, (outcome, code), "{what}");
+            assert_eq!(text("Role"), SECRETS_USER, "{what}");
+            assert_eq!(text("Vault"), "kv-test", "{what}");
+            assert_eq!(text("ActorObjectId"), support::USER_OID, "{what}");
+            if action == "role.activate" {
+                assert_eq!(text("RoleScope"), RG, "{what}");
+                assert_eq!(text("RoleDuration"), "PT1H", "{what}");
+                assert_eq!(text("Reason"), "Fixing INC-42 in production", "{what}");
+                assert_eq!(text("Ticket"), "Jira INC-42", "{what}");
+            } else {
+                assert_eq!(text("RoleScope"), VAULT, "{what}");
+            }
+        }
+    }
+    // A form about an eligibility that has changed asks PIM for nothing.
+    let skip = ingest.state.rows().len();
+    let sent = puts(&w).len();
+    let old = form_fields(&[("schedule", "/subscriptions/sub-a/gone")]);
+    w.post(FORM, &old).await;
+    let rows = events(&w, &ingest, skip, 1).await;
+    assert_eq!(rows[0]["Outcome"], "refused", "{rows:#?}");
+    assert_eq!(rows[0]["ReasonCode"], "eligibility_changed", "{rows:#?}");
+    assert_eq!(puts(&w).len(), sent);
+}
+
+/// With PIM's settings out of reach, the form asks for a reason, since PIM
+/// may want one, and offers an hour, or the most there is when that's less.
+#[tokio::test]
+async fn the_form_starts_at_an_hour_and_asks_for_a_reason_when_unsure() {
+    let link = format!("{FORM}?role={SECRETS_USER}");
+    for (longest, first) in [("PT8H", "60"), ("PT30M", "30")] {
+        let w = eligible(pim_rules(longest, true, false, false)).await;
+        let (_, html) = w.page(&link).await;
+        let picked = format!("<option value=\"{first}\" selected>");
+        assert!(html.contains(&picked), "{longest}: {html}");
+    }
+    let w = eligible(pim_rules("PT8H", false, false, false)).await;
+    w.arm.state.authz.lock().unwrap().pim.policies.clear();
+    let res = w.post(FORM, &form_fields(&[("justification", "")])).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("Say why you need the role"), "{html}");
+    assert!(puts(&w).is_empty());
+}
+
+/// A role that PIM refused can be asked for again from the same page. One
+/// that it took can't be asked for twice.
+#[tokio::test]
+async fn the_same_form_can_be_sent_again_only_after_a_refusal() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let (_, html) = w.page(&format!("{FORM}?role={SECRETS_USER}")).await;
+    let once = hidden_value(&html, "once").unwrap();
+    let form = form_fields(&[("once", &once)]);
+    let is = |status: &str| serde_json::json!({"properties": {"status": status}});
+    for (answer, says) in [
+        ("Denied", "refused"),
+        ("Provisioned", "is on for"),
+        ("Provisioned", "This form was sent already"),
+    ] {
+        reply(&w, 201, is(answer));
+        let html = body_text(w.post(FORM, &form).await).await;
+        assert!(html.contains(says), "{answer}: {html}");
+    }
+    assert_eq!(puts(&w).len(), 2);
+}
+
+/// An error from Azure isn't an answer. Someone whose roles couldn't be read
+/// isn't sent to ask for one that they may have.
+#[tokio::test]
+async fn roles_that_couldnt_be_read_arent_said_to_be_missing() {
+    let w = eligible(pim_rules("PT8H", true, false, false)).await;
+    let link = format!("{FORM}?role={SECRETS_USER}");
+    for (status, missing) in [(400, true), (403, true), (429, false), (500, false)] {
+        w.arm.state.authz.lock().unwrap().pim.eligible_status = Some(status);
+        let (_, asked) = w.page(&link).await;
+        let sent = body_text(w.post(FORM, &form_fields(&[])).await).await;
+        for html in [asked, sent] {
+            assert_eq!(
+                html.contains("Nothing to activate"),
+                missing,
+                "{status}: {html}"
+            );
+            let unread = "Keyring couldn&#39;t read your eligible roles";
+            assert_eq!(html.contains(unread), !missing, "{status}: {html}");
+            // Trying again is asking the same thing.
+            let again = html.contains(&format!("href=\"{FORM}?role={SECRETS_USER}"));
+            assert_eq!(again, !missing, "{status}: {html}");
+        }
+    }
+    assert!(puts(&w).is_empty());
 }

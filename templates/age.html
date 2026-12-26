@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{% block title %}Age - Keyring{% endblock %}
+{% block title %}Expiry by time since the value changed - Keyring{% endblock %}
 {% block content %}
 <div class="page-head">
-<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}{{ ui::crumb("/expiry", "Expiry") }}{{ ui::crumb_here("Age") }}</ol></nav>
-<div class="title-row"><h1>Age</h1></div>
-<p class="page-desc">Secrets, certificates and keys across your vaults, by how long since their value last changed. Only names and dates are read, never values.</p>
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb("/expiry", "Expiry") }}{{ ui::crumb_here("By time since the value changed") }}</ol></nav>
+<div class="title-row"><h1>Expiry</h1></div>
+<p class="page-desc">Secrets, certificates and keys across your vaults, by how long since their value last changed.</p>
 {% call ui::about() %}
 <p>The value last changed when the current version was made.</p>
 <p>Secrets and keys that belong to a certificate change with it, so only the certificate is listed, by its own current version.</p>
@@ -13,10 +13,10 @@
 </div>
 <nav aria-label="Expiry views"><p class="view-switch"><a href="/expiry">By expiry date</a> <a href="/expiry/age" aria-current="page">By time since the value changed</a></p></nav>
 
-<form class="filters" method="get" action="/expiry/age" role="search">
+<form class="filters" method="get" action="/expiry/age" role="search" aria-label="Filters">
   <div class="fpill"><label for="vault">Vault</label><select id="vault" name="vault">
       <option value="">All{% if capped %} (first {{ max_vaults }}){% endif %}</option>
-      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+      {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select></div>
   <div class="fpill"><label for="type">Type</label><select id="type" name="type">
       <option value="">Everything</option>
@@ -44,43 +44,45 @@
 <ul class="group-summary">
   {% for b in bands %}
   {% if b.count > 0 || b.band.slug() != "unknown" %}
-  <li>{% if b.count > 0 %}<a href="#band-{{ b.band.slug() }}"><span class="badge {{ b.band.css() }}">{{ b.count }}</span> {{ b.band.label() }}</a>{% else %}<span class="badge badge-muted">0</span> {{ b.band.label() }}{% endif %}</li>
+  <li>{% if b.count > 0 %}<a href="{% if b.rows.is_empty() %}{{ b.url }}{% else %}#band-{{ b.band.slug() }}{% endif %}"><span class="badge {{ b.band.css() }}">{{ self.least() }}{{ b.count }}</span> {{ b.band.label() }}</a>{% else %}<span class="badge badge-muted">{{ self.least() }}0</span> {{ b.band.label() }}{% endif %}</li>
   {% endif %}
   {% endfor %}
 </ul>
+{% if let Some(url) = all_url %}<p><a href="{{ url }}">Show every group</a></p>{% endif %}
 </nav>
 
-{% if unknown_vault %}
+{% if vault_names.is_empty() && skipped.is_empty() %}{% include "_no_vaults.html" %}
+{% elif unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ filter.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access. <a href="/expiry/age">Show all vaults</a></p></div>
 {% elif total == 0 %}
-<div class="empty-state"><p>Nothing to show. Either nothing matches the filters, or these vaults are empty.</p></div>
+<div class="empty-state"><p>{% if skipped.is_empty() %}Nothing to show. Either nothing matches the filters, or these vaults are empty.{% else %}Nothing to show from what could be read.{% endif %}</p></div>
 {% endif %}
 
 {% for b in bands %}
-{% if b.count > 0 %}
+{% if !b.rows.is_empty() %}
 <section aria-labelledby="band-{{ b.band.slug() }}">
-  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ b.count }})</span></h2>
+  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }}{% if b.disabled > 0 %}, {{ b.disabled }} disabled{% endif %})</span></h2>
   {% call ui::table_wrap("band-{}-caption"|format(b.band.slug())) %}
-  <table class="ledger one-line">
+  <table class="ledger one-line same-cols age-cols">
     <caption class="visually-hidden" id="band-{{ b.band.slug() }}-caption">Value changed {{ b.band.label()|lower }} ago</caption>
-    <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Vault</th><th scope="col">Value changed</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th><th scope="col"><span class="visually-hidden">Open</span></th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Value changed</th><th scope="col">Vault</th><th scope="col">Type</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th></tr></thead>
     <tbody>
       {% for r in b.rows %}
       <tr{% if !r.enabled %} class="row-muted"{% endif %}>
-        <th scope="row" class="item-name cell-fluid"><span class="name-badge"><span class="clip clip-lg">{{ r.name }}</span>{% if !r.enabled %} <span class="badge badge-muted">Disabled</span>{% endif %}</span></th>
-        <td>{{ r.kind.label() }}</td>
+        <th scope="row" class="item-name cell-fluid"><span class="name-badge"><a class="clip clip-lg" href="/v/{{ r.vault }}{{ r.kind.path() }}/{{ r.name }}">{{ r.name }}</a>{% if !r.enabled %} <span class="badge badge-muted">Disabled</span>{% endif %}</span></th>
+        <td class="cell-wrap">{#- The heading says as much, so a narrow table leaves the badge out. -#}{% call ui::changed(r.changed, r.note, r.stale, "badge badge-warn col-p2") %}{% endcall %}</td>
         <td class="item-name nowrap">{{ r.vault }}</td>
-        <td class="nowrap">{% call ui::changed(r.changed, r.note, r.stale) %}{% endcall %}</td>
+        <td>{{ r.kind.label() }}</td>
         <td class="owner-cell cell-fluid">{% call ui::owner_cell(r.owner) %}{% endcall %}</td>
         <td class="col-p3 cell-fluid"><span class="clip clip-md">{{ ui::or_none(r.tags) }}</span></td>
-        <td>
-          <a class="button button-small" href="/v/{{ r.vault }}{{ r.kind.path() }}/{{ r.name }}">Open<span class="visually-hidden"> {{ r.name }} in {{ r.vault }}</span></a>
-        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
   {% endcall %}
+  {% if let Some(pager) = b.pager %}{% include "_pager.html" %}{% elif b.count > b.rows.len() %}
+  <p class="pager"><span>The first {{ b.rows.len() }} of {{ self.least() }}{{ b.count }}.</span> <a href="{{ b.url }}">Show all<span class="visually-hidden">: {{ b.band.label() }}</span></a></p>
+  {%- endif %}
 </section>
 {% endif %}
 {% endfor %}

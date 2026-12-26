@@ -103,4 +103,194 @@ run "internal_and_zone_redundant" {
     condition     = azurerm_container_app_environment.this[0].internal_load_balancer_enabled
     error_message = "Internal ingress must be internal."
   }
+  assert {
+    condition     = one(azurerm_container_app_environment.this[0].workload_profile).workload_profile_type == "Consumption"
+    error_message = "Without a workload profile Azure wants an undelegated /23, not the delegated /27 the docs ask for."
+  }
+}
+
+run "private_config_vault_needs_a_way_in" {
+  command = plan
+  variables {
+    config_vault_private_endpoint_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "private_dns_is_for_internal_ingress" {
+  command = plan
+  variables {
+    private_dns_vnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v"
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "client_secret_entry_goes_in_two_steps" {
+  command = plan
+  variables {
+    use_federated_credential = true
+    keep_client_secret_entry = true
+  }
+  assert {
+    condition     = length([for s in azurerm_container_app.this[0].secret : s if s.name == "entra-client-secret"]) == 1
+    error_message = "The old revision still uses the entry, so Azure refuses to remove it."
+  }
+  assert {
+    condition     = length([for e in azurerm_container_app.this[0].template[0].container[0].env : e if e.name == "ENTRA_CLIENT_SECRET"]) == 0
+    error_message = "The new revision mustn't read the client secret."
+  }
+}
+
+run "a_short_name_is_refused" {
+  command = plan
+  variables {
+    name = "kr"
+  }
+  expect_failures = [var.name]
+}
+
+run "a_long_name_is_refused" {
+  command = plan
+  variables {
+    name = "keyring-for-everyone"
+  }
+  expect_failures = [var.name]
+}
+
+run "never_open_to_the_whole_internet" {
+  command = plan
+  variables {
+    allowed_ip_ranges = []
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "only_the_ranges_get_in" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["203.0.113.0/24", "10.1.0.0/16"]
+  }
+  assert {
+    condition     = join(" ", [for i in azurerm_container_app.this[0].ingress[0].ip_security_restriction : i.ip_address_range if i.action == "Allow"]) == "203.0.113.0/24 10.1.0.0/16" && length(azurerm_container_app.this[0].ingress[0].ip_security_restriction) == 2
+    error_message = "The ranges are the only rules: with an Allow rule Azure refuses the rest."
+  }
+  assert {
+    condition     = !azurerm_container_app.this[0].ingress[0].allow_insecure_connections
+    error_message = "Keyring is reached over HTTPS."
+  }
+}
+
+run "internal_ingress_needs_a_subnet" {
+  command = plan
+  variables {
+    ingress           = "internal"
+    allowed_ip_ranges = []
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "zone_redundancy_needs_a_subnet" {
+  command = plan
+  variables {
+    zone_redundant = true
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "ingress_is_one_of_two_words" {
+  command = plan
+  variables {
+    ingress = "public"
+  }
+  expect_failures = [var.ingress]
+}
+
+run "the_whole_internet_is_not_a_trusted_range" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "0.0.0.0/0"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "a_range_wider_than_16_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "10.0.0.0/15"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "two_ranges_in_one_entry_are_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "0.0.0.0/1,203.0.113.0/24"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "an_ipv6_range_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "2001:db8::/32"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "a_service_tag_is_not_a_range" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "AzureCloud"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "an_address_with_no_width_is_refused" {
+  command = plan
+  variables {
+    allowed_ip_ranges = ["198.51.100.0/24", "203.0.113.7"]
+  }
+  expect_failures = [var.allowed_ip_ranges]
+}
+
+run "two_replicas_need_a_shared_lock" {
+  command = plan
+  variables {
+    replicas = 2
+  }
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "no_replicas_is_refused" {
+  command = plan
+  variables {
+    replicas = 0
+  }
+  expect_failures = [var.replicas]
+}
+
+run "eleven_replicas_are_refused" {
+  command = plan
+  variables {
+    replicas           = 11
+    write_lock_account = "keyringlocks"
+  }
+  expect_failures = [var.replicas]
+}
+
+run "the_lock_account_is_a_storage_account_name" {
+  command = plan
+  variables {
+    write_lock_account = "Keyring-Locks"
+  }
+  expect_failures = [var.write_lock_account]
+}
+
+run "expiry_email_is_not_sent_from_here" {
+  command = plan
+  variables {
+    notify_domain = "AzureManaged"
+    notify_types  = "health, Expiry"
+  }
+  expect_failures = [azurerm_container_app_environment.this]
 }

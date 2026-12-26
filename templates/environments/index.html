@@ -5,9 +5,9 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Environments") }}</ol></nav>
 <div class="title-row"><h1>Environments</h1></div>
-<p class="page-desc">Compare secrets across environments side by side, spot missing or drifting credentials, and set separate values per environment. Only names and properties are read, never values.</p>
+<p class="page-desc">The same secrets in each environment: what is missing, and what differs.</p>
 {% if total_visible_vaults > 0 %}{% call ui::about() %}
-<p>Keyring groups vaults that share an ARM tag (<span class="mono">keyring-group</span>, <span class="mono">app</span>, <span class="mono">service</span>, <span class="mono">workload</span> or <span class="mono">system</span>) or a common prefix with an environment suffix such as <span class="mono">-dev</span>, <span class="mono">-test</span> and <span class="mono">-prod</span>. Environment labels come from the vault's <span class="mono">keyring-env</span>, <span class="mono">env</span>, <span class="mono">environment</span> or <span class="mono">stage</span> tag, or from the suffix.</p>
+<p>Keyring groups vaults that share an ARM tag (<span class="mono">keyring-group</span>, <span class="mono">app</span>, <span class="mono">application</span>, <span class="mono">service</span>, <span class="mono">workload</span> or <span class="mono">system</span>) or a common prefix with an environment suffix such as <span class="mono">-dev</span>, <span class="mono">-test</span> and <span class="mono">-prod</span>. Environment labels come from the vault's <span class="mono">keyring-env</span>, <span class="mono">env</span>, <span class="mono">environment</span> or <span class="mono">stage</span> tag, or from the suffix.</p>
 <p>You can also pick any vaults you can see (up to {{ max_vaults }}) under <strong>Choose vaults to compare</strong>. Every vault is read with your own Azure roles; a vault you can't read is shown as <strong>Not read</strong> rather than missing.</p>
 {% endcall %}{% endif %}
 </div>
@@ -18,13 +18,12 @@
   <p>Keyring lists the vaults your account can see in Azure. Ask your admin for the Reader role where your team's vaults live, plus Key Vault Reader on the vaults you want to compare.</p>
 </div>
 {% else %}
+{% if !columns.is_empty() %}
 <div class="commandbar">
-  {% if !columns.is_empty() %}
   <a class="button" href="{{ set_url }}">Set across environments</a>
   <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span>
-  {% endif %}
-  <span class="cmd-item">{{ ui::icon("vaults") }}<a class="button cmd" href="/vaults">Vaults</a></span>
 </div>
+{% endif %}
 
 {% if !groups.is_empty() %}
 <nav class="tabs" aria-label="Environment groups"><ul>
@@ -34,7 +33,7 @@
 </ul></nav>
 {% endif %}
 
-<details class="about">
+<details class="about about-pick">
   <summary>Choose vaults to compare (up to {{ max_vaults }})</summary>
   <form method="get" action="/environments" class="stacked">
     <fieldset>
@@ -43,7 +42,7 @@
         {% for vp in vault_picks %}
         <div class="checkbox">
           <input id="pick-vault-{{ vp.name }}" name="v" type="checkbox" value="{{ vp.name }}"{% if vp.selected %} checked{% endif %}>
-          <label for="pick-vault-{{ vp.name }}"><span class="item-name">{{ vp.name }}</span>{% if !vp.env.is_empty() %} <span class="badge {% if vp.env.is_production() %}badge-warn{% else %}badge-muted{% endif %}">{{ vp.env.name }}</span>{% endif %}</label>
+          <label for="pick-vault-{{ vp.name }}"><span class="item-name">{{ vp.name }}</span>{% if !vp.env.is_empty() %} <span class="muted">{{ vp.env.name }}</span>{% endif %}</label>
         </div>
         {% endfor %}
       </div>
@@ -54,8 +53,14 @@
   </form>
 </details>
 
-{% if capped %}
-<p class="notice notice-warn">Showing the first {{ max_vaults }} vaults in this selection. Use <strong>Choose vaults to compare</strong> to pick a different set.</p>
+{% if let Some(g) = no_group %}
+<p class="notice notice-warn">There's no group called <span class="item-name">{{ g }}</span> among the vaults you can see now. A group needs two vaults, so one of its may have been deleted or renamed, or you may have lost access to it.</p>
+{% endif %}
+{% if !not_visible.is_empty() %}
+<p class="notice notice-warn">Not compared, because {% if not_visible.len() == 1 %}it isn't one{% else %}they aren't any{% endif %} of the vaults you can see: {% for v in not_visible %}<span class="item-name">{{ v }}</span>{% if !loop.last %}, {% endif %}{% endfor %}. {% if not_visible.len() == 1 %}It{% else %}They{% endif %} may have been deleted or renamed, or you may have lost access.</p>
+{% endif %}
+{% if !past_the_cap.is_empty() %}
+<p class="notice notice-warn">Showing the first {{ max_vaults }} vaults in this selection. Not compared: {% for v in past_the_cap.iter().take(12) %}<span class="item-name">{{ v }}</span>{% if !loop.last %}, {% endif %}{% endfor %}{% if past_the_cap.len() > 12 %} and {{ past_the_cap.len() - 12 }} more{% endif %}. Use <strong>Choose vaults to compare</strong> to pick a different set.</p>
 {% endif %}
 
 {% if columns.is_empty() %}
@@ -71,20 +76,18 @@
 {% endfor %}
 
 <div class="tiles">
-  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}" href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">Total secrets</span></a>
-  <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}{% if counts.missing > 0 %} tile-error{% endif %}" href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
-  <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}{% if counts.attention > 0 %} tile-warn{% endif %}" href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
-  <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}{% if counts.drift > 0 %} tile-warn{% endif %}" href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
-  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}" href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">In sync</span></a>
+  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}"{% if query.parity.is_empty() %} aria-current="true"{% endif %} href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">Total secrets</span></a>
+  <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}"{% if query.parity == "missing" %} aria-current="true"{% endif %} href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
+  <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}"{% if query.parity == "attention" %} aria-current="true"{% endif %} href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
+  <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}"{% if query.parity == "drift" %} aria-current="true"{% endif %} href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
+  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">{% if self.all_read() %}In sync{% else %}In sync where read{% endif %}</span></a>
 </div>
 
-<form class="filters" method="get" action="/environments" role="search" data-live-filter="env-table">
-  <input type="hidden" name="vaults" value="{{ vaults_csv }}">
+<form class="filters" method="get" action="/environments" role="search" aria-label="Filters" data-live-filter="env-table">
+  {% if !asked.param.is_empty() %}<input type="hidden" name="{{ asked.param }}" value="{{ asked.value }}">{% endif %}
+  {% if !query.parity.is_empty() %}<input type="hidden" name="parity" value="{{ query.parity }}">{% endif %}
   <div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ query.q }}"{% call ui::ident() %}{% endcall %}></div>
   {% call ui::tag_filter(query.tag, tag_options) %}{% endcall %}
-  <div class="fpill"><label for="parity">Parity</label><select id="parity" name="parity">
-    {% for (val, label, sel) in self.parity_options() %}<option value="{{ val }}"{% if sel %} selected{% endif %}>{{ label }}</option>{% endfor %}
-  </select></div>
   {% call ui::mine_filter(query.mine_on()) %}{% endcall %}
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
@@ -94,8 +97,8 @@
 
 {% if rows.is_empty() %}
 <div class="empty-state">
-  {% if counts.total == 0 %}
-  <p><strong>No secrets found in the selected vaults.</strong></p>
+  {% if none_found %}
+  <p><strong>{% if self.all_read() %}No secrets found in the selected vaults.{% else %}No secrets found in what could be read.{% endif %}</strong></p>
   <p>Use <a href="{{ set_url }}">Set across environments</a> to add a secret with separate values in each environment.</p>
   {% else %}
   <p>No secrets match those filters. Try a shorter search or clear the filters.</p>
@@ -108,11 +111,11 @@
   <thead>
     <tr>
       <th scope="col">Secret</th>
-      <th scope="col">Parity</th>
+      <th scope="col" class="env-parity">Comparison</th>
       {% for col in columns %}
       <th scope="col">
         <a class="item-name" href="/v/{{ col.vault }}/secrets">{{ col.vault }}</a>
-        <div><span class="badge {% if col.env.is_production() %}badge-warn{% else %}badge-muted{% endif %}">{{ col.env.display() }}</span></div>
+        <div>{{ ui::env(col.env.display(), col.env.is_production()) }}</div>
       </th>
       {% endfor %}
       <th scope="col"><span class="visually-hidden">Actions</span></th>
@@ -121,9 +124,9 @@
   <tbody>
     {% for row in rows %}
     <tr data-filter-text="{{ row.filter_text }}">
-      <th scope="row" class="item-name">{{ row.name }}</th>
-      <td class="nowrap">
-        <span class="badge {{ row.parity.badge_class() }}">{{ row.parity.label() }}</span>
+      <th scope="row" class="item-name">{{ row.name }}{% if !row.drift_notes.is_empty() %}<span class="env-why muted small">{{ row.drift_summary() }}</span>{% endif %}</th>
+      <td class="nowrap env-parity">
+        {{ row.parity_label() }}
         {% if !row.drift_notes.is_empty() %}<div class="muted small">{{ row.drift_summary() }}</div>{% endif %}
       </td>
       {% for cell in row.cells %}
@@ -131,15 +134,17 @@
       <td class="env-cell">
         {% match cell %}
         {% when crate::environments::CellState::Present with (p) %}
-          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}</a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
-          {% if !p.changed.is_empty() %}<div class="muted small">Changed {{ p.changed }}</div>{% endif %}
+          <div><a href="/v/{{ col.vault }}/secrets/{{ row.name }}">{% call ui::status(p.enabled, p.is_expired(), p.is_expiring(), false, p.not_yet_valid, false) %}{% endcall %}{% if !p.changed.is_empty() %}<span class="env-changed">Changed {{ p.changed }}</span>{% endif %}<span class="visually-hidden">: open {{ row.name }} in {{ col.vault }}</span></a>{% if !p.stale.is_empty() %} <span class="badge badge-warn">{{ p.stale }}</span>{% endif %}</div>
           {% if !p.expires.is_empty() %}<div class="muted small">Expires {{ p.expires }}</div>{% endif %}
         {% when crate::environments::CellState::Missing %}
           <div><span class="badge badge-error">Missing</span></div>
           <div class="small env-cell-actions">
             <a href="{{ self.create_href(col.vault, row.name, row.type_slug) }}">Create<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>
-            {% if let Some(src) = row.copy_source %} · <a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ src }}</a>{% endif %}
+            {% if let Some(src) = row.copy_source %}<a href="{{ self.copy_href(src, row.name, col.vault) }}">Copy from {{ self.short_name(src) }}</a>{% endif %}
           </div>
+        {% when crate::environments::CellState::Managed %}
+          <a href="/v/{{ col.vault }}/certificates/{{ row.name }}">Certificate<span class="visually-hidden"> {{ row.name }} in {{ col.vault }}</span></a>
+          <div class="muted small">Holds this name</div>
         {% when crate::environments::CellState::NotRead %}
           <span class="muted">Not read</span>
         {% endmatch %}
@@ -151,7 +156,8 @@
   </tbody>
 </table>
 {% endcall %}
-<p class="muted" data-live-filter-empty role="status" hidden>No secrets match.</p>
+<p class="muted" data-live-filter-empty role="status" hidden>No secrets on this page match.</p>
+{% include "_pager.html" %}
 {% endif %}
 {% endif %}
 {% endif %}

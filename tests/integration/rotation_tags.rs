@@ -107,6 +107,18 @@ async fn hostile_tag_values_render_safely() {
     )));
 }
 
+/// `rotation=quarterly` is a plan someone wrote down, not a rotator's name:
+/// with nothing said about when or how it went, it is one tag among others.
+#[tokio::test]
+async fn a_rotation_tag_alone_isnt_read_as_a_rotators_name() {
+    let w = support::world().await;
+    tag(&w, "planned", &[("rotation", "quarterly")]);
+    let (_, html) = w.page("/v/kv-test/secrets/planned").await;
+    assert!(!html.contains("Rotated by"), "{html}");
+    assert!(!html.contains("<dt>Rotation</dt>"), "{html}");
+    assert!(html.contains("rotation=quarterly"), "{html}");
+}
+
 #[tokio::test]
 async fn expiry_dashboard_lists_failed_rotations() {
     let w = support::world().await;
@@ -134,7 +146,7 @@ async fn expiry_dashboard_lists_failed_rotations() {
     assert!(html.contains(r#"Rotation failed <span class="muted">(1)</span>"#));
     let section = html.split(r#"id="rotation-failed""#).nth(1).unwrap();
     let section = section.split("</section>").next().unwrap();
-    assert!(section.contains(r#">sql-login</span> <span class="badge badge-error">Failed</span>"#));
+    assert!(section.contains(r#">sql-login</a> <span class="badge badge-error">Failed</span>"#));
     assert!(section.contains(r#"<span class="clip clip-md">sql-rotator</span></td>"#));
     assert!(section.contains("2 Nov 2026"));
     assert!(!section.contains("storage-key"));

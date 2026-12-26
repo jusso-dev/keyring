@@ -2,7 +2,7 @@
 //!
 //! Like a certificate upload: the file is read into memory and shown as a
 //! preview of names (never values). The secrets wait in the server-side
-//! session, as [`Secret`]s that are zeroised when dropped, until the person
+//! session, as [`Secret`](crate::secret::Secret)s that are zeroised when dropped, until the person
 //! imports them, starts again, or 10 minutes pass. On import each one is
 //! written as the person, four at a time, and a results page shows what
 //! happened to each. There is deliberately no export.
@@ -24,12 +24,13 @@ use crate::auth::CurrentSession;
 use crate::auth::crypto::random_token;
 use crate::auth::session::{PendingImport, PendingSecret, SkippedSecret};
 use crate::azure::AzureError;
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, now_ts};
+use crate::azure::secrets::{Attributes, SecretItem, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::flash;
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, sent_already};
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::secrets::form::Properties;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
@@ -38,7 +39,8 @@ use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path};
 use super::import_file::{self, Format, MAX_FILE_BYTES, MAX_ROWS};
 use super::{api, current_vault};
 
-use crate::routes::batch::{self, Deadlines, Ran};
+use crate::azure::write_lock::NoClaim;
+use crate::routes::batch::{self, Deadlines, Failure, Ran};
 
 const IMPORT_PATH: &str = "/secrets/-/import";
 
@@ -82,6 +84,8 @@ pub(crate) struct PreviewRow {
     pub tags: Vec<(String, String)>,
     pub description: String,
     pub owner: crate::owner::Display,
+    /// It would be written without what follows a # on its line.
+    pub cut: bool,
 }
 
 impl PreviewRow {
@@ -124,7 +128,8 @@ pub(crate) enum Written {
     Failed,
     /// Not sent: Keyring ran out of time first.
     NotStarted,
-    /// Sent, but Keyring stopped waiting for the answer.
+    /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
+    /// no clear one.
     Unknown,
 }
 
@@ -149,6 +154,8 @@ struct ResultsPage {
     rows: Vec<ResultRow>,
     written: usize,
     not_written: usize,
+    /// Rows that may or may not have been written.
+    unknown: usize,
 }
 
 fn import_page(shell: Shell, vault: String, errors: FieldErrors) -> Response {
@@ -203,12 +210,13 @@ pub(crate) async fn cancel(
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    session.0.forget_pending_import();
-    Ok(flash::redirect_success(
-        &state,
-        &vault_path(&vault, IMPORT_PATH),
-        "Keyring has forgotten that file. Nothing was imported.",
-    ))
+    let said = if session.0.forget_pending_import() {
+        "Keyring has forgotten that file. Nothing was imported."
+    } else {
+        "Keyring had no file waiting. If you pressed Import before this, look for the secrets in the list before you import them again."
+    };
+    let form = vault_path(&vault, IMPORT_PATH);
+    Ok(flash::redirect_success(&state, &form, said))
 }
 
 /// The posted form. The file is wiped when dropped.
@@ -270,7 +278,8 @@ struct Existing {
 }
 
 async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
-    let (live_res, deleted_res) = tokio::join!(api.list(), api.list_deleted());
+    let deleted = api.soft_delete();
+    let (live_res, deleted_res) = tokio::join!(api.list(), deleted.list());
     let live = live_res?
         .into_iter()
         .map(|s| (s.name().to_ascii_lowercase(), s.managed.unwrap_or_default()))
@@ -279,13 +288,51 @@ async fn existing(api: &SecretsApi<'_>) -> Result<Existing, AzureError> {
     // it's refused, say so on the preview, and a blocked name is reported
     // when the import is tried.
     let deleted = match deleted_res {
-        Ok(d) => Some(d.iter().map(|s| s.name().to_ascii_lowercase()).collect()),
+        Ok(d) => Some(d.iter().map(|s| s.name.to_ascii_lowercase()).collect()),
         Err(e) => {
             tracing::warn!(error = %e, "couldn't list deleted secrets for an import preview");
             None
         }
     };
     Ok(Existing { live, deleted })
+}
+
+/// What matters about the secret a row's value would go onto.
+#[derive(Default)]
+struct There {
+    owned: bool,
+    disabled: bool,
+    /// The Keyring type it has. The file has one plain value, while whatever
+    /// reads this secret expects its fields.
+    typed: Option<String>,
+}
+
+impl There {
+    fn of(current: &SecretItem) -> Self {
+        let kind = crate::secret_types::classify(current.content_type.as_deref());
+        Self {
+            owned: crate::owner::owner_of(current.tags()).is_some(),
+            disabled: !current.attributes.is_enabled(),
+            typed: (kind != crate::secret_types::ContentKind::Plain).then(|| {
+                let t = current.content_type.as_deref().unwrap_or_default();
+                crate::secret_types::shown(t).to_owned()
+            }),
+        }
+    }
+
+    /// What a new version would change that the file doesn't say, or leave.
+    fn note(&self) -> String {
+        let mut says = Vec::new();
+        if let Some(t) = &self.typed {
+            says.push(format!(
+                "This is a {t} secret now. The import makes it a plain one, without its fields."
+            ));
+        }
+        if self.disabled {
+            says.push("It's disabled now, and stays disabled.".into());
+        }
+        says.join(" ")
+    }
 }
 
 pub(crate) async fn preview(
@@ -353,10 +400,8 @@ pub(crate) async fn preview(
                 let (state, session, vault) = (state.clone(), session.clone(), vault.clone());
                 tasks.spawn(async move {
                     let versions = api(&state, &session, &vault).versions(&name).await?;
-                    let owned = versions
-                        .first()
-                        .is_some_and(|v| crate::owner::owner_of(v.tags()).is_some());
-                    Ok::<_, AzureError>((key, head_stamp(&versions).map(|s| (s, owned))))
+                    let there = versions.first().map(There::of).unwrap_or_default();
+                    Ok::<_, AzureError>((key, head_stamp(&versions).map(|s| (s, there))))
                 });
             }
         }
@@ -391,7 +436,7 @@ pub(crate) async fn preview(
                 "This name belongs to a certificate. Change it through the certificate.".into(),
             ),
             (None, Some(false)) if !snapshots.contains_key(&key) => (Plan::Invalid, "The secret changed while preparing the preview. Preview it again.".into()),
-            (None, Some(false)) => (Plan::NewVersion, String::new()),
+            (None, Some(false)) => (Plan::NewVersion, snapshots[&key].1.note()),
             (None, None) if deleted => (
                 Plan::BlockedDeleted,
                 "A deleted secret with this name can still be recovered. Recover or purge it first, or rename this one.".into(),
@@ -410,7 +455,7 @@ pub(crate) async fn preview(
         } else if writes
             && rules.require
             && crate::owner::owner_of(&row.tags).is_none()
-            && !snapshots.get(&key).is_some_and(|(_, owned)| *owned)
+            && !snapshots.get(&key).is_some_and(|(_, there)| there.owned)
         {
             Some((crate::audit::Refusal::OwnerRequired, OWNER_PROBLEM))
         } else {
@@ -436,6 +481,7 @@ pub(crate) async fn preview(
             owner: crate::owner::Display::of_owner(
                 crate::owner::owner_of(&row.tags).unwrap_or_default(),
             ),
+            cut: row.cut && matches!(plan, Plan::New | Plan::NewVersion),
         });
         if matches!(plan, Plan::New | Plan::NewVersion) {
             pending.push(PendingSecret {
@@ -504,37 +550,41 @@ pub(crate) struct ConfirmForm {
     import_id: String,
 }
 
-/// Write each row with `write`, [`CONCURRENCY`] at a time, and say how each
+/// Write each row with `write`, [`batch::CONCURRENCY`] at a time, and say how each
 /// went, in the same order. A row whose write began writes one `secret.import`
 /// event (`cancelled` if Keyring stopped waiting for it). A row that never
 /// reached Key Vault, because no write could start before `start`, writes no
-/// event and is [`Written::NotStarted`]. Only a write cut off in flight is
-/// [`Written::Unknown`].
+/// event and is [`Written::NotStarted`]. Only a write cut off in flight, or
+/// one Key Vault gave no clear answer to, is [`Written::Unknown`].
 pub(crate) async fn write_rows<F, Fut>(
     rows: Vec<PendingSecret>,
     events: ItemEvents,
     deadlines: Deadlines,
+    stopping: &crate::serve::Stopping,
     write: F,
 ) -> Vec<(Written, String)>
 where
     F: Fn(PendingSecret) -> Fut + Clone + Send + 'static,
-    Fut: std::future::Future<Output = Result<(), AzureError>> + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), Failure>> + Send + 'static,
 {
-    let exists: Vec<bool> = rows.iter().map(|r| r.expected.is_some()).collect();
+    let rows_as_given: Vec<_> = rows
+        .iter()
+        .map(|r| (r.name.clone(), r.expected.is_some()))
+        .collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
-    batch::run_each(items, events, deadlines, write)
+    batch::run_each(items, events, deadlines, stopping, write)
         .await
         .into_iter()
-        .zip(exists)
-        .map(|(ran, exists)| match ran {
-            Ran::Done(res) => outcome_of(&res, exists),
+        .zip(rows_as_given)
+        .map(|(ran, (name, exists))| match ran {
+            Ran::Done(res) => outcome_of(&name, &res, exists),
             Ran::Unknown => (
                 Written::Unknown,
                 "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written.".into(),
             ),
             Ran::NotStarted => (
                 Written::NotStarted,
-                "Not sent: the import ran out of time. Import the rest in a smaller file.".into(),
+                "Not sent: the import ran out of time, or Keyring is restarting. Import the rest in a smaller file.".into(),
             ),
         })
         .collect()
@@ -568,14 +618,17 @@ pub(crate) fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Opti
     )
 }
 
-/// What one write came to, and the reason code for the results page.
-fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
+/// What writing `name` came to, and what the results page says of it.
+fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, String) {
+    let res = match res {
+        Ok(()) => Ok(()),
+        Err(Failure::InDoubt) => return (Written::Unknown, batch::in_doubt("secret")),
+        Err(Failure::NotDone(e)) => Err(e),
+    };
+    if let Some(claim) = res.err().and_then(NoClaim::of) {
+        return (Written::Failed, claim.says().into());
+    }
     match res {
-        Err(AzureError::Status { code: Some(code), .. })
-            if code == crate::azure::write_lock::UNAVAILABLE_CODE => (
-                Written::Failed,
-                crate::azure::write_lock::UNAVAILABLE_MESSAGE.into(),
-            ),
         Ok(()) if exists => (Written::NewVersion, String::new()),
         Ok(()) => (Written::Created, String::new()),
         Err(AzureError::Status { status: 422, code: Some(code), .. })
@@ -593,18 +646,24 @@ fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
             ),
         Err(AzureError::Status { status: 412, .. }) => (
             Written::Failed,
-            "The secret changed after preview. Review it again before importing.".into(),
+            "The secret has changed since the preview. Import the file again to see what it would do now.".into(),
         ),
-        Err(AzureError::Status { status: 409, .. }) => (
-            Written::BlockedDeleted,
-            "A deleted secret with this name can still be recovered, or is being recovered."
-                .into(),
-        ),
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let why = NotFree::of(e);
+            let written = match why {
+                NotFree::Deleted => Written::BlockedDeleted,
+                _ => Written::Failed,
+            };
+            (written, why.says(Kind::Secret, name))
+        }
+        Err(e) if e.blocked_by_network() => {
+            (Written::Failed, crate::azure::fanout::FIREWALL.to_owned())
+        }
         Err(AzureError::Status {
             status: 401 | 403, ..
         }) => (
             Written::Denied,
-            "Azure said you can't change secrets in this vault (Key Vault Secrets Officer).".into(),
+            "Azure said you can't change secrets in this vault. That needs the Key Vault Secrets Officer role, or an access policy that allows it.".into(),
         ),
         Err(AzureError::Status { status: 429, .. }) => (
             Written::Failed,
@@ -613,10 +672,7 @@ fn outcome_of(res: &Result<(), AzureError>, exists: bool) -> (Written, String) {
         Err(AzureError::Status { status, .. }) => {
             (Written::Failed, format!("Key Vault answered {status}."))
         }
-        Err(AzureError::Token(_)) => (
-            Written::Denied,
-            "Keyring couldn't get a token for Key Vault as you. Sign in again.".into(),
-        ),
+        Err(AzureError::Token(t)) => (Written::Failed, format!("{}.", t.in_short())),
         Err(_) => (Written::Failed, "Keyring couldn't reach Key Vault.".into()),
     }
 }
@@ -637,6 +693,12 @@ pub(crate) async fn confirm(
         .take_pending_import(&f.import_id)
         .filter(|u| u.vault == vault)
     else {
+        // The results reloaded, or gone back to. "Choose the file again" would
+        // have it imported twice.
+        if session.0.form_is_spent(&f.import_id) {
+            let secrets = vault_path(&vault, "/secrets");
+            return Err(sent_already(shell, (&secrets, "See the secrets")));
+        }
         crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
         return Err(PageError::new(
             shell,
@@ -649,6 +711,7 @@ pub(crate) async fn confirm(
         )
         .into());
     };
+    session.0.take_form(&import.id);
     let PendingImport { rows, skipped, .. } = import;
     // A row a Keyring-side rule refused gets its own `refused` event,
     // with the fixed reason code and nothing about the value or addresses.
@@ -669,6 +732,7 @@ pub(crate) async fn confirm(
         rows,
         events,
         Deadlines::STANDARD,
+        &state.stopping,
         move |row: PendingSecret| {
             let azure = azure.clone();
             let session = session_arc.clone();
@@ -684,28 +748,32 @@ pub(crate) async fn confirm(
                 // can't clear `keyring-reveal`.
                 // Key Vault may answer an unknown name with 404 or with
                 // an empty list: either way the name is free.
-                let guard = azure.writes.acquire(&api.vault_url, &row.name).await?;
+                let guard = azure
+                    .writes
+                    .acquire(&api.session.who(), &api.vault_url, &row.name)
+                    .await?;
                 let current = match api.versions(&row.name).await {
                     Ok(c) => c,
                     Err(AzureError::Status { status: 404, .. }) => Vec::new(),
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 };
-                if current.iter().any(|v| v.managed == Some(true))
-                    || head_stamp(&current) != row.expected
-                {
+                if is_managed(&current) || head_stamp(&current) != row.expected {
                     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-                    if current.is_empty() && api.get_deleted(&row.name).await.is_ok() {
+                    if current.is_empty() && api.soft_delete().get(&row.name).await.is_ok() {
+                        // What Key Vault would have said to the write.
                         return Err(AzureError::Status {
                             status: 409,
-                            code: None,
+                            code: Some("ObjectIsDeletedButRecoverable".into()),
                             message: None,
-                        });
+                        }
+                        .into());
                     }
                     return Err(AzureError::Status {
                         status: 412,
                         code: None,
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 let props = Properties {
                     content_type: row.content_type,
@@ -722,7 +790,8 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("DatesClash".into()),
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 if props.tags.len() > crate::routes::secrets::form::MAX_TAGS {
                     crate::audit::refuse(crate::audit::Refusal::TagLimit);
@@ -730,7 +799,8 @@ pub(crate) async fn confirm(
                         status: 422,
                         code: Some("TagLimit".into()),
                         message: None,
-                    });
+                    }
+                    .into());
                 }
                 let body = SetSecret {
                     value: row.value,
@@ -741,7 +811,11 @@ pub(crate) async fn confirm(
                     },
                     tags: Some(props.tags),
                 };
-                guard.write(api.set(&row.name, &body)).await.map(|_| ())
+                guard
+                    .write(api.set(&row.name, &body))
+                    .await
+                    .map(|_| ())
+                    .map_err(Failure::of_write)
             }
         },
     )
@@ -765,6 +839,7 @@ pub(crate) async fn confirm(
         why: s.reason,
     }));
 
+    let unknown = out.iter().filter(|r| r.result == Written::Unknown).count();
     // The request's own event says how the import as a whole went.
     if written < tried {
         let all_denied = out
@@ -776,7 +851,8 @@ pub(crate) async fn confirm(
         } else {
             Outcome::Failed
         };
-        let code = if written == 0 {
+        // One in doubt may have been, so that isn't none.
+        let code = if written + unknown == 0 {
             "none_written"
         } else {
             "partly_written"
@@ -784,7 +860,7 @@ pub(crate) async fn confirm(
         crate::audit::end(outcome, code);
     }
 
-    let not_written = out.len() - written;
+    let not_written = out.len() - written - unknown;
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -792,6 +868,7 @@ pub(crate) async fn confirm(
             rows: out,
             written,
             not_written,
+            unknown,
         })
         .into_response(),
     ))
@@ -832,6 +909,7 @@ mod tests {
                 start: Duration::from_millis(200),
                 stop: Duration::from_millis(500),
             },
+            &crate::serve::Stopping::default(),
             move |r: PendingSecret| {
                 calls.lock().unwrap().push(r.name.clone());
                 async {
@@ -870,13 +948,15 @@ mod tests {
             rows,
             ItemEvents::for_request(Action::SecretImport, None),
             Deadlines::STANDARD,
+            &crate::serve::Stopping::default(),
             |r: PendingSecret| async move {
                 if r.name == "s3" {
                     Err(AzureError::Status {
                         status: 403,
                         code: None,
                         message: None,
-                    })
+                    }
+                    .into())
                 } else {
                     Ok(())
                 }
@@ -897,21 +977,103 @@ mod tests {
         );
     }
 
+    /// Each way that one secret can go has its own result and its own words,
+    /// and none of them are Azure's.
     #[test]
     fn outcomes() {
-        let st = |status| {
-            Err(AzureError::Status {
-                status,
-                code: None,
-                message: Some("private detail".into()),
-            })
+        let azure = |status, code: &str| AzureError::Status {
+            status,
+            code: Some(code.into()),
+            message: Some("private detail".into()),
         };
-        assert_eq!(outcome_of(&Ok(()), false).0, Written::Created);
-        assert_eq!(outcome_of(&Ok(()), true).0, Written::NewVersion);
-        assert_eq!(outcome_of(&st(409), false).0, Written::BlockedDeleted);
-        assert_eq!(outcome_of(&st(403), false).0, Written::Denied);
-        let (r, why) = outcome_of(&st(500), false);
-        assert_eq!(r, Written::Failed);
+        let token = AzureError::Token(crate::azure::token::TokenError::SignInAgain);
+        for (error, written, says) in [
+            (
+                azure(409, "ObjectIsDeletedButRecoverable"),
+                Written::BlockedDeleted,
+                "called db is still being kept",
+            ),
+            (
+                azure(409, "ObjectIsBeingRecovered"),
+                Written::Failed,
+                "called db is being recovered",
+            ),
+            (
+                azure(409, "Conflict"),
+                Written::Failed,
+                "busy with a secret called db",
+            ),
+            (
+                azure(412, "ChangedSincePreview"),
+                Written::Failed,
+                "has changed since the preview",
+            ),
+            (
+                azure(422, "TagLimit"),
+                Written::Failed,
+                "Key Vault's 15 tags",
+            ),
+            (
+                azure(422, "DatesClash"),
+                Written::Failed,
+                crate::routes::secrets::form::DATES_CLASH,
+            ),
+            (
+                azure(401, "Unauthorized"),
+                Written::Denied,
+                "Key Vault Secrets Officer",
+            ),
+            (
+                azure(403, "Forbidden"),
+                Written::Denied,
+                "Key Vault Secrets Officer",
+            ),
+            // No role gets through a firewall.
+            (
+                azure(403, "ForbiddenByConnection"),
+                Written::Failed,
+                "The vault's firewall doesn't let Keyring in",
+            ),
+            (
+                azure(429, "Throttled"),
+                Written::Failed,
+                "Key Vault was too busy",
+            ),
+            (
+                azure(400, "BadParameter"),
+                Written::Failed,
+                "Key Vault answered 400",
+            ),
+            // Clear for a read, or a write that never left.
+            (
+                azure(500, "InternalError"),
+                Written::Failed,
+                "Key Vault answered 500",
+            ),
+            (token, Written::Failed, "Sign in again."),
+            (
+                AzureError::Network("refused".into()),
+                Written::Failed,
+                "couldn't reach Key Vault",
+            ),
+        ] {
+            let what = format!("{error:?}");
+            let (result, why) = outcome_of("db", &Err(Failure::NotDone(error)), false);
+            assert_eq!(result, written, "{what}: {why}");
+            assert!(why.contains(says), "{what}: {why}");
+            assert!(!why.contains("private detail"), "{what}: {why}");
+        }
+        for (exists, written) in [(false, Written::Created), (true, Written::NewVersion)] {
+            assert_eq!(outcome_of("db", &Ok(()), exists), (written, String::new()));
+        }
+        // A 500 from the write itself may have been done.
+        let of_write = Err(Failure::of_write(azure(500, "InternalError")));
+        let (result, why) = outcome_of("db", &of_write, false);
+        assert_eq!(result, Written::Unknown);
+        assert!(why.contains("before you try again"), "{why}");
         assert!(!why.contains("private detail"), "never Azure's message");
+        // A write Azure refused is a plain failure.
+        let refused = Err(Failure::of_write(azure(400, "BadParameter")));
+        assert_eq!(outcome_of("db", &refused, true).0, Written::Failed);
     }
 }

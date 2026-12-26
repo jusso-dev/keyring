@@ -6,7 +6,7 @@
 //! `/v1.0/groups` (with `$search` and `ConsistencyLevel: eventual`, or
 //! `$filter`), `GET /v1.0/users/{id}`, `/v1.0/groups/{id}`; ARM
 //! `roleAssignments` (PUT, DELETE, GET with `atScope()` or
-//! `principalId eq`, api-version 2022-04-01) and
+//! `assignedTo()`, api-version 2022-04-01) and
 //! `roleAssignmentScheduleRequests` (PUT and GET, api-version 2020-10-01).
 //! Azure's and Graph's error messages carry `LEAKED-AZURE-MESSAGE` so tests
 //! can check it never reaches a page, a log or an email.
@@ -76,6 +76,8 @@ pub(crate) struct GraphState {
     /// Fail group calls only, as when `GroupMember.Read.All` isn't
     /// consented.
     pub groups_fail: Mutex<Option<(u16, &'static str)>>,
+    /// Wait this long before one person or group by ID.
+    pub by_id_delay: Mutex<std::time::Duration>,
     /// Every request: method, path and decoded query, and its
     /// `ConsistencyLevel` header.
     pub requests: Mutex<Vec<(String, String, Option<String>)>>,
@@ -153,6 +155,18 @@ async fn graph(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let path = uri.path().to_owned();
+    // As v1.0 does: <https://learn.microsoft.com/graph/known-issues>
+    let new_search = headers
+        .get("prefer")
+        .is_some_and(|v| v == "legacySearch=false");
+    let ampersand = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .any(|p| p.starts_with("$search=") && p.contains("%26"));
+    if ampersand && !new_search {
+        return err(400, "BadRequest");
+    }
     let query = decode(uri.query().unwrap_or_default());
     let consistency = headers
         .get("consistencylevel")
@@ -184,6 +198,8 @@ async fn graph(
         .strip_prefix("/v1.0/users/")
         .or_else(|| path.strip_prefix("/v1.0/groups/"))
     {
+        let wait = *s.by_id_delay.lock().unwrap();
+        tokio::time::sleep(wait).await;
         return match of_kind.iter().find(|p| p.id.eq_ignore_ascii_case(id)) {
             Some(p) if groups => json_response(StatusCode::OK, p.group_json()),
             Some(p) => json_response(StatusCode::OK, p.user_json()),
@@ -287,9 +303,17 @@ pub(crate) struct Requested {
 #[derive(Default)]
 pub(crate) struct ShareArm {
     pub assignments: Vec<Assigned>,
+    /// The groups that the signed-in person is in, however deep.
+    pub my_groups: Vec<String>,
+    /// Who Azure says made an assignment, by its name.
+    pub made_by: std::collections::HashMap<String, String>,
     pub requests: Vec<Requested>,
     /// Answer the next schedule request PUT with this status and code.
     pub pim_fail: Option<(u16, &'static str)>,
+    /// The PIM rule that a [`Self::pim_fail`] names, in Azure's own way.
+    pub pim_rule: Option<&'static str>,
+    /// Answer every read of the schedule requests with this status and code.
+    pub list_fail: Option<(u16, &'static str)>,
     /// Status PIM gives an accepted request. `Provisioned` when unset.
     pub pim_status: Option<&'static str>,
     /// Answer the next role assignment PUT with this status and code.
@@ -300,6 +324,18 @@ pub(crate) struct ShareArm {
     pub writes: Vec<(String, String)>,
     /// Every PUT body, by path.
     pub bodies: Vec<(String, Value)>,
+}
+
+impl ShareArm {
+    /// Azure holds one assignment of a role to someone at a scope, and
+    /// refuses another, whichever way it is asked for.
+    fn has(&self, scope: &str, p: &Value) -> bool {
+        let text = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+        let (role, who) = (role_guid(&text("roleDefinitionId")), text("principalId"));
+        self.assignments
+            .iter()
+            .any(|a| a.scope.eq_ignore_ascii_case(scope) && a.role == role && a.principal_id == who)
+    }
 }
 
 const ASSIGN: &str = "/providers/Microsoft.Authorization/roleAssignments";
@@ -323,7 +359,7 @@ pub(crate) fn answer(
     body: &str,
 ) -> Option<Response> {
     let at_secret = path.contains("/vaults/") && path.contains("/secrets/");
-    let filtered = query.contains("$filter=atScope()") || query.contains("$filter=principalId");
+    let filtered = query.contains("$filter=atScope()") || query.contains("$filter=assignedTo(");
     // `asRequestor()` at a vault is PIM's own read too (My access); the
     // share mock answers it only once it holds a share request.
     let mine_requests = path.ends_with(REQUESTS)
@@ -342,15 +378,28 @@ pub(crate) fn answer(
         s.writes.push(("PUT".into(), path.to_owned()));
         s.bodies.push((path.to_owned(), v.clone()));
         if let Some((status, code)) = s.pim_fail.take() {
-            return Some(err(status, code));
+            let Some(rule) = s.pim_rule else {
+                return Some(err(status, code));
+            };
+            let message = format!("The following policy rules failed: [\"{rule}\"]");
+            let body = json!({"error": {"code": code, "message": message}});
+            let status = StatusCode::from_u16(status).unwrap();
+            return Some(json_response(status, body));
         }
         let status = s.pim_status.unwrap_or("Provisioned").to_owned();
         let p = &v["properties"];
+        if p["requestType"] == "AdminAssign" && s.has(&scope, p) {
+            return Some(err(400, "RoleAssignmentExists"));
+        }
+        // A second apart, as nobody shares and revokes faster than that, and
+        // lately enough that Azure may still be setting it up.
+        let created = super::now_unix() - 300 + s.requests.len() as i64;
+        let created = super::rfc3339_utc(created);
         s.requests.push(Requested {
             scope: scope.clone(),
             body: v.clone(),
             status: status.clone(),
-            created: super::rfc3339_utc(super::now_unix()),
+            created,
         });
         if p["requestType"] == "AdminAssign" && status == "Provisioned" {
             let name = uuid_like(s.writes.len());
@@ -362,7 +411,7 @@ pub(crate) fn answer(
                 principal_type: "User".into(),
                 description: None,
             });
-        } else if p["requestType"] == "AdminRemove" {
+        } else if p["requestType"] == "AdminRemove" && status == "Provisioned" {
             let pid = p["principalId"].as_str().unwrap_or_default().to_owned();
             s.assignments
                 .retain(|a| !(a.scope.eq_ignore_ascii_case(&scope) && a.principal_id == pid));
@@ -382,6 +431,9 @@ pub(crate) fn answer(
             return Some(err(status, code));
         }
         let p = &v["properties"];
+        if s.has(scope, p) {
+            return Some(err(409, "RoleAssignmentExists"));
+        }
         s.assignments.push(Assigned {
             name: name.to_owned(),
             scope: scope.to_owned(),
@@ -426,7 +478,7 @@ pub(crate) fn answer(
         .unwrap();
     if is_assign {
         let principal = query
-            .split("principalId eq '")
+            .split("assignedTo('")
             .nth(1)
             .and_then(|r| r.split('\'').next())
             .map(str::to_owned);
@@ -434,20 +486,29 @@ pub(crate) fn answer(
             .assignments
             .iter()
             .filter(|a| {
-                let below = a.scope.to_ascii_lowercase().starts_with(&scope.to_ascii_lowercase());
-                let above = scope.to_ascii_lowercase().starts_with(&a.scope.to_ascii_lowercase());
+                let below = a
+                    .scope
+                    .to_ascii_lowercase()
+                    .starts_with(&scope.to_ascii_lowercase());
+                let above = scope
+                    .to_ascii_lowercase()
+                    .starts_with(&a.scope.to_ascii_lowercase());
                 match &principal {
-                    Some(p) => a.principal_id == *p && (below || above),
+                    // With the groups they are in: <https://learn.microsoft.com/azure/role-based-access-control/role-assignments-list-rest>
+                    Some(p) => {
+                        (a.principal_id == *p || s.my_groups.contains(&a.principal_id))
+                            && (below || above)
+                    }
                     None if query.contains("atScope()") => above,
                     None => below || above,
                 }
             })
-            .map(|a| json!({"name": a.name, "properties": {
-                "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
-                "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
-                "description": a.description}}))
+            .map(|a| s.json(a))
             .collect();
         return Some(json_response(StatusCode::OK, json!({"value": value})));
+    }
+    if let Some((status, code)) = s.list_fail {
+        return Some(err(status, code));
     }
     let value: Vec<Value> = s
         .requests
@@ -465,11 +526,32 @@ pub(crate) fn answer(
             v["properties"]["scope"] = json!(r.scope);
             v["properties"]["status"] = json!(r.status);
             v["properties"]["createdOn"] = json!(r.created);
+            v["properties"]["requestorId"] =
+                json!(sharer(v["properties"]["justification"].as_str()));
             v["properties"]["principalType"] = json!("User");
             v
         })
         .collect();
     Some(json_response(StatusCode::OK, json!({"value": value})))
+}
+
+impl ShareArm {
+    /// An assignment as ARM lists it. Made by whoever its text names, unless a
+    /// test says who.
+    pub(crate) fn json(&self, a: &Assigned) -> Value {
+        let by = self.made_by.get(&a.name).cloned();
+        json!({"name": a.name, "properties": {
+            "scope": a.scope, "principalId": a.principal_id, "principalType": a.principal_type,
+            "roleDefinitionId": format!("/subscriptions/sub-a/providers/Microsoft.Authorization/roleDefinitions/{}", a.role),
+            "description": a.description,
+            "createdBy": by.or_else(|| sharer(a.description.as_deref()))}})
+    }
+}
+
+/// The person Keyring's fixed text names.
+fn sharer(text: Option<&str>) -> Option<String> {
+    let rest = text?.strip_prefix("Shared by Keyring by ")?;
+    Some(rest.split(' ').next()?.to_owned())
 }
 
 fn uuid_like(n: usize) -> String {

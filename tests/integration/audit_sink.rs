@@ -2,7 +2,7 @@
 //! sent to Log Analytics through the Logs Ingestion API with Keyring's
 //! managed identity, each row naming the person who acted.
 //!
-//! Not Key Vault's audit log (`tests/audit.rs`), and not the events
+//! Not Key Vault's audit log (`tests/integration/audit.rs`), and not the events
 //! themselves (`tests/audit_events.rs`).
 //!
 //! Every test checks the mock ingestion endpoint saw no request with any
@@ -167,6 +167,28 @@ async fn batches_stay_under_one_megabyte() {
     }
 }
 
+/// One event too big to ever send is dropped and counted, and those around
+/// it still go.
+#[tokio::test]
+async fn an_event_too_large_to_send_holds_up_no_other() {
+    let r = rig(Tuning {
+        max_body_bytes: 4_000,
+        ..quick()
+    })
+    .await;
+    for n in 0..5 {
+        let mut ev = event(n);
+        if n % 2 == 1 {
+            ev.item_name = Some("x".repeat(4_000));
+        }
+        r.sink.enqueue(&ev);
+    }
+    until("the others", || r.sink.health().sent == 3).await;
+    assert_eq!(item_names(&r), ["item-0", "item-2", "item-4"]);
+    let h = r.sink.health();
+    assert_eq!((h.dropped_rejected, h.queued), (2, 0));
+}
+
 #[tokio::test]
 async fn a_429_waits_for_retry_after() {
     let r = rig(quick()).await;
@@ -206,6 +228,22 @@ async fn a_5xx_is_retried_with_backoff() {
     let h = r.sink.health();
     assert_eq!((h.sent, h.failed_attempts), (1, 2));
     assert!(!h.degraded, "recovered");
+}
+
+/// A page from something in between, even with a 200, hasn't kept the rows:
+/// they're sent again, and the sink counts as failing until they are.
+#[tokio::test]
+async fn a_web_page_is_not_taken_for_an_answer() {
+    let r = rig(quick()).await;
+    r.ingest.state.script.lock().unwrap().extend([
+        (support::ingestion::WEB_PAGE, None),
+        (support::ingestion::WEB_PAGE, None),
+    ]);
+    r.sink.enqueue(&event(1));
+    until("the row to arrive", || r.ingest.state.rows().len() == 1).await;
+    assert_eq!(*r.ingest.state.attempts.lock().unwrap(), 3);
+    until("it to be counted", || r.sink.health().sent == 1).await;
+    assert_eq!(r.sink.health().failed_attempts, 2);
 }
 
 #[tokio::test]
@@ -311,6 +349,19 @@ async fn shutdown_sends_what_is_queued() {
     assert_eq!(r.sink.health().dropped_at_shutdown, 0);
 }
 
+/// A request that outlives the sender has its event on standard output only,
+/// and that is counted.
+#[tokio::test]
+async fn an_event_after_shutdown_is_counted() {
+    let r = rig(quick()).await;
+    r.sink.enqueue(&event(0));
+    r.sink.shutdown().await;
+    assert_eq!(r.sink.health().dropped_at_shutdown, 0);
+    r.sink.enqueue(&event(1));
+    let h = r.sink.health();
+    assert_eq!((h.queued, h.dropped_at_shutdown), (0, 1));
+}
+
 #[tokio::test]
 async fn shutdown_gives_up_after_its_grace() {
     let r = rig(Tuning {
@@ -404,13 +455,17 @@ async fn sink_world(
     required: bool,
 ) -> support::World {
     let mut extra = sink_settings(ingest, identity);
+    extra.push(("KEYRING_SHARING", "true".to_owned()));
     if required {
         extra.push(("KEYRING_AUDIT_REQUIRED", "true".to_owned()));
     }
     sink_world_with(extra).await
 }
 
-fn sink_settings(ingest: &MockIngestion, identity: &MockIdentity) -> Vec<(&'static str, String)> {
+pub(crate) fn sink_settings(
+    ingest: &MockIngestion,
+    identity: &MockIdentity,
+) -> Vec<(&'static str, String)> {
     vec![
         (
             "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
@@ -631,6 +686,38 @@ async fn audit_required_refuses_a_reveal_while_degraded() {
     );
     assert!(w.kv.state.current("db-copy").is_none());
 
+    // So are sharing and taking a share back, before Azure is asked.
+    for (path, fields) in [
+        (
+            "/v/kv-test/secrets/db-password/share",
+            &[("principal", support::USER_OID), ("until", "2099-01-01")][..],
+        ),
+        (
+            "/v/kv-test/secrets/db-password/share/revoke",
+            &[
+                ("principal", support::USER_OID),
+                ("confirm_name", "db-password"),
+            ],
+        ),
+    ] {
+        let res = w.post(path, fields).await;
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let html = support::body_text(res).await;
+        assert!(html.contains("Auditing is unavailable"), "{path}: {html}");
+    }
+    assert!(w.arm.state.share.lock().unwrap().writes.is_empty());
+
+    // A rollback shows the old value to nobody, so it goes ahead.
+    let old = w.kv.state.current("db-password").unwrap().version;
+    w.kv.state.put("db-password", "newer");
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/rollback",
+            &[("version", &old)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
     // Recovered: allowed again.
     *ingest.state.always.lock().unwrap() = None;
     until("recovered", || !sink.degraded()).await;
@@ -648,7 +735,7 @@ async fn audit_required_refuses_a_reveal_while_degraded() {
         .into_iter()
         .filter(|r| r["ReasonCode"] == "audit_unavailable")
         .collect();
-    assert_eq!(refused.len(), 3, "every refusal recorded once it recovered");
+    assert_eq!(refused.len(), 5, "every refusal recorded once it recovered");
     assert!(refused.iter().any(|r| r["Action"] == "secret.copy.read"));
     assert_eq!(refused[0]["Outcome"], "refused");
     assert!(ingest.state.violations().is_empty());
@@ -688,6 +775,17 @@ async fn healthz_audit_is_off_without_the_sink() {
     assert!(w.state.audit_sink.is_none());
 }
 
+/// Long, telling values: a row's session reference is random text, and two
+/// or three letters turn up in one by chance.
+const TWO_SECRETS: &[u8] = b"ONE=imported-value-1\nTWO=imported-value-2\n";
+
+fn assert_no_value(rows: &[Value]) {
+    assert!(
+        !format!("{rows:?}").contains("imported-value"),
+        "a value in the audit rows"
+    );
+}
+
 #[tokio::test]
 async fn an_import_sends_one_row_for_each_secret_it_writes() {
     let ingest = ingestion::start().await;
@@ -696,7 +794,7 @@ async fn an_import_sends_one_row_for_each_secret_it_writes() {
     let res = w
         .post_multipart(
             "/v/kv-test/secrets/-/import",
-            &[support::Part::File("file", ".env", b"ONE=v1\nTWO=v2\n")],
+            &[support::Part::File("file", ".env", TWO_SECRETS)],
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -717,10 +815,7 @@ async fn an_import_sends_one_row_for_each_secret_it_writes() {
         .collect();
     names.sort();
     assert_eq!(names, ["ONE", "TWO"], "{rows:#?}");
-    assert!(
-        !format!("{rows:?}").contains("v1"),
-        "a value in the audit rows"
-    );
+    assert_no_value(&rows);
 }
 
 #[tokio::test]
@@ -733,7 +828,7 @@ async fn an_import_with_a_reason_puts_it_on_each_secrets_row() {
     let res = w
         .post_multipart(
             "/v/kv-test/secrets/-/import",
-            &[support::Part::File("file", ".env", b"ONE=v1\nTWO=v2\n")],
+            &[support::Part::File("file", ".env", TWO_SECRETS)],
         )
         .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -781,6 +876,7 @@ async fn an_import_with_a_reason_puts_it_on_each_secrets_row() {
     for r in item_rows {
         assert_eq!(r["Reason"], "Moving the app's settings");
     }
+    assert_no_value(&rows);
 }
 
 #[tokio::test]
@@ -878,4 +974,89 @@ async fn required_reveal_is_reserved_and_survives_queue_pressure() {
             .iter()
             .any(|r| r["ItemName"] == "db-password" && r["Outcome"] == "success")
     );
+}
+
+/// A copy writes two events, and only the second says where the secret went.
+/// Both have their places before anything is read, whatever else is queued
+/// while it runs.
+#[tokio::test]
+async fn both_events_of_a_required_copy_survive_queue_pressure() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = support::world_configured(settings, |c| {
+        c.audit_sink.as_mut().unwrap().tuning = Tuning {
+            queue_capacity: 8,
+            batch_max: 50,
+            flush_every: Duration::from_secs(120),
+            ..quick()
+        };
+    })
+    .await;
+    w.kv.state.put("db-password", "fixture");
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    let vaults = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.vaults.lock().unwrap() = vaults;
+    let flood = || {
+        for n in 0..20 {
+            let mut ordinary = event(n);
+            ordinary.session_ref = Some("signed-in".into());
+            sink.enqueue(&ordinary);
+        }
+    };
+    let path = "/v/kv-test/secrets/db-password/copy";
+    let copy = |to: &'static str| [("to_vault", "kv-test"), ("to_name", to), ("tags", "on")];
+    let fields = copy("db-copy");
+    *w.kv.state.delay.lock().unwrap() = Duration::from_millis(100);
+    let while_it_runs = async {
+        until("the read", || !w.kv.state.value_reads().is_empty()).await;
+        flood();
+    };
+    let (res, ()) = tokio::join!(w.post(path, &fields), while_it_runs);
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    // With no room for two, the next one is refused before it reads.
+    *w.kv.state.delay.lock().unwrap() = Duration::ZERO;
+    let reads = w.kv.state.value_reads().len();
+    let status = w.post(path, &copy("db-other")).await.status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(w.kv.state.value_reads().len(), reads);
+    assert!(w.kv.state.current("db-other").is_none());
+    sink.shutdown().await;
+    let rows = ingest.state.rows();
+    for (action, item) in [
+        ("secret.copy.read", "db-password"),
+        ("secret.copy.write", "db-copy"),
+    ] {
+        let found = rows
+            .iter()
+            .find(|r| r["Action"] == action && r["Outcome"] == "success");
+        let row = found.unwrap_or_else(|| panic!("no {action}: {rows:#?}"));
+        assert_eq!(row["ItemName"], item);
+    }
+}
+
+/// Keyring's own backoff doesn't hold up the last send: the endpoint may
+/// be back, and there is no later.
+#[tokio::test]
+async fn shutdown_tries_again_at_once_after_its_own_backoff() {
+    let r = rig(Tuning {
+        backoff_first: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
+        ..quick()
+    })
+    .await;
+    r.ingest.state.script.lock().unwrap().push_back((503, None));
+    for n in 0..3 {
+        r.sink.enqueue(&event(n));
+    }
+    let started = Instant::now();
+    while r.sink.health().failed_attempts == 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    r.sink.shutdown().await;
+    assert_eq!(r.ingest.state.rows().len(), 3);
+    assert_eq!(r.sink.health().dropped_at_shutdown, 0);
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

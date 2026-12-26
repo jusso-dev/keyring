@@ -19,14 +19,17 @@ KeyringAudit_CL
     Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key"), "Read",
     Verb in ("create", "upload", "import", "rotate"), "Create",
     Verb in ("delete", "purge", "cancel"), "Delete",
-    Verb in ("set", "update", "rollback", "bulk_update", "write"), "Set",
+    Verb in ("set", "update", "rollback", "bulk_update", "multi_env_set", "write"), "Set",
     Action == "role.activate", "Enable",
     Action == "role.deactivate", "Disable",
     Action == "share.grant", "Enable",
     Action == "share.revoke", "Disable",
     "Other")
 | where array_length(eventtype_in) == 0 or EventType in~ (eventtype_in)
-| extend EventResult = iff(Outcome == "success", "Success", "Failure")
+// PIM took the request, and somebody has to approve it: nothing is on yet, and
+// the approval writes no event here.
+| extend Waiting = Outcome == "success" and ReasonCode in ("PendingApproval", "PendingApprovalProvisioning", "PendingAdminDecision")
+| extend EventResult = case(Waiting, "Partial", Outcome == "success", "Success", "Failure")
 | where eventresult == "*" or EventResult =~ eventresult
 | extend
     EventCount = int(1),
@@ -36,7 +39,9 @@ KeyringAudit_CL
     EventResultDetails = case(
         Outcome == "denied", "Denied by Azure",
         Outcome == "refused", "Refused by Keyring",
+        ReasonCode in ("outcome_unknown", "cancelled"), "Unknown",
         Outcome == "failed", "Failed",
+        Waiting, "Waiting for approval",
         ""),
     EventOriginalResultDetails = ReasonCode,
     EventSeverity = case(
@@ -94,4 +99,4 @@ KeyringAudit_CL
     IpAddr = SrcIpAddr,
     Src = SrcIpAddr,
     Application = TargetAppName
-| project-away Verb
+| project-away Verb, Waiting

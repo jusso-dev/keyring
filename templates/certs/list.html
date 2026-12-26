@@ -23,7 +23,7 @@
   <p>Upload a .pfx or .pem you already have, or create one here.</p>
 </div>
 {% else %}
-<form class="filters" method="get" action="{{ shell.vault_prefix() }}/certificates" role="search" data-live-filter="cert-table">
+<form class="filters" method="get" action="{{ shell.vault_prefix() }}/certificates" role="search" aria-label="Filters" data-live-filter="cert-table">
   {% call ui::list_search_and_tag(filter.common, tag_options) %}{% endcall %}
   <div class="fpill"><label for="show">Status</label><select id="show" name="show">
       {% for o in show_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
@@ -33,8 +33,9 @@
 </form>
 <p class="toolbar-meta"><strong>{{ total }} certificate{% if total != 1 %}s{% endif %}</strong>
   {% if expired > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=expired">{{ expired }} expired</a>{% endif %}
-  {% if within30 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=30">{{ within30 }} expiring within 30 days</a>{% endif %}
-  {% if within90 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=90">{{ within90 }} more within 90 days</a>{% endif %}
+  {% if within30 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=30">{{ within30 }} {% if expired > 0 %}expired or {% endif %}expiring within 30 days</a>{% endif %}
+  {% if within90 > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=90">{{ within90 }} {% if expired > 0 %}expired or {% endif %}expiring within 90 days</a>{% endif %}
+  {% if disabled > 0 %}<a href="{{ shell.vault_prefix() }}/certificates?show=disabled">{{ disabled }} disabled</a>{% endif %}
 </p>
 {% if rows.is_empty() %}
 <div class="empty-state"><p>No certificates match. Try a shorter search or clear the filters.</p></div>
@@ -42,17 +43,17 @@
 {% let bulk_needs = hints.needs(Action::UpdateCertificate) %}{% let bulk_expiry = false %}{% let bulk_base = "/certificates" %}{% let bulk_plural = "certificates" %}
 {% include "bulk/_form.html" %}
 {% call ui::table_wrap("cert-table-caption") %}
-<table id="cert-table" class="one-line">
+<table id="cert-table" class="one-line item-list">
   <caption class="visually-hidden" id="cert-table-caption">Certificates in {{ vault }}</caption>
   <thead><tr>
     <th scope="col"><span class="visually-hidden">Select</span></th><th scope="col">Name</th><th scope="col">Status</th><th scope="col" class="col-p2">Description</th><th scope="col">Owner</th><th scope="col">Expires</th><th scope="col" class="col-p3">Thumbprint</th>
   </tr></thead>
   <tbody>
     {% for row in rows %}
-    <tr data-filter-text="{{ row.filter_text }} {{ row.thumbprint|lower }}"{% if !row.enabled %} class="row-muted"{% endif %}>
+    <tr data-filter-text="{{ row.filter_text }}&#10;{{ row.thumbprint|lower }}"{% if !row.enabled %} class="row-muted"{% endif %}>
       <td><input type="checkbox" id="pick-{{ row.name }}" name="item" value="{{ row.name }}" form="bulk-form"><label for="pick-{{ row.name }}" class="visually-hidden">Select {{ row.name }}</label></td>
       <th scope="row" class="cell-fluid"><a class="item-name clip clip-lg" href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}">{{ row.name }}</a></th>
-      <td class="nowrap">{{ ui::status(row.enabled, row.is_expired(), row.within30(), row.within90()) }}{% if !row.stale.is_empty() %} <span class="badge badge-warn">{{ row.stale }}</span>{% endif %}</td>
+      <td class="cell-wrap">{% if row.unissued %}<span class="badge badge-muted">Not issued yet</span>{% else %}{{ ui::status(row.enabled, row.is_expired(), row.within30(), row.within90(), row.not_yet_valid) }}{% endif %}{% if !row.stale.is_empty() %} <span class="badge badge-warn">{{ row.stale }}</span>{% endif %}</td>
       <td class="note-cell col-p2 cell-fluid">{{ ui::note_cell(row.description) }}</td>
       <td class="owner-cell cell-fluid">{{ ui::owner_cell(row.owners.owner_shown()) }}</td>
       <td class="nowrap">{{ ui::expires(row.expires, row.expires_note) }}</td>

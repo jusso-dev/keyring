@@ -167,6 +167,85 @@ async fn mixed_results_refused_deleted_and_managed() {
     assert!(s.current("web-tls").unwrap().enabled, "managed left alone");
 }
 
+/// The review says what will happen to each item. One that somebody changed
+/// before the button was pressed is left as they made it.
+#[tokio::test]
+async fn an_item_that_changed_after_the_review_is_left_alone() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    let fields_of = |html: &str| -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for hidden in html.split("<input type=\"hidden\" name=\"").skip(1) {
+            let (name, rest) = hidden.split_once("\" value=\"").unwrap();
+            let value = rest.split('"').next().unwrap();
+            if name != "csrf" {
+                out.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        out
+    };
+    let tag = |name: &str, k: &str, v: &str| {
+        let mut all = s.secrets.lock().unwrap();
+        let now = all.get_mut(name).unwrap().versions.last_mut().unwrap();
+        now.tags.insert(k.into(), v.into());
+    };
+    type Change<'a> = &'a dyn Fn(&str);
+    let owner: Change = &|n| tag(n, "owner", "kim@example.com");
+    let other: Change = &|n| tag(n, "rota", "ops");
+    let value: Change = &|n| drop(s.put(n, "newer"));
+    let expiry: Change = &|n| {
+        let mut all = s.secrets.lock().unwrap();
+        all.get_mut(n).unwrap().versions[0].exp = Some(4_000_000_000);
+    };
+    let set_owner = [("op", "owner_set"), ("owner", "alex@example.com")];
+    let set_env = [("op", "tag_set"), ("tag_name", "rota"), ("tag_value", "me")];
+    let set_expiry = [("op", "expiry"), ("expires", "2090-01-01")];
+    for (n, (op, change, left_alone)) in [
+        (&set_owner[..], owner, true),
+        (&set_owner, other, false),
+        // The owner goes on whichever version is current.
+        (&set_owner, value, false),
+        (&set_env, other, true),
+        (&set_env, owner, false),
+        (&set_expiry, expiry, true),
+        (&set_expiry, value, true),
+        (&set_expiry, owner, false),
+        (&[("op", "disable")], value, true),
+        (&[("op", "disable")], owner, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, b) = (format!("a{n}"), format!("b{n}"));
+        s.put(&a, VALUE);
+        s.put(&b, VALUE);
+        let mut f = items(&[&a, &b]);
+        f.extend_from_slice(op);
+        let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let mut posted = fields_of(&html);
+        if op[0].1 == "disable" {
+            // A slip in the count doesn't lose what the review showed.
+            posted.push(("confirm_count".into(), "9".into()));
+            let f: Vec<_> = posted.iter().map(|(k, v)| (&**k, &**v)).collect();
+            let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+            posted = fields_of(&html);
+            posted.push(("confirm_count".into(), "2".into()));
+        }
+        change(&a);
+        let before = s.current(&a).unwrap();
+        let f: Vec<_> = posted.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {html}");
+        let said = html.contains("Somebody changed it after the review");
+        assert_eq!(said, left_alone, "{n}: {html}");
+        let now = s.current(&a).unwrap();
+        assert_eq!(now.updated == before.updated, left_alone, "{n}");
+        // The other one is changed either way.
+        let done = s.current(&b).unwrap();
+        assert!(done.updated > done.created, "{n}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn disable_needs_the_count_typed() {
     let w = support::world().await;
@@ -182,6 +261,12 @@ async fn disable_needs_the_count_typed() {
         let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &g).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{typed:?}");
         assert!(html.contains("type 2 exactly"), "{html}");
+        // The review again, still about both, and not an error to start from.
+        for n in ["one", "two"] {
+            let ticked = format!("name=\"item\" value=\"{n}\"");
+            assert!(html.contains(&ticked), "{html}");
+        }
+        assert!(html.contains("aria-invalid=\"true\""), "{html}");
     }
     assert_eq!(patches(&w), 0);
     f.push(("confirm_count", " 2 "));
@@ -331,7 +416,9 @@ async fn readers_see_the_button_disabled_with_the_role() {
     let at = html.find(">Review changes<").unwrap();
     let tag = &html[html[..at].rfind("<button").unwrap()..at];
     assert!(tag.contains(" disabled"), "{tag}");
-    assert!(html.contains("id=\"bulk-needs\">Needs Key Vault Secrets Officer"));
+    assert!(html.contains(
+        "id=\"bulk-needs\">Needs <a href=\"/v/kv-test/my-access\">Key Vault Secrets Officer<"
+    ));
 }
 
 #[tokio::test]
@@ -367,7 +454,7 @@ async fn interactive_edit_and_bulk_patch_share_the_same_item_claim() {
         )
         .await;
         resume.notify_one();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status, StatusCode::CONFLICT);
     };
     let ((status, _), ()) = tokio::join!(bulk, edit_attempt);
     assert_eq!(status, StatusCode::OK);
@@ -412,4 +499,359 @@ async fn a_certificate_just_created_can_be_changed_in_bulk() {
     ];
     let (_, html) = post(&w, "/v/kv-test/certificates/-/bulk/apply", &f).await;
     assert!(html.contains("Changed 1 certificate"), "{html}");
+}
+
+/// A change Key Vault gave no clear answer to isn't counted as not made.
+#[tokio::test]
+async fn a_change_with_no_clear_answer_is_unknown_not_failed() {
+    let w = support::world().await;
+    w.kv.state.put("unsure", VALUE);
+    w.kv.state.put("good", VALUE);
+    w.kv.state.fail_each.lock().unwrap().push((
+        Method::PATCH,
+        "/secrets/unsure/".into(),
+        500,
+        "InternalServerError",
+    ));
+    let mut f = items(&["unsure", "good"]);
+    f.extend([("op", "tag_set"), ("tag_name", "env"), ("tag_value", "x")]);
+    let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Changed 1 secret "), "{html}");
+    assert!(
+        html.contains("Keyring can't tell whether 1 secret was changed"),
+        "{html}"
+    );
+    assert!(!html.contains("wasn't changed"), "{html}");
+    assert!(!html.contains("Every secret was changed"), "{html}");
+    assert!(html.contains(">Unknown<"), "{html}");
+}
+
+/// With every change in doubt, the audit event doesn't claim none was made.
+#[tokio::test]
+async fn the_audit_event_never_calls_a_change_in_doubt_none() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let leak = |s: String| -> &'static str { s.leak() };
+    let w = support::world_with(&[
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID,
+        ),
+        ("IDENTITY_ENDPOINT", leak(identity.endpoint())),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER),
+        (
+            "KEYRING_AUDIT_INGESTION_ENDPOINT",
+            "https://keyring-x1.australiaeast-1.ingest.monitor.azure.com",
+        ),
+        ("KEYRING_AUDIT_DCR_ID", support::ingestion::DCR_ID),
+        ("KEYRING_AUDIT_STREAM", support::ingestion::STREAM),
+        ("KEYRING_TEST_AUDIT_INGESTION_URL", leak(ingest.url())),
+    ])
+    .await;
+    for (name, status, code) in [
+        ("unsure", 500, "InternalServerError"),
+        ("refused", 400, "BadParameter"),
+    ] {
+        w.kv.state.put(name, VALUE);
+        w.kv.state.fail_each.lock().unwrap().push((
+            Method::PATCH,
+            format!("/secrets/{name}/"),
+            status,
+            code,
+        ));
+        let mut f = items(&[name]);
+        f.extend([("op", "tag_set"), ("tag_name", "env"), ("tag_value", "x")]);
+        let (status, _) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let codes: Vec<String> = ingest
+        .state
+        .rows()
+        .iter()
+        .filter(|r| r["ItemName"].is_null())
+        .map(|r| r["ReasonCode"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes, ["partly_changed", "none_changed"]);
+}
+
+/// The page says "up to 100", so a hundred is fine and one more isn't.
+#[tokio::test]
+async fn a_hundred_items_and_no_more() {
+    let w = support::world().await;
+    let names: Vec<String> = (0..101).map(|i| format!("s{i:03}")).collect();
+    for n in &names {
+        w.kv.state.put(n, "v");
+    }
+    for (take, status) in [
+        (100, StatusCode::OK),
+        (101, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let mut form: Vec<(&str, &str)> = names
+            .iter()
+            .take(take)
+            .map(|n| ("item", n.as_str()))
+            .collect();
+        form.extend([("op", "tag_set"), ("tag_name", "rota"), ("tag_value", "x")]);
+        let res = w.post("/v/kv-test/secrets/-/bulk", &form).await;
+        assert_eq!(res.status(), status, "{take}");
+    }
+}
+
+/// The question, its button and the page when nothing would change.
+#[tokio::test]
+async fn the_review_asks_in_plain_words() {
+    let w = support::world().await;
+    for name in ["one", "two"] {
+        w.kv.state.put_with(name, "x", |v| {
+            v.tags.insert("owner".into(), "ann@example.com".into());
+            v.tags.insert("env".into(), "dev".into());
+        });
+    }
+    for (fields, says) in [
+        (vec![("op", "disable")], Some("Disable 2 secrets")),
+        (
+            vec![("op", "owner_remove")],
+            Some("Remove the owner from 2 secrets"),
+        ),
+        (
+            vec![("op", "tag_remove"), ("tag_name", "env")],
+            Some("Remove the tag env from 2 secrets"),
+        ),
+        (
+            vec![
+                ("op", "tag_set"),
+                ("tag_name", "env"),
+                ("tag_value", "prod"),
+            ],
+            Some("Set the tag env=prod on 2 secrets"),
+        ),
+        (vec![("op", "enable")], None),
+        (vec![("op", "description_remove")], None),
+    ] {
+        let mut form = fields.clone();
+        form.extend([("item", "one"), ("item", "two")]);
+        let res = w.post("/v/kv-test/secrets/-/bulk", &form).await;
+        assert_eq!(res.status(), StatusCode::OK, "{fields:?}");
+        let html = body_text(res).await;
+        match says {
+            Some(says) => {
+                assert!(html.contains(&format!("<h1>{says}?</h1>")), "{html}");
+                assert!(html.contains(&format!(">{says}</button>")), "{html}");
+            }
+            None => {
+                assert!(
+                    html.contains("<h1>None of these secrets would change</h1>"),
+                    "{html}"
+                );
+                assert!(!html.contains("/bulk/apply"), "{fields:?}");
+                assert!(html.contains(">Back to the secrets</a>"), "{html}");
+            }
+        }
+    }
+}
+
+/// A slip in what was typed is asked for again with every tick kept, and the
+/// answer goes on to the review.
+#[tokio::test]
+async fn a_mistake_in_the_change_keeps_what_was_ticked() {
+    let w = support::world().await;
+    w.kv.state.put("one", VALUE);
+    w.kv.state.put("two", VALUE);
+    for (op, field, wrong, right) in [
+        ("tag_set", "tag_name", "", "env"),
+        ("tag_remove", "tag_name", "", "env"),
+        ("description_set", "description", "", "A note"),
+        ("owner_set", "owner", "not an address", "sam@example.com"),
+        ("notify_set", "notify", "nope", "sam@example.com"),
+        ("expiry", "expires", "2001-01-01", "2099-01-01"),
+    ] {
+        let mut f = items(&["one", "two"]);
+        f.extend([("op", op), ("tag_value", "prod")]);
+        let mut first = f.clone();
+        first.push((field, wrong));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &first).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{op}");
+        crate::accessibility::page_basics(&html, op);
+        for n in ["one", "two"] {
+            let ticked = format!("name=\"item\" value=\"{n}\"");
+            assert!(html.contains(&ticked), "{op}: {html}");
+        }
+        assert!(
+            html.contains(&format!("name=\"op\" value=\"{op}\"")),
+            "{op}"
+        );
+        assert!(html.contains(&format!("href=\"#{field}\"")), "{op}: {html}");
+        assert!(html.contains(&format!("id=\"{field}\"")), "{op}: {html}");
+        if !wrong.is_empty() {
+            assert!(html.contains(&format!("value=\"{wrong}\"")), "{op}: {html}");
+        }
+        assert_eq!(html.contains("value=\"prod\""), op == "tag_set", "{op}");
+        f.push((field, right));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        assert_eq!(status, StatusCode::OK, "{op}");
+        assert!(
+            html.contains("What will happen to each secret"),
+            "{op}: {html}"
+        );
+    }
+    assert_eq!(patches(&w), 0);
+    // The change that the message names is there to choose, ticks and all.
+    for (op, field, typed, instead) in [
+        ("description_set", "description", "", "description_remove"),
+        ("owner_set", "owner", "", "owner_remove"),
+        ("notify_set", "notify", "", "notify_remove"),
+        ("tag_set", "tag_name", "description", "description_set"),
+        ("tag_set", "tag_name", "owner", "owner_set"),
+        ("tag_remove", "tag_name", "notify", "notify_remove"),
+    ] {
+        let mut f = items(&["one", "two"]);
+        f.extend([("op", op), (field, typed)]);
+        let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let button = format!("<button type=\"submit\" name=\"op\" value=\"{instead}\"");
+        assert!(html.contains(&button), "{op} {typed}: {html}");
+        // As a browser sends it: the button's own field after the form's.
+        f.push(("op", instead));
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let asks = instead.ends_with("_set");
+        assert_eq!(status.is_client_error(), asks, "{instead}: {html}");
+        // Neither has one to remove, which the review says of each.
+        let two = "<th scope=\"row\" class=\"item-name\">two</th>";
+        assert!(html.contains(two) || asks, "{instead}: {html}");
+    }
+    // Certificates too, but not their expiry, which their policy sets.
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    for (op, field, asked_again) in [("tag_set", "tag_name", true), ("expiry", "expires", false)] {
+        let mut f = items(&["web-tls"]);
+        f.extend([("op", op), (field, "")]);
+        let (_, html) = post(&w, "/v/kv-test/certificates/-/bulk", &f).await;
+        let ticked = html.contains("name=\"item\" value=\"web-tls\"");
+        assert_eq!(ticked, asked_again, "{op}: {html}");
+    }
+}
+
+/// Twenty at a time from a filtered list: each round leads back to it, from
+/// the review, a mistake on the way and the results.
+#[tokio::test]
+async fn a_bulk_change_leads_back_to_the_filtered_list() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-one", VALUE);
+    s.put("db-two", VALUE);
+    s.put_with("api-key", VALUE, |v| {
+        v.tags.insert("owner".into(), "kim@example.com".into());
+    });
+    s.add_cert("web-tls", true, "UEZY");
+    let list = "/v/kv-test/secrets?q=&tag=&show=ownerless";
+    let link = |html: &str, words: &str| {
+        let shown = list.replace('&', "&#38;");
+        assert!(
+            html.contains(&format!("href=\"{shown}\">{words}</a>")),
+            "{words}: {html}"
+        );
+    };
+    let (_, html) = w.page(list).await;
+    for (name, there) in [
+        ("db-one", true),
+        ("db-two", true),
+        ("api-key", false),
+        ("web-tls", false),
+    ] {
+        assert_eq!(
+            html.contains(&format!(">{name}</a>")),
+            there,
+            "{name}: {html}"
+        );
+    }
+    assert!(
+        html.contains("<option value=\"ownerless\" selected>No owner</option>"),
+        "{html}"
+    );
+    let review = "/v/kv-test/secrets/-/bulk";
+    let form = support::browser::untouched_form(&html, review);
+    let back = &form.iter().find(|(k, _)| k == "back").unwrap().1;
+    assert_eq!(back, list);
+    let mut f = items(&["db-one"]);
+    f.extend([
+        ("op", "owner_set"),
+        ("owner", "not an address"),
+        ("back", back),
+    ]);
+    let (_, html) = post(&w, review, &f).await;
+    link(&html, "Cancel");
+    f[2].1 = "ops@example.com";
+    let (_, html) = post(&w, review, &f).await;
+    link(&html, "Cancel");
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    link(&html, "Back to the secrets");
+    let (_, html) = w.page(list).await;
+    assert!(
+        !html.contains(">db-one</a>") && html.contains(">db-two</a>"),
+        "{html}"
+    );
+    // A page of the whole list can't be found again after a change.
+    for (at, to) in [
+        ("/v/kv-test/secrets?page=4", "/v/kv-test/secrets"),
+        (
+            "/v/kv-test/secrets?q=&tag=&show=&page=4",
+            "/v/kv-test/secrets",
+        ),
+        (
+            "/v/kv-test/secrets?q=db&page=2",
+            "/v/kv-test/secrets?q=db&#38;page=2",
+        ),
+    ] {
+        f[3].1 = at;
+        let (_, html) = post(&w, review, &f).await;
+        assert!(
+            html.contains(&format!("href=\"{to}\">Back to the secrets</a>")),
+            "{at}: {html}"
+        );
+    }
+    // Nowhere but this list.
+    for odd in [
+        "https://evil.example/",
+        "//evil.example",
+        "/v/kv-test/secrets/db-two",
+        "/v/kv-test/secretsx?a",
+        "/v/other/secrets?q=a",
+    ] {
+        f[3].1 = odd;
+        let (_, html) = post(&w, review, &f).await;
+        assert!(
+            html.contains("href=\"/v/kv-test/secrets\">"),
+            "{odd}: {html}"
+        );
+        assert!(
+            !html.contains("evil") && !html.contains("/v/other"),
+            "{odd}: {html}"
+        );
+    }
+}
+
+/// Many items at once are what goes over Key Vault's limit, so each waits
+/// longer for it than a single change does.
+#[tokio::test]
+async fn an_item_of_many_waits_longer_when_key_vault_is_busy() {
+    let w = support::world().await;
+    w.kv.state.put("one", VALUE);
+    *w.kv.state.throttle_secs.lock().unwrap() = 0;
+    let busy = |times| *w.kv.state.throttle_next.lock().unwrap() = times;
+    let mut f = items(&["one"]);
+    f.extend([
+        ("op", "tag_set"),
+        ("tag_name", "env"),
+        ("tag_value", "test"),
+    ]);
+    busy(5);
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert!(html.contains("Every secret was changed."), "{html}");
+    // It gives up in the end.
+    f[3].1 = "prod";
+    busy(100);
+    let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert!(html.contains("Key Vault was too busy."), "{html}");
+    let left = std::mem::take(&mut *w.kv.state.throttle_next.lock().unwrap());
+    assert!(left > 80, "{left}");
 }

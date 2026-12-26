@@ -25,7 +25,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::AppState;
-use crate::audit::{Outcome as AuditOutcome, Refusal};
+use crate::audit::{Outcome as AuditOutcome, Refusal, in_doubt_if_cut_off};
 use crate::auth::CurrentSession;
 use crate::auth::return_to;
 use crate::auth::session::Session;
@@ -39,7 +39,7 @@ use crate::routes::access::Origin;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, Offer, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, check_csrf, vault_path};
 
@@ -75,6 +75,32 @@ pub(crate) fn role_for(need: Need) -> Option<&'static str> {
     })
 }
 
+/// The needs whose roles also cover `need`, its own first. By the roles' data
+/// actions: Secrets Officer has `secrets/*`, Certificate User reads
+/// certificates, keys and every secret value, and each Officer reads what it
+/// manages and nothing else. So for certificates and keys the Officer comes
+/// before Certificate User, and for secrets the one that only reads does.
+fn covered_by(need: Need) -> &'static [Need] {
+    match need {
+        Need::ReadSecrets => &[
+            Need::ReadSecrets,
+            Need::ExportCertificate,
+            Need::ManageSecrets,
+        ],
+        Need::ReadCertificates => &[
+            Need::ReadCertificates,
+            Need::ManageCertificates,
+            Need::ExportCertificate,
+        ],
+        Need::ReadKeys => &[Need::ReadKeys, Need::ManageKeys, Need::ExportCertificate],
+        Need::ManageSecrets => &[Need::ManageSecrets],
+        Need::ExportCertificate => &[Need::ExportCertificate],
+        Need::ManageCertificates => &[Need::ManageCertificates],
+        Need::ManageKeys => &[Need::ManageKeys],
+        Need::ListVaults | Need::ReadAuditLogs => &[],
+    }
+}
+
 /// A 403 page that a PIM role might lift, carried on the response from
 /// [`PageError`]'s `into_response` to [`offer_layer`].
 #[derive(Clone)]
@@ -107,12 +133,12 @@ pub(super) async fn offer_layer(
     // calls can't change the event the request writes.
     let task = {
         let (state, vault) = (state.clone(), vault.clone());
-        tokio::spawn(async move { eligible_here(&state, &session, &vault, role).await })
+        tokio::spawn(async move { eligible_here(&state, &session, &vault, need).await })
     };
     let abort = task.abort_handle();
     let found = match tokio::time::timeout(LOOKUP_TIMEOUT, task).await {
-        Ok(Ok(Some(e))) => Some(e),
-        Ok(_) => None,
+        Ok(Ok(found)) => found,
+        Ok(Err(_)) => None,
         Err(_) => {
             abort.abort();
             tracing::info!("PIM eligibility lookup timed out; no Activate offered");
@@ -141,21 +167,23 @@ pub(super) async fn offer_layer(
         return page.into_response();
     };
     let mut page = *pending;
+    let (can, found) = found;
     page.problem.offer = Some(Offer {
-        role: need.role(),
+        role: can.role(),
         url: activate_url(&vault, &found.role, Some(&Shown::of(&found)), &back),
     });
     page.into_response()
 }
 
-/// The person's eligibility for `role` at or above `vault`, if any. Any
-/// failure is `None`.
+/// The person's eligibility at or above `vault` for the role `need` names or,
+/// without one, for another that covers it: the one nearest the vault, then
+/// the least. With it comes what that role is for. Any failure is `None`.
 async fn eligible_here(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
-    role: &str,
-) -> Option<Eligibility> {
+    need: Need,
+) -> Option<(Need, Eligibility)> {
     let vault_id = super::audit::vault_id(state, session, vault).await.ok()??;
     let all = pim::my_eligibilities(
         &state.azure,
@@ -166,7 +194,14 @@ async fn eligible_here(
     .await
     .map_err(|e| tracing::info!(error = %e, "PIM eligibility lookup failed"))
     .ok()?;
-    pick(all, &vault_id, role)
+    let found = |can: &Need| Some((*can, pick(all.clone(), &vault_id, role_for(*can)?)?));
+    let (own, others) = covered_by(need).split_first()?;
+    found(own).or_else(|| {
+        others
+            .iter()
+            .filter_map(found)
+            .min_by_key(|(_, e)| nearness(Origin::of(&e.scope, &vault_id)))
+    })
 }
 
 /// The eligibility for `role` that reaches `vault_id`: the one nearest
@@ -325,6 +360,9 @@ pub(super) struct ActivateQuery {
 pub(super) struct ActivateForm {
     #[serde(default)]
     csrf: String,
+    /// See [`once_id`].
+    #[serde(default)]
+    once: String,
     #[serde(default)]
     role: String,
     /// The eligibility the form showed. See [`Shown`].
@@ -384,6 +422,7 @@ struct ActivatePage<'a> {
     ready: &'a Ready,
     back: String,
     form: ActivateForm,
+    action: String,
     errors: FieldErrors,
     durations: Vec<(u32, String)>,
 }
@@ -526,9 +565,29 @@ async fn ready(
             Problem::from_azure(&e, Need::ReadSecrets).returning_to(back),
         )
         .into()),
-        Ok(Err(e)) => {
+        // Azure's own no: without PIM there is nothing to be eligible for.
+        Ok(Err(
+            e @ AzureError::Status {
+                status: 400..=428 | 430..=499,
+                ..
+            },
+        )) => {
             tracing::info!(error = %e, "PIM eligibility read failed");
             Err(not_eligible())
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "PIM eligibility read failed");
+            end_with_azure(&e);
+            Err(PageError::new(
+                shell.clone(),
+                Problem::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Keyring couldn't read your eligible roles",
+                    "Azure gave an error, so Keyring can't tell whether you can turn this role on. Nothing was changed. Try again in a minute.",
+                )
+                .returning_to(&activate_url(vault, role, shown, back)),
+            )
+            .into())
         }
         Err(_) => {
             crate::audit::end(AuditOutcome::Failed, "timeout");
@@ -538,7 +597,8 @@ async fn ready(
                     StatusCode::GATEWAY_TIMEOUT,
                     "Azure took too long",
                     "Keyring couldn't read your eligible roles in time. Nothing was changed. Try again.",
-                ),
+                )
+                .returning_to(&activate_url(vault, role, shown, back)),
             )
             .into())
         }
@@ -561,7 +621,11 @@ fn activate_page(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
+    let shown = Shown::of(&ready.eligibility);
     let page = ActivatePage {
+        // Its own address, so that it opens on the same role again after a
+        // sign-in.
+        action: activate_url(&vault, &ready.eligibility.role, Some(&shown), &back),
         durations: durations(ready.max_minutes()),
         shell,
         vault,
@@ -596,6 +660,7 @@ pub(super) async fn activate_form(
     )
     .await?;
     let form = ActivateForm {
+        once: once_id(&session, ""),
         role: ready.eligibility.role.clone(),
         back: back.clone(),
         minutes: ready.max_minutes().min(60).to_string(),
@@ -625,10 +690,14 @@ fn check(form: &ActivateForm, ready: &Ready) -> Result<Checked, FieldErrors> {
         Ok(m) if m > max => {
             errors.push(
                 "minutes",
-                format!(
-                    "PIM allows this role for up to {}. Pick a shorter time.",
-                    minutes_words(max)
-                ),
+                if ready.policy.is_some() {
+                    format!(
+                        "PIM allows this role for up to {}. Pick a shorter time.",
+                        minutes_words(max)
+                    )
+                } else {
+                    format!("Pick a time of up to {}.", minutes_words(max))
+                },
             );
             0
         }
@@ -717,6 +786,10 @@ struct ResultPage {
     minutes: String,
     /// The role was already on: this request changed nothing.
     already_on: bool,
+    /// An earlier request for it hasn't finished, and nobody has to approve.
+    unfinished: bool,
+    /// The same, when Keyring couldn't read whether somebody has to.
+    maybe_approval: bool,
     approvers: Vec<(String, String)>,
     back: String,
     portal: &'static str,
@@ -737,16 +810,20 @@ pub(super) async fn activate(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(form): Form<ActivateForm>,
+    Form(mut form): Form<ActivateForm>,
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::MyAccess, &vault)?;
     let shell = check_csrf(&session, &vault, &form.csrf, shell)?;
+    // `once` is this post's, and the form's is for when it is shown again.
+    let once = form.once;
+    form.once = once_id(&session, &once);
     let back = safe_back(&vault, Some(&form.back));
     // Which eligibility the form showed. A post without one (or with one
     // that isn't a plain ARM value) can't say what the person agreed to,
     // so it is treated as changed: the form is shown again, nothing sent.
     let shown = Shown::parse(&form.scope, &form.schedule);
     let here = activate_url(&vault, form.role.trim(), shown.as_ref(), &back);
+    let shell = shell.coming_back_to(here.clone());
     let shell = crate::routes::step_up::require(&state, &session.0, shell, &here, &back)?;
     let Some(principal) = session.0.user.subject.oid.clone().filter(|o| is_guid(o)) else {
         crate::audit::refuse(Refusal::InvalidRequest);
@@ -811,16 +888,30 @@ pub(super) async fn activate(
         ticket_system: checked.ticket_system.as_deref(),
         ticket_number: checked.ticket_number.as_deref(),
     };
+    let mine = vault_path(&vault, "/my-access");
+    let shell = spend_once(&session, &once, shell, (&mine, "Open My access"))?;
     let sent = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        pim::activate(
+        in_doubt_if_cut_off(pim::activate(
             &state.azure,
             &session.0,
             &state.config.management_url,
             &request,
-        ),
+        )),
     )
     .await;
+    // PIM said no, so the same form may be tried again.
+    if let Ok(Ok(pim::Answer {
+        outcome: Outcome::Refused,
+        ..
+    })) = &sent
+    {
+        session.0.release_form(&once);
+    } else if let Ok(Err(e)) = &sent
+        && !e.may_have_applied()
+    {
+        session.0.release_form(&once);
+    }
     let result = |outcome: Outcome, heading: &'static str, code: String| ResultPage {
         shell: shell.clone(),
         heading,
@@ -830,6 +921,8 @@ pub(super) async fn activate(
         code,
         minutes: minutes_words(checked.minutes),
         already_on: false,
+        unfinished: false,
+        maybe_approval: false,
         approvers: ready
             .policy
             .as_ref()
@@ -839,25 +932,10 @@ pub(super) async fn activate(
         portal: PIM_PORTAL,
     };
     match sent {
-        Err(_) => {
-            crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(PageError::new(
-                shell,
-                Problem::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "Azure took too long",
-                    "PIM didn't answer in time. The request may still have gone through: check My access before trying again.",
-                )
-                .with_next(NextStep::Go {
-                    url: vault_path(&vault, "/my-access"),
-                    label: "Open My access",
-                }),
-            )
-            .into())
-        }
-        Ok(Ok(status)) => {
+        Err(_) => Err(in_doubt(&session.0, shell, &vault, true)),
+        Ok(Ok(pim::Answer { outcome, status })) => {
             session.0.forget_permissions();
-            Ok(match Outcome::of(&status) {
+            Ok(match outcome {
                 Outcome::Done => {
                     render(&result(Outcome::Done, "Role turned on", status)).into_response()
                 }
@@ -888,7 +966,7 @@ pub(super) async fn activate(
                 &err,
                 AzureError::Status { code, .. } if code.as_deref() == Some("RoleAssignmentExists")
             );
-            if !already_on {
+            if !already_on && !err.may_have_applied() {
                 end_with_azure(&err);
             }
             if let Some(claims) = pim::claims_challenge(&err) {
@@ -899,10 +977,19 @@ pub(super) async fn activate(
                 let mut errors = FieldErrors::new();
                 for b in broken {
                     match b {
-                        BrokenRule::Expiration => errors.push("minutes", "PIM won't allow this role for that long. Pick a shorter time."),
-                        BrokenRule::Justification => errors.push("justification", "PIM wants a reason for this role."),
-                        BrokenRule::Ticketing => errors.push("ticket_number", "PIM wants a ticket number for this role."),
-                        BrokenRule::Mfa => errors.push("minutes", "PIM wants you to have signed in with multifactor authentication. Sign out and in again with it, then try again."),
+                        BrokenRule::Expiration => errors.push(
+                            "minutes",
+                            "PIM won't allow this role for that long. Pick a shorter time.",
+                        ),
+                        BrokenRule::Justification => {
+                            errors.push("justification", "PIM wants a reason for this role.")
+                        }
+                        BrokenRule::Ticketing => {
+                            errors.push("ticket_number", "PIM wants a ticket number for this role.")
+                        }
+                        BrokenRule::Mfa => {
+                            errors.push("minutes", pim::wants_mfa(session.0.want_mfa()))
+                        }
                         BrokenRule::Eligibility => {}
                     }
                 }
@@ -912,10 +999,23 @@ pub(super) async fn activate(
                 AzureError::Status { code, .. }
                     if code.as_deref() == Some("RoleAssignmentExists") =>
                 {
+                    session.0.forget_permissions();
+                    // Nothing was turned on, for this long or any other.
+                    crate::audit::end(AuditOutcome::Success, crate::audit::NO_CHANGE);
                     // The request set no end time, so the page names none.
                     let mut page = result(Outcome::Done, "This role is already on", String::new());
                     page.minutes = String::new();
                     page.already_on = true;
+                    Ok(render(&page).into_response())
+                }
+                e if pim::already_asked(e) => {
+                    let mut page = result(
+                        Outcome::Waiting,
+                        "You've asked for this already",
+                        String::new(),
+                    );
+                    page.unfinished = ready.policy.as_ref().is_some_and(|p| !p.approval);
+                    page.maybe_approval = ready.policy.is_none();
                     Ok(render(&page).into_response())
                 }
                 AzureError::Status {
@@ -933,6 +1033,7 @@ pub(super) async fn activate(
                     )),
                 )
                     .into_response()),
+                e if e.may_have_applied() => Err(in_doubt(&session.0, shell, &vault, true)),
                 _ => Err(PageError::new(
                     shell,
                     Problem::from_azure(&err, Need::ReadSecrets).returning_to(&here),
@@ -944,24 +1045,39 @@ pub(super) async fn activate(
 }
 
 /// Record how a refused or failed ARM call ended on the request's audit
-/// event: `denied` for a 401 or 403, `failed` for anything else, with
+/// event: `denied` when Azure or PIM said no, `failed` for anything else, with
 /// ARM's error code (never its message). Without this a refusal answered
 /// with a page or redirect that isn't an error status would be recorded
 /// as a success.
 fn end_with_azure(err: &AzureError) {
-    let (outcome, code) = match err {
-        AzureError::Status { status, code, .. } => (
-            if matches!(status, 401 | 403) {
-                AuditOutcome::Denied
-            } else {
-                AuditOutcome::Failed
-            },
-            code.clone().unwrap_or_else(|| format!("http_{status}")),
-        ),
-        AzureError::Token(_) => (AuditOutcome::Denied, "token".to_owned()),
-        _ => (AuditOutcome::Failed, "network".to_owned()),
-    };
+    let (outcome, code) = crate::audit::of_azure_error(err);
     crate::audit::end(outcome, &crate::audit::safe_code(&code));
+}
+
+/// A request to turn a role on (or off) was sent, and PIM gave no clear
+/// answer: too late, a server error, or a connection that dropped. It may
+/// have gone through, so the page sends the person to My access, which asks
+/// PIM, and what Keyring remembers of their access is dropped.
+fn in_doubt(session: &Session, shell: Shell, vault: &str, on: bool) -> Halt {
+    session.forget_permissions();
+    crate::audit::end(AuditOutcome::Failed, crate::audit::OUTCOME_UNKNOWN);
+    PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::BAD_GATEWAY,
+            if on {
+                "Keyring can't tell if the role was turned on"
+            } else {
+                "Keyring can't tell if the role was turned off"
+            },
+            "PIM didn't give a clear answer, so the request may or may not have gone through. Check My access before you try again.",
+        )
+        .with_next(NextStep::Go {
+            url: vault_path(vault, "/my-access"),
+            label: "Open My access",
+        }),
+    )
+    .into()
 }
 
 /// PIM wants a stronger sign-in. Keep the checked challenge in the
@@ -1028,6 +1144,17 @@ struct MyAccessPage {
     requests: Vec<(&'static str, String)>,
     /// `KEYRING_SHARING` is on: link to My shares.
     sharing: bool,
+    /// The vault goes by access policies, where none of these roles opens
+    /// anything.
+    by_policies: bool,
+    /// The item that the person came from: its kind, name and page.
+    item: Option<(&'static str, String, String)>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MyAccessQuery {
+    #[serde(default)]
+    back: Option<String>,
 }
 
 fn ends_words(ends: Option<i64>, now: i64) -> String {
@@ -1067,7 +1194,7 @@ fn arm_note(what: &str, e: &AzureError) -> String {
         } => format!(
             "{what} aren't listed: PIM isn't available here, or isn't licensed in this tenant."
         ),
-        AzureError::Token(TokenError::SignInAgain) => {
+        AzureError::Token(TokenError::SignInAgain | TokenError::WantsMore { .. }) => {
             format!("{what} aren't listed: sign in again.")
         }
         _ => format!("{what} aren't listed: Keyring couldn't read them from Azure."),
@@ -1079,18 +1206,25 @@ pub(super) async fn my_access(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
+    Query(q): Query<MyAccessQuery>,
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::MyAccess, &vault)?;
-    let read = read_mine(&state, &session, &vault);
+    let back = safe_back(&vault, q.back.as_deref());
+    // What is on may have changed outside Keyring since the buttons last asked:
+    // someone approved a request, or a role ended.
+    session.0.forget_permissions();
+    let read = read_mine(&state, &session, &vault, &back);
     let page = match tokio::time::timeout(LOOKUP_TIMEOUT * 2, read).await {
         Ok(Ok(Some(m))) => m,
-        Ok(Ok(None)) => return Err(PageError::new(shell, Problem::not_found()).into()),
+        Ok(Ok(None)) => {
+            return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
+        }
         Ok(Err(e)) => {
             return Err(vault_ctx::azure_problem(
                 shell,
                 &e,
                 Need::ListVaults,
-                &vault_path(&vault, "/my-access"),
+                &my_access_url(&vault, &back),
             ));
         }
         Err(_) => Mine {
@@ -1098,8 +1232,9 @@ pub(super) async fn my_access(
             ..Mine::default()
         },
     };
-    let requests = if crate::routes::access_request::is_on(&state) {
-        let back = vault_path(&vault, "/my-access");
+    // Kept from the look-up above, as a rule.
+    let by_policies = crate::routes::access_request::by_policies(&state, &session, &vault).await;
+    let requests = if !by_policies && crate::routes::access_request::is_on(&state) {
         crate::routes::access_request::roles()
             .into_iter()
             .filter(|(g, _)| {
@@ -1110,16 +1245,24 @@ pub(super) async fn my_access(
                     .any(|r| r.role.eq_ignore_ascii_case(g))
             })
             .map(|(g, name)| {
+                let fits = crate::routes::access_request::item_of(&vault, &back)
+                    .is_none_or(|(kind, _)| crate::routes::access_request::acts_on(g, kind));
+                // One for the whole vault comes back here.
+                let mine = my_access_url(&vault, &back);
+                let from = if fits { &back } else { &mine };
                 (
                     name,
-                    crate::routes::access_request::request_url(&vault, g, &back),
+                    crate::routes::access_request::request_url(&vault, g, from),
                 )
             })
             .collect()
     } else {
         Vec::new()
     };
+    let item = crate::routes::access_request::item_of(&vault, &back)
+        .map(|(kind, name)| (kind.as_str(), name, back));
     Ok(render(&MyAccessPage {
+        item,
         requests,
         shell,
         vault,
@@ -1130,6 +1273,7 @@ pub(super) async fn my_access(
         notes: page.notes,
         portal: PIM_PORTAL,
         sharing: state.config.sharing,
+        by_policies,
     })
     .into_response())
 }
@@ -1147,10 +1291,21 @@ struct Mine {
 
 /// The person's own Key Vault roles at or above `vault`. `Ok(None)` when
 /// the vault isn't one they can see.
+/// My access, opened from `back`, an item's page as a rule.
+fn my_access_url(vault: &str, back: &str) -> String {
+    let page = vault_path(vault, "/my-access");
+    if back == page {
+        return page;
+    }
+    format!("{page}?back={}", return_to::encode(back))
+}
+
+/// `back` is where a role that is turned on leads.
 async fn read_mine(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
+    back: &str,
 ) -> Result<Option<Mine>, AzureError> {
     let Some(vault_id) = super::audit::vault_id(state, session, vault).await? else {
         return Ok(None);
@@ -1266,13 +1421,14 @@ async fn read_mine(
             When::Unknown => unclear += 1,
         }
     }
-    let back = vault_path(vault, "/my-access");
     for e in eligible.iter().filter(|e| is_kv(&e.role)) {
         let state = match e.span.when(now) {
             When::Now => {
-                let on = on_now.iter().any(|a| {
-                    a.activated && a.role == e.role && a.scope.eq_ignore_ascii_case(&e.scope)
-                });
+                // However it came to be on: PIM won't turn on a role that
+                // an admin has given outright at the same scope either.
+                let on = on_now
+                    .iter()
+                    .any(|a| a.role == e.role && a.scope.eq_ignore_ascii_case(&e.scope));
                 let waiting = pending
                     .iter()
                     .any(|p| p.role == e.role && p.scope.eq_ignore_ascii_case(&e.scope));
@@ -1300,7 +1456,7 @@ async fn read_mine(
             origin: Origin::of(&e.scope, &vault_id).label(),
             ends: ends_words(e.span.ends, now),
             can_deactivate: false,
-            activate_url: activate_url(vault, &e.role, Some(&Shown::of(e)), &back),
+            activate_url: activate_url(vault, &e.role, Some(&Shown::of(e)), back),
             state,
         });
     }
@@ -1426,39 +1582,37 @@ pub(super) async fn deactivate(
     };
     let sent = tokio::time::timeout(
         REQUEST_TIMEOUT,
-        pim::deactivate(
+        in_doubt_if_cut_off(pim::deactivate(
             &state.azure,
             &session.0,
             &state.config.management_url,
             &principal,
             &active,
-        ),
+        )),
     )
     .await;
     match sent {
-        Ok(Ok(status)) if Outcome::of(&status) != Outcome::Refused => {
+        Ok(Ok(pim::Answer { outcome, status })) => {
             session.0.forget_permissions();
-            let mut res = Redirect::to(&mine).into_response();
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::success(
+            let said = match outcome {
+                Outcome::Done => Flash::success(
                     "Role turned off. Key Vault can take a few minutes to see the change.",
                 ),
-            );
-            Ok(res)
-        }
-        Ok(Ok(status)) => {
-            crate::audit::end(AuditOutcome::Denied, &status);
+                Outcome::Waiting => {
+                    crate::audit::end(AuditOutcome::Success, &status);
+                    Flash::success(
+                        "Asked PIM to turn the role off. Someone has to approve it first, so the role is still on.",
+                    )
+                }
+                Outcome::Refused => {
+                    crate::audit::end(AuditOutcome::Denied, &status);
+                    Flash::error(format!(
+                        "PIM didn't turn the role off. It answered {status}."
+                    ))
+                }
+            };
             let mut res = Redirect::to(&mine).into_response();
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::error(format!(
-                    "PIM didn't turn the role off. It answered {}.",
-                    crate::audit::safe_code(&status)
-                )),
-            );
+            flash::set(&state, &mut res, &said);
             Ok(res)
         }
         Ok(Err(
@@ -1476,23 +1630,20 @@ pub(super) async fn deactivate(
                 .as_deref()
                 .map(crate::audit::safe_code)
                 .unwrap_or_else(|| "no code".into());
-            flash::set(
-                &state,
-                &mut res,
-                &Flash::error(format!(
-                    "PIM didn't turn the role off. Azure gave the code {code}."
-                )),
-            );
+            let said = if pim::too_soon_to_end(err) {
+                "PIM keeps a role on for its first five minutes, so it's still on. Turn it off again in a few minutes.".to_owned()
+            } else {
+                format!("PIM didn't turn the role off. Azure gave the code {code}.")
+            };
+            flash::set(&state, &mut res, &Flash::error(said));
             Ok(res)
         }
+        Ok(Err(e)) if e.may_have_applied() => Err(in_doubt(&session.0, shell, &vault, false)),
         Ok(Err(e)) => {
             end_with_azure(&e);
             Err(vault_ctx::azure_problem(shell, &e, Need::ListVaults, &mine))
         }
-        Err(_) => {
-            crate::audit::end(AuditOutcome::Failed, "timeout");
-            Err(PageError::new(shell, Problem::new(StatusCode::GATEWAY_TIMEOUT, "Azure took too long", "PIM didn't answer in time. The role may still have been turned off: check My access.")).into())
-        }
+        Err(_) => Err(in_doubt(&session.0, shell, &vault, false)),
     }
 }
 
@@ -1538,6 +1689,42 @@ mod tests {
         assert_eq!(near(&[mg, "/subscriptions/s1"]), "/subscriptions/s1");
         assert_eq!(near(&["/subscriptions/s1", mg, VAULT]), VAULT);
         assert_eq!(near(&[mg]), mg);
+    }
+
+    /// Every kind of scope, nearest first: any two are picked between by
+    /// kind alone, and each is named for what it reaches.
+    #[test]
+    fn nearer_scopes_win_and_each_is_named() {
+        let r = "4633458b-17de-408a-b874-0445c86b69e6";
+        let item = format!("{VAULT}/secrets/db");
+        let order = [
+            (VAULT, "the vault kv"),
+            (
+                "/subscriptions/s1/resourceGroups/rg",
+                "the vault's whole resource group",
+            ),
+            ("/subscriptions/s1", "the vault's whole subscription"),
+            (item.as_str(), "one item in this vault"),
+            (
+                "/providers/Microsoft.Management/managementGroups/m",
+                "a whole management group",
+            ),
+            ("/", "the whole tenant"),
+        ];
+        for (i, (near, words)) in order.iter().enumerate() {
+            assert_eq!(scope_words(Origin::of(near, VAULT), "kv"), *words);
+            for (far, _) in &order[i + 1..] {
+                assert!(
+                    nearness(Origin::of(near, VAULT)) < nearness(Origin::of(far, VAULT)),
+                    "{near} before {far}"
+                );
+            }
+        }
+        // An item's eligibility doesn't reach the vault, so it's never
+        // offered for it.
+        assert!(pick(vec![el(&item, r)], VAULT, r).is_none());
+        assert!(nearness(Origin::Above) > nearness(Origin::Root));
+        assert_eq!(scope_words(Origin::Above, "kv"), "a scope above the vault");
     }
 
     #[test]
@@ -1616,6 +1803,7 @@ mod tests {
 
     #[test]
     fn words() {
+        assert_eq!(minutes_words(1), "1 minute");
         assert_eq!(minutes_words(30), "30 minutes");
         assert_eq!(minutes_words(60), "1 hour");
         assert_eq!(minutes_words(150), "2 hours 30 minutes");

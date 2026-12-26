@@ -15,7 +15,8 @@
 //! The gate fails closed. Once a reason is needed, the only requests it
 //! hands on unchecked are ones the handler is about to refuse anyway for a
 //! bad form token, unmet step-up or purge being off. Anything it can't
-//! place is refused here.
+//! place is refused here, and so is a form that gives a field the gate
+//! decides by more than once, which the handler might read differently.
 
 use std::time::SystemTime;
 
@@ -31,6 +32,7 @@ use crate::audit::{Action, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::vaults::is_valid_vault_name;
 use crate::config::Config;
+use crate::environments::MAX_COMPARE_VAULTS;
 use crate::reason::Problems;
 use crate::routes::assets::render;
 use crate::routes::error::{PageError, Problem};
@@ -40,8 +42,13 @@ use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::is_valid_object_name;
 
 /// Most fields carried over to the reason page. More than any of
-/// Keyring's own forms post: a bulk change's items and its other fields.
-const MAX_CARRIED_FIELDS: usize = super::bulk::MAX_ITEMS + 64;
+/// Keyring's own forms post: a bulk change's items, each with what the review
+/// showed of it, and its other fields.
+const MAX_CARRIED_FIELDS: usize = 2 * super::bulk::MAX_ITEMS + 64;
+
+/// Fields the gate decides by. It must read what the handler does, so a form
+/// has each of them once at most.
+const READ_HERE: [&str; 4] = ["csrf", "reason", "ticket", "version"];
 
 /// Fields the reason page never carries: its own.
 const NOT_CARRIED: [&str; 3] = ["csrf", "reason", "ticket"];
@@ -63,6 +70,51 @@ struct ReasonPage {
     errors: FieldErrors,
     reason: String,
     ticket: String,
+}
+
+/// A post with a value in it that the gate refused for want of a reason. The
+/// form is shown again with what was typed, bar the value, so only that and
+/// the reason have to be typed again.
+#[derive(Default)]
+pub(crate) struct ReasonAsked {
+    pub errors: FieldErrors,
+    pub reason: String,
+    pub ticket: String,
+}
+
+/// The form `action` was posted from, again. None of these can write: they
+/// only build the page. `None` when there is no such form, or it can't be read.
+async fn form_again(
+    action: Action,
+    parts: &axum::http::request::Parts,
+    bytes: axum::body::Bytes,
+    session: &CurrentSession,
+    shell: &Shell,
+    target: &Target,
+    asked: ReasonAsked,
+) -> Option<Response> {
+    let state = parts.extensions.get::<crate::AppState>()?;
+    let shell = shell.clone();
+    if action == Action::SecretMultiEnvSet {
+        let page = super::environments::again(state, session, shell, bytes, asked).await;
+        return Some(page.into_response());
+    }
+    let vault = target.vault.as_deref()?;
+    let posted = Request::from_parts(parts.clone(), Body::from(bytes));
+    let axum::Form(form) =
+        axum::Form::<super::secrets::form::SecretForm>::from_request(posted, &())
+            .await
+            .ok()?;
+    let page = match (action, target.name.as_deref()) {
+        (Action::SecretCreate, _) => {
+            super::secrets::edit::create_again(state, session, shell, vault, &form, asked).await
+        }
+        (Action::SecretSet, Some(name)) => {
+            super::secrets::edit::value_again(state, session, shell, vault, name, form, asked).await
+        }
+        _ => return None,
+    };
+    Some(page.into_response())
 }
 
 /// Run before an audited route's handler. Does nothing unless the
@@ -97,12 +149,14 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
         .ok();
     let target = params.as_ref().and_then(|p| Target::from_route(action, p));
     let (Some(session), Some(target)) = (session, target) else {
-        return refuse_unplaced(parts).await;
+        return refuse(parts, Problem::not_found()).await;
     };
-    let path = parts
-        .extensions
-        .get::<OriginalUri>()
-        .map_or_else(|| parts.uri.path().to_owned(), |u| u.path().to_owned());
+    // With its query: a form's address can say what it is for.
+    let own = parts.extensions.get::<OriginalUri>().map(|u| &u.0);
+    let path = own
+        .unwrap_or(&parts.uri)
+        .path_and_query()
+        .map_or_else(String::new, |p| p.as_str().to_owned());
     // Every audited form is URL-encoded. Anything else can't carry a
     // reason, so it's refused here rather than left for the handler.
     let is_form = parts
@@ -128,6 +182,14 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
     };
     let fields: Vec<(String, String)> = url::form_urlencoded::parse(&bytes).into_owned().collect();
     let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+
+    // A browser never sends one of these twice. The gate would read the first
+    // and a handler may read the last: a bad token and then a good one would
+    // have the gate step aside for a refusal that never comes.
+    let twice = |k: &&str| fields.iter().filter(|(n, _)| n == k).count() > 1;
+    if READ_HERE.iter().any(twice) {
+        return refuse(parts, Problem::stale_form()).await;
+    }
 
     // The checks that come first. If any would refuse, let the handler
     // do it, with its own page and reason code.
@@ -196,6 +258,24 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
                     Some(v) => base_shell.for_vault(v, &session).at(target.section),
                     None => base_shell.at(target.section),
                 };
+                if action.holds_secret_material() {
+                    let asked = ReasonAsked {
+                        errors: said(&config, &problems, true),
+                        reason: crate::reason::typed(
+                            field("reason").unwrap_or_default(),
+                            crate::reason::MAX_REASON_CHARS,
+                        ),
+                        ticket: crate::reason::typed(
+                            field("ticket").unwrap_or_default(),
+                            crate::reason::MAX_TICKET_CHARS,
+                        ),
+                    };
+                    let again =
+                        form_again(action, &parts, bytes, &session, &shell, &target, asked).await;
+                    if let Some(page) = again {
+                        return no_store(page);
+                    }
+                }
                 return ask(
                     shell,
                     action,
@@ -212,14 +292,14 @@ pub(crate) async fn gate(action: Action, req: Request, next: Next) -> Response {
         .await
 }
 
-/// The answer for a request the gate can't place: the plain "not found"
-/// page, a `refused` audit event, and nothing passed on.
-async fn refuse_unplaced(mut parts: axum::http::request::Parts) -> Response {
+/// The answer for a request the gate can't place or read one way only: a
+/// plain page, a `refused` audit event, and nothing passed on.
+async fn refuse(mut parts: axum::http::request::Parts, problem: Problem) -> Response {
     crate::audit::refuse(Refusal::InvalidRequest);
     let shell = Shell::from_request_parts(&mut parts, &())
         .await
         .unwrap_or_default();
-    no_store(PageError::new(shell, Problem::not_found()).into_response())
+    no_store(PageError::new(shell, problem).into_response())
 }
 
 fn is_purge(action: Action) -> bool {
@@ -227,6 +307,14 @@ fn is_purge(action: Action) -> bool {
         action,
         Action::SecretPurge | Action::CertificatePurge | Action::KeyPurge
     )
+}
+
+/// Whether the reason page may hold what was posted, to post it again. Never
+/// a value, in any field.
+fn can_carry(action: Action, fields: &[(String, String)]) -> bool {
+    fields.len() <= MAX_CARRIED_FIELDS
+        && !action.holds_secret_material()
+        && !fields.iter().any(|(k, _)| k == "value")
 }
 
 /// The page that asks for a reason. `problems` is `None` the first time,
@@ -240,31 +328,13 @@ fn ask(
     fields: &[(String, String)],
     problems: Option<Problems>,
 ) -> Response {
-    let mut errors = FieldErrors::new();
-    if let Some(p) = problems {
-        if p.reason {
-            errors.push(
-                "reason",
-                format!(
-                    "Give a reason of {} to {} characters.",
-                    crate::reason::MIN_REASON_CHARS,
-                    crate::reason::MAX_REASON_CHARS
-                ),
-            );
-        }
-        if p.ticket {
-            let pattern = config
-                .reason
-                .ticket
-                .as_ref()
-                .map(|t| t.source().to_owned())
-                .unwrap_or_default();
-            errors.push(
-                "ticket",
-                format!("Give a ticket reference that matches {pattern}."),
-            );
-        }
-    }
+    let carried: Vec<(String, String)> = fields
+        .iter()
+        .filter(|(k, _)| !NOT_CARRIED.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    let carry = can_carry(action, &carried);
+    let errors = problems.map_or_else(FieldErrors::new, |p| said(config, &p, carry));
     let field = |k: &str| {
         fields
             .iter()
@@ -272,14 +342,6 @@ fn ask(
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
-    let carried: Vec<(String, String)> = fields
-        .iter()
-        .filter(|(k, _)| !NOT_CARRIED.contains(&k.as_str()))
-        .cloned()
-        .collect();
-    let carry = carried.len() <= MAX_CARRIED_FIELDS
-        && !action.holds_secret_material()
-        && !carried.iter().any(|(k, _)| k == "value");
     let (heading, intro, button) = words(action);
     let status = if errors.is_empty() {
         StatusCode::FORBIDDEN
@@ -292,17 +354,48 @@ fn ask(
         intro,
         button,
         action: crate::auth::return_to::sanitise(Some(path)),
-        cancel: target.cancel_url(),
+        cancel: if carry {
+            target.cancel_url()
+        } else {
+            target.form_url(action, &field("vaults"), &field("name"))
+        },
         fields: if carry { carried } else { Vec::new() },
         carry,
         errors,
-        reason: crate::reason::clean_reason(&field("reason")).unwrap_or_default(),
-        ticket: field("ticket")
-            .chars()
-            .take(crate::reason::MAX_TICKET_CHARS)
-            .collect(),
+        reason: crate::reason::typed(&field("reason"), crate::reason::MAX_REASON_CHARS),
+        ticket: crate::reason::typed(&field("ticket"), crate::reason::MAX_TICKET_CHARS),
     };
     no_store((status, render(&page)).into_response())
+}
+
+/// What is wrong with the reason and the ticket. `linked` when the page has
+/// their fields to link to.
+fn said(config: &Config, problems: &Problems, linked: bool) -> FieldErrors {
+    let on = |field: &'static str| if linked { field } else { "" };
+    let mut errors = FieldErrors::new();
+    if problems.reason {
+        errors.push(
+            on("reason"),
+            format!(
+                "Give a reason of {} to {} characters.",
+                crate::reason::MIN_REASON_CHARS,
+                crate::reason::MAX_REASON_CHARS
+            ),
+        );
+    }
+    if problems.ticket {
+        let pattern = config
+            .reason
+            .ticket
+            .as_ref()
+            .map(|t| t.source().to_owned())
+            .unwrap_or_default();
+        errors.push(
+            on("ticket"),
+            format!("Give a ticket reference that matches {pattern}."),
+        );
+    }
+    errors
 }
 
 /// What the page says for each kind of action.
@@ -389,6 +482,29 @@ impl Target {
         })
     }
 
+    /// The form to fill in again, when what was posted can't be carried.
+    /// Where Keyring has no form for `action`, it's where "Cancel" goes.
+    /// `vaults` and `name` are what the Environments form posted.
+    fn form_url(&self, action: Action, vaults: &str, name: &str) -> String {
+        match (action, &self.vault, &self.name) {
+            (Action::SecretCreate, Some(v), _) => format!("/v/{v}/secrets/-/new"),
+            (Action::SecretSet, Some(v), Some(n)) => format!("/v/{v}/secrets/{n}/value"),
+            (Action::SecretMultiEnvSet, ..) => {
+                let vaults: Vec<&str> = vaults
+                    .split(',')
+                    .filter(|v| is_valid_vault_name(v))
+                    .take(MAX_COMPARE_VAULTS)
+                    .collect();
+                let name = if is_valid_object_name(name) { name } else { "" };
+                format!(
+                    "/environments/set?vaults={}&name={name}",
+                    vaults.join("%2C")
+                )
+            }
+            _ => self.cancel_url(),
+        }
+    }
+
     /// Where "Cancel" goes: the item's page, the list, or Environments.
     fn cancel_url(&self) -> String {
         let Some(vault) = &self.vault else {
@@ -408,6 +524,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reason_page_never_holds_a_value() {
+        let posted = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|n| ((*n).to_owned(), "x".to_owned()))
+                .collect()
+        };
+        assert!(can_carry(Action::SecretReveal, &posted(&["version"])));
+        assert!(!can_carry(
+            Action::SecretReveal,
+            &posted(&["version", "value"])
+        ));
+        // A typed secret's parts have names of their own.
+        for action in [
+            Action::SecretCreate,
+            Action::SecretSet,
+            Action::SecretMultiEnvSet,
+        ] {
+            assert!(
+                !can_carry(action, &posted(&["name", "password"])),
+                "{action:?}"
+            );
+            assert!(!can_carry(action, &[]), "{action:?}");
+        }
+        let most = posted(&["item"; MAX_CARRIED_FIELDS]);
+        assert!(can_carry(Action::SecretBulkUpdate, &most));
+        let more = posted(&["item"; MAX_CARRIED_FIELDS + 1]);
+        assert!(!can_carry(Action::SecretBulkUpdate, &more));
+    }
+
+    #[test]
     fn targets_come_from_the_route() {
         let t = Target::from_parts(Action::SecretReveal, "kv-test", Some("db")).unwrap();
         assert_eq!(
@@ -419,6 +566,10 @@ mod tests {
         assert_eq!(t.cancel_url(), "/v/kv-test/keys/-/deleted/old");
         let t = Target::from_parts(Action::CertificateUpload, "kv-test", None).unwrap();
         assert_eq!(t.cancel_url(), "/v/kv-test/certificates");
+        assert_eq!(
+            t.form_url(Action::CertificateUpload, "", ""),
+            "/v/kv-test/certificates"
+        );
         // A bad item name isn't used, but the request is still placed.
         let t = Target::from_parts(Action::SecretReveal, "kv-test", Some("bad name")).unwrap();
         assert_eq!(t.cancel_url(), "/v/kv-test/secrets");

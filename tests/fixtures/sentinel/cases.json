@@ -1,56 +1,56 @@
 [
   {
     "rule": "many-reveals",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet revealThreshold = 3;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet step = 15m;\nlet revealThreshold = 4;",
     "rows": 1,
-    "why": "Alex's four reveals in the hour. Blair and Eli have one each"
+    "why": "Alex's three reveals and a copy in the hour. Finn has two reads, Blair and Eli one each"
   },
   {
     "rule": "reveal-new-ip",
     "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 1h;",
-    "rows": 1,
-    "why": "Alex from 198.51.100.7. Blair and Eli were never seen before, so they don't count"
+    "rows": 2,
+    "why": "Alex from 198.51.100.7, and Finn from 198.51.100.9 although it signed in there two hours before. Not Finn's usual address. Blair and Eli weren't seen more than a day before, so they don't count"
   },
   {
     "rule": "denied-probing",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet probingVaults = 3;\nlet probingDenied = 5;",
-    "rows": 1,
-    "why": "Casey, denied in three vaults. Dana was denied in two"
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet step = 15m;\nlet probingVaults = 3;\nlet probingDenied = 5;",
+    "rows": 3,
+    "why": "Casey, denied in three vaults, Mo's script, all within a minute, and Nia's shares. Dana was denied in two, Kit's five were one press of \"Set across environments\", and a firewall stopped Lee"
   },
   {
     "rule": "off-hours",
     "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 15m;\nlet watchedActions = dynamic([\"secret.purge\", \"certificate.purge\", \"key.purge\", \"certificate.download_private_key\"]);\nlet watchedTerms = dynamic([\"bulk\"]);\nlet utcOffset = 600 * 1m;\nlet workStart = 8;\nlet workEnd = 18;\nlet workDays = dynamic([]);",
-    "rows": 5,
-    "why": "No working days, so any time counts: Eli's purge, download and bulk change, and the two refused purges from 192.0.2.66. Not the reveals"
+    "rows": 3,
+    "why": "No working days, so any time counts: Eli's purge, download and bulk change of two items. Not the reveals, the purges Keyring refused from 192.0.2.66, nor the item that had no need to change"
   },
   {
     "rule": "app-attack",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 15m;\nlet attackThreshold = 5;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 15m;\nlet step = 15m;\nlet attackThreshold = 5;",
     "rows": 1,
     "why": "192.0.2.66, with three csrf and two cross_site. Not the typed name mismatches, and 192.0.2.77 has one"
   },
   {
     "rule": "shares",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet shareThreshold = 5;",
-    "rows": 2,
-    "why": "Fay shared with a guest; Gus made six shares in the hour. Hal made one share to a member and had one refused"
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 60m;\nlet step = 15m;\nlet shareThreshold = 5;",
+    "rows": 3,
+    "why": "Fay shared with a guest, and Ivy may have; Gus made six shares in the hour. Hal made one share to a member and had one refused, and Jo's to a guest was denied"
   },
   {
     "rule": "audit-gap",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet delay = 10m;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\", \"10.20.0.0/27\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
     "rows": 0,
     "why": "Keyring wrote events in the window"
   },
   {
     "rule": "audit-gap",
-    "lets": "let KeyringAudit_CL = KeyringRows | take 0;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
-    "rows": 2,
-    "why": "No Keyring events, and Key Vault saw SecretGet from Keyring's address on kv-one and kv-two. kv-three had only a list call"
+    "lets": "let KeyringAudit_CL = KeyringRows | take 0;\nlet delay = 10m;\nlet window = 6h;\nlet keyringIps = dynamic([\"203.0.113.10\", \"10.20.0.0/27\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "rows": 3,
+    "why": "No Keyring events, and Key Vault saw SecretGet from Keyring's address on kv-one and kv-two, and a SecretUpdate from its subnet on kv-four. kv-three had only a list call, and kv-cfg is Keyring's own config vault"
   },
   {
     "rule": "unmatched-secret-get",
-    "lets": "let KeyringAudit_CL = KeyringRows;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet KeyVaultCalls = KeyVaultRows;",
+    "lets": "let KeyringAudit_CL = KeyringRows;\nlet keyringIps = dynamic([\"203.0.113.10\"]);\nlet configVaults = dynamic([\"kv-cfg\"]);\nlet KeyVaultCalls = KeyVaultRows;",
     "rows": 1,
-    "why": "kv-4 on kv-two. kv-1 matches by ID, kv-2 by Alex's rollback, kv-5 isn't Keyring's address, kv-6 is too recent"
+    "why": "kv-4 on kv-two. kv-1 matches by ID, kv-2 by Alex's rollback, kv-5 isn't Keyring's address, kv-6 is too recent, kv-8 is Keyring's own config vault"
   }
 ]

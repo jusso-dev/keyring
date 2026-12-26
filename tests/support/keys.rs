@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use super::json_response;
-use super::keyvault::KvState;
+use super::keyvault::{KvState, Retention};
 
 #[derive(Clone, Debug)]
 pub(crate) struct KeyVersion {
@@ -25,6 +25,8 @@ pub(crate) struct KeyVersion {
     /// Moved by "Update Key", as on a real vault.
     pub updated: i64,
     pub exp: Option<i64>,
+    /// A start date, which only other tools set.
+    pub nbf: Option<i64>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -59,7 +61,7 @@ impl Default for StoredKey {
 pub(crate) fn default_rotation_policy() -> Value {
     json!({
         "lifetimeActions": [{"trigger": {"timeBeforeExpiry": "P30D"}, "action": {"type": "Notify"}}],
-        "attributes": {"created": 1_790_000_000, "updated": 1_790_000_000}
+        "attributes": {"created": super::keyvault::base_time(), "updated": super::keyvault::base_time()}
     })
 }
 
@@ -112,28 +114,38 @@ fn base(headers: &HeaderMap, vault: &str) -> String {
     format!("http://{host}/{vault}")
 }
 
-fn attrs(v: &KeyVersion) -> Value {
-    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": "Recoverable+Purgeable"});
+fn attrs(v: &KeyVersion, retention: Retention) -> Value {
+    let mut a = json!({"enabled": v.enabled, "created": v.created, "updated": v.updated, "recoveryLevel": retention.0, "recoverableDays": retention.1});
     if let Some(e) = v.exp {
         a["exp"] = json!(e);
+    }
+    if let Some(n) = v.nbf {
+        a["nbf"] = json!(n);
     }
     a
 }
 
-fn item(b: &str, name: &str, v: &KeyVersion, with_version: bool, managed: bool) -> Value {
+fn item(
+    b: &str,
+    r: Retention,
+    name: &str,
+    v: &KeyVersion,
+    with_version: bool,
+    managed: bool,
+) -> Value {
     let kid = if with_version {
         format!("{b}/keys/{name}/{}", v.version)
     } else {
         format!("{b}/keys/{name}")
     };
-    let mut out = json!({"kid": kid, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"kid": kid, "attributes": attrs(v, r), "tags": v.tags});
     if managed {
         out["managed"] = json!(true);
     }
     out
 }
 
-fn bundle(b: &str, name: &str, v: &KeyVersion, managed: bool) -> Value {
+fn bundle(b: &str, r: Retention, name: &str, v: &KeyVersion, managed: bool) -> Value {
     let mut key =
         json!({"kid": format!("{b}/keys/{name}/{}", v.version), "kty": v.kty, "key_ops": v.ops});
     if v.kty.starts_with("RSA") {
@@ -144,7 +156,7 @@ fn bundle(b: &str, name: &str, v: &KeyVersion, managed: bool) -> Value {
         key["x"] = json!(EC_X.trim());
         key["y"] = json!(EC_Y.trim());
     }
-    let mut out = json!({"key": key, "attributes": attrs(v), "tags": v.tags});
+    let mut out = json!({"key": key, "attributes": attrs(v, r), "tags": v.tags});
     if managed {
         out["managed"] = json!(true);
     }
@@ -166,7 +178,11 @@ async fn list(
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|(n, k)| k.versions.last().map(|v| item(&b, n, v, false, k.managed)))
+            .filter_map(|(n, k)| {
+                k.versions
+                    .last()
+                    .map(|v| item(&b, s.retention(), n, v, false, k.managed))
+            })
             .collect(),
     )
 }
@@ -183,7 +199,7 @@ async fn versions(
         Some(k) => page(
             k.versions
                 .iter()
-                .map(|v| item(&b, &name, v, true, k.managed))
+                .map(|v| item(&b, s.retention(), &name, v, true, k.managed))
                 .collect(),
         ),
         None => page(Vec::new()),
@@ -199,7 +215,13 @@ async fn get_current(
     match s.keys.lock().unwrap().get(&name) {
         Some(k) => json_response(
             StatusCode::OK,
-            bundle(&b, &name, k.versions.last().unwrap(), k.managed),
+            bundle(
+                &b,
+                s.retention(),
+                &name,
+                k.versions.last().unwrap(),
+                k.managed,
+            ),
         ),
         None => err(404, "KeyNotFound"),
     }
@@ -216,7 +238,10 @@ async fn get_version(
         return err(404, "KeyNotFound");
     };
     match k.versions.iter().find(|v| v.version == version) {
-        Some(v) => json_response(StatusCode::OK, bundle(&b, &name, v, k.managed)),
+        Some(v) => json_response(
+            StatusCode::OK,
+            bundle(&b, s.retention(), &name, v, k.managed),
+        ),
         None => err(404, "KeyNotFound"),
     }
 }
@@ -239,6 +264,9 @@ async fn update_version(
         return err(404, "KeyNotFound");
     };
     let managed = k.managed;
+    if managed {
+        return super::keyvault::managed_problem("Key", "update");
+    }
     let Some(v) = k.versions.iter_mut().find(|v| v.version == version) else {
         return err(404, "KeyNotFound");
     };
@@ -257,7 +285,7 @@ async fn update_version(
             .collect();
     }
     v.updated = t;
-    json_response(StatusCode::OK, bundle(&b, &name, v, managed))
+    json_response(StatusCode::OK, bundle(&b, s.retention(), &name, v, managed))
 }
 
 async fn create(
@@ -281,6 +309,9 @@ async fn create(
             StatusCode::FORBIDDEN,
             json!({"error": {"code": "Forbidden", "message": "Hardware key operation not allowed on standard vault", "innererror": {"code": "HardwareKeysNotSupported"}}}),
         );
+    }
+    if s.keys.lock().unwrap().get(&name).is_some_and(|k| k.managed) {
+        return super::keyvault::managed_problem("Key", "create");
     }
     s.key_creates.lock().unwrap().push(body.clone());
     let ops = body["key_ops"]
@@ -311,7 +342,13 @@ async fn create(
     let keys = s.keys.lock().unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, keys[&name].versions.last().unwrap(), false),
+        bundle(
+            &b,
+            s.retention(),
+            &name,
+            keys[&name].versions.last().unwrap(),
+            false,
+        ),
     )
 }
 
@@ -321,6 +358,7 @@ async fn rotate(
     headers: HeaderMap,
 ) -> Response {
     let current = match s.keys.lock().unwrap().get(&name) {
+        Some(k) if k.managed => return super::keyvault::managed_problem("Key", "rotate"),
         Some(k) => k.versions.last().unwrap().clone(),
         None => return err(404, "KeyNotFound"),
     };
@@ -333,7 +371,13 @@ async fn rotate(
     let keys = s.keys.lock().unwrap();
     json_response(
         StatusCode::OK,
-        bundle(&b, &name, keys[&name].versions.last().unwrap(), false),
+        bundle(
+            &b,
+            s.retention(),
+            &name,
+            keys[&name].versions.last().unwrap(),
+            false,
+        ),
     )
 }
 
@@ -399,6 +443,9 @@ async fn delete(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.keys.lock().unwrap().get(&name).is_some_and(|k| k.managed) {
+        return super::keyvault::managed_problem("Key", "delete");
+    }
     let Some(k) = s.keys.lock().unwrap().remove(&name) else {
         return err(404, "KeyNotFound");
     };
@@ -406,20 +453,22 @@ async fn delete(
         name,
         DeletedKey {
             key: k,
-            deleted: 1_790_000_000,
-            purge: 1_790_000_000 + 90 * 86_400,
+            deleted: super::now_unix() - 10 * 86_400,
+            purge: super::now_unix() + 80 * 86_400,
         },
     );
     json_response(StatusCode::OK, json!({}))
 }
 
-fn deleted_item(b: &str, name: &str, d: &DeletedKey, retention: (&str, u32)) -> Value {
+fn deleted_item(b: &str, name: &str, d: &DeletedKey, r: Retention) -> Value {
     // Key Vault sends the deleted key's attributes, with its recovery level
     // and retention: https://learn.microsoft.com/rest/api/keyvault/keys/get-deleted-key/get-deleted-key
-    let mut attributes = d.key.versions.last().map_or_else(|| json!({}), attrs);
-    attributes["recoveryLevel"] = json!(retention.0);
-    attributes["recoverableDays"] = json!(retention.1);
-    json!({"kid": format!("{b}/keys/{name}"), "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
+    let attributes = d
+        .key
+        .versions
+        .last()
+        .map_or_else(|| json!({}), |v| attrs(v, r));
+    json!({"kid": format!("{b}/keys/{name}"), "managed": d.key.managed, "recoveryId": format!("{b}/deletedkeys/{name}"), "deletedDate": d.deleted, "scheduledPurgeDate": d.purge, "attributes": attributes})
 }
 
 async fn list_deleted(
@@ -463,6 +512,9 @@ async fn recover(
     State(s): State<Arc<KvState>>,
     Path((_vault, name)): Path<(String, String)>,
 ) -> Response {
+    if s.key_deleted_with_cert(&name) {
+        return super::keyvault::managed_problem("Key", "recover");
+    }
     let Some(d) = s.deleted_keys.lock().unwrap().remove(&name) else {
         return err(404, "KeyNotFound");
     };
@@ -481,6 +533,9 @@ async fn purge(
             json!({"error": {"code": "Forbidden", "message": "Operation \"purge\" is not allowed because purge protection is enabled for this vault."}}),
         );
     }
+    if s.key_deleted_with_cert(&name) {
+        return super::keyvault::managed_problem("Key", "purge");
+    }
     match s.deleted_keys.lock().unwrap().remove(&name) {
         Some(_) => axum::response::IntoResponse::into_response(StatusCode::NO_CONTENT),
         None => err(404, "KeyNotFound"),
@@ -488,12 +543,18 @@ async fn purge(
 }
 
 impl KvState {
+    fn key_deleted_with_cert(&self, name: &str) -> bool {
+        let deleted = self.deleted_keys.lock().unwrap();
+        deleted.get(name).is_some_and(|d| d.key.managed)
+    }
+
     /// The key Key Vault makes behind each certificate version, with the
     /// same name and version, marked `managed: true` (REST reference, Keys,
     /// Get Key: "managed: True if the key's lifetime is managed by key
     /// vault. If this is a key backing a certificate, then managed will be
     /// true.").
     pub(crate) fn add_managed_key(&self, name: &str, version: &str) {
+        let (exp, nbf) = self.cert_dates(name, version);
         let mut keys = self.keys.lock().unwrap();
         let k = keys.entry(name.into()).or_default();
         k.managed = true;
@@ -503,9 +564,10 @@ impl KvState {
             crv: None,
             ops: vec!["sign".into(), "verify".into()],
             enabled: true,
-            created: super::keyvault::BASE_TIME,
-            updated: super::keyvault::BASE_TIME,
-            exp: None,
+            created: super::keyvault::base_time(),
+            updated: super::keyvault::base_time(),
+            exp,
+            nbf,
             tags: BTreeMap::new(),
         });
     }

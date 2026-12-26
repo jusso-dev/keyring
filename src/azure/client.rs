@@ -6,13 +6,35 @@
 use std::sync::Arc;
 
 use reqwest::Method;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, WWW_AUTHENTICATE,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use zeroize::Zeroizing;
 
 use crate::auth::session::Session;
 use crate::azure::token::{Resource, TokenBroker, TokenError};
 use crate::http::HttpError;
+
+/// A call that got no answer, or only part of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkFailure {
+    /// The cause, with no address and nothing that was sent.
+    detail: String,
+    /// The connection was made, so Azure may have had the request.
+    sent: bool,
+}
+
+/// A failure after the request was sent, the cautious reading.
+impl From<&str> for NetworkFailure {
+    fn from(detail: &str) -> Self {
+        Self {
+            detail: detail.to_owned(),
+            sent: true,
+        }
+    }
+}
 
 /// What went wrong calling Azure. Mapped to plain English by the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,9 +51,37 @@ pub enum AzureError {
         message: Option<String>,
     },
     /// Couldn't reach Azure.
-    Network(String),
+    Network(NetworkFailure),
     /// Azure's answer wasn't what we expected.
     Unreadable,
+}
+
+impl AzureError {
+    /// The vault doesn't take connections from where Keyring is. No role
+    /// changes that.
+    pub fn blocked_by_network(&self) -> bool {
+        matches!(
+            self,
+            Self::Status { status: 403, code: Some(c), .. }
+                if matches!(c.as_str(), "ForbiddenByFirewall" | "ForbiddenByConnection")
+        )
+    }
+
+    /// For the error from a write: might Azure have made the change anyway?
+    /// True after a server error, a connection lost once the request could
+    /// have been sent, or an answer Keyring couldn't read. A refusal (4xx),
+    /// no connection at all, no token to send, or no claim on the item
+    /// (Keyring's own 503, before anything is sent), means it didn't.
+    pub(crate) fn may_have_applied(&self) -> bool {
+        match self {
+            Self::Network(n) => n.sent,
+            Self::Unreadable => true,
+            Self::Status { status, .. } => {
+                matches!(status, 500..=599) && super::write_lock::NoClaim::of(self).is_none()
+            }
+            Self::Token(_) => false,
+        }
+    }
 }
 
 impl std::fmt::Display for AzureError {
@@ -45,7 +95,7 @@ impl std::fmt::Display for AzureError {
                     code.as_deref().unwrap_or("")
                 )
             }
-            Self::Network(m) => write!(f, "network error: {m}"),
+            Self::Network(n) => write!(f, "network error: {}", n.detail),
             Self::Unreadable => f.write_str("unreadable response from Azure"),
         }
     }
@@ -56,12 +106,6 @@ impl std::error::Error for AzureError {}
 impl From<TokenError> for AzureError {
     fn from(e: TokenError) -> Self {
         Self::Token(e)
-    }
-}
-
-impl From<HttpError> for AzureError {
-    fn from(e: HttpError) -> Self {
-        Self::Network(e.to_string())
     }
 }
 
@@ -115,6 +159,12 @@ pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
         .unwrap_or((None, None))
 }
 
+/// Azure's answer, read as JSON. It may hold a value, so this copy of it is
+/// overwritten once it has been read.
+fn parsed<T: DeserializeOwned>(reply: Vec<u8>) -> Option<T> {
+    serde_json::from_slice(&Zeroizing::new(reply)).ok()
+}
+
 #[derive(Clone)]
 pub struct AzureClient {
     http: reqwest::Client,
@@ -161,8 +211,7 @@ impl AzureClient {
         if let Err(e) = &res {
             crate::audit::note_azure_error(e);
         }
-        serde_json::from_slice(&res?)
-            .map_err(|_| unreadable(resource, &method_path(&Method::GET, url)))
+        parsed(res?).ok_or_else(|| unreadable(resource, &method_path(&Method::GET, url)))
     }
 
     /// Send a JSON body (POST, PUT, PATCH) and parse the JSON reply.
@@ -179,7 +228,7 @@ impl AzureClient {
         let reply = self
             .send(session, resource, method, url, Some(body))
             .await?;
-        serde_json::from_slice(&reply).map_err(|_| unreadable(resource, &what))
+        parsed(reply).ok_or_else(|| unreadable(resource, &what))
     }
 
     /// Make a call as the user and return the raw body of a 2xx reply.
@@ -254,34 +303,64 @@ impl AzureClient {
                 .map_err(|e| network(resource, &method, url, e))?;
             let status = res.status();
             if status == reqwest::StatusCode::UNAUTHORIZED && !retried {
-                session.azure_tokens.forget(resource);
+                session.azure_tokens.forget(resource, &token);
                 retried = true;
                 continue;
             }
             let busy = status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 || (method == Method::GET && is_transient(status));
-            if busy && throttled < MAX_THROTTLE_RETRIES {
+            let patience = PATIENT.try_with(Clone::clone).ok();
+            let patient = patience.is_some();
+            let most = if patient {
+                PATIENT_RETRIES
+            } else {
+                MAX_THROTTLE_RETRIES
+            };
+            if busy && throttled < most {
                 throttled += 1;
-                let wait = retry_after(res.headers().get(reqwest::header::RETRY_AFTER), throttled)
-                    .max(quota_resets_after(
-                        res.headers().get("x-ms-user-quota-resets-after"),
-                    ))
-                    .min(MAX_RETRY_WAIT);
+                let wait = retry_after(
+                    res.headers().get(reqwest::header::RETRY_AFTER),
+                    throttled,
+                    patient,
+                )
+                .max(quota_resets_after(
+                    res.headers().get("x-ms-user-quota-resets-after"),
+                ))
+                .min(MAX_RETRY_WAIT);
                 tracing::info!(resource = ?resource, status = status.as_u16(), wait_ms = wait.as_millis() as u64, "Azure throttled or briefly unavailable, waiting");
-                tokio::time::sleep(wait).await;
-                continue;
+                let go_on = match &patience {
+                    Some(p) => p.wait(wait).await,
+                    None => {
+                        tokio::time::sleep(wait).await;
+                        true
+                    }
+                };
+                if go_on {
+                    continue;
+                }
             }
+            let challenge = matches!(status.as_u16(), 401 | 403)
+                .then(|| claims_challenge(res.headers()))
+                .flatten();
             let bytes = res
                 .bytes()
                 .await
                 .map_err(|e| network(resource, &method, url, e))?
                 .to_vec();
+            // A workspace with no data in it has nothing to answer with.
+            // <https://learn.microsoft.com/azure/azure-monitor/logs/api/timeouts>
+            if status == reqwest::StatusCode::NO_CONTENT && resource == Resource::LogAnalytics {
+                return Ok(br#"{"tables":[]}"#.to_vec());
+            }
             if status.is_success() {
                 return Ok(bytes);
             }
             let (code, message) = error_code(&bytes);
             // Log the status and code only. Messages can name items.
-            tracing::info!(status = status.as_u16(), code = ?code, resource = ?resource, "Azure call failed");
+            tracing::info!(status = status.as_u16(), code = ?code, resource = ?resource, claims_challenge = challenge.is_some(), "Azure call failed");
+            if let Some(claims) = challenge {
+                return Err(AzureError::Token(stronger_sign_in(session, &claims, code)));
+            }
             return Err(AzureError::Status {
                 status: status.as_u16(),
                 code,
@@ -289,6 +368,45 @@ impl AzureClient {
             });
         }
     }
+}
+
+/// What Azure wants of the sign-in that this one doesn't have, as JSON. A
+/// service asks with `WWW-Authenticate: Bearer error="insufficient_claims",
+/// claims="<base64>"`. Azure Resource Manager does for any change by someone
+/// who signed in without MFA.
+/// <https://learn.microsoft.com/entra/identity-platform/claims-challenge>
+fn claims_challenge(headers: &HeaderMap) -> Option<String> {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    headers
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter(|v| v.contains("insufficient_claims"))
+        .find_map(|v| {
+            let raw = v.split("claims=\"").nth(1)?.split('"').next()?;
+            let raw = raw.trim_end_matches('=');
+            let json = URL_SAFE_NO_PAD
+                .decode(raw)
+                .or_else(|_| STANDARD_NO_PAD.decode(raw))
+                .ok()?;
+            String::from_utf8(json).ok()
+        })
+}
+
+/// Have the next sign-in ask for `claims`. When a sign-in with MFA has asked
+/// Entra to meet that very challenge already, another one would only lead back
+/// here. One that Entra was never given is passed on, whatever else this
+/// session's sign-in asked for.
+fn stronger_sign_in(session: &Session, claims: &str, code: Option<String>) -> TokenError {
+    let mfa = claims.contains("\"acrs\"");
+    let code = crate::audit::safe_code(code.as_deref().unwrap_or("insufficient_claims"));
+    if mfa && session.signed_in_for_mfa() && session.was_challenged_with(claims) {
+        return TokenError::MfaStillNeeded { code };
+    }
+    session.set_recovery(Some(claims), mfa);
+    session.want_sign_in();
+    TokenError::WantsMore { code }
 }
 
 /// The header Key Vault records as the caller's request ID.
@@ -304,9 +422,30 @@ fn method_path(method: &Method, url: &str) -> String {
 
 /// Log a failed connection with its cause, and turn it into an error.
 fn network(resource: Resource, method: &Method, url: &str, err: reqwest::Error) -> AzureError {
-    let err = HttpError::from(err);
-    tracing::warn!(resource = ?resource, request = %method_path(method, url), error = %err, "could not reach Azure");
-    AzureError::from(err)
+    let sent = !err.is_connect();
+    let detail = HttpError::from(err).to_string();
+    tracing::warn!(resource = ?resource, request = %method_path(method, url), error = %detail, "could not reach Azure");
+    AzureError::Network(NetworkFailure { detail, sent })
+}
+
+/// Azure's answer to a change that Keyring needs nothing from: a JSON
+/// object, or nothing at all when `may_be_empty`. Anything else didn't come
+/// from Azure (a proxy's page, say) or was cut off, so it doesn't show the
+/// change was made.
+pub(super) fn acknowledged(
+    resource: Resource,
+    method: &Method,
+    url: &str,
+    body: &[u8],
+    may_be_empty: bool,
+) -> Result<(), AzureError> {
+    use std::collections::BTreeMap;
+    let is_object =
+        || serde_json::from_slice::<BTreeMap<String, serde::de::IgnoredAny>>(body).is_ok();
+    if (body.is_empty() && may_be_empty) || is_object() {
+        return Ok(());
+    }
+    Err(unreadable(resource, &method_path(method, url)))
 }
 
 /// Log an answer Keyring couldn't read, and turn it into an error.
@@ -323,19 +462,63 @@ fn is_transient(status: reqwest::StatusCode) -> bool {
 
 /// Throttled calls are tried again at most this many times.
 pub const MAX_THROTTLE_RETRIES: u32 = 2;
+/// The same for a call made [`patiently`]. Key Vault counts over ten seconds,
+/// and asks for waits of 1, 2, 4 seconds and so on when it is over its limit:
+/// <https://learn.microsoft.com/azure/key-vault/general/overview-throttling>
+const PATIENT_RETRIES: u32 = 5;
+
+/// How long a call of one of many items may go on waiting.
+#[derive(Clone)]
+pub(crate) struct Patience {
+    /// No wait goes past this, so that the answer comes before the page of
+    /// results does.
+    pub until: tokio::time::Instant,
+    pub stopping: crate::serve::Stopping,
+}
+
+impl Patience {
+    /// Wait, unless there is no time for it: then the last answer stands.
+    async fn wait(&self, wait: std::time::Duration) -> bool {
+        if tokio::time::Instant::now() + wait >= self.until || self.stopping.has_begun() {
+            return false;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => true,
+            () = self.stopping.wait() => false,
+        }
+    }
+}
+
+tokio::task_local! {
+    static PATIENT: Patience;
+}
+
+/// Do `work` with longer waits for Azure to stop throttling: for one of many
+/// items at once, which are what goes over the limit.
+pub(crate) async fn patiently<T>(how: Patience, work: impl Future<Output = T>) -> T {
+    PATIENT.scope(how, work).await
+}
+
 /// Longest Keyring will wait before trying a throttled call again.
 pub const MAX_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long to wait after a 429: Azure's `Retry-After` seconds if given,
-/// otherwise a short backoff, capped at [`MAX_RETRY_WAIT`].
+/// otherwise a short backoff, or for a [`patient`](patiently) call one that
+/// doubles from a second. Capped at [`MAX_RETRY_WAIT`].
 pub fn retry_after(
     header: Option<&reqwest::header::HeaderValue>,
     attempt: u32,
+    patient: bool,
 ) -> std::time::Duration {
     header
         .and_then(|v| crate::http::parse_retry_after_value(v, MAX_RETRY_WAIT))
         .unwrap_or_else(|| {
-            std::time::Duration::from_millis(500 * u64::from(attempt)).min(MAX_RETRY_WAIT)
+            let millis = if patient {
+                1000 << attempt.saturating_sub(1).min(8)
+            } else {
+                500 * u64::from(attempt)
+            };
+            std::time::Duration::from_millis(millis).min(MAX_RETRY_WAIT)
         })
 }
 
@@ -360,6 +543,116 @@ pub fn quota_resets_after(header: Option<&reqwest::header::HeaderValue>) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait that would outlast the page of results, or Keyring itself, isn't
+    /// begun, or ends at once.
+    #[tokio::test]
+    async fn patience_ends_with_the_time_there_is() {
+        let ms = std::time::Duration::from_millis;
+        let now = tokio::time::Instant::now;
+        let p = Patience {
+            until: now() + ms(400),
+            stopping: crate::serve::Stopping::default(),
+        };
+        assert!(p.wait(ms(20)).await);
+        let before = now();
+        assert!(!p.wait(ms(30_000)).await, "past the end");
+        let p = Patience {
+            until: now() + ms(60_000),
+            ..p
+        };
+        let (went_on, ()) = tokio::join!(p.wait(ms(30_000)), async {
+            tokio::time::sleep(ms(20)).await;
+            p.stopping.begin();
+        });
+        assert!(!went_on, "stopping");
+        assert!(!p.wait(ms(30_000)).await, "stopping already");
+        assert!(before.elapsed() < ms(10_000));
+    }
+
+    #[test]
+    fn a_claims_challenge_is_read_from_its_header() {
+        let read = |values: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in values {
+                h.append(WWW_AUTHENTICATE, v.parse().unwrap());
+            }
+            claims_challenge(&h)
+        };
+        // Microsoft's own example, padding and all.
+        let example = r#"Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiY3AxIn19fQ==""#;
+        let json = r#"{"access_token":{"acrs":{"essential":true,"value":"cp1"}}}"#;
+        assert_eq!(read(&[example]).as_deref(), Some(json));
+        let plain = "Bearer authorization=\"https://login.microsoftonline.com/t\"";
+        assert_eq!(read(&[plain, example]).as_deref(), Some(json));
+        for none in [
+            &[][..],
+            &[plain],
+            &[r#"Bearer error="invalid_token", claims="e30""#],
+            &[r#"Bearer error="insufficient_claims""#],
+            &[r#"Bearer error="insufficient_claims", claims="%%%""#],
+            &[r#"Bearer error="insufficient_claims", claims="/w""#],
+        ] {
+            assert_eq!(read(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn only_unclear_answers_leave_a_write_in_doubt() {
+        let status = |status| AzureError::Status {
+            status,
+            code: None,
+            message: None,
+        };
+        for unclear in [
+            AzureError::Network("timed out".into()),
+            AzureError::Unreadable,
+            status(500),
+            status(503),
+            status(599),
+        ] {
+            assert!(unclear.may_have_applied(), "{unclear}");
+        }
+        for clear in [
+            AzureError::Token(TokenError::SignInAgain),
+            AzureError::Network(NetworkFailure {
+                detail: "connection refused".into(),
+                sent: false,
+            }),
+            status(400),
+            status(403),
+            status(409),
+            status(429),
+            status(499),
+        ] {
+            assert!(!clear.may_have_applied(), "{clear}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_never_made_is_told_from_one_that_was_lost() {
+        let http = crate::http::client(false).unwrap();
+        let fail = async |url: &str| {
+            let err = http.put(url).send().await.unwrap_err();
+            network(Resource::KeyVault, &Method::PUT, url, err)
+        };
+        // A port nothing listens on: bound, then let go.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/secrets/x", closed.local_addr().unwrap());
+        drop(closed);
+        assert!(!fail(&url).await.may_have_applied());
+
+        // Takes the request, then hangs up without an answer.
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/secrets/x", taken.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = taken.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+        });
+        assert!(fail(&url).await.may_have_applied());
+    }
 
     #[test]
     fn resource_graph_quota_header() {
@@ -409,13 +702,22 @@ mod tests {
     #[test]
     fn retry_after_rules() {
         let h = reqwest::header::HeaderValue::from_static("2");
-        assert_eq!(retry_after(Some(&h), 1), std::time::Duration::from_secs(2));
+        assert_eq!(
+            retry_after(Some(&h), 1, false),
+            std::time::Duration::from_secs(2)
+        );
         let big = reqwest::header::HeaderValue::from_static("120");
-        assert_eq!(retry_after(Some(&big), 1), MAX_RETRY_WAIT);
-        assert_eq!(retry_after(None, 2), std::time::Duration::from_millis(1000));
+        assert_eq!(retry_after(Some(&big), 1, true), MAX_RETRY_WAIT);
+        for (patient, waits) in [
+            (false, [500, 1000, 1500, 2000, 2500]),
+            (true, [1000, 2000, 4000, 5000, 5000]),
+        ] {
+            let got = [1, 2, 3, 4, 5].map(|n| retry_after(None, n, patient).as_millis());
+            assert_eq!(got, waits);
+        }
         let date = reqwest::header::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT");
         assert_eq!(
-            retry_after(Some(&date), 1),
+            retry_after(Some(&date), 1, false),
             std::time::Duration::from_millis(500)
         );
     }

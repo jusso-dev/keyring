@@ -36,6 +36,7 @@ use crate::routes::assets::render;
 use crate::routes::audit::EventRow;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
+use crate::routes::forms::FieldError;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{is_valid_object_name, vault_path};
 
@@ -66,9 +67,43 @@ pub(super) struct ReportFilter {
     pub range: String,
     #[serde(default)]
     pub person: String,
+    /// As on [`super::audit::AuditFilter`].
+    #[serde(default)]
+    pub until: String,
+    #[serde(default)]
+    pub before: String,
 }
 
 impl ReportFilter {
+    /// The checked query, or the field at fault.
+    fn query(&self, report: Report) -> Result<ReportQuery, FieldError> {
+        let period = super::audit::period(self.range(report), &self.until, &self.before)?;
+        ReportQuery::new(report, period, &self.person).map_err(|_| FieldError {
+            field: "person",
+            message: PERSON_HELP.into(),
+        })
+    }
+
+    /// The time of the report, as an address has it.
+    fn when(&self, report: Report) -> String {
+        let mut when = format!("range={}", self.range(report).slug());
+        if !self.until.is_empty() {
+            let until = crate::auth::return_to::encode(&self.until);
+            when.push_str(&format!("&until={until}"));
+        }
+        when
+    }
+
+    /// Every filter of the report but `before`.
+    fn query_string(&self, report: Report) -> String {
+        format!(
+            "report={}&{}&person={}",
+            report.slug(),
+            self.when(report),
+            crate::auth::return_to::encode(self.person.trim())
+        )
+    }
+
     fn range(&self, report: Report) -> Range {
         if self.range.is_empty() {
             report.default_range()
@@ -99,6 +134,9 @@ struct Loaded {
     /// Vaults read, so the page can say what it covers.
     vaults_read: usize,
     workspaces_read: usize,
+    /// Vaults whose log was read and has nothing at all in the period: nobody
+    /// used them, or their events don't arrive.
+    silent: Vec<String>,
     no_logging: Vec<String>,
     settings_not_read: Vec<NotRead>,
     workspaces_not_read: Vec<WorkspaceNotRead>,
@@ -126,9 +164,20 @@ fn workspace_reason(err: &AzureError) -> String {
         AzureError::Status { status: 404, .. } => {
             "Not found. It may have been deleted, or be in another tenant".into()
         }
+        e if crate::azure::used_by::is_missing_table(e) => {
+            "No Key Vault event has reached it yet. New ones can take a few minutes to arrive"
+                .into()
+        }
+        e if crate::azure::used_by::is_other_plan(e) => {
+            "Its Key Vault log is in a table on the Basic or Auxiliary plan, which Keyring can't query. On the Analytics plan it can"
+                .into()
+        }
         other => fanout::reason(other),
     }
 }
+
+/// Why a vault with no events is named.
+const SILENT: &str = "Keyring can't tell a vault that nobody used from one whose events don't arrive. If its diagnostic setting changed lately, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days.";
 
 /// The last part of an ARM ID, for showing a workspace.
 fn last_segment(id: &str) -> &str {
@@ -198,7 +247,7 @@ async fn load(
         })
         .chain(unusable.into_iter().map(|(name, _)| NotRead {
             name,
-            reason: "Its Azure resource ID has characters Keyring doesn't use in a request, such as accented letters in the resource group's name".into(),
+            reason: "Its Azure resource ID has characters Keyring doesn't use in a request".into(),
         }))
         .collect();
 
@@ -245,8 +294,15 @@ async fn load(
         v.join(", ")
     };
     let mut ok = Vec::new();
+    // One workspace is asked twice when its vaults log to two tables.
+    let mut workspaces_read = std::collections::HashSet::new();
     let mut workspaces_not_read = Vec::new();
     let mut vaults_read = std::collections::HashSet::new();
+    // Vaults that sent something, and ones whose log wasn't read whole.
+    let mut heard = std::collections::HashSet::new();
+    let mut unsure = std::collections::HashSet::new();
+    let lower =
+        |ids: &[String]| -> Vec<String> { ids.iter().map(|id| id.to_ascii_lowercase()).collect() };
     let mut first_error = None;
     for (key, result) in answers.read {
         let Some(group) = by_key.get(&key) else {
@@ -254,8 +310,10 @@ async fn load(
         };
         match result {
             Ok(a) => {
-                vaults_read.extend(group.vault_ids.iter().map(|id| id.to_ascii_lowercase()));
+                vaults_read.extend(lower(&group.vault_ids));
+                heard.extend(lower(&a.rows.heard));
                 if a.partial {
+                    unsure.extend(lower(&group.vault_ids));
                     workspaces_not_read.push(WorkspaceNotRead {
                         partial: true,
                         name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -263,9 +321,11 @@ async fn load(
                         reason: "Azure returned partial results. Some events may be missing".into(),
                     });
                 }
-                ok.push(a.rows);
+                workspaces_read.insert(group.workspace.resource_id.to_ascii_lowercase());
+                ok.push(a.rows.answer);
             }
             Err(e) => {
+                unsure.extend(lower(&group.vault_ids));
                 if !matches!(e, AzureError::Status { status: 403, .. }) {
                     tracing::warn!(error = %e, "audit workspace query failed");
                 }
@@ -283,6 +343,7 @@ async fn load(
         let Some(group) = by_key.get(&s.vault) else {
             continue;
         };
+        unsure.extend(lower(&group.vault_ids));
         workspaces_not_read.push(WorkspaceNotRead {
             partial: false,
             name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -294,7 +355,15 @@ async fn load(
             },
         });
     }
-    workspaces_not_read.sort_by(|a, b| a.name.cmp(&b.name));
+    workspaces_not_read
+        .sort_by(|a, b| (&a.name, &a.reason, &a.vaults).cmp(&(&b.name, &b.reason, &b.vaults)));
+    workspaces_not_read.dedup_by(|next, kept| {
+        let same = next.name == kept.name && next.reason == kept.reason;
+        if same && next.vaults != kept.vaults {
+            kept.vaults = format!("{}, {}", kept.vaults, next.vaults);
+        }
+        same
+    });
     // Sign-in trouble (consent for Log Analytics, an expired session) is
     // the same for every workspace: show it as the page's error.
     if ok.is_empty()
@@ -302,13 +371,19 @@ async fn load(
     {
         return Err(e);
     }
-    let workspaces_read = ok.len();
+    let mut silent: Vec<String> = vaults_read
+        .iter()
+        .filter(|id| !heard.contains(*id) && !unsure.contains(*id))
+        .map(|id| vault_name(&names, id))
+        .collect();
+    silent.sort();
     let (answer, capped) = audit_across::merge(ok, q.report.grouped());
     Ok(Loaded {
         answer,
         capped,
         vaults_read: vaults_read.len(),
-        workspaces_read,
+        workspaces_read: workspaces_read.len(),
+        silent,
         no_logging,
         settings_not_read,
         workspaces_not_read,
@@ -354,6 +429,8 @@ pub(super) struct Row {
 
 pub(super) struct RefusalRow {
     pub vault: String,
+    /// The request had no token, or not one Key Vault could read.
+    pub no_caller: bool,
     pub who: String,
     pub count: u64,
     pub last: String,
@@ -363,12 +440,13 @@ pub(super) struct RefusalRow {
     pub detail_url: String,
 }
 
-fn detail_url(vault: &str, range: Range, item: &str, person: &str, from: &str) -> String {
+/// `when` is [`ReportFilter::when`].
+fn detail_url(vault: &str, when: &str, item: &str, person: &str, from: &str) -> String {
     if vault.is_empty() {
         return String::new();
     }
     let enc = crate::auth::return_to::encode;
-    let mut url = vault_path(vault, &format!("/audit?range={}", range.slug()));
+    let mut url = vault_path(vault, &format!("/audit?{when}"));
     if is_valid_object_name(item) {
         url.push_str(&format!("&item={}", enc(item)));
         if !from.is_empty() {
@@ -381,7 +459,7 @@ fn detail_url(vault: &str, range: Range, item: &str, person: &str, from: &str) -
     url
 }
 
-fn rows(events: &[VaultEvent], names: &HashMap<String, String>, range: Range) -> Vec<Row> {
+fn rows(events: &[VaultEvent], names: &HashMap<String, String>, when: &str) -> Vec<Row> {
     events
         .iter()
         .map(|e| {
@@ -389,7 +467,7 @@ fn rows(events: &[VaultEvent], names: &HashMap<String, String>, range: Range) ->
             Row {
                 detail_url: detail_url(
                     &vault,
-                    range,
+                    when,
                     &e.event.item,
                     "",
                     kind_of(&e.event.operation),
@@ -401,19 +479,16 @@ fn rows(events: &[VaultEvent], names: &HashMap<String, String>, range: Range) ->
         .collect()
 }
 
-fn refusal_rows(
-    list: &[Refusal],
-    names: &HashMap<String, String>,
-    range: Range,
-) -> Vec<RefusalRow> {
+fn refusal_rows(list: &[Refusal], names: &HashMap<String, String>, when: &str) -> Vec<RefusalRow> {
     list.iter()
         .map(|r| {
             let vault = vault_name(names, &r.vault_id);
             RefusalRow {
-                detail_url: detail_url(&vault, range, "", &r.who, ""),
+                detail_url: detail_url(&vault, when, "", &r.who, ""),
                 vault,
+                no_caller: r.who.is_empty(),
                 who: if r.who.is_empty() {
-                    "Unknown".into()
+                    "No caller given".into()
                 } else {
                     r.who.clone()
                 },
@@ -449,8 +524,12 @@ struct AcrossPage {
     rows: Vec<Row>,
     refusals: Vec<RefusalRow>,
     capped: bool,
+    /// As on the page of one vault's log.
+    older_url: Option<String>,
+    before: Option<(String, String)>,
     vaults_read: usize,
     workspaces_read: usize,
+    silent: Vec<String>,
     no_logging: Vec<String>,
     settings_not_read: Vec<NotRead>,
     workspaces_not_read: Vec<WorkspaceNotRead>,
@@ -462,6 +541,10 @@ struct AcrossPage {
 }
 
 impl AcrossPage {
+    fn some_without_caller(&self) -> bool {
+        self.refusals.iter().any(|r| r.no_caller)
+    }
+
     fn is_report(&self, r: &Report) -> bool {
         self.report == Some(*r)
     }
@@ -473,20 +556,52 @@ impl AcrossPage {
     fn is_grouped(&self) -> bool {
         self.report.is_some_and(Report::grouped)
     }
+
+    /// Said in place of an empty report when no vault's log was read: an
+    /// empty one would read as nothing having happened.
+    fn nothing_read(&self) -> &'static str {
+        "No vault's audit log was read, so this report can't say what happened."
+    }
+
+    fn silent_note(&self) -> &'static str {
+        SILENT
+    }
+
+    /// Every log that was read is empty, whatever the report asks for.
+    fn heard_nothing(&self) -> bool {
+        self.vaults_read > 0 && self.silent.len() == self.vaults_read
+    }
+
+    /// The vaults in [`Loaded::silent`], the first few by name.
+    fn silent_vaults(&self) -> String {
+        const NAMED: usize = 10;
+        let mut parts: Vec<String> = self.silent.iter().take(NAMED).cloned().collect();
+        if let Some(more) = self.silent.len().checked_sub(NAMED).filter(|n| *n > 0) {
+            parts.push(format!("{more} more"));
+        }
+        crate::text::and(&parts)
+    }
+
+    /// Some of what the person can see isn't in the report.
+    fn left_out(&self) -> bool {
+        self.capped_vaults
+            || !(self.no_logging.is_empty()
+                && self.settings_not_read.is_empty()
+                && self.workspaces_not_read.is_empty())
+    }
 }
 
 fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> AcrossPage {
     let range = report.map_or(Range::Week, |r| filter.range(r));
-    let enc = crate::auth::return_to::encode;
+    let same = report.map_or_else(String::new, |r| filter.query_string(r));
+    let before = filter.before.parse::<i64>().ok();
     AcrossPage {
-        csv_url: report.map_or_else(String::new, |r| {
-            format!(
-                "/audit.csv?report={}&range={}&person={}",
-                r.slug(),
-                range.slug(),
-                enc(filter.person.trim())
-            )
-        }),
+        csv_url: match before {
+            Some(t) => format!("/audit.csv?{same}&before={t}"),
+            None => format!("/audit.csv?{same}"),
+        },
+        older_url: None,
+        before: before.map(|t| (crate::dates::format_datetime(t), format!("/audit?{same}"))),
         shell: shell.at(Section::Audit),
         reports: Report::ALL,
         report,
@@ -500,6 +615,7 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
         capped: false,
         vaults_read: 0,
         workspaces_read: 0,
+        silent: Vec::new(),
         no_logging: Vec::new(),
         settings_not_read: Vec::new(),
         workspaces_not_read: Vec::new(),
@@ -528,10 +644,10 @@ pub(super) async fn page(
         page.needs_person = true;
         return Ok(render(&page).into_response());
     }
-    let q = match ReportQuery::new(report, page.range, &filter.person) {
+    let q = match filter.query(report) {
         Ok(q) => q,
-        Err(_) => {
-            page.errors.push("person", PERSON_HELP);
+        Err(e) => {
+            page.errors.push(e.field, e.message);
             return Ok((StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response());
         }
     };
@@ -540,7 +656,11 @@ pub(super) async fn page(
         Err(e) => {
             return Err(PageError::new(
                 page.shell,
-                Problem::from_azure(&e, need_for(&e)).returning_to("/audit"),
+                Problem::from_azure(&e, need_for(&e)).returning_to(&format!(
+                    "/audit?{}{}",
+                    filter.query_string(report),
+                    super::audit::with_before(&filter.before)
+                )),
             )
             .into());
         }
@@ -548,11 +668,21 @@ pub(super) async fn page(
     page.ran = true;
     page.capped = loaded.capped;
     match &loaded.answer {
-        Answer::Events(e) => page.rows = rows(e, &loaded.names, q.range),
-        Answer::Refusals(r) => page.refusals = refusal_rows(r, &loaded.names, q.range),
+        Answer::Events(e) => {
+            // To what the vault's own page shows for the same time.
+            let when = filter.when(report) + &super::audit::with_before(&filter.before);
+            page.rows = rows(e, &loaded.names, &when);
+            page.older_url = (e.last().filter(|_| loaded.capped))
+                .and_then(|e| super::audit::older_than(&e.event.time, q.period))
+                .map(|t| format!("/audit?{}&before={t}", filter.query_string(report)));
+        }
+        Answer::Refusals(r) => {
+            page.refusals = refusal_rows(r, &loaded.names, &filter.when(report));
+        }
     }
     page.vaults_read = loaded.vaults_read;
     page.workspaces_read = loaded.workspaces_read;
+    page.silent = loaded.silent;
     page.no_logging = loaded.no_logging;
     page.settings_not_read = loaded.settings_not_read;
     page.workspaces_not_read = loaded.workspaces_not_read;
@@ -572,14 +702,14 @@ fn need_for(e: &AzureError) -> Need {
 
 /// CSV of the report. Rows that couldn't be read are named at the end, so
 /// the file can't pass for a full report.
-fn to_csv(loaded: &Loaded, range: Range) -> String {
+fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
     let (mut w, cols) = match &loaded.answer {
         Answer::Events(events) => {
             let mut w = CsvWriter::with_header(
                 "Vault,Time (UTC),Who,Action,Operation,Item,Outcome,Result,Client IP\r\n",
                 events.len() * 140,
             );
-            for r in rows(events, &loaded.names, range) {
+            for r in rows(events, &loaded.names, "") {
                 let e = &r.event;
                 w.field(&r.vault);
                 w.field(&e.time);
@@ -599,7 +729,7 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
                 "Vault,Who,Refused,Last refused (UTC),Operations\r\n",
                 list.len() * 100,
             );
-            for r in refusal_rows(list, &loaded.names, range) {
+            for r in refusal_rows(list, &loaded.names, "") {
                 let count = r.count.to_string();
                 w.field(&r.vault);
                 w.field(&r.who);
@@ -620,6 +750,16 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
     }
     for v in &loaded.settings_not_read {
         w.not_read(&v.name, &v.reason, cols);
+    }
+    for v in &loaded.silent {
+        w.status_row(
+            v,
+            "NO EVENTS",
+            &format!(
+                "The log Keyring read has no event of any kind from it in this time range. {SILENT}"
+            ),
+            cols,
+        );
     }
     for ws in &loaded.workspaces_not_read {
         w.status_row(
@@ -643,12 +783,24 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
         w.not_read(
             "",
             &format!(
-                "Only the first {} rows are included. Use a shorter time range",
+                "Only the first {} rows are included. Use a shorter time range, or set Up to to an earlier day",
                 audit::MAX_ROWS
             ),
             cols,
         );
     }
+    let end = q.period.end_or(crate::azure::secrets::now_ts());
+    let at = crate::dates::format_datetime;
+    let mut covers = format!(
+        "{} from {} to {}",
+        q.report.title(),
+        at(end - q.period.range.seconds()),
+        at(q.period.last().unwrap_or(end))
+    );
+    if let Some(p) = &q.person {
+        covers.push_str(&format!(", person {p}"));
+    }
+    w.status_row("", "PERIOD", &covers, cols);
     w.into_string()
 }
 
@@ -662,16 +814,15 @@ pub(super) async fn csv(
     let Some(report) = Report::parse(&filter.report) else {
         return Err(PageError::new(shell.at(Section::Audit), Problem::not_found()).into());
     };
-    let range = filter.range(report);
-    let q = match ReportQuery::new(report, range, &filter.person) {
+    let q = match filter.query(report) {
         Ok(q) => q,
-        Err(_) => {
+        Err(e) => {
             return Err(PageError::new(
                 shell.at(Section::Audit),
                 Problem::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "Those filters aren't valid",
-                    PERSON_HELP,
+                    e.message,
                 ),
             )
             .into());
@@ -689,7 +840,7 @@ pub(super) async fn csv(
     };
     Ok(crate::routes::forms::csv_response(
         &format!("keyring-audit-{}.csv", report.slug()),
-        to_csv(&loaded, range),
+        to_csv(&loaded, &q),
     ))
 }
 
@@ -718,18 +869,18 @@ mod tests {
     #[test]
     fn detail_links_stay_on_the_vaults_own_page() {
         assert_eq!(
-            detail_url("kv-a", Range::Week, "db-password", "", "secret"),
+            detail_url("kv-a", "range=7d", "db-password", "", "secret"),
             "/v/kv-a/audit?range=7d&item=db-password&from=secret"
         );
         assert_eq!(
-            detail_url("kv-a", Range::Month, "", "sam@example.com", ""),
-            "/v/kv-a/audit?range=30d&person=sam%40example.com"
+            detail_url("kv-a", "range=31d", "", "sam@example.com", ""),
+            "/v/kv-a/audit?range=31d&person=sam%40example.com"
         );
         // Values that couldn't be a name or a person are left out.
         assert_eq!(
-            detail_url("kv-a", Range::Day, "a b", "x\"y", "secret"),
+            detail_url("kv-a", "range=24h", "a b", "x\"y", "secret"),
             "/v/kv-a/audit?range=24h"
         );
-        assert_eq!(detail_url("", Range::Day, "db", "", ""), "");
+        assert_eq!(detail_url("", "range=24h", "db", "", ""), "");
     }
 }

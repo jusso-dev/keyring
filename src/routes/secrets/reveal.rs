@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::secrets::{is_valid_version, now_ts};
+use crate::azure::secrets::{is_managed, is_valid_version, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -140,6 +140,18 @@ impl RevealedPage {
         format!("\n{}", self.value.expose())
     }
 
+    /// HTML has no CR LF, and a one-line box no line breaks at all, so what is
+    /// on the page isn't quite what is stored.
+    fn changed_by_a_browser(&self) -> bool {
+        match &self.shown {
+            Shown::Typed { fields, .. } => fields.iter().any(|f| {
+                let v = f.value.expose();
+                v.contains('\r') || (!f.multiline && v.contains('\n'))
+            }),
+            _ => self.value.expose().contains('\r'),
+        }
+    }
+
     fn type_label(&self) -> &'static str {
         match &self.shown {
             Shown::Typed { kind, .. } => kind.label(),
@@ -163,6 +175,13 @@ impl RevealedPage {
 
     fn is_malformed(&self) -> bool {
         matches!(self.shown, Shown::Malformed)
+    }
+
+    /// The content type looks like one of Keyring's own, but isn't one that
+    /// this version knows, so its form is that of a plain value.
+    fn is_unknown_type(&self) -> bool {
+        crate::secret_types::classify(Some(&self.row.content_type))
+            == crate::secret_types::ContentKind::Unknown
     }
 }
 
@@ -229,7 +248,7 @@ pub(crate) async fn reveal(
     let secrets = api(&state, &session, &vault);
     let asked = (!version.is_empty()).then_some(version);
     let limit = match crate::routes::reveal_limit::of_secret(&secrets, &name, asked).await {
-        Ok((_, items)) if items.first().is_some_and(|i| i.managed.unwrap_or(false)) => {
+        Ok((_, items)) if is_managed(&items) => {
             return Err(managed_problem(shell, &vault, &name));
         }
         Ok((limit, items)) => {
@@ -252,8 +271,10 @@ pub(crate) async fn reveal(
         Ok(b) => b,
         Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
     };
-    // Which version was read goes on the audit event. The value never does.
+    // Which version was read goes on the audit event, with the call that read
+    // it. The value never does.
     crate::audit::note_version(bundle.item.version());
+    crate::audit::keep_kv_request();
     // Checked again on what was read, so a tag added since the list was
     // read still stops it. For an older version the current version's tag
     // is read again too. A refused value is dropped here, unused.

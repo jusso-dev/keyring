@@ -248,6 +248,8 @@ struct Queue {
     // Protected events keep their slot until the sender takes them.
     rows: VecDeque<(bool, Vec<u8>)>,
     reservations: usize,
+    /// The sender has ended.
+    closed: bool,
 }
 
 #[derive(Debug)]
@@ -365,6 +367,11 @@ impl AuditSink {
         let anonymous = ev.session_ref.is_none();
         let len = {
             let mut q = lock(&self.queue);
+            // The sender has ended, so this one is only on standard output.
+            if q.closed {
+                self.count_shutdown_drop(1);
+                return;
+            }
             let cap = self.tuning.queue_capacity;
             let occupied = q.rows.len() + q.reservations;
             if anonymous && occupied >= cap - cap / 10 {
@@ -422,20 +429,40 @@ impl AuditSink {
         let _ = self.stop.send(true);
         let task = lock(&self.task).take();
         let Some(mut task) = task else { return };
+        let dropped = || self.counts.dropped_at_shutdown.load(Ordering::Relaxed);
+        let before = dropped();
         if tokio::time::timeout(self.tuning.shutdown_grace, &mut task)
             .await
             .is_err()
         {
             task.abort();
+            // Wait until it has stopped, so nothing is counted twice.
+            let _ = task.await;
             // The batch being sent when the task was stopped is lost too.
-            let left = std::mem::take(&mut lock(&self.queue).rows).len()
-                + self.in_flight.swap(0, Ordering::Relaxed) as usize;
+            let left = self.close() + self.in_flight.swap(0, Ordering::Relaxed) as usize;
             self.count_shutdown_drop(left);
             tracing::warn!(
-                dropped = left,
+                dropped = dropped() - before,
                 "audit sink: shutdown grace ran out; events still queued were only written to standard output"
             );
+            return;
         }
+        // Those of a request that went on after the sender's last look.
+        let left = self.close();
+        self.count_shutdown_drop(left);
+        if dropped() > before {
+            tracing::warn!(
+                dropped = dropped() - before,
+                "audit sink: stopped before every event was accepted; the rest were only written to standard output"
+            );
+        }
+    }
+
+    /// Take no more events. Gives how many were waiting.
+    fn close(&self) -> usize {
+        let mut q = lock(&self.queue);
+        q.closed = true;
+        std::mem::take(&mut q.rows).len()
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
@@ -465,7 +492,7 @@ impl AuditSink {
             }
         }
         // Shutdown: send what is left, within the grace period, honoring any
-        // active Retry-After / backoff window from the interrupted send.
+        // active Retry-After window from the interrupted send.
         let deadline = Instant::now() + self.tuning.shutdown_grace;
         if let Some(until) = retry_not_before {
             if until >= deadline {
@@ -545,8 +572,9 @@ impl AuditSink {
 
     /// Send one batch until it is accepted or refused for good. Before
     /// shutdown, retries until it works; after, only until `deadline`.
-    /// Returns `Err(Some(until))` if shutdown began while waiting to retry,
-    /// preserving the remaining backoff/Retry-After deadline.
+    /// Returns `Err(Some(until))` if shutdown began while waiting to retry:
+    /// the end of a `Retry-After` the endpoint asked for, or now when the
+    /// wait was Keyring's own backoff, since there may be no later.
     async fn send_batch(
         &self,
         batch: Vec<Vec<u8>>,
@@ -616,13 +644,14 @@ impl AuditSink {
                             tokio::time::sleep(wait).await;
                         }
                         None => {
-                            let wait_until = Instant::now() + wait;
+                            let wait_until = Instant::now() + after;
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => {}
                                 _ = stop.wait_for(|s| *s) => {
                                     // Put it back at the front for the
                                     // shutdown flush, carrying the Retry-After
-                                    // deadline so shutdown never retries early.
+                                    // deadline so shutdown never retries
+                                    // before the endpoint said to.
                                     let mut q = lock(&self.queue);
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));
@@ -668,6 +697,15 @@ impl AuditSink {
         let status = res.status().as_u16();
         // The body is never read or logged.
         match status {
+            // Azure answers 204. Anything in between that answers for it
+            // hasn't kept the rows, so they are sent again.
+            200..=299 if crate::http::is_a_web_page(res.headers()) => {
+                tracing::warn!(
+                    status,
+                    "audit sink: a web page answered instead of the ingestion endpoint, perhaps a proxy that blocks it; will retry"
+                );
+                Sent::Retry(Duration::ZERO)
+            }
             200..=299 => Sent::Ok,
             401 | 403 => {
                 tracing::warn!(

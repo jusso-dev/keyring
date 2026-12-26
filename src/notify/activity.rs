@@ -5,7 +5,9 @@
 //! The trigger is the request's audit event in memory, through
 //! [`crate::audit::Observe`], so it works with the audit sink off. Only a
 //! `success` sends (and a bulk change that changed some items but not
-//! all, since those items did change). `notify.*` events never send.
+//! all, since those items did change), and a delete, purge, bulk change or
+//! role that Azure gave no clear answer to: it may have gone through, and
+//! the email says so. `notify.*` events never send.
 //!
 //! - **Watched reads** (`secret.reveal`, `certificate.download_private_key`,
 //!   `secret.copy.read`, `secret.rollback`): the handler passes the item's
@@ -45,6 +47,10 @@ use crate::azure::AzureClient;
 use crate::lock;
 
 const ACTIVITY_FOOTER: &str = "Sent by Keyring (activity notices). Keyring never puts a secret value, a reason or a justification in an email.";
+/// Why somebody got an email that is for a vault's owners. The admins get it
+/// when the tag names nobody that Keyring may email, or can't be read, and
+/// beside the owners when a role reaches further than the vault.
+const WHY_YOU: &str = "You get this as an owner of the vault (its keyring-owners tag), or as one of Keyring's admins, because no owner could be emailed or it reaches other vaults too.";
 
 /// Most watched-read emails about one item in an hour.
 pub const READS_PER_ITEM_PER_HOUR: usize = 4;
@@ -200,6 +206,14 @@ fn words(a: Action) -> &'static str {
     }
 }
 
+/// Sent to Azure, which gave no clear answer, so it may have been done.
+fn unsure(ev: &AuditEvent) -> bool {
+    ev.outcome == Outcome::Failed
+        && ev.reason_code.as_deref() == Some(crate::audit::OUTCOME_UNKNOWN)
+}
+
+const UNSURE: &str = "Azure gave no clear answer, so Keyring can't tell whether this went through. Check it in Keyring or in the Azure portal.";
+
 fn type_of(t: Trigger) -> NotifyType {
     match t {
         Trigger::Read => NotifyType::WatchedReads,
@@ -347,6 +361,9 @@ impl ActivityWatch {
             .fact("Who", who)
             .fact("What", words(ev.action))
             .fact("When", self.when());
+        if unsure(ev) {
+            n = n.fact("Result", "Not known").line(UNSURE);
+        }
         if with_ip
             && let Some(ip) = ev
                 .client_ip
@@ -397,17 +414,26 @@ impl ActivityWatch {
         {
             to.insert(0, o.clone());
         }
-        let to = without_actor(to, ev.actor_upn.as_deref());
+        // The sender writes to nobody outside the allowed domains. So they
+        // aren't somebody else to tell in place of the reader, and don't use
+        // up one of the hour's emails. It still gets them, to count.
+        let (to, outside): (Vec<_>, Vec<_>) = to.into_iter().partition(|a| self.notifier.allows(a));
+        let mut to = without_actor(to, ev.actor_upn.as_deref());
+        let mut last = false;
+        if !to.is_empty() {
+            let Some(l) = self.allow_read(&item) else {
+                tracing::info!(
+                    notify_type = NotifyType::WatchedReads.as_str(),
+                    "notify: watched item read too often this hour; not emailed again"
+                );
+                return;
+            };
+            last = l;
+        }
+        to.extend(outside);
         if to.is_empty() {
             return;
         }
-        let Some(last) = self.allow_read(&item) else {
-            tracing::info!(
-                kind = NotifyType::WatchedReads.as_str(),
-                "notify: watched item read too often this hour; not emailed again"
-            );
-            return;
-        };
         let mut n = self
             // A `notify` address is chosen by whoever can write the item's
             // tags. It is told where a reader came from only when the
@@ -438,11 +464,16 @@ impl ActivityWatch {
     fn destructive(&self, ev: &AuditEvent) -> Option<(Notice, Option<ItemRef>)> {
         let kind = kind_of(ev.action)?;
         let item = ItemRef::new(ev.vault.as_deref()?, kind, ev.item_name.as_deref()?)?;
+        let heading = if unsure(ev) {
+            "An item may have been deleted"
+        } else {
+            "An item was deleted"
+        };
         let n = self
-            .base(ev, "An item was deleted", true)
+            .base(ev, heading, true)
             .fact("Vault", item.vault())
             .fact("Item", format!("{} {}", item.kind().as_str(), item.name()))
-            .line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.");
+            .line(WHY_YOU);
         let n = self.reason_facts(ev, n).link(
             self.audit_link(item.vault(), Some(item.name())),
             "Open the item's activity in Keyring",
@@ -450,29 +481,41 @@ impl ActivityWatch {
         Some((n, Some(item)))
     }
 
-    fn bulk(&self, ev: &AuditEvent, changed: &[String]) -> Option<Notice> {
+    fn bulk(&self, ev: &AuditEvent, facts: &Facts<'_>) -> Option<Notice> {
         let vault = ev.vault.as_deref()?;
         let kind = kind_of(ev.action)?;
         // Only names that pass Key Vault's rules are listed or counted.
-        let names: Vec<&str> = changed
-            .iter()
-            .map(String::as_str)
-            .filter(|n| ItemRef::new(vault, kind, n).is_some())
-            .collect();
-        if names.is_empty() {
+        let checked = |names: &[String]| -> Vec<String> {
+            names
+                .iter()
+                .filter(|n| ItemRef::new(vault, kind, n).is_some())
+                .cloned()
+                .collect()
+        };
+        let mut names = checked(facts.changed);
+        let unsure = checked(facts.unsure);
+        if names.is_empty() && unsure.is_empty() {
             return None;
         }
+        let heading = if names.is_empty() {
+            "Several items may have been changed at once"
+        } else {
+            "Several items were changed at once"
+        };
         let mut n = self
-            .base(ev, "Several items were changed at once", true)
+            .base(ev, heading, true)
             .fact("Vault", vault.to_ascii_lowercase())
-            .fact("Changed", names.len().to_string())
-            .line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.");
-        n.items = names
-            .iter()
-            .take(MAX_LISTED)
-            .map(|s| (*s).to_owned())
-            .collect();
+            .fact("Changed", names.len().to_string());
+        if !unsure.is_empty() {
+            n = n
+                .fact("May have changed", unsure.len().to_string())
+                .line("Azure gave no clear answer for some of them, so Keyring can't tell whether those changed. They are marked below.");
+        }
+        names.extend(unsure.iter().map(|n| format!("{n} (may have changed)")));
+        let mut n = n.line(WHY_YOU);
         n.more = names.len().saturating_sub(MAX_LISTED);
+        names.truncate(MAX_LISTED);
+        n.items = names;
         Some(self.reason_facts(ev, n).link(
             self.audit_link(&vault.to_ascii_lowercase(), None),
             "Open the vault's activity in Keyring",
@@ -490,10 +533,11 @@ impl ActivityWatch {
             .role_scope
             .as_deref()
             .filter(|s| crate::azure::pim::is_safe_scope(s))?;
-        let heading = if ev.action == Action::RoleActivate {
-            "A PIM role was turned on"
-        } else {
-            "A PIM role was turned off"
+        let heading = match (ev.action == Action::RoleActivate, unsure(ev)) {
+            (true, false) => "A PIM role was turned on",
+            (true, true) => "A PIM role may have been turned on",
+            (false, false) => "A PIM role was turned off",
+            (false, true) => "A PIM role may have been turned off",
         };
         let mut n = self
             .base(ev, heading, true)
@@ -509,10 +553,10 @@ impl ActivityWatch {
                 "Given. It is on the event in Keyring's audit log.",
             );
         }
-        Some(
-            n.line("You get this as an owner of the vault (its keyring-owners tag), or as a Keyring admin when the vault names no owner.")
-                .link(self.audit_link(&vault.to_ascii_lowercase(), None), "Open the vault's activity in Keyring"),
-        )
+        Some(n.line(WHY_YOU).link(
+            self.audit_link(&vault.to_ascii_lowercase(), None),
+            "Open the vault's activity in Keyring",
+        ))
     }
 
     /// Send to the vault's owners, read as the person off the request path,
@@ -530,6 +574,9 @@ impl ActivityWatch {
         let send = {
             let me = self.clone();
             move |mut owners: Vec<Address>| {
+                // Owners the allow-list keeps out can't be told, so as with
+                // an access request that is the same as naming none.
+                owners.retain(|a| me.notifier.allows(a));
                 if owners.is_empty() || admins_too {
                     owners.extend(me.notifier.admins().iter().cloned());
                 }
@@ -597,13 +644,14 @@ impl Observe for Observer {
             return;
         }
         let ok = ev.outcome == Outcome::Success;
+        let unsure = unsure(ev);
         match t {
             Trigger::Read if ok => {
                 if let Some(w) = facts.watched {
                     me.watched_read(ev, w);
                 }
             }
-            Trigger::Destructive if ok => {
+            Trigger::Destructive if ok || unsure => {
                 if let Some((n, item)) = me.destructive(ev) {
                     me.to_owners(NotifyType::Destructive, ev, facts.session, n, item, false);
                 }
@@ -616,13 +664,13 @@ impl Observe for Observer {
                     || (ev.outcome == Outcome::Failed
                         && ev.reason_code.as_deref() == Some("partly_changed")) =>
             {
-                if let Some(n) = me.bulk(ev, facts.changed) {
+                if let Some(n) = me.bulk(ev, facts) {
                     me.to_owners(NotifyType::Destructive, ev, facts.session, n, None, false);
                 }
             }
             // A request waiting for approval ends `success` with PIM's
             // status as its code: the role isn't on, so nothing is sent.
-            Trigger::Role if ok && ev.reason_code.is_none() => {
+            Trigger::Role if (ok && ev.reason_code.is_none()) || unsure => {
                 if let Some(n) = me.role(ev) {
                     // A role at a scope above the vault reaches other
                     // vaults too, whichever vault's page it was turned on
@@ -726,6 +774,7 @@ mod tests {
                 kind: NotifyType::Destructive,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap();
         assert!(

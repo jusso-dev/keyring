@@ -7,7 +7,7 @@ Settings and template parameters are described once, in the README (Configuratio
 ## Rules for every SOP
 
 - Replace each placeholder in angle brackets with your own value: `<vault>`, `<resource group>`, `<object id>`, `<subscription id>`, `<name>`, `<config vault>`, `<workspace>`. Never paste a secret value, token or key into a command you keep, a ticket or a chat.
-- Keyring has no access of its own to any vault. Never give Keyring's managed identity, or its app registration, a role on a vault or a Key Vault access policy.
+- Keyring has no access of its own to any vault. Never give Keyring's managed identity, or its app registration, a role on a vault or a Key Vault access policy. The one exception is Keyring's own config vault, where the templates let the identity read Keyring's settings.
 - Keyring's own calls (the federated credential, the audit sink and email) use its managed identity. Don't add a client secret, access key, connection string or second identity for them.
 - The Event Grid webhook is protected by Event Grid's Entra token and an app role. Don't add a shared secret, a key in the URL or another way in.
 - Run commands from a shell that doesn't save history, or clear it afterwards.
@@ -137,22 +137,22 @@ Settings and template parameters are described once, in the README (Configuratio
    az ad group member remove --group <group object id> --member-id <object id>
    ```
 
-3. Leaver: remove them from every Keyring vault group, and remove any direct assignment:
+3. Leaver: remove them from every Keyring vault group, and remove any direct assignment. Run this in each subscription (`az account set -s <subscription>`), and look at every line: a role on a resource group or subscription reaches the vaults in it.
 
    ```sh
    az role assignment list --all --assignee <object id> \
-     --query "[?contains(scope, 'Microsoft.KeyVault')].{role:roleDefinitionName, scope:scope}" -o table
+     --query "[].{role:roleDefinitionName, scope:scope}" -o table
    az role assignment delete --assignee <object id> --role "<role>" --scope <scope>
    ```
 
 4. Remove PIM eligible assignments for them in PIM (**Azure resources**, the vault or resource group, **Assignments**).
 
-5. For a leaver, have a User Administrator revoke their sign-in sessions in Entra ID (`az rest --method POST --uri https://graph.microsoft.com/v1.0/users/<object id>/revokeSignInSessions`). A Keyring session ends after an hour without activity, or 12 hours after sign-in. Role removals take effect at Key Vault within a few minutes, whatever Keyring's session.
+5. For a leaver, have a User Administrator revoke their sign-in sessions in Entra ID (`az rest --method POST --uri https://graph.microsoft.com/v1.0/users/<object id>/revokeSignInSessions`). A direct role you removed stops working at Key Vault within a few minutes. A group you removed them from can go on counting for up to about an hour, until the token they have now runs out, in Keyring or any other tool. A Keyring session ends after an hour without activity, or 12 hours after sign-in. To end theirs now, restart Keyring: there is no way to end one session alone, so everyone signs in again.
 
 **Verification.**
 
-- Open **Access** on each vault in Keyring: the person (by object ID) is listed, or no longer listed, as expected.
-- For a leaver, run **Activity by one person** on **Audit** for the last 30 days and keep the CSV with the leaver record.
+- Open **Access** on each vault in Keyring: it lists the group. Check the group's members in Entra ID. A person is listed only for a role given to them directly.
+- For a leaver, run **Activity by one person** on **Audit** for the last 31 days and keep the CSV with the leaver record.
 
 ---
 
@@ -162,7 +162,7 @@ Settings and template parameters are described once, in the README (Configuratio
 
 **When to run.** Before `KEYRING_CLIENT_SECRET_EXPIRES`, when a health email says "Keyring's client secret expires soon", when someone who saw it leaves, or once to move to the managed identity.
 
-**Who.** An owner of Keyring's app registration (or Application Administrator in Entra ID), with Key Vault Secrets Officer on Keyring's config vault and Contributor on Keyring's resource group.
+**Who.** An owner of Keyring's app registration (or Application Administrator in Entra ID), with Key Vault Secrets Officer on Keyring's config vault. To redeploy, Owner, or User Access Administrator plus Contributor, on Keyring's resource group (every deployment sets a role assignment).
 
 **Before you start.** With the managed identity already in use there is no client secret and nothing here applies.
 
@@ -177,16 +177,21 @@ Settings and template parameters are described once, in the README (Configuratio
      --value '<new value>' --expires '<expiry, such as 2027-05-01T00:00:00Z>'
    ```
 
-3. Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`) in your parameters, and redeploy (SOP 12, step 3), or restart:
+3. Set `KEYRING_CLIENT_SECRET_EXPIRES` to the same date (`YYYY-MM-DD`) in your parameters, and redeploy (SOP 12, step 3), so the health emails go by the new date. A restart alone doesn't change the setting.
 
-   ```sh
-   az webapp restart -g <resource group> -n <name>
-   az containerapp revision restart -g <resource group> -n <name> --revision <active revision>
-   ```
+4. Have Keyring read the new secret. Everyone is signed out.
 
-   Everyone is signed out.
+   - App Service keeps the old value for up to 24 hours unless it is asked to read it again:
 
-4. Sign in to Keyring. Then delete the old secret in the app registration.
+     ```sh
+     az rest --method post --url "$(az webapp show -g <resource group> -n <name> --query id -o tsv)/config/configreferences/appsettings/refresh?api-version=2022-03-01"
+     az webapp restart -g <resource group> -n <name>
+     ```
+
+   - Container Apps finds the new version within 30 minutes and restarts Keyring itself. Wait for that.
+   - Azure VM: `az vm restart -g <resource group> -n <name>-vm`.
+
+5. Sign in to Keyring. Leave the old secret for a day before you delete it in the app registration, unless it was exposed: signing in works with either, so it doesn't show which one Keyring has. If sign-in stops once it is deleted, do step 4 again.
 
 **Steps to move to the managed identity.** Follow deploy.md, "Moving an existing deployment to the managed identity": add the federated credential for Keyring's identity to the app registration, redeploy with `useFederatedCredential=true` (on Container Apps, first with `keepClientSecretEntry=true`, then again with `false`), check sign-in, then delete the client secret from the app registration and `entra-client-secret` from the config vault. Leave the app registration with delegated permissions only.
 
@@ -219,12 +224,12 @@ Not yet confirmed on a real tenant: sign-in with the federated credential. See "
    az keyvault secret set --vault-name <config vault> --name session-secret --value "$(openssl rand -base64 48)"
    ```
 
-2. Restart Keyring (as in SOP 3, step 3).
+2. Have Keyring read it (as in SOP 3, step 4).
 
 **Verification.**
 
-- `/healthz` says `ok` and you can sign in.
-- Keyring's audit events after the restart carry a different `session_ref` for the same person, since it is keyed from this secret.
+- `/healthz` says `ok`, and you had to sign in again.
+- On App Service, the app's **Environment variables** page shows `SESSION_SECRET` as a resolved Key Vault reference.
 
 ---
 
@@ -234,7 +239,7 @@ Not yet confirmed on a real tenant: sign-in with the federated credential. See "
 
 **When to run.** Once, or when moving the table to another workspace.
 
-**Who.** Contributor on Keyring's resource group, and Owner or User Access Administrator on the workspace's resource group (the template assigns Monitoring Metrics Publisher on the data collection rule).
+**Who.** Owner, or User Access Administrator plus Contributor, on Keyring's resource group, and the same on the workspace's resource group (the template makes the table and the data collection rule there, and assigns Monitoring Metrics Publisher on the rule).
 
 **Before you start.** The workspace's resource ID. It can be in any resource group or subscription you can deploy to.
 
@@ -272,7 +277,7 @@ Not yet confirmed on a real tenant: rows arriving, the `Direct` rule, and degrad
 
 **When to run.** Once SOP 5 is done and Sentinel is on for the workspace. Respond whenever an incident is raised.
 
-**Who.** Microsoft Sentinel Contributor and Log Analytics Contributor on the workspace, and Workbook Contributor. Responders need Microsoft Sentinel Responder.
+**Who.** Microsoft Sentinel Contributor, Log Analytics Contributor and Workbook Contributor on the workspace's resource group. Responders need Microsoft Sentinel Responder.
 
 **Before you start.** The workspace name, the table your vaults log to (`AzureDiagnostics` or `AZKVAuditLogs`), and Keyring's outbound IP addresses if you want the two rules that compare with Key Vault's log.
 
@@ -282,7 +287,8 @@ Not yet confirmed on a real tenant: rows arriving, the `Direct` rule, and degrad
 
    ```sh
    cp infra/sentinel/main.example.bicepparam infra/sentinel/main.bicepparam
-   # Edit: workspaceName, keyVaultTable, keyringOutboundIps, and the enable... switches you want.
+   # Edit: workspaceName, keyVaultTable, keyringOutboundIps, keyringConfigVaults
+   # (Keyring's own config vault), and the enable... switches you want.
    az deployment group create -g <workspace resource group> \
      -f infra/sentinel/main.bicep -p infra/sentinel/main.bicepparam
    ```
@@ -295,7 +301,7 @@ Not yet confirmed on a real tenant: rows arriving, the `Direct` rule, and degrad
 
 1. Open the incident. Note the Account (object ID and sign-in name), the IP address and the rule.
 2. In Keyring, run **Activity by one person** for that person, and open **Keyring activity** on the vaults named.
-3. Ask the person whether it was them. If not, or for a forged request (`csrf`, `cross_site`): revoke their sessions in Entra ID, remove their access (SOP 2) and rotate anything they read.
+3. Ask the person whether it was them. If not, or for a forged request (`csrf`, `cross_site`): restart Keyring first, which ends every session in it, since a stolen one goes on working until its token runs out whatever Entra says. Then revoke their sessions in Entra ID, remove their access (SOP 2) and rotate anything they read.
 4. Close the incident with what you found.
 
 **Verification.** In Sentinel: the parsers `vimAuditEventKeyring` and `ASimAuditEventKeyring`, six hunting queries, the "Keyring audit" workbook, and the rules you turned on.
@@ -319,11 +325,11 @@ Not yet confirmed on a real tenant: every Sentinel step. See the "Sentinel:" row
 
 **Steps.**
 
-1. Set the parameters: `notifyDomain`, `notifyTypes` (for example `health`), `notifyAdmins` and `notifyAllowedDomains`. Redeploy Keyring (SOP 12, step 3).
+1. Set the parameters: `notifyDomain`, `notifyTypes` (for example `health`), `notifyAdmins` and `notifyAllowedDomains`. For your own domain, also set `notifyDomainVerified` to `false` for this first deployment: Azure refuses to link a domain that isn't verified yet. Redeploy Keyring (SOP 12, step 3).
 
    The template makes the email resources in Keyring's resource group and gives Keyring's identity a role holding only Read and Write on the one Communication Services resource. No access key or connection string is used or output. Don't add one.
 
-2. For your own domain: in the portal, open the Email Communication Service, the domain, **Provision domains**, and add the TXT, SPF and two DKIM records it shows, then **Verify** each. Add a DMARC record as your mail policy says.
+2. For your own domain: in the portal, open the Email Communication Service, the domain, **Provision domains**, and add the TXT, SPF and two DKIM records it shows, then **Verify** each. Add a DMARC record as your mail policy says. Then set `notifyDomainVerified` to `true` and redeploy. Until then Keyring runs, but its email is refused.
 
 3. To send emails to people as well as admins, add the types you want to `notifyTypes`, separated by commas, and redeploy:
 
@@ -334,26 +340,21 @@ Not yet confirmed on a real tenant: every Sentinel step. See the "Sentinel:" row
 
    **Set `notifyAllowedDomains` before you turn `watched-reads` on.** Anyone who can write an item's tags can put any address in `notify`, then read the item to send that address mail. With allowed domains set, Keyring emails only those domains, and only then does a watched-read email show the address the reader came from.
 
-   To send watched-read emails to the item's `owner` as well, set `KEYRING_NOTIFY_OWNER_ON_READ=true`. The host templates have no parameter for it, and a setting added by hand is removed by the next deployment, so set it again after each redeploy:
-
-   ```sh
-   az webapp config appsettings set -g <resource group> -n <name> --settings KEYRING_NOTIFY_OWNER_ON_READ=true
-   az containerapp update -g <resource group> -n <name> --set-env-vars KEYRING_NOTIFY_OWNER_ON_READ=true
-   ```
+   To send watched-read emails to the item's `owner` as well, set `notifyOwnerOnRead` to `true` in the parameters and redeploy. Don't add `KEYRING_NOTIFY_OWNER_ON_READ` by hand: the next deployment removes it.
 
 4. Make sure each onboarded vault has its `keyring-owners` tag (SOP 1, step 5). Without it, access requests, deletes, bulk changes and role use go to the admins.
 
-5. Send a test health email: set `KEYRING_NOTIFY_BURST_THRESHOLD` to `3` for the test, then, as someone with no role on a test vault, try to show a secret there four times. The admins get "Many refused requests in a short time". Set the threshold back afterwards. This is the checklist row "Health email: refusal burst link".
+5. Send a test health email: set `notifyBurstThreshold` to `3` and redeploy. Then open the **Delete** page of a test secret, type a wrong name and send it, four times. The admins get "Many refused requests in a short time". Set the threshold back afterwards. This is the checklist row "Health email: refusal burst link".
 
 **Verification.**
 
 - `/healthz/notify` shows `status=ok`, and `delivered` rises after a send.
 - The email arrives from `DoNotReply@<your domain>`, subject `[Keyring] Health`, and its headers show `dkim=pass` and `spf=pass` for a custom domain.
 - `KeyringAudit_CL` (if on) has a `notify.sent` row with no address in it.
-- With `access-requests` on: as a test person with no role on a test vault, open a secret there, select **Request access** and **Send request**. The vault's owners get `[Keyring] Access request` and the test person gets their own copy.
+- With `access-requests` on: as a test person with only Reader on a test vault, open a secret there, select **Request access** and **Send request**. The vault's owners get `[Keyring] Access request` and the test person gets their own copy. For somebody with no role on the vault at all, Azure doesn't tell Keyring who owns it, so the admins get it.
 - With `watched-reads` on: put a test address in a test secret's **Notify**, reveal it, and the address gets `[Keyring] Watched item read`.
 
-Not yet confirmed on a real tenant: every email step. See the "Email", "The two-action role is enough to send" and "Activity email:" rows in the checklist's "Deployment" section, and its "Access requests" section.
+Confirmed on a real tenant on 18-11-2026: email from an Azure-managed domain, with the two-action role. Not yet confirmed: a custom domain, and the health and role use emails. See the "Email", "The two-action role is enough to send" and "Activity email:" rows in the checklist's "Deployment" section, and its "Access requests" section.
 
 ---
 
@@ -382,18 +383,18 @@ Not yet confirmed on a real tenant: every email step. See the "Email", "The two-
 
    ```sh
    cp infra/alerts/keyring.example.bicepparam infra/alerts/keyring.bicepparam
-   # Edit: vaultName, keyringBaseUrl, entraAudience, keyringRecipients,
-   # deadLetterContainerId and existingSystemTopicName.
+   # Edit: vaultName, keyringBaseUrl, entraAudience, keyringRecipients and
+   # existingSystemTopicName. Leave deadLetterContainerId empty the first time.
    az deployment group create --resource-group <vault resource group> \
      --template-file infra/alerts/main.bicep --parameters infra/alerts/keyring.bicepparam
    ```
 
 4. Remove your own app role assignment, as alerts.md shows. Event Grid's stays.
 
-5. Check `KEYRING_EVENTGRID_SUBSCRIPTIONS`, the list of Azure subscriptions whose vaults may send events to Keyring. The host templates set it from `eventGridSubscriptions`, which defaults to the subscription Keyring is deployed in, when `expiry` is in `notifyTypes`. If the vault is in another subscription, add that subscription's ID and redeploy Keyring (SOP 12, step 3):
+5. Check `KEYRING_EVENTGRID_SUBSCRIPTIONS`, the list of Azure subscriptions whose vaults may send events to Keyring. Keyring's own templates refuse `expiry`, so set it yourself on the Keyring you host, with the ID of every subscription a watched vault is in:
 
    ```
-   eventGridSubscriptions = '<Keyring subscription id>,<vault subscription id>'
+   KEYRING_EVENTGRID_SUBSCRIPTIONS=<vault subscription id>,<another vault's subscription id>
    ```
 
    IDs are separated by commas, at most 50. An entry that isn't a GUID, an empty entry (such as a trailing comma) or more than 50 stops Keyring at start, naming the setting. An empty value is the same as unset: Keyring then accepts a vault in any subscription and warns at start. Don't leave it empty.
@@ -407,7 +408,7 @@ Not yet confirmed on a real tenant: every email step. See the "Email", "The two-
 - Set a test secret's expiry a few minutes ahead in a test vault: one email per event arrives, subject `[Keyring] Expiry: secret <name> in <vault>`, and audit shows `notify.webhook` with `queued` and a `notify.sent`.
 - Keyring's start-up log has no warning that `KEYRING_EVENTGRID_SUBSCRIPTIONS` is unset.
 
-Not yet confirmed on a real tenant: every webhook step. See "Event Grid delivers with Entra auth", "The claims Event Grid's token carries", "An expiry email arrives", "Which `aud` form arrives", "The `topic` a Key Vault event carries" and "A vault in an unlisted subscription is refused" in the checklist's "Deployment" section.
+Confirmed on a real tenant on 18-11-2026: the validation handshake and delivery. Not yet confirmed: the claims in Event Grid's token, the custom topic and the unlisted subscription. See "Event Grid delivers with Entra auth", "The claims Event Grid's token carries", "An expiry email arrives", "Which `aud` form arrives", "The `topic` a Key Vault event carries" and "A vault in an unlisted subscription is refused" in the checklist's "Deployment" section.
 
 ---
 
@@ -417,17 +418,17 @@ Not yet confirmed on a real tenant: every webhook step. See "Event Grid delivers
 
 **When to run.** When your organisation decides to, usually piloted with one group first.
 
-**Who.** Conditional Access Administrator (or Security Administrator) in Entra ID for the authentication context and policy; Contributor on Keyring's resource group to redeploy.
+**Who.** Conditional Access Administrator (or Security Administrator) in Entra ID for the authentication context and policy; Owner, or User Access Administrator plus Contributor, on Keyring's resource group to redeploy.
 
 **Before you start.** Entra ID P1 for an authentication context. The ticket pattern, if you use one, such as `(INC|CHG)[0-9]{7}`.
 
 **Steps.**
 
-1. In the Entra admin centre, **Protection > Conditional Access > Authentication contexts**, select **New authentication context**, name it (such as "Read secret values"), tick **Publish to apps**, and note its ID (`c1` to `c99`).
+1. In the Entra admin centre, **Entra ID > Conditional Access > Authentication contexts**, select **New authentication context**, name it (such as "Read secret values"), tick **Publish to apps**, and note its ID (`c1` to `c99`).
 
 2. Make a Conditional Access policy targeting that context, with the grant you want (for example phishing-resistant MFA). Start it in **Report-only**.
 
-3. Set `stepUpAuthContext` to the ID, and optionally `stepUpMaxAge` (minutes since the last sign-in).
+3. Set `stepUpAuthContext` to the ID, and optionally `stepUpMaxAge` (minutes since the last sign-in). Before you set `stepUpMaxAge`, add the optional claim `auth_time` to the app registration's ID token (README, "Token configuration"). Without it nobody can meet the step-up, and every sensitive action ends at "Couldn't confirm it's you".
 
 4. Set `requireReason` to `reveal` (values and private keys) or `all` (every change too), and optionally `reasonTicketPattern`.
 
@@ -452,7 +453,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **When to run.** Only when a permanent delete is needed and approved. Turn it off again straight after.
 
-**Who.** Contributor on Keyring's resource group. The person deleting needs the officer role for the item.
+**Who.** Owner, or User Access Administrator plus Contributor, on Keyring's resource group. The person deleting needs the officer role for the item.
 
 **Before you start.** The approval, and the list of items. Vaults with purge protection can't be purged before their retention period ends, whatever Keyring allows.
 
@@ -466,7 +467,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 - The home page no longer shows the notice.
 - Audit (across vaults) **Deletes, purges and recoveries** lists only the approved purges, and Keyring's events show `secret.purge`, `certificate.purge` or `key.purge` for each.
-- A purge tried afterwards shows **Permanent delete is turned off**, with `reason_code` `purge_disabled`.
+- A deleted item's page no longer has **Permanently delete**, and its old address shows **Permanent delete is turned off**. A purge form sent from a tab that was already open is refused, with `reason_code` `purge_disabled`.
 
 ---
 
@@ -476,7 +477,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **When to run.** The daily checks each working day; the weekly ones each week.
 
-**Who.** The Keyring operator. Reader on the vaults, and Log Analytics Reader on Keyring's workspace.
+**Who.** The Keyring operator. Reader and Key Vault Reader on the vaults (Keyring's config vault too), Security Reader or Reader on their subscriptions, and Log Analytics Reader on Keyring's workspace and each one that the vaults log to.
 
 **Before you start.** Keyring's address.
 
@@ -488,7 +489,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **Weekly steps.**
 
-1. Open **Vault health** and work through **What to look at**. **Expiring soon** and **Not cycled** follow `KEYRING_EXPIRY_WARN_DAYS` (default 30) and `KEYRING_STALE_AFTER_DAYS` (default 365): set them, or `expiryWarnDays` and `staleAfterDays` in the Bicep parameters, to match your rotation policy.
+1. Open **Vault health** and work through **What to look at**. **Expiring soon** and **Old values** follow `KEYRING_EXPIRY_WARN_DAYS` (default 30) and `KEYRING_STALE_AFTER_DAYS` (default 365): set them, or `expiryWarnDays` and `staleAfterDays` in the Bicep parameters, to match your rotation policy.
 2. Open **Defender alerts**. Any subscription showing **Off** has no threat detection on its vaults: ask whoever looks after Defender for Cloud to turn on the Key Vault plan. Triage open High and Medium alerts in Defender for Cloud.
 3. Run **Refused requests** across vaults for the last 7 days, and look at anyone unexpected.
 4. Check Keyring's own config vault on **Expiry**: `entra-client-secret` (if used) shouldn't be close to expiry.
@@ -497,7 +498,7 @@ Not yet confirmed on a real tenant: the step-up round trip. See the four "Step-u
 
 **Verification.** Record the date and anything found in your operations log.
 
-Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a degraded state is noticed without email. Not yet confirmed on a real tenant: the health emails. See "Health email: audit sink failing" and "Health email: refusal burst link" in the checklist's "Deployment" section.
+Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answer 503 while degraded), or alert on Keyring's logs, so a degraded state is noticed without email. Azure Monitor's availability tests come from the internet, which the templates never let in. Not yet confirmed on a real tenant: the health emails. See "Health email: audit sink failing" and "Health email: refusal burst link" in the checklist's "Deployment" section.
 
 ---
 
@@ -507,7 +508,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 **When to run.** For a security fix as soon as possible; otherwise on your change schedule.
 
-**Who.** Contributor on Keyring's resource group, and push rights on your registry if you build the image.
+**Who.** Owner, or User Access Administrator plus Contributor, on Keyring's resource group (every deployment sets a role assignment), and push rights on your registry if you build the image.
 
 **Before you start.**
 
@@ -524,7 +525,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 2. Set `image` to `<registry>/keyring@sha256:<digest>` in your parameters.
 
-3. Preview, then deploy:
+3. Preview, then deploy. On an Azure VM, a new image or a changed setting means replacing the VM: follow [infra/vm/README.md](../../infra/vm/README.md#changing-a-setting-or-the-image), "Changing a setting or the image", instead.
 
    ```sh
    az deployment group what-if -g <resource group> -f infra/<app-service or container-apps>/main.bicep -p <your parameters file>
@@ -551,7 +552,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 **Steps.**
 
-1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, "Turn it off").
+1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, the end of "Expiry emails from Keyring").
 2. Delete the Sentinel rules, saved searches and workbook (sentinel.md, "Deploy").
 3. Delete Keyring's resource group, or the resources deploy.md lists. The config vault has purge protection, so its name stays reserved for 90 days.
 4. Delete the audit sink's data collection rule and, once its data is exported, the `KeyringAudit_CL` table from the workspace's resource group.
@@ -598,7 +599,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 **When to run.** When your organisation decides people may share single secrets through Keyring. Pilot it on a test vault first.
 
-**Who.** An owner of Keyring's app registration and a Privileged Role Administrator (or Global Administrator) in Entra ID to grant admin consent; Contributor on Keyring's resource group to change its settings; Microsoft Sentinel Contributor on the workspace for the alert rule.
+**Who.** An owner of Keyring's app registration and a Privileged Role Administrator (or Global Administrator) in Entra ID to grant admin consent; Owner, or User Access Administrator plus Contributor, on Keyring's resource group to change its settings; Microsoft Sentinel Contributor on the workspace for the alert rule.
 
 **Before you start.**
 
@@ -606,7 +607,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 - Decide the longest a share may last, from 1 to 365 days. The default is 30.
 - Turn on step-up and the reason gate first (SOP 9), so a share needs the same confirmation and reason as a reveal.
 
-**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about shares.
+**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Where your organisation has PIM (Entra ID P2), Key Vault Data Access Administrator isn't enough: Keyring asks PIM for the share, which that role can't. Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about shares.
 
 - **With PIM licensing**, a share is a PIM assignment with an end date, and Azure removes the access at the end of that day.
 - **Without PIM licensing**, Keyring makes a plain role assignment. Azure does NOT remove it on the end date. Keyring shows it as **Overdue** on the secret's **Shared with** section and in the access review until someone revokes it.
@@ -623,14 +624,7 @@ Set an availability test or alert on `/healthz/audit` and `/healthz/notify` so a
 
 2. Select **Grant admin consent for** your tenant. `GroupMember.Read.All` needs admin consent. Keyring calls Graph as the signed-in person, so they find only who they could find themselves. Without consent, the picker says so and people can't be picked.
 
-3. Set `KEYRING_SHARING=true`, and `KEYRING_SHARE_MAX_DAYS` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes` and redeploy (SOP 12, step 3). The host templates have no parameter for the two sharing settings, and a setting added by hand is removed by the next deployment, so set them again after each redeploy:
-
-   ```sh
-   az webapp config appsettings set -g <resource group> -n <name> \
-     --settings KEYRING_SHARING=true KEYRING_SHARE_MAX_DAYS=<days>
-   az containerapp update -g <resource group> -n <name> \
-     --set-env-vars KEYRING_SHARING=true KEYRING_SHARE_MAX_DAYS=<days>
-   ```
+3. Set `sharing` to `true`, and `shareMaxDays` if you want other than 30. To email the person shared with and the sharer, add `shares` to `notifyTypes`. Then redeploy (SOP 12, step 3). A setting added by hand is removed by the next deployment.
 
    A `KEYRING_SHARE_MAX_DAYS` outside 1 to 365 stops Keyring at start.
 

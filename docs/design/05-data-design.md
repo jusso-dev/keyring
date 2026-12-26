@@ -10,9 +10,12 @@ Keyring has no database and writes nothing to disk. This chapter lists everythin
 | The person's access token for Keyring's API, refresh token, ID token claims (`oid`, `tid`, UPN, `acrs`, `auth_time`) | Server memory, in the session | The session | `AccessToken` and `Secret` wrappers print `[redacted]` and are zeroised when dropped |
 | Exchanged OBO tokens (Key Vault, ARM, Log Analytics, and Microsoft Graph with sharing on) | Server memory, per session, per resource | Until five minutes before expiry, or the session ends | Never shared between sessions |
 | Each vault's item list (names and properties) | Server memory, per session | 60 seconds; dropped by a form post to that vault | The `Item` type has no field for a value. A partly read vault isn't kept |
-| Permission hints per scope | Server memory, per session | 5 minutes; dropped after a PIM change | Only a hint |
+| The vaults the person can see | Server memory, per session | 60 seconds; dropped after a PIM change, and when My access is opened | Names, IDs, tags and settings from Resource Graph. An empty or partial list isn't kept |
+| Permission hints per scope | Server memory, per session | 5 minutes; dropped after a PIM change, and when My access is opened | Only a hint. At most 500 scopes |
+| One-use form IDs | Server memory, per session | The session, the last 100 | So that a reloaded page of results doesn't do its work twice |
 | Pending certificate upload or secrets import | Server memory, per session | 10 minutes, or until used, cancelled or the session ends | Held as `Secret`, zeroised when dropped |
-| Last vault used | Server memory, per session | The session | Only for navigation links and old addresses; handlers never act on it |
+| Last vault used | Server memory, per session | The session | Only for navigation links; handlers never act on it |
+| Which items are being changed | Server memory, or one blob each in Keyring's storage container with several copies | Until the change is answered; 5 minutes when nobody can tell how it went, an hour for a certificate request | The vault and item, hashed. With who tried an item without result in the last 30 seconds |
 | Sign-in state (state, nonce, PKCE verifier, return path) | Sealed cookie | 10 minutes, checked on the server | AES-256-GCM, key from `SESSION_SECRET` |
 | One-off messages | Sealed cookie | One minute, checked on the server | |
 | Discovery document and signing keys | Server memory, shared | One hour | Public data |
@@ -29,14 +32,14 @@ Keyring has no database and writes nothing to disk. This chapter lists everythin
 
 A restart loses all of it. That signs everyone out, may send one repeat of an expiry email or a client secret notice, and resets the access request and watched-read counts, and that is the whole cost: there is nothing else to recover.
 
-**Shares are not held either.** A share is a role assignment or a PIM request in Azure. Keyring knows its own shares only by fixed text it writes into the assignment's `description` or the PIM request's `justification`, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, and reads them back from Azure each time.
+**Shares are not held either.** A share is a role assignment or a PIM request in Azure. Keyring knows its own shares by fixed text it writes into the assignment's `description` or the PIM request's `justification`, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, and by Azure's own record that the person it names made it. It reads both back from Azure each time.
 
 ## What is never stored or logged
 
 - Secret values, including every field of a typed secret, generated values and imported values.
 - Private keys and PFX passwords.
 - Tokens of any kind, cookies, the session ID itself, `IDENTITY_HEADER`, the client secret and `SESSION_SECRET`.
-- Request and response bodies, headers and query strings (so search text and filters are never logged).
+- Request and response bodies, headers (but for the browser's user agent on audit events) and query strings (so search text and filters are never logged). That is Keyring's own log: a proxy or platform in front has its own, which can hold query strings. The App Service templates leave App Service's off.
 - Azure's error messages (only the status and error code are kept).
 - The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events.
 - The reason a person typed, except in their own audit event's `reason` field. An access request email quotes it only when no mail client could turn it into a link.
@@ -66,7 +69,7 @@ Typed secrets use the content type `application/vnd.keyring.<type>+json;v=1` (`l
 
 ### Settings that act on values
 
-- **Password policy** (`KEYRING_PASSWORD_POLICY`): rules for a value typed into a Password secret or a Login's password field, on create, Set a new value and import. The check runs in memory on the `Secret`; the refusal names the rule missed in fixed words, never the value or its length.
+- **Password policy** (`KEYRING_PASSWORD_POLICY`): rules for a value typed into a Password secret or a Login's password field, on create, Set a new value, import and Set across environments. The check runs in memory on the `Secret`; the refusal names the rule missed in fixed words, never the value or its length.
 - **Owner rule** (`KEYRING_REQUIRE_OWNER`): a form that shows the Owner field refuses to save an item without an `owner` tag.
 - **Reveal limit** (`keyring-reveal`): checked from the item's properties before step-up and the reason gate, so nobody is asked to step up for something that will be refused and `none` reads no value, then again on the value response. Loosening it needs step-up (when configured) and, with `KEYRING_REQUIRE_REASON=reveal`, a reason, as a reveal does.
 
@@ -78,13 +81,13 @@ Every audited request writes one `AuditEvent` (`src/audit/mod.rs`), schema versi
 |---|---|
 | `kind`, `schema_version` | `audit`, `1` |
 | `time`, `event_id` | UTC with milliseconds; a random UUID |
-| `action`, `outcome`, `reason_code` | What was done; `success`, `denied` (Azure 401 or 403), `refused` (Keyring's own check) or `failed`; Azure's error code or Keyring's reason, never Azure's message |
+| `action`, `outcome`, `reason_code` | What was done; `success`, `denied` (Azure 401 or 403, a role request that PIM turned down, or Entra ID refusing the sign-in or a token), `refused` (Keyring's own check) or `failed`; Azure's error code or Keyring's reason, never Azure's message |
 | `actor_oid`, `actor_tid`, `actor_upn` | From the verified ID token |
 | `session_ref` | An HMAC of the session ID with a key derived from `SESSION_SECRET` |
 | `client_ip`, `user_agent` | The socket peer, or `X-Forwarded-For` counted `KEYRING_TRUSTED_PROXY_HOPS` from the right; the user agent cut to 256 characters |
 | `vault`, `item_kind`, `item_name`, `item_version` | What was acted on |
-| `kv_request_id` | The last `x-ms-client-request-id` sent to Key Vault, to join with Key Vault's log |
-| `reason`, `ticket` | When `KEYRING_REQUIRE_REASON` asked, or a PIM justification |
+| `kv_request_id` | The last `x-ms-client-request-id` sent to Key Vault, or for a reveal or a private key download the one on the read of the value, to join with Key Vault's log |
+| `reason`, `ticket` | When `KEYRING_REQUIRE_REASON` asked, a PIM justification, or why somebody asked for access |
 | `role`, `role_scope`, `role_duration` | On `role.activate` and `role.deactivate`; `role` and `role_scope` also on `access.request`, `share.grant` and `share.revoke` (added to version 1) |
 | `reveal_limit_from`, `reveal_limit_to` | On a save that asked to change `keyring-reveal`: `unset`, `copy-only`, `none` or `other`, never the stored text (added to version 1) |
 | `share_principal_id`, `share_principal_type`, `share_until`, `share_path` | On `share.grant` and `share.revoke`: the object ID, `user`, `guest` or `group`, the end date (`YYYY-MM-DD`, grant only), `pim` or `plain`. Never a name or address (added to version 1) |

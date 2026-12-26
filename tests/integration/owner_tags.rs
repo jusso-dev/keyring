@@ -665,7 +665,7 @@ async fn require_owner_on_import_bulk_and_copy() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text(body_text(res).await).contains("this copy wouldn't have one"));
+    assert!(text(body_text(res).await).contains("this copy doesn't bring one"));
     assert!(target.current("ownerless").is_none());
     assert!(
         w.kv.state
@@ -1006,9 +1006,10 @@ async fn expiry_and_age_pages_show_the_owner() {
             ),
             "{path}: {html}"
         );
-        assert!(html.contains(
-            "<span class=\"mono\">Payments &#60;p@example.com&#62;</span> <span class=\"muted small\">(not a plain address)</span>"
-        ));
+        assert!(
+            html.contains("<span class=\"clip clip-lg\">Payments &#60;p@example.com&#62;</span>"),
+            "{path}: {html}"
+        );
         assert!(!html.contains("mailto:Payments"));
         // The tags column has the other tags; notify is in the CSV only.
         assert!(html.contains("env=prod") && !html.contains("sam@example.com"));
@@ -1069,4 +1070,139 @@ async fn a_padded_owner_tag_from_the_portal_never_blocks_a_save() {
     assert_eq!(tags[" description "], "also");
     assert_eq!(tags["env"], "test");
     assert!(!tags.contains_key("owner"));
+}
+
+/// What an item says of itself, "ask us first" say, and who to ask are on the
+/// page that asks before it is deleted or disabled, for every kind of item.
+#[tokio::test]
+async fn the_owner_and_description_are_on_the_page_before_a_delete() {
+    let w = support::world().await;
+    let tags: std::collections::BTreeMap<String, String> = [
+        ("owner".to_owned(), "payments@example.com".to_owned()),
+        ("description".to_owned(), "Ask payments <first>".to_owned()),
+    ]
+    .into();
+    w.kv.state.put_with("db", "x", |v| v.tags = tags.clone());
+    w.kv.state
+        .add_key_with("app-key", "RSA", |v| v.tags = tags.clone());
+    w.kv.state.add_cert("web-tls", false, "x");
+    w.kv.state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("web-tls")
+        .unwrap()
+        .versions[0]
+        .tags = tags;
+    w.kv.state.put("plain", "x");
+    for item in ["secrets/db", "keys/app-key", "certificates/web-tls"] {
+        for page in ["delete", "disable"] {
+            let (status, html) = w.page(&format!("/v/kv-test/{item}/{page}")).await;
+            assert_eq!(status, StatusCode::OK, "{item} {page}");
+            assert!(html.contains("Ask payments &#60;first&#62;"), "{html}");
+            assert!(html.contains("mailto:payments@example.com"), "{html}");
+            let h1 = html.split("<h1>").nth(1).unwrap().split("</h1>").next();
+            assert!(h1.unwrap().ends_with("in kv-test?"), "{h1:?}");
+        }
+        // The same page again for a mistyped name, but for what went wrong.
+        let at = format!("/v/kv-test/{item}/delete");
+        let (_, first) = w.page(&at).await;
+        let res = w.post(&at, &[("confirm_name", "oops")]).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{item}");
+        let again = support::body_text(res).await;
+        assert!(again.contains("Nothing was deleted."), "{again}");
+        let lines = |html: &str| -> Vec<String> {
+            html.lines()
+                .filter(|l| !l.contains("confirm_name"))
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(lines(&first), lines(&again), "{item}");
+    }
+    let (_, html) = w.page("/v/kv-test/secrets/plain/delete").await;
+    assert!(!html.contains("Owner:") && !html.contains("item-note"));
+}
+
+/// The form says whether the people it asks for hear anything, and of what.
+#[tokio::test]
+async fn the_form_says_what_the_addresses_are_emailed_about() {
+    let help = |html: &str, id: &str| {
+        let at = html.find(&format!("id=\"{id}-help\"")).expect("help");
+        html[at..at + html[at..].find("</p>").unwrap()].to_owned()
+    };
+    let emails = [
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID,
+        ),
+        ("IDENTITY_ENDPOINT", "http://127.0.0.1:9/token"),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER),
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-mail.australia.communication.azure.com",
+        ),
+        ("KEYRING_NOTIFY_SENDER", "DoNotReply@mail.example.com"),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com"),
+    ];
+    let watched = ("KEYRING_NOTIFY_TYPES", "watched-reads");
+    let owner_too = ("KEYRING_NOTIFY_OWNER_ON_READ", "true");
+    for (more, notify, owner) in [
+        (vec![], false, false),
+        (vec![("KEYRING_NOTIFY_TYPES", "destructive")], false, false),
+        (vec![watched], true, false),
+        (vec![watched, owner_too], true, true),
+    ] {
+        let on = if more.is_empty() {
+            &[][..]
+        } else {
+            &emails[..]
+        };
+        let w = support::world_with(&[on, &more[..]].concat()).await;
+        let (_, html) = w.page("/v/kv-test/secrets/-/new").await;
+        let said = help(&html, "notify");
+        assert_eq!(said.contains("Keyring emails them when"), notify, "{said}");
+        assert_eq!(said.contains("doesn't email them"), !notify, "{said}");
+        let said = help(&html, "owner");
+        assert_eq!(said.contains("Keyring emails it when"), owner, "{said}");
+        // Of what can happen to this kind of item, and no other.
+        for (form, does) in [
+            ("secrets", Some("shows or copies the value")),
+            ("certificates", Some("downloads the private key")),
+            ("keys", None),
+        ] {
+            let (_, html) = w.page(&format!("/v/kv-test/{form}/-/new")).await;
+            let (list, one) = (help(&html, "notify"), help(&html, "owner"));
+            let when = does.map(|d| format!("somebody {d}"));
+            let says = |s: &str| when.as_ref().is_some_and(|w| s.contains(w));
+            assert_eq!(says(&list), notify && does.is_some(), "{list}");
+            assert_eq!(says(&one), owner && does.is_some(), "{one}");
+            if does.is_none() {
+                assert!(list.contains("doesn't email them about a key"), "{list}");
+                assert!(!one.contains("emails"), "{one}");
+            }
+        }
+    }
+}
+
+/// An owner taken off a secret between the check and the read isn't lost on
+/// the way: with an owner required, the copy isn't made.
+#[tokio::test]
+async fn a_copy_whose_owner_went_before_the_read_is_refused() {
+    let w = support::world_with(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.put_with("db", "x", |v| {
+        v.tags.insert("owner".into(), "ann@example.com".into());
+    });
+    let to = |name| [("to_vault", "kv-test"), ("to_name", name), ("tags", "on")];
+    let copy = "/v/kv-test/secrets/db/copy";
+    assert_eq!(
+        w.post(copy, &to("one")).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    *w.kv.state.tags_on_value_read.lock().unwrap() = Some(Default::default());
+    let res = w.post(copy, &to("two")).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(w.kv.state.current("one").is_some());
+    assert!(w.kv.state.current("two").is_none());
 }

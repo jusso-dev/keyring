@@ -251,12 +251,13 @@ fn every_column_used_is_in_the_table() {
 }
 
 /// The columns of `KeyVaultCalls`, which each `rules/keyvault-*.kql`
-/// projects for the two rules that read Key Vault's log.
+/// projects for the rules and the hunting query that read Key Vault's log.
 const KEY_VAULT_CALLS: &[&str] = &[
     "TimeGenerated",
     "ResourceId",
     "OperationName",
     "Item",
+    "ResultSignature",
     "CallerIpAddress",
     "CorrelationId",
     "CallerObjectId",
@@ -302,7 +303,40 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
         Outcome::Failed,
     ]
     .map(Outcome::as_str);
-    let refusals: BTreeSet<&str> = Refusal::ALL.iter().map(|r| r.as_str()).collect();
+    let reasons: BTreeSet<&str> = Refusal::ALL
+        .iter()
+        .map(|r| r.as_str())
+        .chain([
+            keyring::audit::OUTCOME_UNKNOWN,
+            keyring::audit::CANCELLED,
+            keyring::audit::ITEM_BUSY,
+            keyring::audit::NO_CHANGE,
+        ])
+        // Azure's own codes for a role or an access policy that isn't there.
+        .chain([
+            "ForbiddenByRbac",
+            "ForbiddenByPolicy",
+            "AccessDenied",
+            "Forbidden",
+            // And of Azure Resource Manager and PIM, for a share.
+            "AuthorizationFailed",
+            "InsufficientPermissions",
+        ])
+        // PIM's words for a request that waits for somebody, as Keyring reads
+        // them.
+        .chain(
+            [
+                "PendingApproval",
+                "PendingApprovalProvisioning",
+                "PendingAdminDecision",
+            ]
+            .into_iter()
+            .filter(|w| {
+                use keyring::azure::pim::Outcome;
+                Outcome::of(w) == Some(Outcome::Waiting)
+            }),
+        )
+        .collect();
     for (file, s) in literals() {
         // A dotted lower-case literal is an action or an action prefix.
         let dotted = s.contains('.')
@@ -321,7 +355,7 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
     for (file, q) in all_queries() {
         for (column, allowed) in [
             ("Outcome", outcomes.iter().copied().collect::<BTreeSet<_>>()),
-            ("ReasonCode", refusals.clone()),
+            ("ReasonCode", reasons.clone()),
         ] {
             for s in compared_with(&q, column) {
                 assert!(
@@ -343,7 +377,7 @@ fn actions_outcomes_and_reason_codes_are_ones_keyring_writes() {
 }
 
 /// The string literals a column is compared with: `Column == "x"`,
-/// `Column in ("x", "y")` and `Column !in (...)`.
+/// `Column != "x"`, `Column in ("x", "y")` and `Column !in (...)`.
 fn compared_with(q: &str, column: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, _) in q.match_indices(column) {
@@ -353,8 +387,9 @@ fn compared_with(q: &str, column: &str) -> Vec<String> {
             continue;
         }
         let rest = q[i + column.len()..].trim_start();
+        let equals = rest.strip_prefix("==").or(rest.strip_prefix("!="));
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        let list = if let Some(r) = rest.strip_prefix("==") {
+        let list = if let Some(r) = equals {
             // Keep both quotes, so the literal check below sees a literal.
             let r = r.trim_start();
             match r.strip_prefix('"').and_then(|t| t.find('"')) {
@@ -478,6 +513,52 @@ fn the_parser_declares_the_audit_event_filtering_parameters() {
     }
 }
 
+/// The parser sorts actions by the last part of their name. One it doesn't
+/// know becomes `Other`, so a SOC filtering on `Set` or `Delete` never sees
+/// it: a new action has to be given a type, or added to the list here.
+#[test]
+fn every_action_has_an_event_type_or_is_known_not_to() {
+    let kql = KQL[0].1;
+    let known: Vec<&str> = kql
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("Verb in (") || l.starts_with("Action in (\"secret."))
+        .chain(
+            kql.lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("Action == ")),
+        )
+        .flat_map(|l| {
+            // The names, without the event type that ends the line.
+            let quoted: Vec<&str> = l.split('"').skip(1).step_by(2).collect();
+            quoted[..quoted.len() - 1].to_vec()
+        })
+        .collect();
+    assert!(known.contains(&"bulk_update") && known.contains(&"share.grant"));
+    let other: Vec<&str> = keyring::audit::Action::ALL
+        .iter()
+        .map(|a| a.as_str())
+        .filter(|a| !a.starts_with("session."))
+        .filter(|a| {
+            let verb = a.rsplit('.').next().unwrap();
+            !known.contains(&verb) && !known.contains(a)
+        })
+        .collect();
+    assert_eq!(
+        other,
+        [
+            "secret.recover",
+            "certificate.recover",
+            "key.recover",
+            "access.request",
+            "request.refused",
+            "notify.sent",
+            "notify.failed",
+            "notify.webhook",
+        ]
+    );
+}
+
 /// Rule files, by key: the KQL files under `rules/` that main.bicep makes a
 /// rule from.
 fn rule_keys() -> Vec<&'static str> {
@@ -544,6 +625,7 @@ fn parameters_reach_kql_only_as_numbers_or_json() {
             "${offHoursTerms}",
             "${workDays}",
             "${keyringOutboundIps}",
+            "${keyringConfigVaults}",
         ] {
             assert!(
                 !line.contains(bad),
@@ -553,6 +635,7 @@ fn parameters_reach_kql_only_as_numbers_or_json() {
         }
     }
     assert!(MAIN.contains("var ipsLiteral = 'dynamic(${string(keyringOutboundIps)})'"));
+    assert!(MAIN.contains("var configVaultsLiteral = 'dynamic(${string(keyringConfigVaults)})'"));
 }
 
 #[test]
@@ -664,8 +747,8 @@ fn the_docs_cover_each_rule_and_its_switch() {
 #[test]
 fn compared_with_reads_equality_and_lists() {
     let q = r#"| where Outcome == "success" and ReasonCode in ("csrf", "cross_site")
-| where Outcome !in ("denied") and Verb == "set" and Outcome == other"#;
-    assert_eq!(compared_with(q, "Outcome"), ["success", "denied"]);
+| where Outcome !in ("denied") and Verb == "set" and Outcome == other and Outcome != "failed""#;
+    assert_eq!(compared_with(q, "Outcome"), ["success", "denied", "failed"]);
     assert_eq!(compared_with(q, "ReasonCode"), ["csrf", "cross_site"]);
     assert_eq!(compared_with(q, "Verb"), ["set"]);
     // Not the column itself inside another name.

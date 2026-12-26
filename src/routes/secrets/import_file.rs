@@ -62,6 +62,8 @@ pub(crate) struct Row {
     pub tags: BTreeMap<String, String>,
     /// Why this row can't be imported, if it can't. Never quotes the value.
     pub problem: Option<String>,
+    /// The value ended at a comment, which may have been meant as part of it.
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for Row {
@@ -81,6 +83,8 @@ struct Raw {
     /// over Key Vault's limit, and `too_long` says so.
     value: Zeroizing<String>,
     too_long: bool,
+    /// See [`Row::cut`].
+    cut: bool,
     content_type: String,
     expires: String,
     tags: String,
@@ -109,15 +113,20 @@ pub(crate) fn parse(
     if raws.is_empty() {
         return Err("This file has no secrets in it.".into());
     }
-    if raws.len() > MAX_ROWS {
-        return Err(format!(
-            "This file has {} secrets. Keyring imports up to {MAX_ROWS} at a time. Split it into smaller files.",
-            raws.len()
-        ));
-    }
     let rows: Vec<Row> = raws.into_iter().map(|r| check(r, now, rules)).collect();
     clashes(&rows)?;
     Ok(rows)
+}
+
+/// Stops a file at [`MAX_ROWS`], before the next row is made: a small file can
+/// have hundreds of thousands, each many times the size of its line.
+fn room_for_one(rows: usize) -> Result<(), String> {
+    if rows < MAX_ROWS {
+        return Ok(());
+    }
+    Err(format!(
+        "This file has more than {MAX_ROWS} secrets. Keyring imports up to {MAX_ROWS} at a time. Split it into smaller files."
+    ))
 }
 
 /// Turn a name into one Key Vault accepts: every character other than a
@@ -212,6 +221,7 @@ fn check(raw: Raw, now: i64, rules: crate::owner::Rules<'_>) -> Row {
         expires,
         tags,
         problem,
+        cut: raw.cut,
     }
 }
 
@@ -315,7 +325,8 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
             continue;
         }
         let trimmed = trimmed
-            .strip_prefix("export ")
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with([' ', '\t']))
             .map(str::trim_start)
             .unwrap_or(trimmed);
         let Some((name, rest)) = trimmed.split_once('=') else {
@@ -329,7 +340,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
         }
         let spaced = rest.starts_with([' ', '\t']);
         let rest = rest.trim_start();
-        let (value, too_long) = match rest.chars().next() {
+        let (value, too_long, cut) = match rest.chars().next() {
             Some(q @ ('"' | '\'')) => {
                 // Each character is looked at once, however many lines the
                 // value runs over, and the value stops growing at the limit.
@@ -355,7 +366,7 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                 if !after.is_empty() && !after.starts_with('#') {
                     return Err(format!("Line {line_no} has text after the closing quote."));
                 }
-                (value.value, value.too_long)
+                (value.value, value.too_long, false)
             }
             _ => {
                 // A comment starts at a # with a space before it, which may
@@ -366,14 +377,18 @@ fn parse_env(text: &str) -> Result<Vec<Raw>, String> {
                         c == '#' && (rest[..i].ends_with([' ', '\t']) || (i == 0 && spaced))
                     })
                     .map_or(rest.len(), |(i, _)| i);
-                (Zeroizing::new(rest[..end].trim_end().to_owned()), false)
+                let value = rest[..end].trim_end();
+                let cut = end < rest.len() && !value.is_empty();
+                (Zeroizing::new(value.to_owned()), false, cut)
             }
         };
+        room_for_one(out.len())?;
         out.push(Raw {
             line: line_no,
             name: name.to_owned(),
             value,
             too_long,
+            cut,
             content_type: String::new(),
             expires: String::new(),
             tags: String::new(),
@@ -486,18 +501,9 @@ const COLUMNS: [&str; 8] = [
     "notify",
 ];
 
-/// RFC 4180 CSV with a header row. `name` and `value` are needed;
-/// `content_type`, `expires`, `tags`, `description`, `owner` and `notify`
-/// are optional. Fields may be quoted,
-/// with `""` for a quote, and quoted fields may hold commas and line
-/// breaks. Blank lines are skipped.
-fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
-    let records = csv_records(text)?;
-    let mut records = records.into_iter();
-    let Some((_, header)) = records.next() else {
-        return Ok(Vec::new());
-    };
-    let mut at: HashMap<&str, usize> = HashMap::new();
+/// Where each column of a CSV is, from its first line.
+fn columns(header: &[String]) -> Result<HashMap<&'static str, usize>, String> {
+    let mut at: HashMap<&'static str, usize> = HashMap::new();
     for (i, h) in header.iter().enumerate() {
         let h = h.trim().to_ascii_lowercase();
         // The column is given by its place, never its text: a file with no
@@ -517,6 +523,21 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
             "The first line needs column names, including name and value. For example: name,value,content_type,expires,tags".into(),
         );
     }
+    Ok(at)
+}
+
+/// RFC 4180 CSV with a header row. `name` and `value` are needed;
+/// `content_type`, `expires`, `tags`, `description`, `owner` and `notify`
+/// are optional. Fields may be quoted,
+/// with `""` for a quote, and quoted fields may hold commas and line
+/// breaks. Blank lines are skipped.
+fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
+    let records = csv_records(text)?;
+    let mut records = records.into_iter();
+    let Some((_, header)) = records.next() else {
+        return Ok(Vec::new());
+    };
+    let at = columns(&header)?;
     let mut out = Vec::new();
     for (line, mut fields) in records {
         if fields.len() != header.len() {
@@ -536,6 +557,7 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
             name: take("name"),
             value: Zeroizing::new(take("value")),
             too_long: false,
+            cut: false,
             content_type: take("content_type"),
             expires: take("expires"),
             tags: take("tags"),
@@ -554,7 +576,8 @@ fn parse_csv(text: &str) -> Result<Vec<Raw>, String> {
 type Fields = Zeroizing<Vec<String>>;
 
 /// Split CSV text into records, each with the line it starts on. A record
-/// that is one empty field (a blank line) is skipped.
+/// that is one empty field (a blank line) is skipped. Stops at more records
+/// than a header and [`MAX_ROWS`], and at more fields than there are columns.
 fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
     let mut out = Vec::new();
     let mut fields: Fields = Zeroizing::new(Vec::new());
@@ -567,12 +590,15 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
     let end_record = |fields: &mut Fields,
                       field: &mut Zeroizing<String>,
                       out: &mut Vec<(usize, Fields)>,
-                      start: usize| {
+                      start: usize|
+     -> Result<(), String> {
         fields.push(std::mem::take(&mut **field));
         let record = std::mem::replace(fields, Zeroizing::new(Vec::new()));
         if !(record.len() == 1 && record[0].is_empty()) {
+            room_for_one(out.len().saturating_sub(1))?;
             out.push((start, record));
         }
+        Ok(())
     };
     while let Some(c) = chars.next() {
         if quoted {
@@ -614,10 +640,21 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
             ',' => {
                 fields.push(std::mem::take(&mut *field));
                 field_started = false;
+                if fields.len() > COLUMNS.len() {
+                    if out.is_empty() {
+                        // Too many names to be all ones Keyring knows.
+                        columns(&fields)?;
+                    }
+                    return Err(format!(
+                        "Line {start} has more than {} fields, which is every column there is. Put a value that holds a comma in double quotes.",
+                        COLUMNS.len()
+                    ));
+                }
             }
-            '\r' if chars.peek() == Some(&'\n') => {}
+            // A line end, or a file cut off in the middle of one.
+            '\r' if matches!(chars.peek(), None | Some('\n')) => {}
             '\n' => {
-                end_record(&mut fields, &mut field, &mut out, start);
+                end_record(&mut fields, &mut field, &mut out, start)?;
                 field_started = false;
                 line += 1;
                 start = line;
@@ -634,7 +671,7 @@ fn csv_records(text: &str) -> Result<Vec<(usize, Fields)>, String> {
         ));
     }
     if !field.is_empty() || !fields.is_empty() {
-        end_record(&mut fields, &mut field, &mut out, start);
+        end_record(&mut fields, &mut field, &mut out, start)?;
     }
     Ok(out)
 }
@@ -660,6 +697,12 @@ mod tests {
     }
 
     #[test]
+    fn a_csv_can_quote_from_its_first_character() {
+        let rows = csv("\"name\",\"value\"\n\"a\",\"x,y\"\n");
+        assert_eq!(values(&rows), [("a", "x,y")]);
+    }
+
+    #[test]
     fn env_basics_comments_and_export() {
         let rows = env(
             "# a comment\n\nDB_PASSWORD=hunter2\nexport API_KEY = abc123 # trailing\n  PLAIN=a#b\nURL=http://x/#frag\n",
@@ -676,6 +719,33 @@ mod tests {
         assert_eq!(rows[0].original, "DB_PASSWORD");
         assert_eq!(rows[1].line, 4);
         assert!(rows.iter().all(|r| r.problem.is_none()));
+    }
+
+    /// A bare value ends at a comment. Whoever has a password with a # in it
+    /// has to hear of that before it is saved without its end.
+    #[test]
+    fn a_value_that_ended_at_a_comment_says_so() {
+        for (line, value, cut) in [
+            ("A=correct horse #7 battery", "correct horse", true),
+            ("A=secret # rotate in May", "secret", true),
+            ("A=pass#word", "pass#word", false),
+            (
+                "A='correct horse #7 battery'",
+                "correct horse #7 battery",
+                false,
+            ),
+            ("A=\"x\" # a comment", "x", false),
+            ("A=plain", "plain", false),
+        ] {
+            let raws = parse_env(line).unwrap();
+            assert_eq!(
+                (raws[0].value.as_str(), raws[0].cut),
+                (value, cut),
+                "{line}"
+            );
+        }
+        // Nothing before the comment is no value, which is said by itself.
+        assert!(!parse_env("A= # todo").unwrap()[0].cut);
     }
 
     #[test]
@@ -737,6 +807,17 @@ mod tests {
 
     #[test]
     fn bom_and_crlf() {
+        // A file cut off in the middle of its last line end.
+        let rows = csv("name,value\r\nA,\"secret\"\r");
+        assert_eq!(values(&rows), [("A", "secret")]);
+        let rows = csv("name,value\r\nA,secret\r");
+        assert_eq!(values(&rows), [("A", "secret")]);
+        // `export` may have any space after it, and is a name without one.
+        let rows = env("export\tA=1\nexport  B=2\nexported=3\nexport=4\n");
+        assert_eq!(
+            values(&rows),
+            [("A", "1"), ("B", "2"), ("exported", "3"), ("export", "4")]
+        );
         let rows = env("\u{feff}A=1\r\nB=\"x\r\ny\"\r\n");
         assert_eq!(values(&rows), [("A", "1"), ("B", "x\ny")]);
         let rows = csv("\u{feff}name,value\r\nA,1\r\nB,\"x\r\ny\"\r\n");
@@ -781,6 +862,46 @@ mod tests {
         assert_eq!(convert_name("naïve"), "na-ve");
         let rows = env("___=x\n");
         assert!(rows[0].problem.is_some());
+    }
+
+    /// An expiry date lasts to the end of its day, so today is one that can
+    /// be given.
+    #[test]
+    fn an_expiry_of_today_hasnt_passed() {
+        let day = |n: i64| dates::iso_date(NOW + n * 86_400);
+        let today = dates::parse_iso_date(&day(0)).unwrap();
+        let rows = csv(&format!(
+            "name,value,expires\na,v,{}\nb,v,{}\n",
+            day(0),
+            day(-1)
+        ));
+        assert_eq!(
+            (rows[0].expires, rows[0].problem.as_deref()),
+            (Some(today + 86_399), None)
+        );
+        let passed = Some("Its expiry date has already passed.");
+        assert_eq!(
+            (rows[1].expires, rows[1].problem.as_deref()),
+            (None, passed)
+        );
+    }
+
+    /// The line in a message is the file's own, past values that take up
+    /// several.
+    #[test]
+    fn a_csv_problem_names_the_line_it_is_on() {
+        let refused = |text: &str| {
+            parse(text.as_bytes(), Format::Csv, NOW, crate::owner::Rules::OFF)
+                .err()
+                .unwrap()
+        };
+        let long = "name,value\na,\"one\ntwo\nthree\"\n";
+        let e = refused(&format!("{long}b,x,y\n"));
+        assert!(e.starts_with("Line 5 has 3 fields"), "{e}");
+        let e = refused(&format!("{long}b,\"x\ny\" z\n"));
+        assert!(e.starts_with("Line 6 has text straight after"), "{e}");
+        let e = refused(&format!("{long}b,x,3,4,5,6,7,8,9,10\n"));
+        assert!(e.starts_with("Line 5 has more than"), "{e}");
     }
 
     #[test]
@@ -983,13 +1104,119 @@ mod tests {
         );
     }
 
+    /// Each thing that Key Vault or Keyring won't take is said of its row, at
+    /// the first length that is too long and not before.
+    #[test]
+    fn each_row_problem_is_named_at_its_limit() {
+        let one = |column: &str, value: &str| -> Option<String> {
+            let cell = value.replace('"', "\"\"");
+            let rows = csv(&format!("name,value,{column}\na,v,\"{cell}\"\n"));
+            assert_eq!(rows.len(), 1);
+            rows[0].problem.clone()
+        };
+        let x = |n: usize| "x".repeat(n);
+        let tags = |n: usize| (0..n).map(|i| format!("t{i}=v;")).collect::<String>();
+        for (column, fine, refused, says) in [
+            ("content_type", x(255), x(256), "over 255 characters"),
+            ("tags", tags(15), tags(16), "allows up to 15 tags"),
+            ("tags", x(512), x(513), "A tag is too long"),
+            (
+                "tags",
+                format!("t={}", x(256)),
+                format!("t={}", x(257)),
+                "A tag is too long",
+            ),
+            (
+                "tags",
+                "Owner=a".into(),
+                "owner=a@example.com".into(),
+                "in the owner and notify columns",
+            ),
+            (
+                "tags",
+                "Owner=a".into(),
+                "notify=a@example.com".into(),
+                "in the owner and notify columns",
+            ),
+            (
+                "tags",
+                "Description=a".into(),
+                "description=a".into(),
+                "in the description column",
+            ),
+            (
+                "tags",
+                "reveal=a".into(),
+                "keyring-reveal=none".into(),
+                "can't set the keyring-reveal tag",
+            ),
+            ("description", x(256), x(257), "256 characters"),
+            (
+                "owner",
+                "a@example.com".into(),
+                "nobody".into(),
+                "email address",
+            ),
+            (
+                "notify",
+                "a@example.com, b@example.com".into(),
+                "nobody".into(),
+                "email address",
+            ),
+        ] {
+            assert_eq!(one(column, &fine), None, "{column}: {fine:.20}");
+            let problem = one(column, &refused).expect(&refused);
+            assert!(problem.contains(says), "{column}: {problem}");
+        }
+    }
+
+    /// Only the first five clashes are listed, and the rest counted.
+    #[test]
+    fn many_clashes_are_counted() {
+        let clashing = |n: usize| -> String {
+            let text: String = (0..n).map(|i| format!("S_{i}=1\ns-{i}=2\n")).collect();
+            let rules = crate::owner::Rules::OFF;
+            parse(text.as_bytes(), Format::Env, NOW, rules)
+                .err()
+                .unwrap()
+        };
+        assert!(!clashing(5).contains("more"), "{}", clashing(5));
+        let seven = clashing(7);
+        assert!(
+            seven.contains("both become S-4; and 2 more. Rename"),
+            "{seven}"
+        );
+        assert!(!seven.contains("S-5"), "{seven}");
+    }
+
     #[test]
     fn limits_and_encoding() {
-        let many: String = (0..=MAX_ROWS).map(|i| format!("S{i}=v\n")).collect();
-        let e = parse(many.as_bytes(), Format::Env, NOW, crate::owner::Rules::OFF)
-            .err()
-            .unwrap();
-        assert!(e.contains("up to 500"), "{e}");
+        let refused = |text: &str, format| {
+            parse(text.as_bytes(), format, NOW, crate::owner::Rules::OFF).err()
+        };
+        let rows =
+            |n: usize, eq: char| -> String { (0..n).map(|i| format!("S{i}{eq}v\n")).collect() };
+        for (format, head, eq) in [(Format::Env, "", '='), (Format::Csv, "name,value\n", ',')] {
+            let full = format!("{head}{}", rows(MAX_ROWS, eq));
+            assert_eq!(refused(&full, format), None);
+            // The row past the last is where reading stops: what comes after
+            // it would be refused for something else.
+            let more = format!("{full}one{eq}more\n\"never closed");
+            let e = refused(&more, format).unwrap();
+            assert!(
+                e.contains("more than 500") && e.contains("up to 500"),
+                "{e}"
+            );
+        }
+        // A password manager's export: its columns are what's wrong with it.
+        let export = "name,value,folder,favorite,type,notes,fields,reprompt,uri,username\n";
+        let e = refused(export, Format::Csv).unwrap();
+        assert!(e.contains("the column name in column 3"), "{e}");
+        let e = refused(&format!("name{}\n", ",name".repeat(9)), Format::Csv).unwrap();
+        assert!(e.contains("name is in the first line twice"), "{e}");
+        let wide = format!("name,value\na,b{}\"", ",".repeat(1_000));
+        let e = refused(&wide, Format::Csv).unwrap();
+        assert!(e.contains("Line 2 has more than 8 fields"), "{e}");
         let e = parse(b"A=\xff\n", Format::Env, NOW, crate::owner::Rules::OFF)
             .err()
             .unwrap();
@@ -1009,6 +1236,133 @@ mod tests {
         ] {
             let raws = parse_env(line).unwrap();
             assert_eq!(raws[0].value.as_str(), want, "{line}");
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Properties, over generated text that leans on what the two formats
+    // treat specially. Seeded, so a failure repeats.
+    // -----------------------------------------------------------------
+
+    use crate::test_rng::Rng;
+
+    const PIECES: [&str; 24] = [
+        "\"",
+        "\"\"",
+        "'",
+        ",",
+        "\n",
+        "\r\n",
+        "\r",
+        "\\",
+        "\\n",
+        "=",
+        "#",
+        " #",
+        " ",
+        "\t",
+        "export ",
+        "a",
+        "Z9",
+        "-",
+        "_",
+        "\u{e9}",
+        "\u{1f511}",
+        "\u{feff}",
+        ";",
+        "name,value",
+    ];
+
+    /// Never blank, and stored as it is: every line break already LF.
+    fn value(r: &mut Rng) -> String {
+        let mut v = r.text(&PIECES, 12);
+        while v.contains("\r\n") {
+            v = v.replace("\r\n", "\n");
+        }
+        if v.is_empty() { "x".into() } else { v }
+    }
+
+    const ROUNDS: u64 = 3_000;
+
+    /// Whatever is in a value, a CSV written by the rules gives it back.
+    #[test]
+    fn prop_csv_values_come_back_as_written() {
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| value(&mut r)).collect();
+            let eol = ["\n", "\r\n"][r.next(2)];
+            let mut file = format!("name,value,description{eol}");
+            for (i, v) in values.iter().enumerate() {
+                let quoted = v.replace('"', "\"\"").replace('\n', eol);
+                file.push_str(&format!("k{i},\"{quoted}\",\"\"{eol}"));
+            }
+            // The last line end is optional.
+            let file = if r.next(2) == 0 {
+                file.trim_end_matches(['\r', '\n'])
+            } else {
+                &file
+            };
+            let rows = parse(file.as_bytes(), Format::Csv, NOW, crate::owner::Rules::OFF)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{file:?}"));
+            let got: Vec<&str> = rows.iter().map(|r| r.value.expose()).collect();
+            assert_eq!(got, values, "seed {seed}: {file:?}");
+            assert!(rows.iter().all(|r| r.problem.is_none()), "seed {seed}");
+        }
+    }
+
+    /// The same for a double-quoted `.env` value, by its escapes.
+    #[test]
+    fn prop_env_values_come_back_as_written() {
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let values: Vec<String> = (0..1 + r.next(4)).map(|_| value(&mut r)).collect();
+            let eol = ["\n", "\r\n"][r.next(2)];
+            let mut file = String::new();
+            for (i, v) in values.iter().enumerate() {
+                let mut quoted = v.replace('\\', "\\\\").replace('"', "\\\"");
+                // A line break may be written as `\n` or as itself.
+                quoted = quoted.replace('\n', if r.next(2) == 0 { "\\n" } else { eol });
+                let export = ["", "export ", "export\t"][r.next(3)];
+                let after = ["", " ", " # note", "\t#\""][r.next(4)];
+                file.push_str(&format!("{export}k{i}=\"{quoted}\"{after}{eol}"));
+            }
+            let rows = parse(file.as_bytes(), Format::Env, NOW, crate::owner::Rules::OFF)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{file:?}"));
+            let got: Vec<&str> = rows.iter().map(|r| r.value.expose()).collect();
+            assert_eq!(got, values, "seed {seed}: {file:?}");
+        }
+    }
+
+    /// Any bytes at all: no panic, and nothing from the file is in what is
+    /// said about it, except a name Key Vault would take.
+    #[test]
+    fn prop_a_bad_file_is_refused_without_quoting_it() {
+        const MARK: &str = "S3CR3T\u{2603}";
+        for seed in 0..ROUNDS {
+            let mut r = Rng(seed);
+            let file = if r.next(3) == 0 {
+                format!(
+                    "name,value\n{}{MARK}{}",
+                    r.text(&PIECES, 10),
+                    r.text(&PIECES, 20)
+                )
+            } else {
+                format!("{}{MARK}{}", r.text(&PIECES, 10), r.text(&PIECES, 20))
+            };
+            let mut bytes = file.into_bytes();
+            if r.next(4) == 0 {
+                bytes.truncate(r.next(bytes.len() + 1));
+            }
+            for format in [Format::Env, Format::Csv] {
+                let said = match parse(&bytes, format, NOW, crate::owner::Rules::OFF) {
+                    Err(e) => e,
+                    Ok(rows) => rows
+                        .iter()
+                        .map(|r| format!("{r:?} {}", r.problem.as_deref().unwrap_or_default()))
+                        .collect(),
+                };
+                assert!(!said.contains(MARK), "seed {seed} {format:?}: {said}");
+            }
         }
     }
 }

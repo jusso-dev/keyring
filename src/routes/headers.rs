@@ -23,22 +23,29 @@ pub(crate) fn csp(authority_host: &str) -> String {
 /// dashboard is the slowest page; it gives each vault its own limit and
 /// stops the whole read well before this one (see `azure::fanout`), so it
 /// can still show what it found.
-pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 pub(super) async fn layer(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let (method, path) = (req.method().clone(), req.uri().path().to_owned());
-    let mut res = match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+    let method = req.method().clone();
+    let path = crate::telemetry::shown_path(req.uri().path());
+    let mut res = match tokio::time::timeout(state.request_limit, next.run(req)).await {
         Ok(res) => res,
         Err(_) => {
             tracing::warn!(%method, %path, "request timed out");
-            (
-                axum::http::StatusCode::GATEWAY_TIMEOUT,
+            // The request was dropped just now, and a change it had sent says
+            // so on the audit event as it goes.
+            let page = if crate::audit::is_outcome_unknown() {
+                crate::routes::assets::plain_page(
+                    "Keyring can't tell if that worked",
+                    "Key Vault took too long to answer, so the change may or may not have been made. Check before you try again.",
+                )
+            } else {
                 crate::routes::assets::plain_page(
                     "That took too long",
                     "Keyring stopped waiting for Azure. Try again, or narrow what you asked for.",
-                ),
-            )
-                .into_response()
+                )
+            };
+            (axum::http::StatusCode::GATEWAY_TIMEOUT, page).into_response()
         }
     };
     let h = res.headers_mut();

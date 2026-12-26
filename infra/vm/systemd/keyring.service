@@ -41,6 +41,11 @@ ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
+ProtectProc=invisible
+RemoveIPC=true
+# HTTPS out and HTTP in. The other two are for looking up names: curl asks the
+# system's resolver over them.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true

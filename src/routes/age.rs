@@ -23,6 +23,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::MAX_VAULTS;
 use crate::routes::expiry::{Loaded, load};
+use crate::routes::paging::{Pager, group_rows};
 use crate::routes::shell::{Section, Shell};
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -38,6 +39,9 @@ pub(super) struct AgeFilter {
     /// A band slug, or empty for all.
     #[serde(default)]
     pub band: String,
+    /// With a band: which page of it, as on the expiry dashboard.
+    #[serde(default)]
+    pub page: Option<usize>,
 }
 
 impl AgeFilter {
@@ -61,8 +65,16 @@ impl AgeFilter {
 
 pub(super) struct BandView {
     pub band: Band,
+    /// Items in the band whatever the band filter, which may leave `rows`
+    /// empty.
     pub count: usize,
+    /// How many of the band's items here are disabled, as on [`super::expiry`].
+    pub disabled: usize,
+    /// This page with only this band.
+    pub url: String,
     pub rows: Vec<RowView>,
+    /// When this is the only band shown.
+    pub pager: Option<Pager>,
 }
 
 pub(super) struct RowView {
@@ -88,11 +100,25 @@ struct AgePage {
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
+    /// The page with every band again, when it shows only one.
+    all_url: Option<String>,
     filter: AgeFilter,
     csv_url: String,
     max_vaults: usize,
     /// Suggestions for the tag filter, from the items read.
     tag_options: Vec<String>,
+}
+
+impl AgePage {
+    /// Goes before every count: a vault that couldn't be read in full, or
+    /// wasn't asked, may hold more.
+    fn least(&self) -> &'static str {
+        if self.skipped.is_empty() && !self.capped {
+            ""
+        } else {
+            "\u{2265}"
+        }
+    }
 }
 
 /// The vaults' items that match, oldest value first.
@@ -125,36 +151,65 @@ pub(super) async fn page(
     let now = now_ts();
     let after = state.config.stale_after_days;
     let tag_options = crate::routes::tag_rows::filter_options_of(&loaded.items);
-    let items = filtered(&mut loaded, &filter, now);
+    // Counted before the band filter, so a page for one band doesn't say
+    // the others are empty.
+    let any_band = AgeFilter {
+        band: String::new(),
+        ..filter.clone()
+    };
+    let mut items = filtered(&mut loaded, &any_band, now);
     let counts = age::counts(&items, now);
+    items.retain(|i| filter.matches(i, now));
     let bands = Band::ALL
         .iter()
         .enumerate()
-        .map(|(idx, b)| BandView {
-            band: *b,
-            count: counts[idx],
-            rows: items
+        .map(|(idx, b)| {
+            let url = format!(
+                "/expiry/age?{}",
+                AgeFilter {
+                    band: b.slug().to_owned(),
+                    ..filter.clone()
+                }
+                .query()
+            );
+            let all: Vec<&Item> = items
                 .iter()
                 .filter(|i| Band::of(i.created, now) == *b)
-                .map(|i| RowView {
-                    vault: i.vault.clone(),
-                    kind: i.kind,
-                    name: i.name.clone(),
-                    enabled: i.enabled,
-                    changed: i.created.map(dates::format_date).unwrap_or_default(),
-                    note: i
-                        .created
-                        .map(|c| dates::relative_days(c, now))
-                        .unwrap_or_default(),
-                    stale: age::stale_badge(i.created, i.managed, after, now),
-                    owner: crate::owner::Display::of_owner(i.owner()),
-                    tags: i.tags_text(),
-                })
-                .collect(),
+                .collect();
+            let disabled = all.iter().filter(|i| !i.enabled).count();
+            let (rows, pager) =
+                group_rows(all, filter.band == b.slug(), filter.page, "items", |p| {
+                    format!("{url}&page={p}")
+                });
+            BandView {
+                band: *b,
+                count: counts[idx],
+                disabled,
+                rows: rows
+                    .into_iter()
+                    .map(|i| RowView {
+                        vault: i.vault.clone(),
+                        kind: i.kind,
+                        name: i.name.clone(),
+                        enabled: i.enabled,
+                        changed: i.created.map(dates::format_date).unwrap_or_default(),
+                        note: i
+                            .created
+                            .map(|c| dates::relative_days(c, now))
+                            .unwrap_or_default(),
+                        stale: age::stale_badge(i.created, i.managed, after, now),
+                        owner: crate::owner::Display::of_owner(i.owner()),
+                        tags: i.tags_text(),
+                    })
+                    .collect(),
+                pager,
+                url,
+            }
         })
         .collect();
     Ok(render(&AgePage {
         csv_url: format!("/expiry/age.csv?{}", filter.query()),
+        all_url: (!filter.band.is_empty()).then(|| format!("/expiry/age?{}", any_band.query())),
         shell,
         bands,
         total: items.len(),

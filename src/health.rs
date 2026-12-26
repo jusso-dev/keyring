@@ -11,8 +11,6 @@ use crate::csv::CsvWriter;
 use crate::defender::{PlanState, VaultDefender};
 use crate::expiry::Item;
 
-const DAY: i64 = 86_400;
-
 /// The result of one check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -59,6 +57,11 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    /// Needs a call per item, so it is checked for one vault at a time.
+    pub(crate) fn one_vault_only(self) -> bool {
+        matches!(self, Kind::CertRenewal | Kind::KeyRotation)
+    }
+
     pub(crate) const ALL: [Kind; 13] = [
         Kind::AuditLogs,
         Kind::Rbac,
@@ -88,7 +91,7 @@ impl Kind {
             Self::KeyRotation => "Key rotation",
             Self::Owners => "Owners",
             Self::ExpiringSoon => "Expiring soon",
-            Self::NotCycled => "Not cycled",
+            Self::NotCycled => "Old values",
             Self::Defender => "Defender for Key Vault",
         }
     }
@@ -161,6 +164,15 @@ pub(crate) struct Finding {
 }
 
 impl Finding {
+    /// A warning's two halves: what is wrong, and what to do about it. What
+    /// couldn't be checked has only the first.
+    pub(crate) fn halves(&self) -> (&str, &str) {
+        match self.status {
+            Status::Warn => self.detail.rsplit_once(": ").unwrap_or((&self.detail, "")),
+            _ => (&self.detail, ""),
+        }
+    }
+
     fn pass(kind: Kind) -> Self {
         Self {
             kind,
@@ -264,7 +276,7 @@ pub(crate) struct Lifecycle {
 impl Lifecycle {
     /// Count `items` as of `now`.
     pub(crate) fn of(items: &[Item], t: Thresholds, partly: Option<String>, now: i64) -> Self {
-        let warn = i64::from(t.expiry_warn_days) * DAY;
+        let warn = i64::from(t.expiry_warn_days);
         let mut out = Self {
             expired: 0,
             expiring: 0,
@@ -275,7 +287,7 @@ impl Lifecycle {
         for i in items.iter().filter(|i| i.enabled && !i.managed) {
             match i.expires {
                 Some(e) if e <= now => out.expired += 1,
-                Some(e) if e - now <= warn => out.expiring += 1,
+                Some(e) if crate::dates::within_days(e, now, warn) => out.expiring += 1,
                 _ => {}
             }
             if crate::age::is_stale(i.created, t.stale_after_days, now) {
@@ -313,11 +325,11 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         .as_deref()
         .map(|p| format!(" ({})", lower_first(p)))
         .unwrap_or_default();
-    let days = l.thresholds.expiry_warn_days;
+    let days = crate::text::days(l.thresholds.expiry_warn_days);
     let expiring = if l.expired + l.expiring > 0 {
         let what = match (l.expired, l.expiring) {
             (0, n) => format!(
-                "{} {} within {days} days",
+                "{} {} within {days}",
                 items(n),
                 if n == 1 { "expires" } else { "expire" }
             ),
@@ -327,13 +339,14 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
                 if n == 1 { "has" } else { "have" }
             ),
             (x, n) => format!(
-                "{} expired and {n} more expire within {days} days",
-                items(x)
+                "{} expired and {n} more {} within {days}",
+                items(x),
+                if n == 1 { "expires" } else { "expire" }
             ),
         };
         Finding::warn(
             Kind::ExpiringSoon,
-            format!("{what}{partly}: renew or replace them before the apps that use them fail"),
+            format!("{what}{partly}: renew or replace each one before the apps that use it fail"),
         )
     } else if let Some(p) = &l.partly {
         Finding::unknown(Kind::ExpiringSoon, format!("{p}. The rest pass"))
@@ -344,10 +357,10 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
         Finding::warn(
             Kind::NotCycled,
             format!(
-                "{} {} had a new value in {}{partly}: rotate them, or move the apps that use them to managed identities",
+                "{} {} had a new value in {}{partly}: rotate each one, or move the apps that use it to managed identities",
                 items(l.stale),
                 if l.stale == 1 { "hasn't" } else { "haven't" },
-                crate::age::stale_phrase(l.thresholds.stale_after_days)
+                crate::age::stale_phrase(l.thresholds.stale_after_days),
             ),
         )
     } else if let Some(p) = &l.partly {
@@ -368,10 +381,9 @@ fn defender(d: &VaultDefender) -> Finding {
         return Finding::warn(
             Kind::Defender,
             format!(
-                "Defender has {n} open alert{} on it ({}): look into {} on the Defender alerts page",
+                "Defender has {n} open alert{} on it ({}): look into each one on the Defender alerts page",
                 if n == 1 { "" } else { "s" },
                 c.breakdown(),
-                if n == 1 { "it" } else { "them" }
             ),
         );
     }
@@ -404,10 +416,20 @@ fn defender(d: &VaultDefender) -> Finding {
 struct Words {
     /// "certificate", "certificates": what was listed.
     noun: (&'static str, &'static str),
-    /// "1 key has no rotation policy", "3 keys have no rotation policy".
+    /// "1 key won't rotate", "3 keys won't rotate".
     failing: fn(usize) -> String,
     /// Why it matters and what to do, after a colon.
     fix: &'static str,
+}
+
+/// Why one kind of item, or some of them, couldn't be read. Somebody with a
+/// role on the vault may have none for these.
+fn why_not(why: &str) -> String {
+    if why == crate::azure::fanout::NO_ROLE {
+        crate::azure::fanout::NOT_FOR_THEM.to_owned()
+    } else {
+        lower_first(why)
+    }
 }
 
 fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding {
@@ -418,7 +440,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
         },
         Count::Failed(why) => Finding::unknown(
             kind,
-            format!("Couldn't list its {}: {}", w.noun.1, lower_first(why)),
+            format!("Couldn't list its {}: {}", w.noun.1, why_not(why)),
         ),
         Count::Read {
             failing,
@@ -428,7 +450,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
             let more = if *unread > 0 {
                 format!(
                     " ({unread} more couldn't be checked: {})",
-                    lower_first(unread_why)
+                    why_not(unread_why)
                 )
             } else {
                 String::new()
@@ -441,7 +463,7 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
                     kind,
                     format!(
                         "{unread} {noun} couldn't be checked: {}. The rest pass",
-                        lower_first(unread_why)
+                        why_not(unread_why)
                     ),
                 )
             } else {
@@ -454,7 +476,18 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
 /// "You don't have..." becomes "you don't have...", for a reason that
 /// follows a colon. Names ("Azure", "Key Vault") keep their capital.
 pub(crate) fn lower_first(s: &str) -> String {
-    if s.starts_with("Azure") || s.starts_with("Key ") {
+    if [
+        "Azure",
+        "Key ",
+        "Keyring",
+        "Resource Graph",
+        "Log Analytics",
+        "Defender",
+        "Microsoft",
+    ]
+    .iter()
+    .any(|name| s.starts_with(name))
+    {
         return s.to_owned();
     }
     let mut c = s.chars();
@@ -528,7 +561,7 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
                     format!("{n} enabled secrets have no expiry date")
                 }
             },
-            fix: "nothing prompts anyone to change them, so set an expiry on each",
+            fix: "without one nothing prompts a change, so set an expiry",
         },
         "",
     ));
@@ -544,7 +577,7 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
                     format!("{n} certificates don't renew automatically")
                 }
             },
-            fix: "they lapse unless someone replaces them, so set them to renew or plan their replacement",
+            fix: "a certificate lapses unless it is renewed or replaced, so turn renewal on or plan its replacement",
         },
         "Needs a call per certificate, so it's checked when you pick this vault on its own",
     ));
@@ -555,12 +588,12 @@ pub(crate) fn assess(v: &Vault, r: &Reads) -> Vec<Finding> {
             noun: ("key", "keys"),
             failing: |n| {
                 if n == 1 {
-                    "1 key has no rotation policy".into()
+                    "1 key has no rotation policy that works".into()
                 } else {
-                    format!("{n} keys have no rotation policy")
+                    format!("{n} keys have no rotation policy that works")
                 }
             },
-            fix: "they only change when someone rotates them by hand, so set a rotation policy on each",
+            fix: "without one a key changes only when someone rotates it (one that goes by the expiry date does nothing for a key with none), so set a policy",
         },
         "Needs a call per key, so it's checked when you pick this vault on its own",
     ));
@@ -604,23 +637,17 @@ fn owners(tags: &std::collections::BTreeMap<String, String>) -> Finding {
 
 /// Public network access off, or the firewall denying by default, passes.
 fn network(h: &crate::azure::vaults::HealthProps) -> Finding {
-    if h.is_network_restricted() {
-        return Finding::pass(Kind::Network);
+    match h.network_restricted() {
+        Some(true) => return Finding::pass(Kind::Network),
+        Some(false) => {
+            return Finding::warn(
+                Kind::Network,
+                "Anyone on the internet can reach it, so only sign-in and roles stand in the way (Keyring doesn't read network security perimeters): turn public network access off or set the firewall to deny by default",
+            );
+        }
+        None => {}
     }
-    let public_access = h.public_access.as_deref();
-    let default_action = h.default_action.as_deref();
-    let eq = |a: Option<&str>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-    // Azure's defaults: public access is Enabled and the firewall allows
-    // everything when the vault doesn't say otherwise.
-    let public_known = public_access.is_none() || eq(public_access, "Enabled");
-    let action_known = default_action.is_none() || eq(default_action, "Allow");
-    if public_known && action_known {
-        return Finding::warn(
-            Kind::Network,
-            "Anyone on the internet can reach it, so only sign-in and roles stand in the way: turn public network access off or set the firewall to deny by default",
-        );
-    }
-    let shown = [public_access, default_action]
+    let shown = [h.public_access.as_deref(), h.default_action.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -673,6 +700,14 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// What to look at in this vault: what warns, and what couldn't be read.
+    pub(crate) fn issues(&self) -> Vec<&Finding> {
+        self.findings
+            .iter()
+            .filter(|f| f.status != Status::Pass && !f.deferred)
+            .collect()
+    }
+
     pub(crate) fn new(v: &Vault, r: &Reads) -> Self {
         Self {
             vault: v.name.clone(),
@@ -739,6 +774,8 @@ pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: i64 = 86_400;
     use crate::azure::vaults::HealthProps;
     use crate::defender::SeverityCounts;
     use crate::expiry::ItemType;
@@ -753,7 +790,6 @@ mod tests {
             location: "australiaeast".into(),
             tags: [("keyring-owners".to_owned(), "ops@example.com".to_owned())].into(),
             rbac: true,
-            soft_delete: true,
             purge_protection: true,
             health: HealthProps {
                 soft_delete: Some(true),
@@ -805,6 +841,52 @@ mod tests {
         assert!(f.iter().all(|f| f.status == Status::Pass), "{f:?}");
     }
 
+    /// Vault health gives advice once for many vaults, so a warning has to
+    /// come apart into what is wrong and what to do.
+    #[test]
+    fn every_warning_says_what_is_wrong_then_what_to_do() {
+        let mut v = vault();
+        v.tags.clear();
+        (v.rbac, v.purge_protection) = (false, false);
+        v.health = HealthProps {
+            soft_delete: Some(false),
+            private_endpoints: vec!["Pending".into()],
+            ..Default::default()
+        };
+        let some = || Count::Read {
+            failing: 2,
+            unread: 1,
+            unread_why: "You don't have a role: ask for one".into(),
+        };
+        let mut r = reads();
+        r.audit = Ok(NO_SINKS);
+        r.secrets_without_expiry = some();
+        r.certs_not_renewing = some();
+        r.keys_without_rotation = some();
+        r.lifecycle = Ok(Lifecycle {
+            expired: 1,
+            expiring: 2,
+            stale: 3,
+            thresholds: Thresholds::default(),
+            partly: Some("Its keys: not listed".into()),
+        });
+        r.defender.plan = PlanState::Off;
+        let all = assess(&v, &r);
+        assert_eq!(all.len(), Kind::ALL.len());
+        for f in &all {
+            assert_eq!(f.status, Status::Warn, "{f:?}");
+            let (wrong, what) = f.halves();
+            assert!(wrong.starts_with(|c: char| !c.is_lowercase()), "{wrong}");
+            assert!(what.starts_with(char::is_lowercase), "{what}");
+            assert!(!what.contains("ask for one"), "{what}");
+            assert_eq!(f.detail, format!("{wrong}: {what}"));
+        }
+        // One that couldn't be checked has a reason and no advice.
+        r.audit = Err("You need Reader on it: ask".into());
+        let f = get(&v, &r, Kind::AuditLogs);
+        assert_eq!(f.halves(), (f.detail.as_str(), ""));
+    }
+
     #[test]
     fn audit_logs() {
         let mut r = reads();
@@ -854,11 +936,12 @@ mod tests {
         assert_eq!(s(None, Some("deny")), Status::Pass);
         assert_eq!(s(Some("Enabled"), Some("Allow")), Status::Warn);
         assert_eq!(s(None, None), Status::Warn, "Azure's default is open");
-        assert_eq!(s(Some("SecuredByPerimeter"), None), Status::Unknown);
+        assert_eq!(s(Some("SecuredByPerimeter"), None), Status::Pass);
+        assert_eq!(s(Some("SomethingNew"), None), Status::Unknown);
         assert!(
-            network(&hp(Some("SecuredByPerimeter"), None))
+            network(&hp(Some("SomethingNew"), None))
                 .detail
-                .contains("SecuredByPerimeter")
+                .contains("SomethingNew")
         );
     }
 
@@ -884,7 +967,7 @@ mod tests {
         let mut r = reads();
         r.secrets_without_expiry = Count::all_read(1);
         r.certs_not_renewing = Count::all_read(3);
-        r.keys_without_rotation = Count::Failed("You don't have a Key Vault role on it".into());
+        r.keys_without_rotation = Count::Failed(crate::azure::fanout::NO_ROLE.into());
         let f = assess(&vault(), &r);
         let by = |k: Kind| f.iter().find(|x| x.kind == k).unwrap();
         assert_eq!(by(Kind::SecretExpiry).status, Status::Warn);
@@ -902,7 +985,7 @@ mod tests {
         assert_eq!(k.status, Status::Unknown);
         assert_eq!(
             k.detail,
-            "Couldn't list its keys: you don't have a Key Vault role on it"
+            "Couldn't list its keys: you don't have a Key Vault role or access policy for them"
         );
     }
 
@@ -938,6 +1021,17 @@ mod tests {
         assert_eq!(f.status, Status::Unknown);
         assert!(f.deferred);
         assert!(f.detail.contains("pick this vault"));
+        // Not something to look at in this vault: what warns is, and what
+        // couldn't be read, and neither what passes nor what was put off.
+        r.secrets_without_expiry = Count::Failed("No".into());
+        let row = Row::new(&vault(), &r);
+        for f in &row.findings {
+            let listed = row.issues().iter().any(|i| i.kind == f.kind);
+            let wanted = !f.deferred && f.status != Status::Pass;
+            assert_eq!(listed, wanted, "{:?} {:?}", f.kind, f.status);
+        }
+        assert!(row.findings.iter().any(|f| f.status == Status::Pass));
+        assert!(row.issues().iter().any(|f| f.status == Status::Unknown));
     }
 
     #[test]
@@ -1044,7 +1138,7 @@ mod tests {
         assert_eq!(e.status, Status::Warn);
         assert!(
             e.detail
-                .starts_with("1 item expired and 1 more expire within 14 days"),
+                .starts_with("1 item expired and 1 more expires within 14 days"),
             "{}",
             e.detail
         );

@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::session::Session;
 use crate::azure::paging::{EMPTY_TAGS, VaultClient, id_part};
-use crate::azure::secrets::{Attributes, Timestamp};
+use crate::azure::secrets::Attributes;
+use crate::azure::soft_delete::SoftDelete;
 use crate::azure::{AzureClient, AzureError};
 
 pub use crate::azure::paging::API_VERSION;
@@ -71,18 +72,17 @@ impl PublicJwk {
         let der = if self.kty.starts_with("RSA") {
             spki_rsa(&Self::decode(&self.n)?, &Self::decode(&self.e)?)
         } else if self.kty.starts_with("EC") {
-            let curve = match self.crv.as_deref()? {
-                "P-256" => OID_P256,
-                "P-384" => OID_P384,
-                "P-521" => OID_P521,
-                "P-256K" => OID_SECP256K1,
+            let (curve, size) = match self.crv.as_deref()? {
+                "P-256" => (OID_P256, 32),
+                "P-384" => (OID_P384, 48),
+                "P-521" => (OID_P521, 66),
+                "P-256K" => (OID_SECP256K1, 32),
                 _ => return None,
             };
-            let x = Self::decode(&self.x)?;
-            let y = Self::decode(&self.y)?;
             let mut point = vec![0x04];
-            point.extend_from_slice(&x);
-            point.extend_from_slice(&y);
+            for part in [&self.x, &self.y] {
+                point.extend(fixed_size(&Self::decode(part)?, size)?);
+            }
             spki_ec(curve, &point)
         } else {
             return None;
@@ -118,6 +118,16 @@ fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {
     out.extend(der_len(value.len()));
     out.extend_from_slice(value);
     out
+}
+
+/// A coordinate at its curve's full size, which a point in a file needs. A
+/// service may leave out the zeros in front, as one in 256 has. `None` if it
+/// is too long for the curve.
+fn fixed_size(bytes: &[u8], size: usize) -> Option<Vec<u8>> {
+    let zeros = bytes.iter().take_while(|b| **b == 0).count();
+    let mut out = vec![0; size.checked_sub(bytes.len() - zeros)?];
+    out.extend_from_slice(&bytes[zeros..]);
+    Some(out)
 }
 
 /// Positive INTEGER from unsigned big-endian bytes.
@@ -200,55 +210,6 @@ impl KeyBundle {
     }
     pub fn version(&self) -> &str {
         id_part(self.kid(), "keys", 1)
-    }
-}
-
-/// A soft-deleted key. "Get Deleted Keys" (the list) puts `kid` at the top
-/// of each item, but "Get Deleted Key" sends a full bundle with `kid`
-/// inside `key` and none at the top (checked on a real vault, 22-11-2026).
-/// Either is read; `recoveryId` is the fallback for the name.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeletedKeyItem {
-    #[serde(default)]
-    kid: Option<String>,
-    #[serde(default)]
-    key: Option<DeletedKeyJwk>,
-    #[serde(default)]
-    pub recovery_id: Option<String>,
-    #[serde(default)]
-    pub deleted_date: Option<Timestamp>,
-    #[serde(default)]
-    pub scheduled_purge_date: Option<Timestamp>,
-    /// Carries `recoveryLevel` and `recoverableDays`.
-    #[serde(default)]
-    pub attributes: Attributes,
-}
-
-/// Only the `kid` of a deleted key's JWK is kept.
-#[derive(Debug, Clone, Deserialize)]
-struct DeletedKeyJwk {
-    #[serde(default)]
-    kid: Option<String>,
-}
-
-impl DeletedKeyItem {
-    pub fn kid(&self) -> &str {
-        self.kid
-            .as_deref()
-            .or_else(|| self.key.as_ref().and_then(|k| k.kid.as_deref()))
-            .unwrap_or_default()
-    }
-
-    pub fn name(&self) -> &str {
-        match id_part(self.kid(), "keys", 0) {
-            "" => self
-                .recovery_id
-                .as_deref()
-                .map(|r| id_part(r, "deletedkeys", 0))
-                .unwrap_or_default(),
-            n => n,
-        }
     }
 }
 
@@ -340,6 +301,18 @@ impl RotationPolicy {
             (Some(d), _) => Some(RotateAt::AfterCreate(d.clone())),
             (_, Some(d)) => Some(RotateAt::BeforeExpiry(d.clone())),
             _ => None,
+        }
+    }
+
+    /// Will Key Vault rotate a key under this policy? One that goes by the
+    /// expiry date needs the key's current version to have one (`expires`):
+    /// the policy sets it only on the versions made after it.
+    /// <https://learn.microsoft.com/azure/key-vault/keys/how-to-configure-key-rotation>
+    pub fn rotates(&self, expires: bool) -> bool {
+        match self.rotate_at() {
+            Some(RotateAt::AfterCreate(_)) => true,
+            Some(RotateAt::BeforeExpiry(_)) => expires,
+            None => false,
         }
     }
 
@@ -460,34 +433,69 @@ impl RotationPolicy {
     }
 }
 
-/// Parse simple ISO 8601 durations Key Vault uses: `P90D`, `P3M`, `P1Y`,
-/// `P1Y6M`. Months count as 30 days and years as 365, so the result is for
-/// showing a number in the form. Keyring keeps the original string when
-/// saving an unchanged field, so `P18M` stays `P18M`. `None` for a time
-/// part (`PT48H`).
+/// The counts and units of an ISO 8601 duration as Key Vault uses them:
+/// `P90D`, `P3M`, `P1Y6M`. `None` for one with a time part (`PT48H`).
+fn iso_parts(s: &str) -> Option<Vec<(u32, char)>> {
+    let mut rest = s.trim().strip_prefix('P').filter(|r| !r.is_empty())?;
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let at = rest.find(|c: char| !c.is_ascii_digit())?;
+        let unit = rest[at..].chars().next().filter(|c| "YMWD".contains(*c))?;
+        parts.push((rest[..at].parse().ok()?, unit));
+        rest = &rest[at + 1..];
+    }
+    Some(parts)
+}
+
+/// How many days a duration is, for the number in the form. A year has 365,
+/// and a month a twelfth of that, so 12 months are as long as a year.
+/// Keyring keeps the original string when saving an unchanged field, so
+/// `P18M` stays `P18M`.
 pub fn iso_days(s: &str) -> Option<u32> {
-    let rest = s.trim().strip_prefix('P')?;
-    if rest.is_empty() || rest.contains('T') {
-        return None;
-    }
-    let mut total: u32 = 0;
-    let mut num = String::new();
-    for c in rest.chars() {
-        if c.is_ascii_digit() {
-            num.push(c);
-            continue;
+    let (mut days, mut months) = (0_u64, 0_u64);
+    for (n, unit) in iso_parts(s)? {
+        let n = u64::from(n);
+        match unit {
+            'Y' => months += 12 * n,
+            'M' => months += n,
+            'W' => days += 7 * n,
+            _ => days += n,
         }
-        let n: u32 = num.parse().ok()?;
-        num.clear();
-        total = total.checked_add(match c {
-            'D' => n,
-            'W' => n.checked_mul(7)?,
-            'M' => n.checked_mul(30)?,
-            'Y' => n.checked_mul(365)?,
-            _ => return None,
-        })?;
     }
-    num.is_empty().then_some(total)
+    u32::try_from(days + (months * 365 + 6) / 12).ok()
+}
+
+/// A duration in its own units: "18 months", "1 year and 10 days". One that
+/// has a time part is given as it is.
+pub fn iso_words(s: &str) -> String {
+    let Some(parts) = iso_parts(s) else {
+        return s.to_owned();
+    };
+    let words: Vec<String> = parts
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| {
+            let unit = match unit {
+                'Y' => "year",
+                'M' => "month",
+                'W' => "week",
+                _ => "day",
+            };
+            crate::text::count(*n as usize, unit)
+        })
+        .collect();
+    if words.is_empty() {
+        crate::text::days(0)
+    } else {
+        crate::text::and(&words)
+    }
+}
+
+/// The words and the days for a duration in months or years, whose number of
+/// days is only about right.
+pub fn about_days(s: &str) -> Option<(String, u32)> {
+    let inexact = iso_parts(s)?.iter().any(|(_, unit)| "YM".contains(*unit));
+    inexact.then_some((iso_words(s), iso_days(s)?))
 }
 
 /// Body for creating a key.
@@ -585,26 +593,9 @@ impl KeysApi<'_> {
             .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<(), AzureError> {
-        self.client().delete("keys", name).await
-    }
-
-    pub async fn list_deleted(&self) -> Result<Vec<DeletedKeyItem>, AzureError> {
-        self.client()
-            .list_sorted("/deletedkeys", DeletedKeyItem::name)
-            .await
-    }
-
-    pub async fn get_deleted(&self, name: &str) -> Result<DeletedKeyItem, AzureError> {
-        self.client().get_deleted("deletedkeys", name).await
-    }
-
-    pub async fn recover(&self, name: &str) -> Result<(), AzureError> {
-        self.client().recover("deletedkeys", name).await
-    }
-
-    pub async fn purge(&self, name: &str) -> Result<(), AzureError> {
-        self.client().purge("deletedkeys", name).await
+    /// Delete, and what can happen after it.
+    pub fn soft_delete(&self) -> SoftDelete<'_> {
+        SoftDelete::new(self.azure, self.session, &self.vault_url, "keys")
     }
 }
 
@@ -645,6 +636,64 @@ pub(crate) mod tests {
         assert_eq!(jwk.describe(), "EC P-256");
     }
 
+    /// The public halves of throwaway keys that OpenSSL made and wrote out,
+    /// one on each curve. The last one's `y` starts with a zero.
+    #[test]
+    fn every_curve_matches_openssl() {
+        let made = [
+            (
+                "P-384",
+                "x9PzAq2X-90McXRsEaVSQJpGLDwNtl9KyW6WuzCOGVGuftawMD2vzl5e8n4HPB78",
+                "fMp-xlAvTscZg7xbdKGTwV3hwMJKDM9XO4QlOWNa0ZDwmrUCyk8Jinc-J5F9URIm",
+                "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEx9PzAq2X+90McXRsEaVSQJpGLDwNtl9KyW6WuzCOGVGuftawMD2vzl5e8n4HPB78fMp+xlAvTscZg7xbdKGTwV3hwMJKDM9XO4QlOWNa0ZDwmrUCyk8Jinc+J5F9URIm",
+            ),
+            (
+                "P-521",
+                "AObiputHpjMVaIEvOcvApJai1vZzoRs8YcLgKbSKmfpgS_IihUmVoAkzWWg7b7yiPMdH4Qq2XmqQ3gyAvPObsEb_",
+                "AapWCA7pf4ovpFx9TJzdhQcGTrhKiLzwxCaEYvYwz3ZhxYqLVhW-l4BjAPRWtlG5wU--pwGCUnU8gGe3CQmP-ja5",
+                "MIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQA5uKm60emMxVogS85y8CklqLW9nOhGzxhwuAptIqZ+mBL8iKFSZWgCTNZaDtvvKI8x0fhCrZeapDeDIC885uwRv8BqlYIDul/ii+kXH1MnN2FBwZOuEqIvPDEJoRi9jDPdmHFiotWFb6XgGMA9Fa2UbnBT76nAYJSdTyAZ7cJCY/6Nrk=",
+            ),
+            (
+                "P-256K",
+                "7IOIqzVdJ_nP7mb_mGdcHbsSKtlXbx38c0XahuPjSD4",
+                "t3hA476QQk8drdpkr8ZBx2I3CzzPtmj2KBIAnwIU3vo",
+                "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAE7IOIqzVdJ/nP7mb/mGdcHbsSKtlXbx38c0XahuPjSD63eEDjvpBCTx2t2mSvxkHHYjcLPM+2aPYoEgCfAhTe+g==",
+            ),
+            (
+                "P-256",
+                "8ay6uZOn93dCnt1QdzVHDSXcj-ZJcyNVilzfvM7ost0",
+                "AMiJX2S7YV_qK2Iwr46zI9IcSVzanK-2GcSIvOmy_jo",
+                "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8ay6uZOn93dCnt1QdzVHDSXcj+ZJcyNVilzfvM7ost0AyIlfZLthX+orYjCvjrMj0hxJXNqcr7YZxIi86bL+Og==",
+            ),
+        ];
+        let pem = |crv: &str, x: &str, y: &str| {
+            let jwk = PublicJwk {
+                kty: "EC-HSM".into(),
+                crv: Some(crv.into()),
+                x: Some(x.into()),
+                y: Some(y.into()),
+                ..PublicJwk::default()
+            };
+            assert_eq!(jwk.describe(), format!("EC-HSM {crv}"));
+            let pem = jwk.to_pem()?;
+            Some(
+                pem.lines()
+                    .filter(|l| !l.contains("---"))
+                    .collect::<String>(),
+            )
+        };
+        for (crv, x, y, file) in made {
+            assert_eq!(pem(crv, x, y).as_deref(), Some(file), "{crv}");
+        }
+        // Without its zero, which is the same number.
+        let (crv, x, _, file) = made[3];
+        let short = "yIlfZLthX-orYjCvjrMj0hxJXNqcr7YZxIi86bL-Og";
+        assert_eq!(pem(crv, x, short).as_deref(), Some(file));
+        // Not a point on the curve at all, so no file.
+        assert_eq!(pem("P-256", made[0].1, made[0].2), None);
+        assert_eq!(pem("P-9", x, short), None);
+    }
+
     #[test]
     fn private_fields_are_dropped() {
         let jwk: PublicJwk = serde_json::from_value(serde_json::json!({
@@ -668,12 +717,67 @@ pub(crate) mod tests {
     #[test]
     fn durations() {
         assert_eq!(iso_days("P90D"), Some(90));
-        assert_eq!(iso_days("P3M"), Some(90));
+        assert_eq!(iso_days("P3M"), Some(91));
         assert_eq!(iso_days("P1Y"), Some(365));
-        assert_eq!(iso_days("P1Y6M"), Some(545));
+        assert_eq!(iso_days("P1Y6M"), Some(548));
         assert_eq!(iso_days("P2W"), Some(14));
-        for bad in ["", "P", "90D", "PT1H", "P1X", "P99999999999D"] {
+        assert_eq!(iso_days("P1Y10D"), Some(375));
+        for bad in [
+            "",
+            "P",
+            "90D",
+            "PT1H",
+            "P1X",
+            "P99999999999D",
+            "P4294967295Y",
+            "P5",
+            "PD",
+            "P1DT1H",
+            "P1\u{e9}",
+        ] {
             assert_eq!(iso_days(bad), None, "{bad}");
+            assert_eq!(about_days(bad), None, "{bad}");
+        }
+    }
+
+    /// However it is written, a time is as long: Key Vault takes a policy in
+    /// one way as in another, so the form can't refuse one of them.
+    #[test]
+    fn the_same_time_written_two_ways_is_as_long() {
+        for years in 1..=100_u32 {
+            let days = iso_days(&format!("P{years}Y"));
+            assert_eq!(days, Some(365 * years));
+            assert_eq!(iso_days(&format!("P{}M", 12 * years)), days, "{years}");
+        }
+        // Each month is one of 28 to 31 days, and never fewer than the last.
+        let days: Vec<u32> = (0..=1200)
+            .map(|m| iso_days(&format!("P{m}M")).unwrap())
+            .collect();
+        for (m, two) in days.windows(2).enumerate() {
+            assert!((30..=31).contains(&(two[1] - two[0])), "{m}: {two:?}");
+        }
+    }
+
+    #[test]
+    fn durations_in_words() {
+        for (iso, words, about) in [
+            ("P90D", "90 days", None),
+            ("P1D", "1 day", None),
+            ("P2W", "2 weeks", None),
+            ("P18M", "18 months", Some(548)),
+            ("P1Y", "1 year", Some(365)),
+            ("P1Y6M", "1 year and 6 months", Some(548)),
+            ("P1Y0M10D", "1 year and 10 days", Some(375)),
+            ("P0D", "0 days", None),
+            ("PT48H", "PT48H", None),
+            ("P1DT12H", "P1DT12H", None),
+        ] {
+            assert_eq!(iso_words(iso), words);
+            assert_eq!(
+                about_days(iso),
+                about.map(|d| (words.to_owned(), d)),
+                "{iso}"
+            );
         }
     }
 
@@ -750,6 +854,49 @@ pub(crate) mod tests {
         assert_eq!(simple.rotate_before_expiry_days(), Some(30));
     }
 
+    /// Each part that the form would lose is named, alone.
+    #[test]
+    fn each_unsupported_part_is_named() {
+        let act =
+            |kind: &str, trigger| serde_json::json!({"trigger": trigger, "action": {"type": kind}});
+        let after = serde_json::json!({"timeAfterCreate": "P30D"});
+        let before = serde_json::json!({"timeBeforeExpiry": "P30D"});
+        let both = serde_json::json!({"timeAfterCreate": "P30D", "timeBeforeExpiry": "P30D"});
+        let neither = serde_json::json!({});
+        let one = "a rotate action that doesn't have exactly one trigger";
+        let back = "a notify action that doesn't count back from expiry";
+        for (actions, expiry, says) in [
+            (vec![act("Rotate", both.clone())], "P1Y", one),
+            (vec![act("Rotate", neither.clone())], "P1Y", one),
+            (vec![act("Notify", after.clone())], "P1Y", back),
+            (vec![act("Notify", both)], "P1Y", back),
+            (vec![act("Notify", neither)], "P1Y", back),
+            (
+                vec![act("Archive", before.clone())],
+                "P1Y",
+                "an action of type Archive",
+            ),
+            (
+                vec![act("Notify", before.clone()), act("Notify", before.clone())],
+                "P1Y",
+                "2 notify actions",
+            ),
+            (
+                vec![],
+                "P1DT1H",
+                "the expiry P1DT1H, which isn't a whole number of days",
+            ),
+            (vec![act("ROTATE", after), act("notify", before)], "P2Y", ""),
+        ] {
+            let p = policy(serde_json::json!({
+                "lifetimeActions": actions,
+                "attributes": {"expiryTime": expiry}
+            }));
+            let says: Vec<&str> = Some(says).filter(|s| !s.is_empty()).into_iter().collect();
+            assert_eq!(p.unsupported(), says, "{p:?}");
+        }
+    }
+
     #[test]
     fn create_body_shape() {
         let b = CreateKey {
@@ -763,32 +910,5 @@ pub(crate) mod tests {
         let j = serde_json::to_value(&b).unwrap();
         assert_eq!(j["key_size"], 3072);
         assert!(j.get("crv").is_none());
-    }
-
-    /// The two shapes Key Vault sends for a deleted key (real vault,
-    /// 22-11-2026): the list item has `kid` at the top, the single read
-    /// has it inside `key`.
-    #[test]
-    fn deleted_key_name_from_either_shape() {
-        let listed: DeletedKeyItem = serde_json::from_value(serde_json::json!({
-            "kid": "https://v.vault.azure.net/keys/k1",
-            "recoveryId": "https://v.vault.azure.net/deletedkeys/k1",
-            "attributes": {"recoveryLevel": "CustomizedRecoverable+Purgeable"}
-        }))
-        .unwrap();
-        assert_eq!(listed.name(), "k1");
-        let read: DeletedKeyItem = serde_json::from_value(serde_json::json!({
-            "key": {"kid": "https://v.vault.azure.net/keys/k2/0123", "kty": "RSA"},
-            "recoveryId": "https://v.vault.azure.net/deletedkeys/k2",
-            "attributes": {"recoveryLevel": "CustomizedRecoverable+Purgeable", "recoverableDays": 7}
-        }))
-        .unwrap();
-        assert_eq!(read.name(), "k2");
-        assert_eq!(read.attributes.recoverable_days, Some(7));
-        let only_recovery: DeletedKeyItem = serde_json::from_value(serde_json::json!({
-            "recoveryId": "https://v.vault.azure.net/deletedkeys/k3"
-        }))
-        .unwrap();
-        assert_eq!(only_recovery.name(), "k3");
     }
 }

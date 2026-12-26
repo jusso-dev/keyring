@@ -45,6 +45,9 @@ pub struct Eligibility {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Active {
     pub scope: String,
+    /// Who it was given to: the person, or a group they are in. Lower case,
+    /// and empty when ARM didn't say.
+    pub principal: String,
     pub role: String,
     pub role_definition_id: String,
     /// Turned on through PIM (`Activated`), so it can be turned off.
@@ -80,7 +83,7 @@ pub enum When {
 }
 
 impl Span {
-    fn of(start: Option<&str>, end: Option<&str>) -> Self {
+    pub(super) fn of(start: Option<&str>, end: Option<&str>) -> Self {
         let read = |v: Option<&str>| match v {
             None => (None, false),
             Some(t) => parse_time(t).map_or((None, true), |t| (Some(t), false)),
@@ -148,6 +151,8 @@ use crate::azure::authz::Wrapped;
 struct InstanceProps {
     #[serde(default)]
     scope: String,
+    #[serde(default)]
+    principal_id: String,
     #[serde(default)]
     role_definition_id: String,
     #[serde(default)]
@@ -253,6 +258,7 @@ pub async fn my_active(
             let role = role_guid(&p.role_definition_id)?.to_ascii_lowercase();
             Some(Active {
                 scope: p.scope,
+                principal: p.principal_id.to_ascii_lowercase(),
                 role,
                 role_definition_id: p.role_definition_id,
                 activated: p
@@ -281,20 +287,24 @@ pub async fn my_pending(
     let rows: Vec<Wrapped<InstanceProps>> = list_all(azure, session, management_url, first).await?;
     Ok(rows
         .into_iter()
-        .filter_map(|w| {
-            let p = w.properties;
-            let status = p.status.filter(|s| is_word(s))?;
-            let activating = p
-                .request_type
-                .is_some_and(|t| t.eq_ignore_ascii_case("SelfActivate"));
-            (activating && Outcome::of(&status) == Outcome::Waiting).then_some(())?;
-            Some(Pending {
-                scope: p.scope,
-                role: role_guid(&p.role_definition_id)?.to_ascii_lowercase(),
-                status,
-            })
-        })
+        .filter_map(|w| waiting(w.properties))
         .collect())
+}
+
+/// A request the person made to turn a role on, that someone still has to
+/// approve. `None` for any other: one that's done or refused, a request to
+/// turn a role off, or an admin's.
+fn waiting(p: InstanceProps) -> Option<Pending> {
+    let status = p.status.filter(|s| is_word(s))?;
+    let activating = p
+        .request_type
+        .is_some_and(|t| t.eq_ignore_ascii_case("SelfActivate"));
+    (activating && Outcome::of(&status) == Some(Outcome::Waiting)).then_some(())?;
+    Some(Pending {
+        scope: p.scope,
+        role: role_guid(&p.role_definition_id)?.to_ascii_lowercase(),
+        status,
+    })
 }
 
 #[derive(Deserialize)]
@@ -404,10 +414,10 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// From ARM's `status`. Unknown values count as refused, so Keyring
-    /// never says a role is on when it can't tell.
-    pub fn of(status: &str) -> Self {
-        match status {
+    /// From ARM's `status`. `None` for a word Keyring doesn't know: ARM took
+    /// the request, and what became of it can't be told.
+    pub fn of(status: &str) -> Option<Self> {
+        Some(match status {
             "Provisioned"
             | "Granted"
             | "ScheduleCreated"
@@ -423,8 +433,33 @@ impl Outcome {
             "PendingApproval" | "PendingApprovalProvisioning" | "PendingAdminDecision" => {
                 Self::Waiting
             }
-            _ => Self::Refused,
-        }
+            "Denied"
+            | "AdminDenied"
+            | "Failed"
+            | "FailedAsResourceIsLocked"
+            | "Canceled"
+            | "TimedOut"
+            | "Invalid" => Self::Refused,
+            _ => return None,
+        })
+    }
+}
+
+/// How ARM answered a request, and its own word for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub outcome: Outcome,
+    /// One of the words [`Outcome::of`] knows, such as `PendingApproval`.
+    pub status: String,
+}
+
+impl Answer {
+    /// Unreadable without a status Keyring knows, so the caller says that the
+    /// request may have gone through, and not that it did or didn't.
+    pub(super) fn read(status: Option<String>) -> Result<Self, AzureError> {
+        let status = status.ok_or(AzureError::Unreadable)?;
+        let outcome = Outcome::of(&status).ok_or(AzureError::Unreadable)?;
+        Ok(Self { outcome, status })
     }
 }
 
@@ -498,13 +533,12 @@ pub struct Activation<'a> {
 
 /// `PUT {scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{new GUID}`
 /// with `requestType` `SelfActivate`, at the eligibility's own scope.
-/// Returns ARM's `status`, checked to be a plain word.
 pub async fn activate(
     azure: &AzureClient,
     session: &Session,
     management_url: &str,
     a: &Activation<'_>,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     let e = a.eligibility;
     if !is_guid(a.principal_id) || !(1..=HARD_MAX_MINUTES).contains(&a.minutes) {
         return Err(AzureError::Unreadable);
@@ -539,7 +573,7 @@ pub async fn deactivate(
     management_url: &str,
     principal_id: &str,
     active: &Active,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     if !is_guid(principal_id) {
         return Err(AzureError::Unreadable);
     }
@@ -563,7 +597,7 @@ async fn send(
     management_url: &str,
     scope: &str,
     body: &RequestBody<'_>,
-) -> Result<String, AzureError> {
+) -> Result<Answer, AzureError> {
     if !is_safe_scope(scope) || !is_safe_id(body.properties.role_definition_id) {
         return Err(AzureError::Unreadable);
     }
@@ -574,11 +608,7 @@ async fn send(
     let reply: RequestReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, body)
         .await?;
-    Ok(reply
-        .properties
-        .status
-        .filter(|s| is_word(s))
-        .unwrap_or_else(|| "Unknown".to_owned()))
+    Answer::read(reply.properties.status)
 }
 
 /// The ARM error code PIM gives when the activation needs a stronger
@@ -586,6 +616,16 @@ async fn send(
 pub const ACRS_FAILED: &str = "RoleAssignmentRequestAcrsValidationFailed";
 /// The code for a request that breaks one of the role's PIM settings.
 pub const POLICY_FAILED: &str = "RoleAssignmentRequestPolicyValidationFailed";
+
+/// Said when PIM wants multifactor authentication, and `asked` when the next
+/// sign-in will ask for it ([`crate::auth::session::Session::want_mfa`]).
+pub fn wants_mfa(asked: bool) -> &'static str {
+    if asked {
+        "PIM wants you to have signed in with multifactor authentication. Sign in again, and Keyring asks for it. Then try again."
+    } else {
+        "PIM wants multifactor authentication and doesn't find it in your sign-in, though Keyring asked for it. Ask your admin to check the Conditional Access policy."
+    }
+}
 
 /// Which PIM setting a refused request broke, from the rule name in ARM's
 /// message (`The following policy rules failed: ["ExpirationRule"]`). The
@@ -622,6 +662,44 @@ pub fn broken_rules(err: &AzureError) -> Vec<BrokenRule> {
     .filter(|(n, _)| m.contains(&format!("\"{n}\"")))
     .map(|(_, r)| r)
     .collect()
+}
+
+fn has_code(err: &AzureError, codes: &[&str]) -> bool {
+    matches!(err, AzureError::Status { code: Some(c), .. } if codes.contains(&c.as_str()))
+}
+
+/// PIM's way of saying that the person may not make this request. It comes as a
+/// 400, where the rest of Azure answers 403. Not in Microsoft's list of PIM's
+/// errors, but seen from its requests API:
+/// <https://github.com/hashicorp/terraform-provider-azurerm/issues/27672>
+pub fn not_allowed(err: &AzureError) -> bool {
+    has_code(err, &["InsufficientPermissions"])
+}
+
+/// PIM doesn't end an assignment within five minutes of it being made or
+/// turned on: "Can't be removed within five minutes of it being assigned".
+pub fn too_soon_to_end(err: &AzureError) -> bool {
+    has_code(err, &["ActiveDurationTooShort"])
+}
+
+/// They have the role there already. PIM gives it as a 400, and a plain role
+/// assignment as a 409. PIM also says it for some minutes after the role was
+/// taken away.
+/// <https://learn.microsoft.com/rest/api/authorization/includes/privileged-role-common-errors>
+pub fn already_there(err: &AzureError) -> bool {
+    has_code(err, &["RoleAssignmentExists"])
+}
+
+/// The person has asked for this role already, and PIM hasn't finished with
+/// that request.
+pub fn already_asked(err: &AzureError) -> bool {
+    has_code(
+        err,
+        &[
+            "PendingRoleAssignmentRequest",
+            "RoleAssignmentRequestExists",
+        ],
+    )
 }
 
 /// Largest claims challenge Keyring will pass on, in bytes, as for #235.
@@ -801,9 +879,7 @@ pub fn is_safe_id(s: &str) -> bool {
         || (s.len() <= 1024
             && s.starts_with('/')
             && !s.contains("..")
-            && s.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'(' | b')')
-            }))
+            && s.chars().all(crate::azure::audit::is_id_char))
 }
 
 /// One line of text from a person or from Azure, made safe to show, send
@@ -816,21 +892,8 @@ pub fn clean_line(raw: &str, max: usize) -> Option<String> {
     if raw.len() > max * 16 {
         return None;
     }
-    let mut out = String::with_capacity(raw.len());
-    let mut gap = false;
-    for c in raw.chars() {
-        if c.is_whitespace() || crate::reason::is_unsafe(c) {
-            gap = true;
-            continue;
-        }
-        if gap && !out.is_empty() {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    let n = out.chars().count();
-    (1..=max).contains(&n).then_some(out)
+    let out = crate::text::one_line(raw);
+    (1..=max).contains(&out.chars().count()).then_some(out)
 }
 
 #[cfg(test)]
@@ -842,6 +905,32 @@ mod tests {
             status: 400,
             code: Some(code.into()),
             message: Some(message.into()),
+        }
+    }
+
+    #[test]
+    fn only_a_request_to_turn_a_role_on_can_be_waiting() {
+        let role = "4633458B-17DE-408A-B874-0445C86B69E6";
+        let row = |kind: &str, status: &str| {
+            waiting(
+                serde_json::from_value(serde_json::json!({
+                    "scope": "/subscriptions/s", "status": status, "requestType": kind,
+                    "roleDefinitionId": format!("/x/roleDefinitions/{role}"),
+                }))
+                .unwrap(),
+            )
+        };
+        let p = row("SelfActivate", "PendingApproval").unwrap();
+        assert_eq!(p.role, role.to_ascii_lowercase());
+        assert!(row("selfactivate", "PendingAdminDecision").is_some());
+        for (kind, status) in [
+            ("SelfDeactivate", "PendingApproval"),
+            ("AdminAssign", "PendingApproval"),
+            ("SelfActivate", "Provisioned"),
+            ("SelfActivate", "Denied"),
+            ("SelfActivate", "Pending Approval"),
+        ] {
+            assert!(row(kind, status).is_none(), "{kind} {status}");
         }
     }
 
@@ -905,20 +994,25 @@ mod tests {
 
     #[test]
     fn outcomes() {
-        assert_eq!(Outcome::of("Provisioned"), Outcome::Done);
-        assert_eq!(Outcome::of("Granted"), Outcome::Done);
-        assert_eq!(Outcome::of("PendingApproval"), Outcome::Waiting);
-        assert_eq!(Outcome::of("PendingAdminDecision"), Outcome::Waiting);
+        assert_eq!(Outcome::of("Provisioned"), Some(Outcome::Done));
+        assert_eq!(Outcome::of("Granted"), Some(Outcome::Done));
+        assert_eq!(Outcome::of("PendingApproval"), Some(Outcome::Waiting));
+        assert_eq!(Outcome::of("PendingAdminDecision"), Some(Outcome::Waiting));
         for s in [
             "Denied",
             "Failed",
+            "FailedAsResourceIsLocked",
             "AdminDenied",
             "TimedOut",
             "Invalid",
             "Canceled",
-            "Whatever",
         ] {
-            assert_eq!(Outcome::of(s), Outcome::Refused, "{s}");
+            assert_eq!(Outcome::of(s), Some(Outcome::Refused), "{s}");
+        }
+        // Neither a yes nor a no.
+        for s in [None, Some(""), Some("Whatever"), Some("provisioned")] {
+            assert_eq!(s.and_then(Outcome::of), None, "{s:?}");
+            assert!(Answer::read(s.map(str::to_owned)).is_err(), "{s:?}");
         }
     }
 
@@ -954,6 +1048,20 @@ mod tests {
         );
         assert_eq!(p.auth_context.as_deref(), Some("c2"));
         assert_eq!(policy_from_rules(&[]), Policy::default());
+        // A rule that lists nothing asks for nothing.
+        let bare = serde_json::json!({"ruleType": "RoleManagementPolicyEnablementRule",
+            "target": {"caller": "EndUser", "level": "Assignment"}});
+        assert_eq!(policy_from_rules(&[bare]), Policy::default());
+        // One that doesn't say who it is for, or when, isn't about this.
+        for target in [
+            serde_json::json!({"level": "Assignment"}),
+            serde_json::json!({"caller": "EndUser"}),
+            serde_json::json!({"caller": "EndUser", "level": "Eligibility"}),
+        ] {
+            let rule = serde_json::json!({"ruleType": "RoleManagementPolicyExpirationRule",
+                "maximumDuration": "PT1H", "target": target});
+            assert_eq!(policy_from_rules(&[rule]), Policy::default(), "{target}");
+        }
     }
 
     #[test]

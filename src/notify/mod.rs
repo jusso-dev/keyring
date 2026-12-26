@@ -261,20 +261,7 @@ pub fn parse_domains(raw: &str) -> Result<Vec<String>, String> {
 /// Free text for a body: each run of whitespace and control or invisible
 /// characters becomes one space, ends trimmed, cut to `max` characters.
 pub fn clean_line(raw: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in raw.chars() {
-        if c.is_whitespace() || crate::reason::is_unsafe(c) {
-            gap = true;
-            continue;
-        }
-        if gap && !out.is_empty() {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    out.chars().take(max).collect()
+    crate::text::one_line(raw).chars().take(max).collect()
 }
 
 /// Which kind of Key Vault item a notice is about.
@@ -371,6 +358,9 @@ pub struct EmailContext<'a> {
     pub item: Option<&'a ItemRef>,
     /// The item's page in Keyring, when there is an item.
     pub link: Option<&'a str>,
+    /// Set on the last email of this kind that somebody it goes to can have
+    /// within the hour: how many that is.
+    pub last_of: Option<u32>,
 }
 
 /// A rendered body.
@@ -511,6 +501,7 @@ struct EmailText<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 #[derive(askama::Template)]
@@ -520,6 +511,7 @@ struct EmailHtml<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 impl EmailBody for Notice {
@@ -531,6 +523,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -538,6 +531,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -726,6 +720,7 @@ mod tests {
                 kind: NotifyType::Expiry,
                 item: Some(&item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         assert!(!r.html.contains("<script>"), "{}", r.html);

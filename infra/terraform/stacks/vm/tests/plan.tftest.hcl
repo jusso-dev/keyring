@@ -35,18 +35,54 @@ override_module {
 }
 
 variables {
-  resource_group_name = "rg"
-  name                = "keyring"
-  client_id           = "00000000-0000-0000-0000-000000000001"
-  app_base_url        = "https://keyring.example"
-  config_vault_name   = "kv-cfg"
-  subnet_id           = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/s"
+  resource_group_name         = "rg"
+  name                        = "keyring"
+  client_id                   = "00000000-0000-0000-0000-000000000001"
+  app_base_url                = "https://keyring.example"
+  config_vault_name           = "kv-cfg"
+  subnet_id                   = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/s"
+  allowed_proxy_source_prefix = "10.0.1.0/24"
   # A throwaway key: its private half was never kept.
   ssh_public_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDdxoBLVCBt9TPLQu8P45mX7aGKEgy3zNBpffHOHrkmVyX94IHrpNqDKDfDy7mrQpX7QCBXFaEhw1ZXVeAbJwyDJ6uyNk1EoU9TqOOmh4eyih92sOGAnaPejUcQZo8x7aYX6yX/G4odsjmHUn8DPzsA6vjlGiVRSkU/NctvdNZxNErtRRM4r2Ou8/7193QwxXAmDeRa1ViiGkUQ+fzJg+jWrA/QPo1iUjJKUe5qyjGvSN9jAC2jkeezaA7N77XkmSqkiU3Oga/Ht/GF3wdqVwgJvUwZFoO6US2mL71KqwUSPDSLBcMXvSbn+cBEXsl3qZFge+HMgJIsokayQfa3J5Or"
 }
 
 run "defaults_plan" {
   command = plan
+}
+
+run "the_size_follows_the_security_type" {
+  command = plan
+  variables {
+    security_type = "ConfidentialVM"
+  }
+  assert {
+    condition     = azurerm_linux_virtual_machine.this.size == "Standard_DC2as_v5"
+    error_message = "A confidential VM needs a confidential size."
+  }
+}
+
+run "a_confidential_size_cannot_run_trusted_launch" {
+  command = plan
+  variables {
+    vm_size = "Standard_DC2as_v5"
+  }
+  expect_failures = [var.vm_size]
+}
+
+run "only_the_proxy_reaches_keyring" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "VirtualNetwork"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "the_proxy_range_is_not_a_whole_network" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "10.0.0.0/8"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
 }
 
 run "audit_required_needs_a_workspace" {
@@ -84,4 +120,62 @@ run "backslashes_reach_keyring" {
     condition     = strcontains(local.cloud_init, "KEYRING_REASON_TICKET_PATTERN=INC\\\\d{7}")
     error_message = "systemd drops a single backslash from an EnvironmentFile value."
   }
+}
+
+run "a_short_name_is_refused" {
+  command = plan
+  variables {
+    name = "kr"
+  }
+  expect_failures = [var.name]
+}
+
+run "a_long_name_is_refused" {
+  command = plan
+  variables {
+    name = "keyring-for-everyone"
+  }
+  expect_failures = [var.name]
+}
+
+run "the_proxy_range_is_not_ipv6" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "2001:db8::/32"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "the_proxy_range_is_not_every_address" {
+  command = plan
+  variables {
+    allowed_proxy_source_prefix = "0.0.0.0/0"
+  }
+  expect_failures = [var.allowed_proxy_source_prefix]
+}
+
+run "a_plain_size_cannot_be_confidential" {
+  command = plan
+  variables {
+    security_type = "ConfidentialVM"
+    vm_size       = "Standard_D2as_v5"
+  }
+  expect_failures = [var.vm_size]
+}
+
+run "the_security_type_is_one_of_two_words" {
+  command = plan
+  variables {
+    security_type = "Standard"
+  }
+  expect_failures = [var.security_type]
+}
+
+run "expiry_email_is_not_sent_from_here" {
+  command = plan
+  variables {
+    notify_domain = "AzureManaged"
+    notify_types  = "health, Expiry"
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
 }

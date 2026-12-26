@@ -84,7 +84,7 @@ variable "allowed_ip_ranges" {
 variable "infrastructure_subnet_id" {
   type        = string
   default     = ""
-  description = "Delegated subnet ID for the Container Apps environment (required for internal ingress, zone redundancy and reaching private vaults)."
+  description = "Subnet ID for the Container Apps environment: /27 or larger, delegated to Microsoft.App/environments (required for internal ingress, zone redundancy and reaching private vaults)."
 }
 
 variable "zone_redundant" {
@@ -128,6 +128,12 @@ variable "use_federated_credential" {
   description = "Sign in to Entra with Keyring's managed identity federated credential instead of a client secret."
 }
 
+variable "keep_client_secret_entry" {
+  type        = bool
+  default     = false
+  description = "Only when moving an existing app to use_federated_credential: keep the entra-client-secret entry defined (the container no longer reads it), because Container Apps refuses to remove a secret an active revision still uses. Apply once with this true, then again with it false once the old revision is inactive."
+}
+
 variable "allow_purge" {
   type        = bool
   default     = false
@@ -167,7 +173,7 @@ variable "step_up_auth_context" {
 variable "step_up_max_age" {
   type        = number
   default     = 0
-  description = "Minutes since sign-in allowed before sensitive actions (0 disables)."
+  description = "Minutes since sign-in allowed before a sensitive action (showing, copying or sharing a secret, a private key download, a rollback, a PIM role, a purge) (0 disables)."
 }
 
 variable "require_reason" {
@@ -227,13 +233,19 @@ variable "audit_workspace_id" {
 variable "audit_workspace_resource_group_id" {
   type        = string
   default     = ""
-  description = "Resource group ID containing audit_workspace_id (required when audit_workspace_id is set)."
+  description = "Resource group ID for the audit data collection rule. Leave empty for the one audit_workspace_id is in."
 }
 
 variable "audit_workspace_location" {
   type        = string
   default     = ""
-  description = "Azure region of audit_workspace_id (defaults to deployment location)."
+  description = "Azure region of audit_workspace_id. Leave empty to read it from the workspace; set it if whoever deploys can't read the workspace."
+}
+
+variable "create_audit_table" {
+  type        = bool
+  default     = true
+  description = "Make the KeyringAudit_CL table in the audit workspace. False when another Keyring's stack, or the Bicep templates, made it there already."
 }
 
 variable "audit_retention_in_days" {
@@ -245,7 +257,7 @@ variable "audit_retention_in_days" {
 variable "audit_required" {
   type        = bool
   default     = false
-  description = "Fail closed on reveals/private key downloads while the audit sink is degraded."
+  description = "Refuse to show, copy or share a secret or download a private key while the audit sink is degraded."
 }
 
 variable "notify_domain" {
@@ -260,10 +272,16 @@ variable "notify_data_location" {
   description = "ACS data residency location."
 }
 
+variable "notify_domain_verified" {
+  type        = bool
+  default     = true
+  description = "Only for your own domain in notify_domain: false for the first apply. Azure refuses to link a domain before its DNS records are verified, and that apply makes the domain. Verify it, then apply again with true."
+}
+
 variable "notify_types" {
   type        = string
   default     = ""
-  description = "Comma-separated notification types."
+  description = "Comma-separated: access-requests, watched-reads, destructive, role-use, shares, health."
 }
 
 variable "notify_admins" {

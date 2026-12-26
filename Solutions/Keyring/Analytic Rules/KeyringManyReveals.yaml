@@ -1,15 +1,15 @@
 id: 3f2a8c1e-6b4d-4e92-a1c5-7d8e9f0a1b01
 name: 'Keyring: many secret reveals by one person'
 description: |
-  Identifies when one person reveals secret values or downloads private keys through Keyring 20 or more times in 60 minutes. Looks back an additional 10 minutes to handle ingestion delay without double-alerting.
+  Identifies when one person reveals or copies secret values or downloads private keys through Keyring 20 or more times in 60 minutes. Runs every 15 minutes, so that no burst is split between two runs, and looks back 25 minutes further for that and for late rows. A burst that goes on stays in one incident.
 severity: Medium
 status: Available
 requiredDataConnectors:
   - connectorId: CustomLogsAma
     dataTypes:
       - KeyringAudit_CL
-queryFrequency: 1h
-queryPeriod: 70m
+queryFrequency: 15m
+queryPeriod: 85m
 triggerOperator: gt
 triggerThreshold: 0
 tactics:
@@ -21,20 +21,23 @@ relevantTechniques:
 query: |
   let window = 60m;
   let delay = 10m;
+  let step = 15m;
   let revealThreshold = 20;
-  // Many secret reveals or private key downloads by one person in a short time.
-  // Rows can arrive late, so the rule looks back window + delay, and only
-  // alerts when a row counted arrived in the last window.
-  // Set by main.bicep: window, delay, revealThreshold
+  // Many secret values read or private keys downloaded by one person in a short
+  // time. Copying a secret to another vault reads it as well.
+  // Runs every step, so that no burst is split between two runs. Rows can
+  // arrive late, so it looks back window + delay + step, and only alerts when a
+  // row counted arrived since the last run.
+  // Set by main.bicep: window, delay, step, revealThreshold
   KeyringAudit_CL
-  | where TimeGenerated > ago(window + delay)
-  | where Action in ("secret.reveal", "certificate.download_private_key") and Outcome == "success"
-  | summarize Reveals = count(), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
+  | where TimeGenerated > ago(window + delay + step)
+  | where Action in ("secret.reveal", "secret.copy.read", "certificate.download_private_key") and Outcome == "success"
+  | summarize Reveals = dcount(EventId), Vaults = make_set(Vault, 10), Items = make_set(ItemName, 20),
       ClientIp = take_any(ClientIp), ActorUpn = take_any(ActorUpn),
       FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated),
       LastArrived = max(coalesce(ingestion_time(), TimeGenerated))
       by ActorObjectId
-  | where Reveals >= revealThreshold and LastArrived > ago(window)
+  | where Reveals >= revealThreshold and LastArrived > ago(step)
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -48,5 +51,14 @@ entityMappings:
         columnName: ClientIp
 eventGroupingSettings:
   aggregationKind: AlertPerResult
-version: 1.0.0
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+version: 1.1.0
 kind: Scheduled

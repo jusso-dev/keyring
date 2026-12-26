@@ -32,7 +32,17 @@ async fn page(w: &support::World, path: &str) -> String {
 
 /// The control labelled `label`: disabled, with "Needs {role}" tied to it.
 fn assert_disabled(html: &str, id: &str, label: &str, role: &str) {
-    let needs = format!("<span class=\"needs-role\" id=\"{id}-needs\">Needs {role}</span>");
+    // From an item's own page, My access is told which item.
+    let link = |back: &str| {
+        format!(
+            "<span class=\"needs-role\" id=\"{id}-needs\">Needs <a href=\"/v/kv-test/my-access{back}\">{role}<span class=\"visually-hidden\">: see My access</span></a></span>"
+        )
+    };
+    let from_item = html
+        .split("/my-access?back=")
+        .nth(1)
+        .map(|b| format!("?back={}", b.split('"').next().unwrap()));
+    let needs = link(from_item.as_deref().unwrap_or_default());
     assert!(html.contains(&needs), "no '{needs}' for {label}");
     let button = html
         .split("<button")
@@ -304,7 +314,7 @@ async fn a_post_from_a_disabled_button_still_reaches_key_vault() {
         ("/v/kv-test/keys/app-key/rotate", vec![]),
     ] {
         let before = w.kv.state.log.lock().unwrap().len();
-        let res = w.post(path, &fields).await;
+        let res = w.post_seen(path, &fields).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
         assert!(
             w.kv.state.log.lock().unwrap().len() > before,
@@ -312,6 +322,40 @@ async fn a_post_from_a_disabled_button_still_reaches_key_vault() {
         );
         let html = body_text(res).await;
         assert!(html.contains("role on this vault"), "{path}");
+    }
+}
+
+/// Said once above the table, and each button points at it. Without a hint
+/// (here: ARM won't say what the person's roles are) every button works.
+#[tokio::test]
+async fn a_deleted_list_says_what_recover_needs() {
+    for (kind, name, role) in [
+        ("secrets", "old-secret", "Key Vault Secrets Officer"),
+        ("certificates", "old-cert", "Key Vault Certificates Officer"),
+        ("keys", "old-key", "Key Vault Crypto Officer"),
+    ] {
+        for (has, needs) in [
+            (None, false),
+            (Some("Key Vault Administrator"), false),
+            (Some("Key Vault Reader"), true),
+        ] {
+            let w = crate::hardening::seeded().await;
+            *w.arm.state.vaults.lock().unwrap() =
+                vec![support::vault_row("kv-test", "sub-a", true)];
+            w.arm.state.authz.lock().unwrap().permissions = has.map(|r| vec![role_data_actions(r)]);
+            let html = page(&w, &format!("/v/kv-test/{kind}/-/deleted")).await;
+            let button = html
+                .split("<button")
+                .find(|b| b.contains(&format!(" {name}</span></button>")))
+                .unwrap_or_else(|| panic!("{kind}: {html}"));
+            let off = button.contains(" disabled aria-describedby=\"recover-needs\"");
+            assert_eq!(off, needs, "{kind} {has:?}: {button}");
+            assert_eq!(
+                html.matches("id=\"recover-needs\"").count(),
+                usize::from(needs)
+            );
+            assert_eq!(html.contains(&format!("you need {role}")), needs, "{has:?}");
+        }
     }
 }
 
@@ -343,4 +387,338 @@ async fn deleted_item_recover_and_purge_are_hinted_at_the_items_scope() {
         )),
         "{paths:?}"
     );
+}
+
+/// Someone given a single item, by a share or a role on it, can't list the
+/// vault. The page for that says how to open the one they have, and doesn't
+/// leave them asking for the whole vault.
+#[tokio::test]
+async fn a_list_that_is_refused_offers_to_open_one_item() {
+    for (list, name, noun) in [
+        ("secrets", "db-password", "secret"),
+        ("certificates", "web-tls", "certificate"),
+        ("keys", "app-key", "key"),
+    ] {
+        let w = crate::hardening::seeded().await;
+        w.kv.state.fail_each.lock().unwrap().push((
+            axum::http::Method::GET,
+            format!("/kv-test/{list}$"),
+            403,
+            "ForbiddenByRbac",
+        ));
+        let page = format!("/v/kv-test/{list}");
+        let (status, html) = w.page(&page).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{list}");
+        crate::accessibility::page_basics(&html, &page);
+        assert!(html.contains("What to ask for:"), "the hint stays: {html}");
+        assert!(
+            html.contains(&format!("Open one {noun} by its name")),
+            "{html}"
+        );
+        // Not "My shares": somebody with only a share can't see the vault in
+        // Azure, and that page needs it.
+        assert_eq!(
+            html.contains("such as one somebody shared with you"),
+            noun == "secret",
+            "{html}"
+        );
+        assert!(!html.contains("/my-access/shares"), "{html}");
+
+        // Its name, with the spaces a paste brings, opens it.
+        let res = w.get(&format!("{page}?open=+{name}+")).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(support::location(&res), format!("{page}/{name}"));
+        let (status, _) = w.page(&format!("{page}/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+
+        // Anything that isn't a name goes nowhere, and is explained.
+        for bad in ["..%2F..%2Fvaults", "%2F%2Fevil.example", "a+b", "-x"] {
+            let (status, html) = w.page(&format!("{page}?open={bad}")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{bad}");
+            assert!(html.contains("id=\"open-error\""), "{bad}: {html}");
+            crate::accessibility::page_basics(&html, &page);
+        }
+        let (_, html) = w.page(&format!("{page}?open=")).await;
+        assert!(!html.contains("id=\"open-error\""), "{html}");
+    }
+    // Any other failure holds for each item too, so it isn't offered.
+    for fail in [
+        (500, "InternalServerError"),
+        (403, "ForbiddenByFirewall"),
+        (403, "ForbiddenByConnection"),
+    ] {
+        let w = crate::hardening::seeded().await;
+        *w.kv.state.fail.lock().unwrap() = Some(fail);
+        let (status, html) = w.page("/v/kv-test/secrets").await;
+        assert_ne!(status, StatusCode::OK);
+        assert!(!html.contains("by its name"), "{fail:?}: {html}");
+    }
+}
+
+/// Key Vault Secrets User has no right to read the vault itself, so Azure
+/// lists no vault for someone with nothing else, while Key Vault lets them
+/// work in it. No page may tell them the vault is gone, that there is no such
+/// page, or that nothing is in it.
+#[tokio::test]
+async fn a_vault_azure_doesnt_list_is_never_called_missing_or_empty() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = Vec::new();
+    // What they came for works.
+    for page in ["/v/kv-test/secrets", "/v/kv-test/secrets/db-password"] {
+        assert_eq!(w.page(page).await.0, StatusCode::OK, "{page}");
+    }
+    for (page, needs_it) in [
+        ("/v/kv-test/audit", true),
+        ("/v/kv-test/audit.csv", true),
+        ("/v/kv-test/my-access", true),
+        ("/v/kv-test/my-access/shares", true),
+        ("/search?q=db", false),
+        ("/expiry", false),
+        ("/expiry/age", false),
+        ("/environments", false),
+        ("/vault-health", false),
+        ("/vaults", false),
+    ] {
+        let (status, html) = w.page(page).await;
+        crate::accessibility::page_basics(&html, page);
+        let html = html.replace("&#39;", "'");
+        if needs_it {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page}");
+            assert!(
+                html.contains("Azure doesn't list this vault for you"),
+                "{page}: {html}"
+            );
+            assert!(
+                html.contains("href=\"/v/kv-test/secrets\">Open its secrets"),
+                "{page}"
+            );
+        } else {
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert!(
+                html.contains("You can't see any vaults yet"),
+                "{page}: {html}"
+            );
+        }
+        assert!(html.contains("Reader"), "{page} says what to ask for");
+        for wrong in [
+            "Page not found",
+            "deleted or renamed",
+            "Nothing matches",
+            "Nothing to show",
+            "vaults are empty",
+        ] {
+            assert!(!html.contains(wrong), "{page} says {wrong:?}: {html}");
+        }
+    }
+}
+
+/// A page that refuses something for good links to what helps, not to the
+/// same thing again.
+#[tokio::test]
+async fn a_refusal_that_wont_change_doesnt_say_try_again() {
+    let w = crate::hardening::seeded().await;
+    let s = &w.kv.state;
+    *s.retention.lock().unwrap() = Some(("Recoverable", 90));
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", false)];
+    let old = s.put_with("db-password", "off", |v| v.enabled = false);
+    let current = s.put("db-password", "three");
+    s.put_with("switched-off", "x", |v| v.enabled = false);
+    let item = "/v/kv-test/secrets/db-password";
+    let deleted = "/v/kv-test/secrets/-/deleted/old-secret";
+    for (path, says, url, label) in [
+        (
+            format!("{deleted}/purge"),
+            "purge protection",
+            deleted,
+            "Back to its details",
+        ),
+        (
+            format!("{item}/rollback?version={current}"),
+            "already the current version",
+            &format!("{item}/versions"),
+            "See its versions",
+        ),
+        (
+            format!("{item}/rollback?version={old}"),
+            "That version is disabled",
+            &format!("{item}/versions"),
+            "See its versions",
+        ),
+        (
+            "/v/kv-test/secrets/switched-off/copy".into(),
+            "This secret is disabled",
+            "/v/kv-test/secrets/switched-off",
+            "Back to the secret",
+        ),
+        (
+            format!("{item}/share"),
+            "This vault can&#39;t share one secret",
+            item,
+            "Back to the secret",
+        ),
+    ] {
+        let (status, html) = w.page(&path).await;
+        assert!(status.is_client_error(), "{path}: {status}");
+        assert!(html.contains(says), "{path}: {html}");
+        assert!(!html.contains("Try again"), "{path}: {html}");
+        let link = html
+            .split("<a ")
+            .find(|a| a.contains(&format!(">{label}</a>")))
+            .unwrap_or_else(|| panic!("{path}: {html}"));
+        assert!(link.contains(&format!("href=\"{url}\"")), "{path}: {link}");
+    }
+}
+
+/// One that isn't there leads to the list, and one just recovered can be
+/// tried again.
+#[tokio::test]
+async fn an_item_that_isnt_there_leads_to_its_list() {
+    let w = crate::hardening::seeded().await;
+    for (kind, under) in [
+        ("secrets", "edit"),
+        ("certificates", "details"),
+        ("keys", "details"),
+    ] {
+        let list = format!("/v/kv-test/{kind}");
+        let link = |url: &str, label: &str| format!("href=\"{url}\">{label}</a>");
+        let see = link(&list, &format!("See all {kind}"));
+        for path in [format!("{list}/nope"), format!("{list}/nope/{under}")] {
+            let (status, html) = w.page(&path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert!(html.contains(&see), "{path}: {html}");
+            assert!(html.contains(">Try again</a>"), "{path}: {html}");
+        }
+        let gone = format!("{list}/-/deleted");
+        let (status, html) = w.page(&format!("{gone}/nope")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        assert!(
+            html.contains(&link(&gone, &format!("See deleted {kind}"))),
+            "{gone}: {html}"
+        );
+        assert!(!html.contains("Try again"), "{gone}: {html}");
+        // Recovered twice, as a double click does.
+        let name = &format!("old-{}", kind.trim_end_matches('s').replace("ificate", ""));
+        let recover = format!("{gone}/{name}/recover");
+        let res = w.post(&recover, &[]).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{recover}");
+        let res = w.post(&recover, &[]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{recover}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("It may have been recovered"),
+            "{recover}: {html}"
+        );
+        assert!(html.contains(&link(&gone, &format!("See deleted {kind}"))));
+    }
+}
+
+/// A link that can only end in a refusal isn't offered.
+#[tokio::test]
+async fn share_and_copy_are_offered_only_where_they_can_work() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let s = &w.kv.state;
+    s.put_with("off", "x", |v| v.enabled = false);
+    for (name, limit) in [("no-reveal", "none"), ("copy-only", "copy-only")] {
+        s.put_with(name, "x", |v| {
+            v.tags.insert("keyring-reveal".into(), limit.into());
+        });
+    }
+    for (name, share, copy) in [
+        ("db-password", true, true),
+        ("off", true, false),
+        ("no-reveal", false, false),
+        ("copy-only", false, true),
+    ] {
+        let item = format!("/v/kv-test/secrets/{name}");
+        let html = page(&w, &item).await;
+        for (what, offered) in [("share", share), ("copy", copy)] {
+            let link = format!("href=\"{item}/{what}\"");
+            assert_eq!(html.contains(&link), offered, "{name} {what}");
+            // The page itself agrees.
+            let (status, _) = w.page(&format!("{item}/{what}")).await;
+            assert_eq!(status == StatusCode::OK, offered, "{name} {what}: {status}");
+        }
+        assert_eq!(
+            html.contains("Keyring won't share this secret while it has a reveal limit"),
+            !share,
+            "{name}"
+        );
+    }
+}
+
+/// What an empty field does depends on the page: on an item's own form it
+/// removes the owner, across environments it keeps each vault's, and on a
+/// new item there is none to remove.
+#[tokio::test]
+async fn only_a_form_that_edits_says_an_empty_owner_is_removed() {
+    let w = crate::hardening::seeded().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    for (path, edits) in [
+        ("/v/kv-test/secrets/-/new", false),
+        ("/v/kv-test/certificates/-/new", false),
+        ("/v/kv-test/certificates/-/upload", false),
+        ("/v/kv-test/keys/-/new", false),
+        ("/environments/set?vaults=kv-test&name=db-password", false),
+        ("/v/kv-test/secrets/db-password/edit", true),
+        ("/v/kv-test/secrets/db-password/value", true),
+        ("/v/kv-test/certificates/web-tls/details", true),
+        ("/v/kv-test/keys/app-key/details", true),
+    ] {
+        let html = page(&w, path).await;
+        for field in ["description", "owner", "notify"] {
+            let help = html
+                .split(&format!("id=\"{field}-help\">"))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{path}: no {field}"));
+            let help = &help[..help.find("</p>").unwrap()];
+            assert_eq!(
+                help.contains("Leave it empty to remove it"),
+                edits,
+                "{path} {field}: {help}"
+            );
+        }
+    }
+}
+
+/// The item stays with them: from the button that needs a role, through My
+/// access, to turning the role on, which leads back to the item.
+#[tokio::test]
+async fn my_access_keeps_the_item_that_it_was_opened_from() {
+    let w = world(true, Some(&["Key Vault Reader"])).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        let schedule = "11111111-aaaa-bbbb-cccc-000000000001".to_owned();
+        m.pim.eligible = vec![(VAULT.into(), support::SECRETS_USER.into(), schedule)];
+    }
+    let back = "back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password";
+    let html = page(&w, "/v/kv-test/secrets/db-password").await;
+    assert!(
+        html.contains(&format!("/v/kv-test/my-access?{back}\"")),
+        "{html}"
+    );
+    let html = page(&w, &format!("/v/kv-test/my-access?{back}")).await;
+    assert!(
+        html.contains("For the secret <a href=\"/v/kv-test/secrets/db-password\""),
+        "{html}"
+    );
+    let activate = html.split("/my-access/activate?").nth(1).expect("Activate");
+    assert!(
+        activate.split('"').next().unwrap().ends_with(back),
+        "{activate}"
+    );
+    // A page that isn't an item's, or isn't this vault's, isn't kept.
+    let html = page(&w, "/v/kv-test/secrets").await;
+    assert!(!html.contains("/my-access?back="), "{html}");
+    for back in [
+        "/v/kv-other/secrets/db",
+        "//evil.example/v/kv-test/secrets/db",
+    ] {
+        let back = keyring::auth::return_to::encode(back);
+        let html = page(&w, &format!("/v/kv-test/my-access?back={back}")).await;
+        assert!(
+            !html.contains("For the secret") && !html.contains("evil"),
+            "{html}"
+        );
+    }
 }
