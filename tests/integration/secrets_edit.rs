@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use support::{body_text, hidden_value, location};
 
 /// The hidden fields the edit form carries: the version it was opened on
@@ -136,34 +136,44 @@ async fn create_does_not_overwrite_an_existing_secret() {
     assert_eq!(w.kv.state.version_count("db-password"), 1);
 }
 
+/// A name that isn't free is said beside it, on the form as it was filled in.
+/// The value has to be entered again: it is never sent back.
+#[tokio::test]
+async fn a_name_that_isnt_free_keeps_the_form() {
+    let w = support::world().await;
+    for (code, says) in [
+        ("ObjectIsBeingRecovered", "is being recovered"),
+        ("ObjectIsBeingDeleted", "is being deleted"),
+        ("Conflict", "Key Vault is busy with a secret called db"),
+        ("ObjectIsDeletedButRecoverable", "is still being kept"),
+    ] {
+        let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, code);
+        *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+        let form = [
+            ("name", "db"),
+            ("value", "typed-Value-1"),
+            ("content_type", "text/typed"),
+            ("enabled", "on"),
+        ];
+        let res = w.post("/v/kv-test/secrets/-/new", &form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{code}");
+        let html = body_text(res).await;
+        assert!(html.contains(says), "{code}: {html}");
+        let named = html.contains("id=\"name-error\"");
+        let deleted = code == "ObjectIsDeletedButRecoverable";
+        assert_eq!(named, !deleted, "{code}: a deleted one has a notice");
+        assert_eq!(html.contains("Review and recover db"), deleted, "{code}");
+        assert!(html.contains("value=\"text/typed\""), "{code}: {html}");
+        assert!(!html.contains("typed-Value-1"), "{code}");
+        assert!(!html.contains("private detail"), "{code}");
+    }
+}
+
 #[tokio::test]
 async fn create_offers_recovery_when_name_is_soft_deleted() {
     let w = support::world().await;
     w.kv.state.put("old-key", "x");
-    let res = w
-        .post(
-            "/v/kv-test/secrets/old-key/delete",
-            &[("confirm_name", "old-key")],
-        )
-        .await;
-    // Delete arrives in a later change; put the secret in the bin directly if needed.
-    if res.status() != StatusCode::SEE_OTHER {
-        let sec =
-            w.kv.state
-                .secrets
-                .lock()
-                .unwrap()
-                .remove("old-key")
-                .unwrap();
-        w.kv.state.deleted.lock().unwrap().insert(
-            "old-key".into(),
-            support::keyvault::Deleted {
-                secret: sec,
-                deleted: 1,
-                purge: 2,
-            },
-        );
-    }
+    w.kv.state.soft_delete("old-key");
     let res = w
         .post(
             "/v/kv-test/secrets/-/new",

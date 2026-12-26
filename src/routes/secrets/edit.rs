@@ -17,7 +17,7 @@ use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
 use crate::routes::forms::FieldErrors;
-use crate::routes::lifecycle::Kind;
+use crate::routes::lifecycle::{Kind, NotFree};
 use crate::routes::reason::ReasonAsked;
 use crate::routes::secrets::form::{self, SecretForm};
 use crate::routes::secrets::reveal::no_store;
@@ -555,15 +555,28 @@ pub(crate) async fn create(
             &vault_path(&vault, &format!("/secrets/{name}")),
             format!("Created {name}."),
         )),
-        Err(AzureError::Status { status: 409, .. }) if is_soft_deleted(&api, &name).await => {
+        // Not a new secret, and not an error page either: that would lose
+        // what was typed.
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let mut why = NotFree::of(&e);
+            if why == NotFree::Busy && is_soft_deleted(&api, &name).await {
+                why = NotFree::Deleted;
+            }
+            let (errors, clash) = match why {
+                NotFree::Deleted => (FieldErrors::new(), Some(name)),
+                _ => (
+                    FieldErrors::one("name", why.says(Kind::Secret, &name)),
+                    None,
+                ),
+            };
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             Ok(form_page(
                 shell,
                 vault,
                 Mode::Create,
                 FormView::from_form(&f, &BTreeMap::new()).suggesting(suggest),
-                FieldErrors::new(),
-                Some(name),
+                errors,
+                clash,
             ))
         }
         Err(err) => Err(write_problem(
