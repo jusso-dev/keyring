@@ -608,6 +608,100 @@ async fn a_vault_that_changed_since_the_form_is_checked_again() {
     }
 }
 
+/// The form says what each vault has. A value set, or a secret made, by
+/// somebody else since then isn't replaced by one that was meant for that.
+#[tokio::test]
+async fn a_value_set_since_the_form_was_opened_is_kept() {
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let open = format!("/environments/set?vaults={vaults}&name=api-key");
+    let fields = |html: &str| -> Vec<(String, String)> {
+        let kept = ["vaults", "saw_name", "env-saw-1", "env-saw-2"].map(|f| {
+            let value = support::hidden_value(html, f).unwrap_or_else(|| panic!("{f}: {html}"));
+            (f.to_owned(), value)
+        });
+        let typed = [
+            ("name", "api-key"),
+            ("env-vault-1", "kv-payments-dev"),
+            ("env-val-1", "for-dev"),
+            ("env-vault-2", "kv-payments-prod"),
+            ("env-val-2", "for-prod"),
+            ("enabled", "1"),
+        ];
+        let typed = typed.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        kept.into_iter().chain(typed).collect()
+    };
+    for there in [false, true] {
+        let w = multi_world(&[]).await;
+        if there {
+            w.prod.put("api-key", "old");
+        }
+        let (_, html) = w.get(&open).await;
+        let first = fields(&html);
+        let saw = &first.iter().find(|(k, _)| k == "env-saw-2").unwrap().1;
+        assert_eq!(saw == "none", !there, "{saw}");
+        w.prod.put("api-key", "a colleague's");
+        let f: Vec<_> = first.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let (_, html) = w.post("/environments/set", &f).await;
+        let now = |v: &support::keyvault::KvState| v.current("api-key").unwrap().value;
+        assert_eq!(now(&w.dev), "for-dev", "{html}");
+        assert_eq!(now(&w.prod), "a colleague's", "{html}");
+        assert!(html.contains(">Changed since<"), "{html}");
+        let why = if there {
+            "set a new value"
+        } else {
+            "created it"
+        };
+        assert!(html.contains(&format!("Somebody {why} here")), "{html}");
+        // The form again, for that vault, shows it as it is and may replace it.
+        let again = "/environments/set?vaults=kv-payments-prod&#38;name=api-key";
+        assert!(html.contains(again), "{html}");
+        let (_, html) = w
+            .get("/environments/set?vaults=kv-payments-prod&name=api-key")
+            .await;
+        assert!(html.contains("Exists, last changed"), "{html}");
+        let saw = support::hidden_value(&html, "env-saw-1").unwrap();
+        let f = [
+            ("vaults", "kv-payments-prod"),
+            ("saw_name", "api-key"),
+            ("name", "api-key"),
+            ("env-saw-1", saw.as_str()),
+            ("env-vault-1", "kv-payments-prod"),
+            ("env-val-1", "mine-after-all"),
+            ("enabled", "1"),
+        ];
+        let (_, html) = w.post("/environments/set", &f).await;
+        assert_eq!(now(&w.prod), "mine-after-all", "{html}");
+    }
+    // Details that changed are kept or merged, as the form says. And what the
+    // form showed says nothing of another name, typed over that one.
+    let w = multi_world(&[]).await;
+    w.prod.put("api-key", "old");
+    let (_, html) = w.get(&open).await;
+    {
+        let mut secrets = w.prod.secrets.lock().unwrap();
+        let v = secrets.get_mut("api-key").unwrap().versions.last_mut();
+        let v = v.unwrap();
+        v.tags.insert("team".into(), "ops".into());
+        v.updated += 5;
+    }
+    let f = fields(&html);
+    let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let (_, said) = w.post("/environments/set", &f).await;
+    let now = w.prod.current("api-key").unwrap();
+    assert_eq!((&*now.value, &*now.tags["team"]), ("for-prod", "ops"));
+    assert!(!said.contains("Changed since"), "{said}");
+    w.prod.put("other-key", "old");
+    let mut f = fields(&html);
+    f.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "other-key".into();
+    let f: Vec<_> = f.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let (_, said) = w.post("/environments/set", &f).await;
+    assert_eq!(
+        w.prod.current("other-key").unwrap().value,
+        "for-prod",
+        "{said}"
+    );
+}
+
 /// Each mistake is named beside its field, and nothing is written.
 #[tokio::test]
 async fn each_mistake_on_the_set_form_is_named_beside_its_field() {

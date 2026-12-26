@@ -768,18 +768,82 @@ const ENV_VAULT_IDS: [&str; MAX_COMPARE_VAULTS] = [
     "env-vault-8",
 ];
 
+const ENV_SAW_IDS: [&str; MAX_COMPARE_VAULTS] = [
+    "env-saw-1",
+    "env-saw-2",
+    "env-saw-3",
+    "env-saw-4",
+    "env-saw-5",
+    "env-saw-6",
+    "env-saw-7",
+    "env-saw-8",
+];
+
 /// One target vault row shown on the multi-environment set form.
 struct EnvTargetRow {
     vault: String,
     env: EnvLabel,
-    /// Short note about the current state of `name` in this vault, if known.
-    status_note: String,
+    /// What the vault has under `name`, if known.
+    has: Has,
     /// Static input id and name (`env-val-1` .. `env-val-8`).
     field_id: &'static str,
     /// Static hidden vault-name field (`env-vault-1` .. `env-vault-8`).
     vault_field_id: &'static str,
+    /// Static hidden field for [`Has::saw`] (`env-saw-1` .. `env-saw-8`).
+    saw_field_id: &'static str,
     /// `aria-describedby` help IDs for this environment's input.
     help_ids: String,
+}
+
+/// What the form says that one vault has under the name, and the same for the
+/// write to check, in the hidden `env-saw-N` field.
+#[derive(Default)]
+struct Has {
+    note: String,
+    saw: String,
+}
+
+/// What the form showed of one vault's secret when it was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saw {
+    /// Nothing, as the name was typed there, or it couldn't be read.
+    Nothing,
+    NotThere,
+    /// A version made then.
+    Made(i64),
+}
+
+impl Saw {
+    fn field(self) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::NotThere => "none".to_owned(),
+            Self::Made(at) => at.to_string(),
+        }
+    }
+
+    fn of_field(posted: &str) -> Self {
+        match posted {
+            "none" => Self::NotThere,
+            at => at.parse().map_or(Self::Nothing, Self::Made),
+        }
+    }
+
+    /// Why a value for what the form showed isn't for what is there now.
+    fn differs(self, now: Option<&crate::azure::secrets::SecretItem>) -> Option<&'static str> {
+        match (self, now) {
+            (Self::NotThere, Some(_)) => {
+                Some("Somebody created it here after you opened the form, so it was left as it is.")
+            }
+            (Self::Made(_), None) => {
+                Some("It was here when you opened the form, and isn't now. Nothing was written.")
+            }
+            (Self::Made(at), Some(i)) if i.attributes.created != Some(at) => Some(
+                "Somebody set a new value here after you opened the form, so it was left as it is.",
+            ),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -807,6 +871,8 @@ struct SetPage {
     once: String,
     targets: Vec<EnvTargetRow>,
     vaults_csv: String,
+    /// The name that the notes on `targets` are about.
+    saw_name: String,
     form: SetFormView,
     errors: FieldErrors,
     /// True when a duplicate value was detected so the confirmation checkbox
@@ -828,7 +894,7 @@ impl SetPage {
     }
 }
 
-fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Vec<EnvTargetRow> {
+fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, Has>) -> Vec<EnvTargetRow> {
     selected
         .iter()
         .enumerate()
@@ -836,8 +902,8 @@ fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Ve
         .map(|(i, ev)| {
             let field_id = ENV_VAL_IDS[i];
             let vault_field_id = ENV_VAULT_IDS[i];
-            let status_note = notes.remove(&ev.vault.name).unwrap_or_default();
-            let help_ids = if status_note.is_empty() {
+            let has = notes.remove(&ev.vault.name).unwrap_or_default();
+            let help_ids = if has.note.is_empty() {
                 "env-values-help".to_owned()
             } else {
                 format!("env-values-help {field_id}-note")
@@ -845,8 +911,9 @@ fn target_rows(selected: &[EnvVault], mut notes: BTreeMap<String, String>) -> Ve
             EnvTargetRow {
                 field_id,
                 vault_field_id,
+                saw_field_id: ENV_SAW_IDS[i],
                 help_ids,
-                status_note,
+                has,
                 vault: ev.vault.name.clone(),
                 env: ev.env.clone(),
             }
@@ -911,7 +978,7 @@ async fn existing_notes(
     session: &CurrentSession,
     selected: &[EnvVault],
     name: &str,
-) -> (BTreeMap<String, String>, Suggestions) {
+) -> (BTreeMap<String, Has>, Suggestions) {
     let mut notes = BTreeMap::new();
     if name.is_empty() {
         return (notes, Suggestions::default());
@@ -930,6 +997,7 @@ async fn existing_notes(
         .find(|r| r.name.eq_ignore_ascii_case(name));
     let mut all_tags = Vec::new();
     for (idx, col) in matrix.columns.iter().enumerate() {
+        let mut saw = Saw::Nothing;
         let note = match row.map(|r| &r.cells[idx]) {
             _ if col.read_error.is_some() => "Couldn't check current state".to_owned(),
             _ if matrix.is_managed(name, idx) => {
@@ -942,6 +1010,7 @@ async fn existing_notes(
             ),
             Some(CellState::Present(p)) => {
                 all_tags.push(p.tags.clone());
+                saw = p.created.map_or(Saw::Nothing, Saw::Made);
                 if p.changed.is_empty() {
                     "Exists (will add a new version)".to_owned()
                 } else {
@@ -952,10 +1021,12 @@ async fn existing_notes(
                 }
             }
             Some(CellState::Missing | CellState::Managed) | None => {
+                saw = Saw::NotThere;
                 "Not in this vault yet (will create)".to_owned()
             }
         };
-        notes.insert(col.vault.clone(), note);
+        let saw = saw.field();
+        notes.insert(col.vault.clone(), Has { note, saw });
     }
     let suggest = Suggestions::from_sets(
         all_tags
@@ -1022,6 +1093,7 @@ pub(super) async fn set_form(
         once: once_id(&session, ""),
         targets,
         vaults_csv,
+        saw_name: safe_name.clone(),
         form: SetFormView {
             name: safe_name,
             enabled: true,
@@ -1044,6 +1116,8 @@ pub(super) enum EnvWriteStatus {
     BlockedManaged,
     BlockedDeleted,
     BlockedTyped,
+    /// Not as the form showed it.
+    Changed,
     Denied,
     Failed,
     /// Sent, but Keyring stopped waiting for the answer, or Key Vault gave
@@ -1163,6 +1237,7 @@ async fn write_one(
     api: &SecretsApi<'_>,
     name: &str,
     value: Secret,
+    saw: Saw,
     props: Properties,
     require_owner: bool,
 ) -> Result<Wrote, WriteError> {
@@ -1207,6 +1282,9 @@ async fn write_one(
                 &NotFree::Deleted.says(Kind::Secret, name),
             );
         }
+    }
+    if let Some(words) = saw.differs(versions.first()) {
+        return block(EnvWriteStatus::Changed, Refusal::InvalidRequest, words);
     }
     let props = props.over(&versions, now_ts());
     if props.dates_clash(&versions) {
@@ -1298,6 +1376,8 @@ async fn check_and_write(
     let mut tag_post = TagPost::default();
     let mut values_by_id: BTreeMap<String, Secret> = BTreeMap::new();
     let mut vaults_by_id: BTreeMap<String, String> = BTreeMap::new();
+    let mut saw_name = String::new();
+    let mut saw_by_id: BTreeMap<String, Saw> = BTreeMap::new();
 
     for (k, v) in url::form_urlencoded::parse(&body) {
         let key = k.as_ref();
@@ -1324,6 +1404,10 @@ async fn check_and_write(
             }
             other if ENV_VAULT_IDS.contains(&other) => {
                 vaults_by_id.insert(other.to_owned(), v.trim().to_owned());
+            }
+            "saw_name" => saw_name = v.into_owned(),
+            other if ENV_SAW_IDS.contains(&other) => {
+                saw_by_id.insert(other.to_owned(), Saw::of_field(&v));
             }
             _ => {}
         }
@@ -1487,6 +1571,9 @@ async fn check_and_write(
         .take(MAX_COMPARE_VAULTS)
         .map(|(idx, ev)| (ev.vault.name.to_ascii_lowercase(), (idx, ev)))
         .collect();
+    // What the form showed was of the name that it was opened with.
+    let same_name = saw_name.eq_ignore_ascii_case(&trimmed_name);
+    let mut saw_by_vault: BTreeMap<String, Saw> = BTreeMap::new();
     let mut values_by_vault: BTreeMap<String, Secret> = BTreeMap::new();
     let mut non_empty_vaults: Vec<&EnvVault> = Vec::new();
     for i in 0..MAX_COMPARE_VAULTS {
@@ -1553,6 +1640,9 @@ async fn check_and_write(
                     ev.vault.name
                 ),
             );
+        }
+        if let Some(saw) = saw_by_id.remove(ENV_SAW_IDS[i]).filter(|_| same_name) {
+            saw_by_vault.insert(key.clone(), saw);
         }
         values_by_vault.insert(key, sec);
         non_empty_vaults.push(ev);
@@ -1626,6 +1716,7 @@ async fn check_and_write(
             once: once_id(&session, &once),
             targets,
             vaults_csv: selected_csv,
+            saw_name: known.to_owned(),
             form: SetFormView {
                 name: trimmed_name,
                 content_type: ct,
@@ -1698,6 +1789,9 @@ async fn check_and_write(
             rows.push(row);
             continue;
         };
+        let saw = saw_by_vault
+            .remove(&vault_name.to_ascii_lowercase())
+            .unwrap_or(Saw::Nothing);
         tried += 1;
         if started.elapsed() >= batch::START_DEADLINE {
             all_denied = false;
@@ -1722,6 +1816,7 @@ async fn check_and_write(
                 &api,
                 &trimmed_name,
                 value,
+                saw,
                 props.clone(),
                 owner_rules.require,
             ),
@@ -1775,13 +1870,15 @@ async fn check_and_write(
     }
 
     let failed = tried - written - unknown;
-    // This form is spent, and these can go again as they are.
+    // These can go again: from a new form when this one is spent, or shows
+    // what isn't so any more.
+    let changed = rows.iter().any(|r| r.status == EnvWriteStatus::Changed);
     let again: Vec<&str> = rows
         .iter()
-        .filter(|r| r.status == EnvWriteStatus::Failed)
+        .filter(|r| matches!(r.status, EnvWriteStatus::Failed | EnvWriteStatus::Changed))
         .map(|r| r.vault.as_str())
         .collect();
-    let again_url = (!again.is_empty() && written + unknown > 0).then(|| {
+    let again_url = (!again.is_empty() && (changed || written + unknown > 0)).then(|| {
         format!(
             "/environments/set?vaults={}&name={}",
             enc(&again.join(",")),

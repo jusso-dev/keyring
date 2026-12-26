@@ -14,6 +14,7 @@
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="vaults" value="{{ vaults_csv }}">
+  <input type="hidden" name="saw_name" value="{{ saw_name }}">
 
   {% call ui::name_field(form.name, "secret") %}{% endcall %}
 
@@ -24,8 +25,9 @@
     {% let field_name = t.field_id %}
     <div>
       <input type="hidden" name="{{ t.vault_field_id }}" value="{{ t.vault }}">
+      <input type="hidden" name="{{ t.saw_field_id }}" value="{{ t.has.saw }}">
       <label for="{{ t.field_id }}"><span class="item-name">{{ t.vault }}</span> {% if t.env.is_production() %}{{ ui::env(t.env.display(), true) }} <span class="muted">(optional)</span>{% else %}<span class="muted">{{ t.env.display() }} (optional)</span>{% endif %}</label>
-      {% if !t.status_note.is_empty() %}<p class="field-help" id="{{ t.field_id }}-note">{{ t.status_note }}</p>{% endif %}
+      {% if !t.has.note.is_empty() %}<p class="field-help" id="{{ t.field_id }}-note">{{ t.has.note }}</p>{% endif %}
       <input id="{{ t.field_id }}" name="{{ t.field_id }}" type="password" value="" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false"{% call ui::aria(t.field_id, t.help_ids) %}{% endcall %}>
       {% include "_field_error.html" %}
     </div>

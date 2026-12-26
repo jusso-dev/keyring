@@ -169,6 +169,9 @@ struct Posted {
     /// See [`once_id`].
     once: String,
     items: Vec<String>,
+    /// What the review showed of an item, by its name in lower case. See
+    /// [`stamp`].
+    seen: BTreeMap<String, String>,
     op: String,
     tag_name: String,
     tag_value: String,
@@ -197,6 +200,11 @@ impl Posted {
                 "csrf" => p.csrf = v,
                 "once" => p.once = v,
                 "item" => p.items.push(v),
+                "seen" => {
+                    if let Some(item) = p.items.last() {
+                        p.seen.insert(item.to_ascii_lowercase(), v);
+                    }
+                }
                 "op" => p.op = v,
                 "tag_name" => p.tag_name = v,
                 "tag_value" => p.tag_value = v,
@@ -209,6 +217,11 @@ impl Posted {
             }
         }
         p
+    }
+
+    /// What the review showed of `name`, for the hidden field after its name.
+    fn seen_of(&self, name: &str) -> Option<&String> {
+        self.seen.get(&name.to_ascii_lowercase())
     }
 
     /// The change asked for, checked. Expiry is refused for certificates,
@@ -314,14 +327,15 @@ impl Posted {
 pub(crate) struct Current {
     pub name: String,
     pub version: String,
+    /// When the current version was made.
+    pub created: Option<Timestamp>,
     pub enabled: bool,
     pub expires: Option<Timestamp>,
     pub not_before: Option<Timestamp>,
     pub tags: BTreeMap<String, String>,
     /// A certificate's backing secret or key.
     pub managed: bool,
-    /// A certificate that hasn't been issued yet, which Key Vault has as
-    /// disabled.
+    /// A certificate that was never issued, which Key Vault has as disabled.
     pub unissued: bool,
 }
 
@@ -330,6 +344,7 @@ impl Current {
         Self {
             name: name.to_owned(),
             version: version.to_owned(),
+            created: a.created,
             enabled: a.is_enabled(),
             expires: a.expires,
             not_before: a.not_before,
@@ -502,7 +517,7 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             if cur.unissued {
                 return Plan::Blocked(
                     Blocked::Unissued,
-                    "It isn't issued yet, so there is nothing to turn on or off. It is on once it is issued. Wait for that, or cancel its request on its page.".into(),
+                    "No certificate has been issued for it, so there is nothing to turn on or off. Its page says how its request is going.".into(),
                 );
             }
             if cur.enabled == on {
@@ -524,6 +539,21 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
         }
     };
     Plan::Change(words, body)
+}
+
+/// A short name for the part of `cur` that `op` changes, as the review showed
+/// it, for the apply step to tell that somebody changed it in between. For a
+/// change that is about the value, that is which version it is for.
+fn stamp(op: &Op, cur: &Current) -> String {
+    let tag = |k: &str| format!("{:?}", cur.tags.get(k));
+    crate::auth::crypto::short_tag(&match op {
+        Op::SetTag(k, _) | Op::RemoveTag(k) => tag(k),
+        Op::SetNote(_) | Op::RemoveNote => tag(crate::description::TAG),
+        Op::SetOwner(_) | Op::RemoveOwner => tag(crate::owner::OWNER_TAG),
+        Op::SetNotify(_) | Op::RemoveNotify => tag(crate::owner::NOTIFY_TAG),
+        Op::Expiry(_) => format!("{:?} {:?}", cur.created, cur.expires),
+        Op::Enable | Op::Disable => format!("{:?}", cur.created),
+    })
 }
 
 fn tag_text(k: &str, v: &str) -> String {
@@ -812,8 +842,9 @@ struct ReviewPage {
     kind: Kind,
     change: String,
     rows: Vec<ReviewRow>,
-    /// Names that will be changed, in the form's hidden fields.
-    changing: Vec<String>,
+    /// Names that will be changed, each with its [`stamp`], in the form's
+    /// hidden fields.
+    changing: Vec<(String, String)>,
     disable: bool,
     op: String,
     tag_name: String,
@@ -886,7 +917,7 @@ pub(crate) async fn review<K: Which>(
             },
             Some(cur) => match plan(kind, &op, cur) {
                 Plan::Change(why, _) => {
-                    changing.push(cur.name.clone());
+                    changing.push((cur.name.clone(), stamp(&op, cur)));
                     ReviewRow {
                         name: cur.name.clone(),
                         kind: RowKind::Change,
@@ -970,6 +1001,9 @@ enum Worked {
     Blocked(String),
 }
 
+/// For an item that isn't as the review showed it.
+const CHANGED_SINCE: &str = "Somebody changed it after the review that you confirmed, so it was left as it is. Tick it again to see what would happen now.";
+
 /// The second post, from the review page: change each item. Checks the
 /// whole form again, since it comes back from the browser.
 pub(crate) async fn apply<K: Which>(
@@ -1007,12 +1041,15 @@ pub(crate) async fn apply<K: Which>(
 
     let api = Vault::new(&state, &session, &vault);
     let work_op = op.clone();
-    let items: Vec<(String, String)> = names.iter().map(|n| (n.clone(), n.clone())).collect();
+    let items: Vec<(String, (String, Option<String>))> = names
+        .iter()
+        .map(|n| (n.clone(), (n.clone(), p.seen_of(n).cloned())))
+        .collect();
     let ran = batch::run_each(
         items,
         ItemEvents::for_request(action(kind), state.audit_sink.clone()),
         Deadlines::STANDARD,
-        move |name: String| {
+        move |(name, seen): (String, Option<String>)| {
             let api = api.clone();
             let op = work_op.clone();
             async move {
@@ -1032,6 +1069,10 @@ pub(crate) async fn apply<K: Which>(
                     .await
                     .inspect_err(audit::note_azure_error)?;
                 match plan(kind, &op, &cur) {
+                    Plan::Change(..) if seen.is_some_and(|s| s != stamp(&op, &cur)) => {
+                        audit::refuse(Refusal::InvalidRequest);
+                        Ok(Worked::Blocked(CHANGED_SINCE.into()))
+                    }
                     Plan::Change(words, body) => {
                         guard
                             .write(api.write(kind, &cur, body))

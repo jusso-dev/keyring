@@ -167,6 +167,85 @@ async fn mixed_results_refused_deleted_and_managed() {
     assert!(s.current("web-tls").unwrap().enabled, "managed left alone");
 }
 
+/// The review says what will happen to each item. One that somebody changed
+/// before the button was pressed is left as they made it.
+#[tokio::test]
+async fn an_item_that_changed_after_the_review_is_left_alone() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    let fields_of = |html: &str| -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for hidden in html.split("<input type=\"hidden\" name=\"").skip(1) {
+            let (name, rest) = hidden.split_once("\" value=\"").unwrap();
+            let value = rest.split('"').next().unwrap();
+            if name != "csrf" {
+                out.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        out
+    };
+    let tag = |name: &str, k: &str, v: &str| {
+        let mut all = s.secrets.lock().unwrap();
+        let now = all.get_mut(name).unwrap().versions.last_mut().unwrap();
+        now.tags.insert(k.into(), v.into());
+    };
+    type Change<'a> = &'a dyn Fn(&str);
+    let owner: Change = &|n| tag(n, "owner", "kim@example.com");
+    let other: Change = &|n| tag(n, "rota", "ops");
+    let value: Change = &|n| drop(s.put(n, "newer"));
+    let expiry: Change = &|n| {
+        let mut all = s.secrets.lock().unwrap();
+        all.get_mut(n).unwrap().versions[0].exp = Some(4_000_000_000);
+    };
+    let set_owner = [("op", "owner_set"), ("owner", "alex@example.com")];
+    let set_env = [("op", "tag_set"), ("tag_name", "rota"), ("tag_value", "me")];
+    let set_expiry = [("op", "expiry"), ("expires", "2090-01-01")];
+    for (n, (op, change, left_alone)) in [
+        (&set_owner[..], owner, true),
+        (&set_owner, other, false),
+        // The owner goes on whichever version is current.
+        (&set_owner, value, false),
+        (&set_env, other, true),
+        (&set_env, owner, false),
+        (&set_expiry, expiry, true),
+        (&set_expiry, value, true),
+        (&set_expiry, owner, false),
+        (&[("op", "disable")], value, true),
+        (&[("op", "disable")], owner, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, b) = (format!("a{n}"), format!("b{n}"));
+        s.put(&a, VALUE);
+        s.put(&b, VALUE);
+        let mut f = items(&[&a, &b]);
+        f.extend_from_slice(op);
+        let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        let mut posted = fields_of(&html);
+        if op[0].1 == "disable" {
+            // A slip in the count doesn't lose what the review showed.
+            posted.push(("confirm_count".into(), "9".into()));
+            let f: Vec<_> = posted.iter().map(|(k, v)| (&**k, &**v)).collect();
+            let (_, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+            posted = fields_of(&html);
+            posted.push(("confirm_count".into(), "2".into()));
+        }
+        change(&a);
+        let before = s.current(&a).unwrap();
+        let f: Vec<_> = posted.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {html}");
+        let said = html.contains("Somebody changed it after the review");
+        assert_eq!(said, left_alone, "{n}: {html}");
+        let now = s.current(&a).unwrap();
+        assert_eq!(now.updated == before.updated, left_alone, "{n}");
+        // The other one is changed either way.
+        let done = s.current(&b).unwrap();
+        assert!(done.updated > done.created, "{n}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn disable_needs_the_count_typed() {
     let w = support::world().await;

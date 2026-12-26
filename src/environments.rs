@@ -365,6 +365,8 @@ pub struct PresentCell {
     pub enabled: bool,
     pub expiry: ExpiryState,
     pub not_yet_valid: bool,
+    /// When the current version was made, and as a date.
+    pub created: Option<i64>,
     pub changed: String,
     pub stale: String,
     pub expires: String,
@@ -602,6 +604,7 @@ impl Matrix {
                             enabled: item.enabled,
                             expiry: exp,
                             not_yet_valid: item.not_before.is_some_and(|n| n > now),
+                            created: item.created,
                             changed: item.created.map(dates::format_date).unwrap_or_default(),
                             stale,
                             expires: item.expires.map(dates::format_date).unwrap_or_default(),

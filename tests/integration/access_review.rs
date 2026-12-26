@@ -684,6 +684,15 @@ async fn a_slow_workspace_still_returns_the_page() {
     let start = std::time::Instant::now();
     check_usage_gap(&w, "so Keyring can't tell who used these items").await;
     assert!(start.elapsed() < Duration::from_secs(10));
+    // Beside one that is gone, the slow one is what a refresh can mend.
+    *w.arm.state.diagnostics.lock().unwrap() = Some(json!({"value": [
+        settings_to("logs-a", true)["value"][0].clone(),
+        settings_to("logs-b", false)["value"][0].clone(),
+    ]}));
+    *w.arm.state.workspace_delay.lock().unwrap() =
+        vec![("/workspaces/logs-a".into(), Duration::from_secs(5))];
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs-b".into(), 404)];
+    check_usage_gap(&w, "didn't answer in time").await;
 }
 
 /// Each access gap: said at the top, the column "Not known", never an

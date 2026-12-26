@@ -134,6 +134,12 @@ pub struct LifetimeAction {
     pub action: LifetimeActionType,
 }
 
+impl LifetimeAction {
+    fn renews(&self) -> bool {
+        self.action.action_type.eq_ignore_ascii_case("AutoRenew")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 /// Key Vault's certificate policy. Its JSON uses snake_case field names
 /// (`key_props`, `key_size`, `x509_props`), except `secret_props.contentType`.
@@ -197,9 +203,7 @@ impl Policy {
 
     /// Key Vault renews it before it expires, with nobody asking.
     pub fn renews_itself(&self) -> bool {
-        self.issuer_name() != "Unknown"
-            && (self.lifetime_actions.iter())
-                .any(|a| a.action.action_type.eq_ignore_ascii_case("AutoRenew"))
+        self.issuer_name() != "Unknown" && self.lifetime_actions.iter().any(LifetimeAction::renews)
     }
 
     /// The day a version with these attributes was to renew by itself, when it
@@ -209,10 +213,10 @@ impl Policy {
     /// one that doesn't renew by itself, or is disabled.
     pub fn renewal_missed(&self, of: &Attributes, now: i64) -> Option<i64> {
         const DAY: i64 = 86_400;
-        let a = self.lifetime_actions.first()?;
         if !self.renews_itself() || !of.is_enabled() {
             return None;
         }
+        let a = self.lifetime_actions.iter().find(|a| a.renews())?;
         let ends = of.expires?;
         let due = match (a.trigger.days_before_expiry, a.trigger.lifetime_percentage) {
             (Some(d), _) => ends - i64::from(d) * DAY,
@@ -725,6 +729,12 @@ mod tests {
         assert_eq!(by_days.renewal_missed(&off, now), None);
         let dateless = Attributes::default();
         assert_eq!(by_days.renewal_missed(&dateless, now), None);
+        // An email that goes first says nothing of when it renews.
+        let mut both = policy("EmailContacts", Some(60), None);
+        both.lifetime_actions
+            .extend(by_days.lifetime_actions.clone());
+        assert_eq!(both.renewal_missed(&of(45), now), None);
+        assert_eq!(both.renewal_missed(&of(29), now), Some(now - DAY));
         // Key Vault didn't request it, so it can't have missed renewing it.
         let mut by_hand = by_days.clone();
         by_hand.issuer.as_mut().unwrap().name = Some("Unknown".into());

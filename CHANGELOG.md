@@ -76,8 +76,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - **Hide** on the generator lost its way back to the secret form.
 - **Disable** turned off whichever version of a secret, certificate or key was the newest when it was confirmed, which could be a new one that somebody had set meanwhile, and the page didn't say that older versions stay on. It is of the version that the page showed, and says so. The audit event has the version.
 - Importing a `.env` file saved a value with no quotes only up to a ` #`, without a word. The preview marks such a row, and the page and the guide give the rules for quotes and escapes.
+- **Set across environments** wrote over a value that somebody else had set, or a secret that they had made, after the form was opened, without a word. That vault is left as it is and marked **Changed since**.
+- A bulk change replaced an owner, tag, description or date that somebody set after the review said "Adds the owner", and **Disable** turned off a version newer than the one reviewed. Such an item is left as it is.
 - When a vault logs to two workspaces, one deleted and one that you can't read, **Audit** and "Used by" said that the workspace is gone. They say which role you need.
-- **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that it isn't.
+- **Disable** and **Enable** in bulk said "Already disabled" of a certificate that isn't issued yet. They say that none was issued.
 - Somebody who had signed in with MFA, and then met a service that asks for an authentication context of its own, was told that signing in again won't help, though Entra had never been asked for it. It is passed on, and only one that comes straight back is a dead end.
 - The audit event for a request that a Conditional Access policy or a wrong app registration stopped had `unrecognised` for its reason. It has Entra's number, such as `AADSTS53003`.
 - Saving a certificate's or key's details unchanged was logged as an update. It is logged as `no_change`.

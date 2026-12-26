@@ -674,7 +674,9 @@ async fn read_usage(
         );
     }
     if u.answered == 0 {
-        if let Some(e) = failure {
+        // One that is gone isn't the one to go by when another was only slow.
+        let slow = !fanned.skipped.is_empty();
+        if let Some(e) = failure.filter(|e| !(slow && crate::routes::used_by::is_gone(e))) {
             let (why, hint) = crate::routes::used_by::workspace_failure_reason(&e, "these items");
             return u.unavailable(why, hint);
         }

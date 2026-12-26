@@ -54,7 +54,7 @@
   <input type="hidden" name="owner" value="{{ owner }}">
   <input type="hidden" name="notify" value="{{ notify }}">
   <input type="hidden" name="expires" value="{{ expires }}">
-  {% for n in changing %}<input type="hidden" name="item" value="{{ n }}">
+  {% for (n, seen) in changing %}<input type="hidden" name="item" value="{{ n }}"><input type="hidden" name="seen" value="{{ seen }}">
   {% endfor %}
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
   {% if disable %}

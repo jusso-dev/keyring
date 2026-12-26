@@ -108,9 +108,7 @@ pub struct PendingImport {
 /// A short name for a claims challenge, to know it again by. The challenge
 /// itself can be 4 KB, too much to carry round in a cookie.
 pub fn challenge_tag(claims: &str) -> String {
-    use base64::Engine;
-    let hash = ring::digest::digest(&ring::digest::SHA256, claims.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash.as_ref()[..12])
+    super::crypto::short_tag(claims)
 }
 
 /// A row of an import that won't be written. Never holds the value.

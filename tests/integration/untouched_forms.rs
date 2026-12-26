@@ -330,6 +330,10 @@ async fn a_form_with_an_error_keeps_what_was_typed() {
             let html = support::body_text(res).await;
             let back = untouched_form(&html, action);
             for (name, value) in fields {
+                // What the page itself says of the name that is on it now.
+                if name == "saw_name" || name.starts_with("env-saw-") {
+                    continue;
+                }
                 let got = back
                     .iter()
                     .find(|(k, _)| k == name)

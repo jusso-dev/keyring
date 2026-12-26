@@ -617,7 +617,10 @@ async fn a_change_during_a_request_says_what_it_waits_for() {
     for op in ["disable", "enable"] {
         let res = w.post(all, &[("item", "pub-tls"), ("op", op)]).await;
         let review = body_text(res).await;
-        assert!(review.contains("It isn&#39;t issued yet"), "{op}: {review}");
+        assert!(
+            review.contains("No certificate has been issued"),
+            "{op}: {review}"
+        );
         assert!(!review.contains("Already disabled"), "{op}: {review}");
     }
     set("failed");

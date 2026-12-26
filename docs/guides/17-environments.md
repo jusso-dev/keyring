@@ -60,7 +60,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 11. Select **Save across environments**.
 
-    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, **Unknown** if Key Vault gave no clear answer (open the secret to check), **Failed** with the reason, or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing** (or with its old change date, if the secret was already there), and finish that environment.
+    Keyring writes each non-blank vault as you and shows **Results for** the secret: **Created** or **New version** with an **Open** link, **Skipped** for blank vaults, **Unknown** if Key Vault gave no clear answer (open the secret to check), **Failed** with the reason, **Changed since** if somebody set or created the secret there after you opened the form (theirs is left as it is, and **Set the ones that failed** opens a new form), or **Refused** with **Check my access** if you don't hold Key Vault Secrets Officer on one of the vaults (for example, `prod`). Another team member with access to `prod` can then open **Environments**, see `prod` still marked **Missing** (or with its old change date, if the secret was already there), and finish that environment.
 
 ## What Keyring checks
 
@@ -73,6 +73,7 @@ This walkthrough shows how to compare secrets side by side across environments (
 | A value is a PEM key or certificate that lost its line breaks | Refused inline beside that vault's input. Each box holds one line, so set a value with line breaks from that vault's own **Create a secret** or **Set a new value** page |
 | A target vault already has a stricter `keyring-reveal` limit (`copy-only` or `none`) | Keyring automatically carries the stricter limit onto the new version; **Set across environments** never weakens an existing reveal limit |
 | A target vault has a certificate's backing secret or a soft-deleted secret of that name | That vault is marked **Managed** or **Deleted** without overwriting; the other environments still write. A secret with its own type, such as a Login, is marked **Typed secret** and left alone |
+| Somebody gave the secret a new value in one of the vaults, or created or deleted it there, after you opened the form | That vault isn't written. This needs a form that was opened with the name, so that it showed you what each vault had |
 | `KEYRING_REQUIRE_REASON=all` is on | Asks for a reason (and ticket if configured) before writing. Without one the form is shown again with what you typed, bar the values |
 
 ## What is recorded
