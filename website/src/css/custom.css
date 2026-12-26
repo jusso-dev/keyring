@@ -37,6 +37,7 @@
 
   --ifm-font-family-base: var(--font-body);
   --ifm-heading-font-family: var(--font-body);
+  --ifm-heading-font-weight: 600;
   --ifm-font-family-monospace: var(--font-mono);
   --ifm-font-color-base: var(--color-ink);
   --ifm-heading-color: var(--color-ink);
@@ -162,8 +163,17 @@ summary:focus-visible {
   border-radius: var(--ifm-global-radius);
 }
 
+/* The theme sets its own sizes here, with an h2 larger than this h1. */
+.markdown > h2 {
+  --ifm-h2-font-size: 1.375rem;
+}
+
+.markdown > h3 {
+  --ifm-h3-font-size: 1.125rem;
+}
+
 .markdown h1:first-child {
-  font-size: 1.75rem;
+  --ifm-h1-font-size: 1.75rem;
 }
 
 .alert--warning {
