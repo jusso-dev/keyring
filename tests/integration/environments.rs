@@ -500,6 +500,61 @@ async fn each_answer_of_a_vault_is_said_as_what_it_is() {
     }
 }
 
+/// What the form was checked against may be a minute old, so each vault's
+/// secret is looked at again just before it is written. One that would end up
+/// with too many tags, or with no owner where one is needed, is left as it
+/// is, and the other vault is written.
+#[tokio::test]
+async fn a_vault_that_changed_since_the_form_is_checked_again() {
+    let owned = |v: &mut support::keyvault::Version| {
+        v.tags.insert("owner".into(), "ops@example.com".into());
+    };
+    for (what, says) in [
+        ("tags", "would pass Key Vault&#39;s 15 tags"),
+        ("owner", "It has no owner to keep"),
+    ] {
+        let w = multi_world(&[("KEYRING_REQUIRE_OWNER", "true")]).await;
+        w.dev.put_with("api-key", "old", owned);
+        w.prod.put_with("api-key", "old", owned);
+        // Both are read, and kept, as they are now.
+        let (_, html) = w.get("/search?q=api-key").await;
+        assert!(html.contains("api-key"), "{html}");
+        {
+            let mut secrets = w.prod.secrets.lock().unwrap();
+            let v = secrets.get_mut("api-key").unwrap();
+            let tags = &mut v.versions.last_mut().unwrap().tags;
+            match what {
+                "tags" => (0..14).for_each(|n| {
+                    tags.insert(format!("t{n}"), "x".into());
+                }),
+                _ => tags.clear(),
+            }
+        }
+        let (status, html) = w
+            .post(
+                "/environments/set",
+                &[
+                    ("vaults", "kv-payments-dev,kv-payments-prod"),
+                    ("name", "api-key"),
+                    ("env-vault-1", "kv-payments-dev"),
+                    ("env-val-1", "for-dev"),
+                    ("env-vault-2", "kv-payments-prod"),
+                    ("env-val-2", "for-prod"),
+                    ("description", "One more tag"),
+                    ("enabled", "1"),
+                ],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{what}: {html}");
+        assert!(html.contains(says), "{what}: {html}");
+        let now = |v: &support::keyvault::KvState| v.current("api-key").unwrap().value;
+        assert_eq!(
+            (now(&w.dev), now(&w.prod)),
+            ("for-dev".into(), "old".into())
+        );
+    }
+}
+
 /// Each mistake is named beside its field, and nothing is written.
 #[tokio::test]
 async fn each_mistake_on_the_set_form_is_named_beside_its_field() {
