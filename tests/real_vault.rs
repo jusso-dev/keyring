@@ -1876,6 +1876,213 @@ async fn rotation_tags_on_list(t: &Target) -> bool {
 }
 
 // ---------------------------------------------------------------------
+// Rows 22 to 26 haven't been run on a real vault yet. What they expect is
+// what Microsoft's documents say, or else what Keyring and the mock assume.
+// ---------------------------------------------------------------------
+
+fn refused(status: u16, code: &str) -> Answer {
+    Answer::Refused(Refusal {
+        status,
+        code: Some(code.into()),
+    })
+}
+
+// ---------------------------------------------------------------------
+// Row 22: Secrets, "A name typed in another case"
+// ---------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+struct AnyCase {
+    /// How many versions there are once it is set by both names.
+    versions: usize,
+    /// The names the list has for it.
+    listed_as_first_made: Vec<bool>,
+}
+
+const ROW_ANY_CASE: &str = "Secrets: A name typed in another case";
+
+fn expect_any_case() -> AnyCase {
+    AnyCase {
+        versions: 2,
+        listed_as_first_made: vec![true],
+    }
+}
+
+async fn name_in_another_case(t: &Target) -> AnyCase {
+    let name = t.secret_name();
+    let typed = name.to_ascii_uppercase();
+    let api = t.h.secrets();
+    ok("set secret", api.set(&name, &simple_secret()).await);
+    ok(
+        "set it in capitals",
+        api.set(&typed, &simple_secret()).await,
+    );
+    let listed = ok("list secrets", api.list().await);
+    AnyCase {
+        versions: ok("list versions", api.versions(&typed).await).len(),
+        listed_as_first_made: listed
+            .iter()
+            .filter(|s| s.name().eq_ignore_ascii_case(&name))
+            .map(|s| s.name() == name)
+            .collect(),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Row 23: Secrets, "A sixteenth tag"
+// ---------------------------------------------------------------------
+
+const ROW_TAG_LIMIT: &str = "Secrets: A sixteenth tag";
+
+fn expect_tag_limit() -> [Answer; 2] {
+    [Answer::Accepted, refused_400()]
+}
+
+/// A secret with 15 tags, then one with 16.
+async fn a_sixteenth_tag(t: &Target) -> [Answer; 2] {
+    let api = t.h.secrets();
+    let name = t.secret_name();
+    let with = |n: usize| {
+        let tags = (0..n).map(|i| (format!("t{i}"), "x".to_owned())).collect();
+        secret_with(DUMMY_VALUE.into(), None, Some(tags))
+    };
+    [
+        answer("15 tags", api.set(&name, &with(15)).await),
+        answer("16 tags", api.set(&name, &with(16)).await),
+    ]
+}
+
+// ---------------------------------------------------------------------
+// Row 24: Certificates, "A change to the secret or key behind one"
+// ---------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+struct ManagedWrites {
+    secret: [Answer; 3],
+    key: [Answer; 2],
+}
+
+const ROW_MANAGED_WRITES: &str = "Certificates: A change to the secret or key behind one";
+
+fn expect_managed_writes() -> ManagedWrites {
+    let secret = || refused(403, "SecretManagedByKeyVault");
+    let key = || refused(403, "KeyManagedByKeyVault");
+    ManagedWrites {
+        secret: [secret(), secret(), secret()],
+        key: [key(), key()],
+    }
+}
+
+/// Set, tag and delete the secret, then tag and delete the key.
+async fn managed_writes(t: &Target) -> ManagedWrites {
+    let name = unique_name();
+    t.cleanup.track(Item::Cert(name.clone()));
+    let pfx = pfx_import(PLAIN_PFX);
+    ok("import", t.h.certs().import(&name, &pfx).await);
+    let (secrets, keys) = (t.h.secrets(), t.h.keys());
+    let secret = ok("read the secret", secrets.properties(&name).await);
+    let key = ok("read the key", keys.get(&name, None).await);
+    let env = || tags([("env", "test")]);
+    ManagedWrites {
+        secret: [
+            answer("set", secrets.set(&name, &simple_secret()).await),
+            answer(
+                "tag the secret",
+                secrets
+                    .update(&name, secret.version(), &secret_tags(env()))
+                    .await,
+            ),
+            answer(
+                "delete the secret",
+                secrets.soft_delete().delete(&name).await,
+            ),
+        ],
+        key: [
+            answer(
+                "tag the key",
+                keys.update(&name, key.version(), &item_tags(env())).await,
+            ),
+            answer("delete the key", keys.soft_delete().delete(&name).await),
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------
+// Row 25: Certificates, "What is behind a deleted certificate"
+// ---------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+struct DeletedBehind {
+    /// The deleted secret and key, when listed: whether each is `managed`.
+    managed: [Option<bool>; 2],
+    /// Recovering the secret alone.
+    recover_alone: Answer,
+    /// The secret and key are back once the certificate is recovered.
+    back: [bool; 2],
+}
+
+const ROW_DELETED_BEHIND: &str = "Certificates: What is behind a deleted certificate";
+
+fn expect_deleted_behind() -> DeletedBehind {
+    DeletedBehind {
+        managed: [Some(true), Some(true)],
+        recover_alone: refused(403, "SecretManagedByKeyVault"),
+        back: [true, true],
+    }
+}
+
+async fn behind_a_deleted_certificate(t: &Target) -> DeletedBehind {
+    let name = unique_name();
+    t.cleanup.track(Item::Cert(name.clone()));
+    let (certs, secrets, keys) = (t.h.certs(), t.h.secrets(), t.h.keys());
+    ok("import", certs.import(&name, &pfx_import(PLAIN_PFX)).await);
+    let deleted = certs.soft_delete();
+    ok("delete certificate", deleted.delete(&name).await);
+    let (shown, _) = retry(t.pace, &[404], async || deleted.get(&name).await).await;
+    ok("wait for the deleted certificate to show", shown);
+    let secret = ok("list", secrets.soft_delete().list().await);
+    let key = ok("list", keys.soft_delete().list().await);
+    let managed = [secret, key].map(|all| all.iter().find(|d| d.name == name).map(|d| d.managed));
+    let recover_alone = answer(
+        "recover the secret alone",
+        secrets.soft_delete().recover(&name).await,
+    );
+    ok("recover certificate", deleted.recover(&name).await);
+    let (secret, _) = retry(t.pace, &[404], async || secrets.properties(&name).await).await;
+    let (key, _) = retry(t.pace, &[404], async || keys.get(&name, None).await).await;
+    // The certificate has to be back before clean-up can delete it.
+    let (cert, _) = retry(t.pace, &[404], async || certs.get_cert(&name, None).await).await;
+    ok("wait for the certificate", cert);
+    DeletedBehind {
+        managed,
+        recover_alone,
+        back: [secret.is_ok(), key.is_ok()],
+    }
+}
+
+// ---------------------------------------------------------------------
+// Row 26: Certificates, "Import over the name of a plain secret"
+// ---------------------------------------------------------------------
+
+const ROW_NAME_CLASH: &str = "Certificates: Import over the name of a plain secret";
+
+fn expect_name_clash() -> Answer {
+    refused(409, "Conflict")
+}
+
+async fn import_over_a_plain_secret(t: &Target) -> Answer {
+    let name = t.secret_name();
+    // In case it works: the certificate then has to go first.
+    t.cleanup.track(Item::Cert(name.clone()));
+    ok(
+        "set secret",
+        t.h.secrets().set(&name, &simple_secret()).await,
+    );
+    let pfx = pfx_import(PLAIN_PFX);
+    answer("import", t.h.certs().import(&name, &pfx).await)
+}
+
+// ---------------------------------------------------------------------
 // The tests
 // ---------------------------------------------------------------------
 
@@ -2202,6 +2409,47 @@ row_tests!(
     EXPECT_ROTATION_TAGS
 );
 
+row_tests!(
+    mock_name_in_another_case,
+    real_name_in_another_case,
+    ROW_ANY_CASE,
+    "tests/support/keyvault.rs (router)",
+    name_in_another_case,
+    expect_any_case()
+);
+row_tests!(
+    mock_a_sixteenth_tag,
+    real_a_sixteenth_tag,
+    ROW_TAG_LIMIT,
+    "tests/support/keyvault.rs (tag_problem)",
+    a_sixteenth_tag,
+    expect_tag_limit()
+);
+row_tests!(
+    mock_managed_writes,
+    real_managed_writes,
+    ROW_MANAGED_WRITES,
+    "tests/support/keyvault.rs (managed_problem), keys.rs",
+    managed_writes,
+    expect_managed_writes()
+);
+row_tests!(
+    mock_behind_a_deleted_certificate,
+    real_behind_a_deleted_certificate,
+    ROW_DELETED_BEHIND,
+    "tests/support/certs.rs (delete, recover), keyvault.rs (recover)",
+    behind_a_deleted_certificate,
+    expect_deleted_behind()
+);
+row_tests!(
+    mock_import_over_a_plain_secret,
+    real_import_over_a_plain_secret,
+    ROW_NAME_CLASH,
+    "tests/support/certs.rs (name_conflict)",
+    import_over_a_plain_secret,
+    expect_name_clash()
+);
+
 // ---------------------------------------------------------------------
 // Tests of the harness itself (offline)
 // ---------------------------------------------------------------------
@@ -2284,29 +2532,15 @@ fn only_purgeable_recovery_levels_are_purged() {
 /// Nothing a test makes is left in the mock afterwards.
 fn assert_mock_is_empty(kv: &support::keyvault::MockKeyVault) {
     let state = &kv.state;
-    // The mock also leaves an imported certificate's backing secret in place
-    // when the certificate is deleted. The tests' own secrets have no content
-    // type, so only those count.
     assert!(
-        state
-            .secrets
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|s| &s.versions)
-            .all(|v| v.content_type.as_deref() == Some("application/x-pkcs12")),
+        state.secrets.lock().unwrap().is_empty(),
         "live secrets left"
     );
     assert!(
         state.deleted.lock().unwrap().is_empty(),
         "soft-deleted secrets left"
     );
-    // The same for the managed key behind a certificate: only keys a test
-    // made itself count here.
-    assert!(
-        state.keys.lock().unwrap().values().all(|k| k.managed),
-        "keys left"
-    );
+    assert!(state.keys.lock().unwrap().is_empty(), "keys left");
     assert!(state.deleted_keys.lock().unwrap().is_empty());
     assert!(state.certs.lock().unwrap().is_empty(), "certificates left");
     assert!(state.deleted_certs.lock().unwrap().is_empty());
@@ -2324,6 +2558,10 @@ async fn clean_up_removes_what_the_rows_made() {
         import_onto_a_soft_deleted_name(&t).await;
         ber_encoded_pfx(&t).await;
         hsm_key_on_a_standard_vault(&t).await;
+        name_in_another_case(&t).await;
+        managed_writes(&t).await;
+        behind_a_deleted_certificate(&t).await;
+        import_over_a_plain_secret(&t).await;
     }
     assert_mock_is_empty(&kv);
 }
