@@ -34,6 +34,8 @@ Know the three records that come up:
 
 3. Run the reports across vaults on **Audit** (see [11 Audit](11-audit.md)): **Secret values read**, **Private keys downloaded**, **Deletes, purges and recoveries**, **Refused requests** and **Activity by one person**. Select **Download CSV** to keep each one.
 
+   For who read one secret last month: on the vault's **Audit** page, pick **Last 30 days**, set **Up to** to the last day of the month, fill in **Item** and, for reads only, **Action**, and download the CSV. Its last line says what it covers, so a file with no events in it says that too. With more than 500, select **Older events** and download again.
+
 4. On a vault, open **Keyring activity** to see what Keyring refused before Key Vault was asked (such as a name that didn't match, purge turned off, a missing reason) and the reasons people gave.
 
 ### Check Keyring against Azure

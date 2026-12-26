@@ -30,6 +30,7 @@
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for g in ranges %}<option value="{{ g.slug() }}"{% if *g == range %} selected{% endif %}>{{ g.label() }}</option>{% endfor %}
     </select></div>
+  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
   {% if is_person_report() %}
   <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}" required{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
   {% endif %}
@@ -37,6 +38,7 @@
     <button type="submit" class="button-secondary">Run report</button>
   </div>
   {% if ran %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
+  {% let field_name = "until" %}{% include "_field_error.html" %}
   {% if is_person_report() %}{% let field_name = "person" %}{% include "_field_error.html" %}{% endif %}
 </form>
 
@@ -67,7 +69,8 @@
 </div>
 {% endif %}
 
-{% if capped %}<p class="notice notice-warn">Showing the first 500 rows. Pick a shorter time range to see the rest.</p>{% endif %}
+{% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
+{% if capped %}<p class="notice notice-warn">{% if let Some(url) = older_url %}Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}. <a href="{{ url }}">Older events</a>{% else %}Showing the first 500 rows. Pick a shorter time range to see the rest.{% endif %}</p>{% endif %}
 
 {% if is_grouped() %}
 {% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}

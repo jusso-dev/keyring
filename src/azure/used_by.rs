@@ -143,7 +143,7 @@ impl UsedByQuery {
         };
         q.push_str(&kv_vault_events_kql(
             resource_specific,
-            &format!("{DAYS}d"),
+            &format!("ago({DAYS}d)"),
             self.before,
         ));
         let item_expr = if resource_specific {
@@ -283,6 +283,16 @@ pub fn is_missing_table(e: &AzureError) -> bool {
     }
 }
 
+/// The table is on the Basic or Auxiliary plan, which this API doesn't read:
+/// 400 `UnsupportedApiQueryValidationError`, inside `BadArgumentError`.
+/// <https://learn.microsoft.com/azure/azure-monitor/logs/basic-logs-query>
+pub fn is_other_plan(e: &AzureError) -> bool {
+    const CODE: &str = "UnsupportedApiQueryValidationError";
+    matches!(e, AzureError::Status { status: 400, code, message }
+        if code.as_deref() == Some(CODE)
+            || message.as_deref().is_some_and(|m| m.contains(CODE)))
+}
+
 /// Run the query against one workspace, as the signed-in person.
 pub async fn query(
     azure: &AzureClient,
@@ -294,7 +304,7 @@ pub async fn query(
 ) -> Result<Answer, AzureError> {
     super::audit::both_tables(
         workspace.resource_specific,
-        DAYS,
+        (DAYS, crate::azure::secrets::now_ts()),
         until,
         |resource_specific, before| {
             let q = UsedByQuery {

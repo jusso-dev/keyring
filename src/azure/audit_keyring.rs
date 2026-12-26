@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use super::audit::{BadFilter, MAX_ROWS, Range, is_person, kql_string};
+use super::audit::{BadFilter, MAX_ROWS, Period, is_person, kql_string};
 use crate::audit::Action;
 use crate::auth::session::Session;
 use crate::azure::{AzureClient, AzureError};
@@ -41,7 +41,7 @@ pub const COLUMNS_READ: [&str; 11] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyringQuery {
     pub vault: String,
-    pub range: Range,
+    pub period: Period,
     /// Item name, exact match (ignoring case).
     pub item: Option<String>,
     /// One of Keyring's own action names, from [`Action::ALL`] only.
@@ -53,7 +53,7 @@ pub struct KeyringQuery {
 impl KeyringQuery {
     pub fn new(
         vault: &str,
-        range: Range,
+        period: impl Into<Period>,
         item: &str,
         action: &str,
         person: &str,
@@ -76,7 +76,7 @@ impl KeyringQuery {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         Ok(Self {
             vault: vault.to_owned(),
-            range,
+            period: period.into(),
             item: some(item),
             action: some(action),
             person: some(person),
@@ -95,7 +95,7 @@ impl KeyringQuery {
              let act = {action};\n\
              let who = {person};\n\
              {TABLE}\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}{to}\n\
              | where Vault =~ vaultName\n\
              | where isempty(itemName) or ItemName =~ itemName\n\
              | where isempty(act) or Action == act\n\
@@ -108,7 +108,11 @@ impl KeyringQuery {
             item = lit(&self.item),
             action = lit(&self.action),
             person = lit(&self.person),
-            range = self.range.kql(),
+            from = self.period.start_kql(),
+            to = self.period.end.map_or_else(String::new, |t| format!(
+                " and TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )),
             columns = COLUMNS_READ.join(", "),
         )
     }
@@ -173,7 +177,7 @@ pub async fn query(
         loganalytics_url,
         workspace_id,
         q.kql(),
-        q.range.iso(),
+        &q.period.iso(),
     )
     .await?;
     let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
@@ -186,6 +190,7 @@ pub async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::audit::Range;
 
     #[test]
     fn checks_every_filter() {

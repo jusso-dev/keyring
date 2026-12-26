@@ -13,7 +13,7 @@
 <p>Why shows the reason a person gave; a long one opens in full when you select it. When Keyring refused an action, Why starts with its reason code, such as <span class="mono">reveal_limited</span>. Ticket is shown on its own.</p>
 {% endcall %}
 </div>
-<nav aria-label="Audit views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/audit">Key Vault's log</a> <a href="{{ shell.vault_prefix() }}/audit/keyring" aria-current="page">Keyring activity</a></p></nav>
+<nav aria-label="Audit views"><p class="view-switch"><a href="{{ vault_log_url }}">Key Vault's log</a> <a href="{{ shell.vault_prefix() }}/audit/keyring" aria-current="page">Keyring activity</a></p></nav>
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
@@ -21,6 +21,7 @@
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for r in ranges %}<option value="{{ r.slug() }}"{% if *r == range %} selected{% endif %}>{{ r.label() }}</option>{% endfor %}
     </select></div>
+  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
   <div class="fpill"><label for="item">Item</label><input id="item" name="item" type="text" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}></div>
   <div class="fpill"><label for="action">Action</label><select id="action" name="action"{% call ui::aria("action") %}{% endcall %}>
       <option value="">Any</option>
@@ -30,6 +31,7 @@
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
+  {% let field_name = "until" %}{% include "_field_error.html" %}
   {% let field_name = "item" %}{% include "_field_error.html" %}
   {% let field_name = "action" %}{% include "_field_error.html" %}
   {% let field_name = "person" %}{% include "_field_error.html" %}
@@ -41,11 +43,12 @@
   <p class="hint"><strong>What to ask for:</strong> the Log Analytics Reader role on the workspace that holds Keyring's audit table (KeyringAudit_CL).</p>
 </div>
 {% else %}
+{% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
 {% if partial %}<p class="notice notice-warn">Log Analytics returned only part of the result, so some events may be missing. Narrow the filters or try again.</p>{% endif %}
 {% if rows.is_empty() && errors.is_empty() %}
-<div class="empty-state"><p>No events match. Try a longer time range or fewer filters. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>No events match. Try a longer time range, another day in Up to, or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
-{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events. Narrow the filters to see older ones.</p>{% endif %}
+{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} <a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
 <p class="toolbar-meta"><strong>{{ crate::text::count(rows.len(), "event") }}</strong></p>
 {% call ui::table_wrap("keyring-caption") %}
 <table class="ledger one-line">

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Event, MAX_ROWS, Outcome, Range, WHO_MATCHES_KQL, Workspace, is_person,
+    BadFilter, Event, MAX_ROWS, Outcome, Period, Range, WHO_MATCHES_KQL, Workspace, is_person,
     is_safe_resource_id, kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
 };
 use crate::azure::{AzureClient, AzureError};
@@ -167,13 +167,13 @@ impl Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportQuery {
     pub report: Report,
-    pub range: Range,
+    pub period: Period,
     /// Only for [`Report::Person`], where it is required.
     pub person: Option<String>,
 }
 
 impl ReportQuery {
-    pub fn new(report: Report, range: Range, person: &str) -> Result<Self, BadFilter> {
+    pub fn new(report: Report, period: impl Into<Period>, person: &str) -> Result<Self, BadFilter> {
         let person = person.trim();
         let person = if report == Report::Person {
             if !is_person(person) {
@@ -185,7 +185,7 @@ impl ReportQuery {
         };
         Ok(Self {
             report,
-            range,
+            period: period.into(),
             person,
         })
     }
@@ -204,13 +204,18 @@ impl ReportQuery {
             "let who = {};\n",
             kql_string(self.person.as_deref().unwrap_or(""))
         ));
-        let range = self.range.kql();
         let vaults = names.join(", ");
+        let to = self.period.end.map_or_else(String::new, |t| {
+            format!(
+                "\n| where TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )
+        });
         q.push_str(&kv_source_kql(
             "let audit = ",
             resource_specific,
-            range,
-            &format!("_ResourceId in~ ({vaults})"),
+            &self.period.start_kql(),
+            &format!("_ResourceId in~ ({vaults}){to}"),
         ));
         q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&outcome_kql());
@@ -362,6 +367,7 @@ pub async fn query(
     if group.vault_ids.is_empty() || !group.vault_ids.iter().all(|v| is_safe_resource_id(v)) {
         return Err(AzureError::Unreadable);
     }
+    let timespan = q.period.iso();
     let ask = |resource_specific| {
         super::audit::run_kql(
             azure,
@@ -369,7 +375,7 @@ pub async fn query(
             loganalytics_url,
             &group.workspace.resource_id,
             q.kql(&group.vault_ids, resource_specific),
-            q.range.iso(),
+            &timespan,
         )
     };
     let named = group.workspace.resource_specific;

@@ -220,6 +220,7 @@ pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check it
 
 pub(crate) const HINT_READER: &str = "the Reader role on the vault (or its resource group), so Keyring can find where its audit log goes.";
 pub(crate) const HINT_LOGGING: &str = "a diagnostic setting on the vault that sends the \"audit\" log category to a Log Analytics workspace.";
+const HINT_PLAN: &str = "Ask whoever runs the Log Analytics workspace to put the table that Key Vault logs to on the Analytics plan.";
 pub(crate) const HINT_WORKSPACE: &str =
     "the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.";
 pub(crate) const HINT_CONSENT: &str = "the delegated permission Log Analytics API, Data.Read, on the Keyring app registration, with admin consent.";
@@ -295,6 +296,12 @@ pub(crate) fn workspace_failure_reason(e: &AzureError, subject: &str) -> (String
                 "The Log Analytics workspace that this vault logs to wasn't found, so Keyring can't tell who used {subject}. It may have been deleted, or be in another tenant."
             ),
             "",
+        ),
+        e if used_by::is_other_plan(e) => (
+            format!(
+                "This vault's log is in a table on the Basic or Auxiliary plan, which Keyring can't query, so it can't tell who used {subject}."
+            ),
+            HINT_PLAN,
         ),
         _ => failure_reason(e, subject),
     }

@@ -32,6 +32,29 @@ pub(super) struct KeyringFilter {
     pub action: String,
     #[serde(default)]
     pub person: String,
+    /// As on [`super::audit::AuditFilter`].
+    #[serde(default)]
+    pub until: String,
+    #[serde(default)]
+    pub before: String,
+}
+
+impl KeyringFilter {
+    /// Every filter but `before`.
+    fn query_string(&self) -> String {
+        let enc = crate::auth::return_to::encode;
+        let mut q = format!(
+            "range={}&item={}&action={}&person={}",
+            enc(&self.range),
+            enc(&self.item),
+            enc(&self.action),
+            enc(&self.person)
+        );
+        if !self.until.is_empty() {
+            q.push_str(&format!("&until={}", enc(&self.until)));
+        }
+        q
+    }
 }
 
 pub(super) struct Row {
@@ -102,6 +125,11 @@ struct KeyringPage {
     /// The person can't read the workspace.
     no_access: bool,
     capped: bool,
+    /// As on the page of Key Vault's log.
+    older_url: Option<String>,
+    before: Option<(String, String)>,
+    /// Key Vault's log, with the filters that it has as well.
+    vault_log_url: String,
     /// Log Analytics said some rows may be missing.
     partial: bool,
     errors: FieldErrors,
@@ -120,7 +148,18 @@ pub(super) async fn page(
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
     let range = Range::parse(&filter.range);
+    let here = |more: &str| {
+        let same = filter.query_string();
+        vault_path(&vault, &format!("/audit/keyring?{same}{more}"))
+    };
     let mut page = KeyringPage {
+        older_url: None,
+        before: (filter.before.parse::<i64>().ok())
+            .map(|t| (crate::dates::format_datetime(t), here(""))),
+        vault_log_url: super::audit::other_log(
+            &vault_path(&vault, "/audit"),
+            [&filter.range, &filter.item, &filter.person, &filter.until],
+        ),
         shell,
         vault: vault.clone(),
         filter: filter.clone(),
@@ -136,7 +175,14 @@ pub(super) async fn page(
         partial: false,
         errors: FieldErrors::new(),
     };
-    let q = match KeyringQuery::new(&vault, range, &filter.item, &filter.action, &filter.person) {
+    let period = match super::audit::period(range, &filter.until, &filter.before) {
+        Ok(p) => p,
+        Err(e) => {
+            page.errors.push(e.field, e.message);
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response());
+        }
+    };
+    let q = match KeyringQuery::new(&vault, period, &filter.item, &filter.action, &filter.person) {
         Ok(q) => q,
         Err(e) => {
             let (field, message) = match e.0 {
@@ -163,6 +209,9 @@ pub(super) async fn page(
     {
         Ok(result) => {
             page.capped = result.rows.len() >= MAX_ROWS as usize;
+            page.older_url = (result.rows.last().filter(|_| page.capped))
+                .and_then(|e| super::audit::older_than(&e.time, period))
+                .map(|t| here(&format!("&before={t}")));
             page.partial = result.partial;
             page.rows = result.rows.iter().map(Row::from).collect();
         }
@@ -170,8 +219,7 @@ pub(super) async fn page(
         Err(e) => {
             return Err(PageError::new(
                 page.shell,
-                Problem::from_azure(&e, Need::ReadAuditLogs)
-                    .returning_to(&vault_path(&vault, "/audit/keyring")),
+                Problem::from_azure(&e, Need::ReadAuditLogs).returning_to(&here("")),
             )
             .into());
         }

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::audit::{self, AuditQuery, Event, OPERATIONS, Outcome, Range};
+use crate::azure::audit::{self, AuditQuery, Event, OPERATIONS, Outcome, Period, Range};
 use crate::azure::vaults;
 use crate::csv::CsvWriter;
 use crate::routes::assets::render;
@@ -29,22 +29,83 @@ pub(super) struct AuditFilter {
     pub operation: String,
     #[serde(default)]
     pub person: String,
+    /// The last day to show, as YYYY-MM-DD. Today without it.
+    #[serde(default)]
+    pub until: String,
+    /// See [`older_than`].
+    #[serde(default)]
+    pub before: String,
     /// `secret`, `certificate` or `key`, for the link back to the item.
     #[serde(default)]
     pub from: String,
 }
 
 impl AuditFilter {
+    /// Every filter but `before`.
     fn query_string(&self) -> String {
         let enc = crate::auth::return_to::encode;
-        format!(
+        let mut q = format!(
             "range={}&item={}&operation={}&person={}",
             enc(&self.range),
             enc(&self.item),
             enc(&self.operation),
             enc(&self.person)
-        )
+        );
+        for (name, value) in [("until", &self.until), ("from", &self.from)] {
+            if !value.is_empty() {
+                q.push_str(&format!("&{name}={}", enc(value)));
+            }
+        }
+        q
     }
+}
+
+/// The address of the vault's other log at `path`, with the filters that both
+/// have, so far as they are set.
+pub(super) fn other_log(path: &str, [range, item, person, until]: [&str; 4]) -> String {
+    let both = [
+        ("range", range),
+        ("item", item),
+        ("person", person),
+        ("until", until),
+    ];
+    let set: Vec<String> = (both.iter().filter(|(_, v)| !v.is_empty()))
+        .map(|(k, v)| format!("{k}={}", crate::auth::return_to::encode(v)))
+        .collect();
+    if set.is_empty() {
+        return path.to_owned();
+    }
+    format!("{path}?{}", set.join("&"))
+}
+
+/// The time that a log page is about: `range` long, up to the end of the day
+/// `until`, or to `before` (Unix seconds) where a link to older events says.
+pub(super) fn period(range: Range, until: &str, before: &str) -> Result<Period, FieldError> {
+    const DAY: i64 = 86_400;
+    let until = match until.trim() {
+        "" => None,
+        day => Some(
+            crate::dates::parse_iso_date(day).ok_or_else(|| FieldError {
+                field: "until",
+                message: "Enter a real date as YYYY-MM-DD.".into(),
+            })? + DAY,
+        ),
+    };
+    let before = before.parse::<i64>().ok();
+    let now = crate::azure::secrets::now_ts();
+    let end = until.into_iter().chain(before).min();
+    Ok(Period {
+        range,
+        end: end.filter(|t| (0..now).contains(t)),
+    })
+}
+
+/// The `before` of a link to the events older than `last`, the oldest on the
+/// page: the end of its second, so that none in it is passed over. `None` when
+/// that would be this page again.
+pub(super) fn older_than(last: &str, shown: Period) -> Option<i64> {
+    let next = crate::dates::parse_rfc3339(last, true)? + 1;
+    (shown.end != Some(next)).then_some(next)
 }
 
 pub(super) struct EventRow {
@@ -122,6 +183,8 @@ pub(super) enum Unavailable {
     Logging,
     WorkspaceAccess,
     WorkspaceGone,
+    /// On a table plan that takes no queries like Keyring's.
+    TablePlan,
     SettingsAccess,
 }
 
@@ -129,7 +192,7 @@ impl Unavailable {
     /// Status for a CSV export that has nothing to export.
     fn status(&self) -> StatusCode {
         match self {
-            Self::Logging | Self::WorkspaceGone => StatusCode::NOT_FOUND,
+            Self::Logging | Self::WorkspaceGone | Self::TablePlan => StatusCode::NOT_FOUND,
             Self::WorkspaceAccess | Self::SettingsAccess => StatusCode::FORBIDDEN,
         }
     }
@@ -232,6 +295,12 @@ struct AuditPage {
     /// Where the log starts, when that is inside the time range.
     since: Option<String>,
     capped: bool,
+    /// The events before the oldest here, when there are more.
+    older_url: Option<String>,
+    /// These are older ones: before when, and the way back to the newest.
+    before: Option<(String, String)>,
+    /// Keyring's own log, with the filters that it has as well.
+    keyring_url: String,
     csv_url: String,
     /// A filter that isn't valid, tied to its field.
     errors: FieldErrors,
@@ -261,6 +330,9 @@ impl AuditPage {
     }
     fn is_no_workspace(&self) -> bool {
         matches!(self.unavailable, Some(Unavailable::WorkspaceGone))
+    }
+    fn is_other_plan(&self) -> bool {
+        matches!(self.unavailable, Some(Unavailable::TablePlan))
     }
     fn is_no_settings_access(&self) -> bool {
         matches!(self.unavailable, Some(Unavailable::SettingsAccess))
@@ -292,13 +364,14 @@ pub(super) async fn vault_id(
 }
 
 /// The page for a failed [`load`].
-fn load_problem(shell: Shell, err: &AzureError, vault: &str) -> Halt {
+fn load_problem(shell: Shell, err: &AzureError, vault: &str, filter: &AuditFilter) -> Halt {
     let problem = match err {
         AzureError::Status { code: Some(c), .. } if c == NOT_LISTED => {
             Problem::vault_not_listed(vault)
         }
         _ => {
-            Problem::from_azure(err, Need::ReadAuditLogs).returning_to(&vault_path(vault, "/audit"))
+            let same = vault_path(vault, &format!("/audit?{}", filter.query_string()));
+            Problem::from_azure(err, Need::ReadAuditLogs).returning_to(&same)
         }
     };
     PageError::new(shell, problem).into()
@@ -399,6 +472,9 @@ pub(super) async fn load(
     if denied + failed + gone == ws_count
         && let Some(e) = failure
     {
+        if crate::azure::used_by::is_other_plan(&e) {
+            return Ok(Err(Unavailable::TablePlan));
+        }
         return Err(e);
     }
     let mut events = audit::without_copies(events);
@@ -407,8 +483,9 @@ pub(super) async fn load(
     });
     events.truncate(audit::MAX_ROWS as usize);
     let first = crate::routes::used_by::first_event(oldest.iter().map(String::as_str));
-    let since = audit::starts_late(&first, q.range.days(), crate::azure::secrets::now_ts())
-        .map(crate::dates::format_date);
+    let end = q.period.end_or(crate::azure::secrets::now_ts());
+    let since =
+        audit::starts_late(&first, q.period.range.days(), end).map(crate::dates::format_date);
     Ok(Ok(Loaded {
         events,
         workspaces: ws_count,
@@ -424,7 +501,8 @@ pub(super) async fn load(
 /// On a bad filter, the field at fault (empty for the vault, which has no
 /// field on the page) and what to do about it.
 fn build_query(vault: &str, f: &AuditFilter) -> Result<AuditQuery, FieldError> {
-    AuditQuery::new(vault, Range::parse(&f.range), &f.item, &f.operation, &f.person).map_err(|e| {
+    let period = period(Range::parse(&f.range), &f.until, &f.before)?;
+    AuditQuery::new(vault, period, &f.item, &f.operation, &f.person).map_err(|e| {
         let (field, message) = match e.0 {
             "item" => ("item", "Item names use letters, numbers and hyphens."),
             "person" => ("person", "Search for a person by part of their sign-in name, email or ID: letters, numbers, @, dots, _ and - only."),
@@ -444,8 +522,22 @@ fn current_vault(
 }
 
 fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter) -> AuditPage {
+    let mut csv_url = vault_path(vault, &format!("/audit.csv?{}", filter.query_string()));
+    let before = filter.before.parse::<i64>().ok().map(|t| {
+        csv_url.push_str(&format!("&before={t}"));
+        (
+            crate::dates::format_datetime(t),
+            vault_path(vault, &format!("/audit?{}", filter.query_string())),
+        )
+    });
     AuditPage {
-        csv_url: vault_path(vault, &format!("/audit.csv?{}", filter.query_string())),
+        csv_url,
+        before,
+        older_url: None,
+        keyring_url: other_log(
+            &vault_path(vault, "/audit/keyring"),
+            [&filter.range, &filter.item, &filter.person, &filter.until],
+        ),
         shell,
         vault: vault.to_owned(),
         filter: filter.clone(),
@@ -481,6 +573,15 @@ pub(super) async fn page(
     match load(&state, &session, &vault, &q).await {
         Ok(Ok(loaded)) => {
             page.capped = loaded.events.len() >= audit::MAX_ROWS as usize;
+            page.older_url = loaded
+                .events
+                .last()
+                .filter(|_| page.capped)
+                .and_then(|e| older_than(&e.time, q.period))
+                .map(|t| {
+                    let same = filter.query_string();
+                    vault_path(&vault, &format!("/audit?{same}&before={t}"))
+                });
             page.rows = loaded.events.iter().map(EventRow::from).collect();
             let notices = [loaded.unread_notice(), loaded.partial_notice()]
                 .into_iter()
@@ -491,10 +592,32 @@ pub(super) async fn page(
         }
         Ok(Err(u)) => page.unavailable = Some(u),
         Err(e) => {
-            return Err(load_problem(page.shell, &e, &vault));
+            return Err(load_problem(page.shell, &e, &vault, &filter));
         }
     }
     Ok(render(&page).into_response())
+}
+
+/// What the file is of, so that it says so without its name or the page: with
+/// no events in it as well.
+fn covers(vault: &str, q: &AuditQuery) -> String {
+    let end = q.period.end_or(crate::azure::secrets::now_ts());
+    let at = crate::dates::format_datetime;
+    let mut said = format!(
+        "Key Vault's log of {vault} from {} to {}",
+        at(end - q.period.range.seconds()),
+        at(end)
+    );
+    for (what, value) in [
+        ("item", &q.item),
+        ("operation", &q.operation),
+        ("person", &q.person),
+    ] {
+        if let Some(v) = value {
+            said.push_str(&format!(", {what} {v}"));
+        }
+    }
+    said
 }
 
 /// CSV of the same rows the page shows for these filters.
@@ -552,21 +675,27 @@ pub(super) async fn csv(
             return Ok((status, render(&page)).into_response());
         }
         Err(e) => {
-            return Err(load_problem(shell, &e, &vault));
+            return Err(load_problem(shell, &e, &vault, &filter));
         }
     };
-    let mut w = CsvWriter::with_header(&to_csv(&loaded.events), 128);
-    let capped = (loaded.events.len() >= audit::MAX_ROWS as usize).then(|| {
-        format!(
-            "Only the newest {} events are here. Pick a shorter time range or add a filter to export the rest",
-            audit::MAX_ROWS
-        )
-    });
+    let mut w = CsvWriter::with_header(&to_csv(&loaded.events), 256);
+    let capped = loaded
+        .events
+        .last()
+        .filter(|_| loaded.events.len() >= audit::MAX_ROWS as usize)
+        .map(|e| {
+            format!(
+                "Only the newest {} events of this time are here, back to {}. For older ones, set Up to to an earlier day, or select Older events on the page and download again",
+                audit::MAX_ROWS,
+                EventRow::from(e).time
+            )
+        });
     for (status, notice) in [
         ("NOT READ", capped),
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
         ("FIRST EVENT", loaded.since_notice()),
+        ("PERIOD", Some(covers(&vault, &q))),
     ] {
         let Some(note) = notice else { continue };
         w.raw(status);

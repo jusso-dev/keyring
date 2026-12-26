@@ -243,6 +243,12 @@ impl Range {
             Self::Month => 30,
         }
     }
+    pub(crate) fn seconds(self) -> i64 {
+        match self {
+            Self::Hour => 3_600,
+            _ => i64::from(self.days()) * 86_400,
+        }
+    }
     /// ISO 8601 duration for the API's `timespan` parameter.
     pub fn iso(self) -> &'static str {
         match self {
@@ -254,11 +260,58 @@ impl Range {
     }
 }
 
+/// The time that a query is about: as long as [`Range`], up to now or to `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    pub range: Range,
+    /// Unix seconds. What is from then or later is left out.
+    pub end: Option<i64>,
+}
+
+impl From<Range> for Period {
+    fn from(range: Range) -> Self {
+        Self { range, end: None }
+    }
+}
+
+impl Period {
+    /// Where it starts, in KQL. Fixed text and a time that Keyring wrote.
+    pub(crate) fn start_kql(self) -> String {
+        match self.end {
+            None => format!("ago({})", self.range.kql()),
+            Some(t) => format!(
+                "datetime({}) - {}",
+                crate::dates::rfc3339(t),
+                self.range.kql()
+            ),
+        }
+    }
+
+    /// The API's `timespan`: a duration up to now, or two times.
+    pub fn iso(self) -> String {
+        match self.end {
+            None => self.range.iso().to_owned(),
+            Some(t) => {
+                let start = t - self.range.seconds();
+                format!(
+                    "{}/{}",
+                    crate::dates::rfc3339(start),
+                    crate::dates::rfc3339(t)
+                )
+            }
+        }
+    }
+
+    pub(crate) fn end_or(self, now: i64) -> i64 {
+        self.end.unwrap_or(now)
+    }
+}
+
 /// Filters, already checked. Build with [`AuditQuery::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditQuery {
     pub vault: String,
-    pub range: Range,
+    pub period: Period,
     /// Item name (secret, certificate or key), exact match.
     pub item: Option<String>,
     /// Key Vault operation name, from [`OPERATIONS`] only.
@@ -282,7 +335,7 @@ pub(crate) fn is_person(s: &str) -> bool {
 impl AuditQuery {
     pub fn new(
         vault: &str,
-        range: Range,
+        period: impl Into<Period>,
         item: &str,
         operation: &str,
         person: &str,
@@ -304,7 +357,7 @@ impl AuditQuery {
         }
         Ok(Self {
             vault: vault.to_owned(),
-            range,
+            period: period.into(),
             item: (!item.is_empty()).then(|| item.to_owned()),
             operation: (!operation.is_empty()).then(|| operation.to_owned()),
             person: (!person.is_empty()).then(|| person.to_owned()),
@@ -323,8 +376,8 @@ impl AuditQuery {
         q.push_str(&format!("let who = {};\n", lit(&self.person)));
         q.push_str(&kv_vault_events_kql(
             resource_specific,
-            self.range.kql(),
-            self.before,
+            &self.period.start_kql(),
+            self.before.into_iter().chain(self.period.end).min(),
         ));
         q.push_str("let events = vaultEvents\n");
         q.push_str(kv_event_fields_kql(resource_specific));
@@ -348,23 +401,24 @@ pub(crate) const WHO_MATCHES_KQL: &str =
     "Who contains who or (strlen(who) >= 8 and ObjectId contains who)";
 
 /// Shared KQL source header for Key Vault audit tables (`AZKVAuditLogs` or
-/// `AzureDiagnostics`). `prefix` is empty or `let <name> = `.
+/// `AzureDiagnostics`). `prefix` is empty or `let <name> = `, and `from` where
+/// the time starts, such as `ago(7d)`.
 pub(crate) fn kv_source_kql(
     prefix: &str,
     resource_specific: bool,
-    range: &str,
+    from: &str,
     vault_filter: &str,
 ) -> String {
     if resource_specific {
         format!(
             "{prefix}AZKVAuditLogs\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}\n\
              | where {vault_filter}\n"
         )
     } else {
         format!(
             "{prefix}AzureDiagnostics\n\
-             | where TimeGenerated > ago({range})\n\
+             | where TimeGenerated > {from}\n\
              | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
              | where {vault_filter}\n"
         )
@@ -477,10 +531,10 @@ pub(crate) fn kv_caller_claims_kql(resource_specific: bool, with_client_ip: bool
 }
 
 /// Shared KQL `let vaultEvents = ...;` preamble for single-vault caller
-/// queries. `before` (Unix seconds) leaves out what is no older.
+/// queries, from `from` on. `before` (Unix seconds) leaves out what is no older.
 pub(crate) fn kv_vault_events_kql(
     resource_specific: bool,
-    range: &str,
+    from: &str,
     before: Option<i64>,
 ) -> String {
     let mut vault_filter = if resource_specific {
@@ -495,12 +549,7 @@ pub(crate) fn kv_vault_events_kql(
         ));
     }
     vault_filter.push(';');
-    kv_source_kql(
-        "let vaultEvents = ",
-        resource_specific,
-        range,
-        &vault_filter,
-    )
+    kv_source_kql("let vaultEvents = ", resource_specific, from, &vault_filter)
 }
 
 /// What one table has of a vault's log.
@@ -514,7 +563,8 @@ pub(crate) trait LogPart: Sized {
     fn mark_part(&mut self);
 }
 
-/// One workspace's log of one vault, for a query of the last `days`.
+/// One workspace's log of one vault, for a query of the `days` up to `end`
+/// (Unix seconds).
 ///
 /// A diagnostic setting sends to one of two tables, and changing which leaves
 /// everything before in the other. So when the table it names now doesn't go
@@ -526,24 +576,23 @@ pub(crate) trait LogPart: Sized {
 /// the answer, as an empty log would be taken for one nobody is in.
 pub(crate) async fn both_tables<A: LogPart, F>(
     resource_specific: bool,
-    days: u32,
+    (days, end): (u32, i64),
     until: tokio::time::Instant,
     ask: impl Fn(bool, Option<i64>) -> F,
 ) -> Result<A, AzureError>
 where
     F: Future<Output = Result<A, AzureError>>,
 {
-    let now = crate::azure::secrets::now_ts();
     let first = ask(resource_specific, None).await;
     let before = match &first {
         // A quiet day is common, and a change of table within it isn't.
         Ok(a) if a.oldest().is_empty() && days <= 1 => return first,
-        Ok(a) if a.oldest().is_empty() => now,
-        Ok(a) => match starts_late(a.oldest(), days, now) {
+        Ok(a) if a.oldest().is_empty() => end,
+        Ok(a) => match starts_late(a.oldest(), days, end) {
             Some(t) => t,
             None => return first,
         },
-        Err(e) if super::used_by::is_missing_table(e) => now,
+        Err(e) if super::used_by::is_missing_table(e) || super::used_by::is_other_plan(e) => end,
         Err(_) => return first,
     };
     let earlier = tokio::time::timeout_at(until, ask(!resource_specific, Some(before))).await;
@@ -551,7 +600,13 @@ where
     let empty = |a: &A| a.oldest().is_empty() && !a.is_part();
     match (first, earlier) {
         (Ok(a), Ok(Ok(b))) if !empty(&b) => Ok(a.after(b)),
-        (Err(_), Ok(Ok(b))) if !empty(&b) => Ok(b),
+        (Err(e), Ok(Ok(mut b))) if !empty(&b) => {
+            if super::used_by::is_other_plan(&e) {
+                b.mark_part();
+            }
+            Ok(b)
+        }
+        (Err(e), _) if super::used_by::is_other_plan(&e) => Err(e),
         (Ok(mut a), other) if !a.oldest().is_empty() => {
             let nothing_there = match other {
                 Ok(Ok(_)) => true,
@@ -898,13 +953,13 @@ pub(crate) struct VaultSummary {
     pub(crate) newest: String,
 }
 
-/// Where a log that starts at `oldest` leaves part of the last `days` out:
-/// the day it starts. `None` when it covers them, near enough, or when there
-/// is nothing to go by.
-pub(crate) fn starts_late(oldest: &str, days: u32, now: i64) -> Option<i64> {
+/// Where a log that starts at `oldest` leaves part of the `days` up to `end`
+/// out: the day it starts. `None` when it covers them, near enough, or when
+/// there is nothing to go by.
+pub(crate) fn starts_late(oldest: &str, days: u32, end: i64) -> Option<i64> {
     const DAY: i64 = 86_400;
     let first = crate::dates::parse_rfc3339(oldest, true)?;
-    (first > now - i64::from(days) * DAY + DAY).then_some(first)
+    (first > end - i64::from(days) * DAY + DAY).then_some(first)
 }
 
 pub(crate) struct EventCols {
@@ -1060,7 +1115,10 @@ pub async fn query(
 ) -> Result<VaultLog, AzureError> {
     let answer = both_tables(
         workspace.resource_specific,
-        q.range.days(),
+        (
+            q.period.range.days(),
+            q.period.end_or(crate::azure::secrets::now_ts()),
+        ),
         tokio::time::Instant::now() + EARLIER_LIMIT,
         |resource_specific, before| {
             let q = AuditQuery {
@@ -1074,7 +1132,7 @@ pub async fn query(
                     loganalytics_url,
                     &workspace.resource_id,
                     q.kql(resource_specific),
-                    q.range.iso(),
+                    &q.period.iso(),
                 )
                 .await
                 .map(parse_events)
@@ -1169,6 +1227,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_period_ends_now_or_where_it_is_told_to() {
+        let end = crate::dates::parse_rfc3339("2026-12-01T00:00:00Z", false);
+        for (range, end, start, iso) in [
+            (Range::Week, None, "ago(7d)", "P7D"),
+            (
+                Range::Hour,
+                end,
+                "datetime(2026-12-01T00:00:00Z) - 1h",
+                "2026-11-30T23:00:00Z/2026-12-01T00:00:00Z",
+            ),
+            (
+                Range::Month,
+                end,
+                "datetime(2026-12-01T00:00:00Z) - 30d",
+                "2026-11-01T00:00:00Z/2026-12-01T00:00:00Z",
+            ),
+        ] {
+            let p = Period { range, end };
+            assert_eq!((p.start_kql().as_str(), p.iso().as_str()), (start, iso));
+        }
+        // The other table's part of the log ends at whichever comes first.
+        let mut q = AuditQuery::new(
+            "kv-a",
+            Period {
+                range: Range::Week,
+                end,
+            },
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+        for (before, says) in [
+            (None, "< datetime(2026-12-01T00:00:00Z)"),
+            (end.map(|t| t - 86_400), "< datetime(2026-11-30T00:00:00Z)"),
+            (end.map(|t| t + 86_400), "< datetime(2026-12-01T00:00:00Z)"),
+        ] {
+            q.before = before;
+            let k = q.kql(true);
+            assert!(k.contains(says), "{k}");
+            assert_eq!(k.matches("TimeGenerated <").count(), 1, "{k}");
+        }
+    }
+
     /// Runs [`both_tables`] with an answer for each table, as the time of its
     /// first event. Gives the answer and what was asked.
     async fn asked(
@@ -1179,7 +1282,7 @@ mod tests {
         let answers = std::sync::Mutex::new((Some(now), other));
         let got = both_tables(
             true,
-            30,
+            (30, crate::azure::secrets::now_ts()),
             tokio::time::Instant::now() + std::time::Duration::from_millis(40),
             |resource_specific, before| {
                 asked.lock().unwrap().push((resource_specific, before));

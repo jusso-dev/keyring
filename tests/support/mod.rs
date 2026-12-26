@@ -721,6 +721,8 @@ pub(crate) struct ArmState {
     pub audit_raw: Mutex<Vec<serde_json::Value>>,
     /// Make Log Analytics answer 403.
     pub audit_forbidden: Mutex<bool>,
+    /// The log's table is on a plan that this API doesn't query.
+    pub audit_other_plan: Mutex<bool>,
     /// Status to answer for one workspace, keyed by the end of its
     /// resource ID (for example `/workspaces/logs-b`). 400 answers the way
     /// Log Analytics does when the queried table doesn't exist yet.
@@ -1499,6 +1501,7 @@ pub(crate) async fn start_arm() -> MockArm {
         audit_rows: Mutex::new(Vec::new()),
         audit_raw: Mutex::new(Vec::new()),
         audit_forbidden: Mutex::new(false),
+        audit_other_plan: Mutex::new(false),
         audit_fail_workspace: Mutex::new(Vec::new()),
         used_by_partial: Mutex::new(false),
         used_by_no_summary: Mutex::new(false),
@@ -1706,6 +1709,13 @@ async fn arm_fallback(
                 json!({"error": {"code": code, "message": "x"}}),
             );
         }
+        if *s.audit_other_plan.lock().unwrap() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": {"code": "BadArgumentError", "message": "x",
+                    "innererror": {"code": "UnsupportedApiQueryValidationError", "message": "x"}}}),
+            );
+        }
         if *s.audit_forbidden.lock().unwrap() {
             return json_response(
                 StatusCode::FORBIDDEN,
@@ -1892,8 +1902,15 @@ fn answer_keyring(
         .split(", ")
         .map(str::to_owned)
         .collect();
+    let end = before(query);
+    let in_time = |r: &Vec<(&'static str, serde_json::Value)>| {
+        let time = r.iter().find(|(k, _)| *k == "TimeGenerated");
+        let time = time.and_then(|(_, v)| v.as_str()).unwrap_or_default();
+        end.is_none_or(|t| time < t)
+    };
     let out: Vec<serde_json::Value> = rows
         .iter()
+        .filter(|r| in_time(r))
         .filter(|r| {
             r.iter().any(|(k, v)| {
                 *k == "Vault" && v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(&vault))

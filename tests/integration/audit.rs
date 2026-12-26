@@ -180,7 +180,11 @@ async fn item_history_and_csv_match() {
     );
     let csv = body_text(res).await;
     let lines: Vec<_> = csv.lines().collect();
-    assert_eq!(lines.len(), 3, "header plus the two visible rows");
+    assert_eq!(
+        lines.len(),
+        4,
+        "header, the two visible rows and the period"
+    );
     assert_eq!(
         lines[1],
         "2026-11-09T10:00:00Z,alex@example.com,Viewed secret value,SecretGet,db-password,Allowed,OK,203.0.113.5"
@@ -206,6 +210,116 @@ async fn item_history_links_back_to_the_item() {
         .page("/v/kv-test/audit?item=db-password&range=30d&from=bogus")
         .await;
     assert!(!html.contains("href=\"/v/kv-test/secrets/db-password\""));
+}
+
+/// More events than one page has: each page leads to the ones before it, until
+/// every one has been shown, though several happened in the same second.
+#[tokio::test]
+async fn every_event_can_be_reached() {
+    let w = support::world().await;
+    setup(&w);
+    let base = keyring::dates::parse_iso_date("2026-11-09").unwrap();
+    *w.arm.state.audit_rows.lock().unwrap() = (0..1200i64)
+        .map(|n| {
+            let time = keyring::dates::rfc3339(base + n / 3);
+            let (item, who) = (format!("s{n}-x"), "alex@example.com");
+            [time.as_str(), who, "SecretGet", &item, "OK", "203.0.113.7"].map(str::to_owned)
+        })
+        .collect();
+    let mut url = "/v/kv-test/audit?range=30d&person=alex&until=2026-11-30".to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let (status, html) = w.page(&url).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        pages += 1;
+        seen.extend((0..1200).filter(|n| html.contains(&format!(">s{n}-x<"))));
+        assert_eq!(html.contains("Newest events</a>"), pages > 1, "{url}");
+        // The file is of the same events as the page.
+        let csv_url = html.split("/audit.csv?").nth(1).unwrap();
+        let csv_url = csv_url.split('"').next().unwrap().replace("&#38;", "&");
+        let csv = body_text(w.get(&format!("/v/kv-test/audit.csv?{csv_url}")).await).await;
+        let first = html
+            .split(">s")
+            .nth(1)
+            .unwrap()
+            .split("-x<")
+            .next()
+            .unwrap();
+        assert!(
+            csv.lines().nth(1).unwrap().contains(&format!("s{first}-x")),
+            "{csv}"
+        );
+        let Some(older) = html
+            .split("\">Older events</a>")
+            .next()
+            .filter(|h| *h != html)
+        else {
+            break;
+        };
+        let older = older.rsplit("href=\"").next().unwrap();
+        url = older.replace("&#38;", "&");
+        assert!(
+            url.contains("person=alex") && url.contains("until=2026-11-30"),
+            "{url}"
+        );
+    }
+    assert_eq!((pages, seen.len()), (3, 1200));
+}
+
+/// A month that has gone by can be asked for, and the file says what it is of.
+#[tokio::test]
+async fn an_earlier_month_can_be_asked_for() {
+    let w = support::world().await;
+    setup(&w);
+    let asked = |from: &str| {
+        let all = w.arm.state.audit_queries.lock().unwrap().clone();
+        assert!(all.iter().all(|q| q.contains(from)), "{from}: {all:#?}");
+        w.arm.state.audit_queries.lock().unwrap().clear();
+        !all.is_empty()
+    };
+    let csv = "/v/kv-test/audit.csv?item=db&range=30d&until=2026-11-30";
+    let text = body_text(w.get(csv).await).await;
+    assert!(
+        text.contains("PERIOD,\"Key Vault's log of kv-test from 1 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, item db\""),
+        "{text}"
+    );
+    assert!(asked(
+        "| where TimeGenerated > datetime(2026-12-01T00:00:00Z) - 30d\n"
+    ));
+    // Up to a day that isn't over yet is up to now.
+    w.page("/v/kv-test/audit?range=30d&until=2199-01-01").await;
+    assert!(asked("| where TimeGenerated > ago(30d)\n"));
+    let (status, html) = w.page("/v/kv-test/audit?until=2026-13-01").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("id=\"until-error\""), "{html}");
+    assert!(!asked(""));
+    // The two logs keep the filters that both have.
+    let (_, html) = w
+        .page("/v/kv-test/audit?item=db&range=7d&until=2026-11-30")
+        .await;
+    // Without Keyring's own table there is no other log to go to.
+    assert!(!html.contains("audit/keyring"), "{html}");
+}
+
+/// A table on another plan isn't an Azure error that goes away.
+#[tokio::test]
+async fn a_table_on_the_basic_plan_is_said_to_be() {
+    let w = support::world().await;
+    setup(&w);
+    w.kv.state.put("db-password", "x");
+    *w.arm.state.audit_other_plan.lock().unwrap() = true;
+    let (status, html) = w.page("/v/kv-test/audit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Its plan in Log Analytics is Basic or Auxiliary"),
+        "{html}"
+    );
+    let (_, html) = w.page("/audit?report=reads").await;
+    assert!(html.contains("on the Basic or Auxiliary plan"), "{html}");
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    assert!(html.contains("on the Basic or Auxiliary plan"), "{html}");
+    assert!(!html.contains("Refresh the page to try again"), "{html}");
 }
 
 fn two_workspaces() -> serde_json::Value {
@@ -242,7 +356,7 @@ async fn workspaces_that_cannot_be_read_are_reported() {
     );
     let csv = body_text(w.get("/v/kv-test/audit.csv").await).await;
     let lines: Vec<_> = csv.lines().collect();
-    assert_eq!(lines.len(), 3, "{csv}");
+    assert_eq!(lines.len(), 4, "{csv}");
     assert!(
         lines[2].starts_with("NOT READ,\"1 of 2 Log Analytics workspaces"),
         "{}",

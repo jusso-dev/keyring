@@ -20,7 +20,7 @@
 {% endcall %}
 </div>
 {% endif %}
-{% if keyring_activity %}<nav aria-label="Audit views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/audit" aria-current="page">Key Vault's log</a> <a href="{{ shell.vault_prefix() }}/audit/keyring">Keyring activity</a></p></nav>{% endif %}
+{% if keyring_activity %}<nav aria-label="Audit views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/audit" aria-current="page">Key Vault's log</a> <a href="{{ keyring_url }}">Keyring activity</a></p></nav>{% endif %}
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
@@ -29,6 +29,7 @@
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for r in ranges %}<option value="{{ r.slug() }}"{% if *r == range %} selected{% endif %}>{{ r.label() }}</option>{% endfor %}
     </select></div>
+  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
   <div class="fpill"><label for="item">Item</label><input id="item" name="item" type="text" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}></div>
   <div class="fpill"><label for="operation">Action</label><select id="operation" name="operation"{% call ui::aria("operation") %}{% endcall %}>
       <option value="">Any</option>
@@ -39,6 +40,7 @@
     <button type="submit" class="button-secondary">Apply</button>
   </div>
   {% if unavailable.is_none() && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
+  {% let field_name = "until" %}{% include "_field_error.html" %}
   {% let field_name = "item" %}{% include "_field_error.html" %}
   {% let field_name = "operation" %}{% include "_field_error.html" %}
   {% let field_name = "person" %}{% include "_field_error.html" %}
@@ -46,6 +48,7 @@
 
 {% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}
 {% if let Some(s) = since %}<p class="notice">{{ s }}</p>{% endif %}
+{% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
 {% if is_no_logging() %}
 <div class="empty-state">
   <p><strong>This vault isn't sending its audit logs anywhere Keyring can read.</strong></p>
@@ -63,15 +66,21 @@
   <p>It may have been deleted, or be in another tenant. Keyring can't show who did what in the vault until its diagnostic setting names one that Keyring can reach.</p>
   <p class="hint"><strong>What to ask for:</strong> ask your admin to point the diagnostic setting on {{ vault }} at a workspace that exists.</p>
 </div>
+{% elif is_other_plan() %}
+<div class="empty-state">
+  <p><strong>This vault's logs are in a table that Keyring can't query.</strong></p>
+  <p>Its plan in Log Analytics is Basic or Auxiliary, which only the workspace's own search reads.</p>
+  <p class="hint"><strong>What to ask for:</strong> ask whoever runs the workspace to put the table that Key Vault logs to on the Analytics plan.</p>
+</div>
 {% elif is_no_workspace_access() %}
 <div class="empty-state">
   <p><strong>This vault's logs go to a Log Analytics workspace you can't read.</strong></p>
   <p class="hint"><strong>What to ask for:</strong> the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.</p>
 </div>
 {% elif rows.is_empty() && errors.is_empty() %}
-<div class="empty-state"><p>{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range or fewer filters. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
-{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events. Narrow the filters to see older ones.</p>{% endif %}
+{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} <a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
 <p class="toolbar-meta"><strong>{{ rows.len() }} event{% if rows.len() != 1 %}s{% endif %}</strong></p>
 {% call ui::table_wrap("audit-caption") %}
 <table class="ledger one-line">

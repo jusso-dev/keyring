@@ -207,11 +207,31 @@ async fn explains_when_the_workspace_cant_be_read() {
 async fn caps_at_500_rows() {
     let w = world().await;
     *w.arm.state.keyring_rows.lock().unwrap() = (0..600)
-        .map(|_| event("kv-test", "secret.reveal", "success"))
+        .map(|n| {
+            let mut e = event("kv-test", "secret.reveal", "success");
+            let at = keyring::dates::rfc3339(1_790_000_000 - n);
+            e.iter_mut().find(|(k, _)| *k == "TimeGenerated").unwrap().1 = at.into();
+            e
+        })
         .collect();
-    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    let (_, html) = w.page("/v/kv-test/audit/keyring?person=alex").await;
     assert!(html.contains("Showing the 500 most recent events"));
     assert_eq!(html.matches("<th scope=\"row\">").count(), 500);
+    let older = html.split("\">Older events</a>").next().unwrap();
+    let older = older
+        .rsplit("href=\"")
+        .next()
+        .unwrap()
+        .replace("&#38;", "&");
+    assert!(older.contains("person=alex"), "{older}");
+    let (_, html) = w.page(&older).await;
+    assert_eq!(html.matches("<th scope=\"row\">").count(), 101);
+    // The other log keeps the filters that it has as well.
+    let (_, html) = w
+        .page("/v/kv-test/audit/keyring?item=db&range=7d&until=2026-11-30&action=secret.reveal")
+        .await;
+    let vaults = "href=\"/v/kv-test/audit?range=7d&#38;item=db&#38;until=2026-11-30\"";
+    assert!(html.contains(vaults), "{html}");
 }
 
 #[tokio::test]

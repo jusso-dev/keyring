@@ -413,10 +413,32 @@ async fn too_many_rows_are_capped_with_a_note() {
         .collect();
     w.arm.state.workspace_events.lock().unwrap()[0].1 = many;
     let (_, html) = w.page("/audit?report=reads").await;
-    assert!(html.contains("Showing the first 500 rows"));
+    assert!(html.contains("Showing the 500 most recent events."));
     assert_eq!(html.matches("<td class=\"cell-time\">").count(), 500);
+    let older = html.split("\">Older events</a>").next().unwrap();
+    let older = older
+        .rsplit("href=\"")
+        .next()
+        .unwrap()
+        .replace("&#38;", "&");
+    assert!(
+        older.starts_with("/audit?report=reads&range=7d&"),
+        "{older}"
+    );
+    let (_, html) = w.page(&older).await;
+    // The 21 that were left (one is of the other vault), and the oldest of the
+    // page before once more.
+    assert_eq!(html.matches("<td class=\"cell-time\">").count(), 22);
+    assert!(html.contains("Newest events</a>") && !html.contains("Older events</a>"));
+    let (_, html) = w.page("/audit?report=reads&until=2026-11-08").await;
+    assert_eq!(
+        html.matches("<td class=\"cell-time\">").count(),
+        0,
+        "{html}"
+    );
+    assert!(html.contains("name=\"until\" type=\"date\" value=\"2026-11-08\""));
     let csv = body_text(w.get("/audit.csv?report=reads").await).await;
-    assert!(csv.contains("NOT READ,Only the first 500 rows are included"));
+    assert!(csv.contains("NOT READ,\"Only the first 500 rows are included"));
 }
 
 #[tokio::test]

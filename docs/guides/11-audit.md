@@ -25,9 +25,13 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    ![A vault's audit page.](../images/screenshots/audit.png)
 
-2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 30 days**), **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
+2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 30 days**), **Up to**, **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
 
-3. Select **Download CSV** for the events shown.
+   **Up to** is the last day to show. For November, pick **Last 30 days** and up to 30 November. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
+
+   With more than 500 events, **Older events** leads to the ones before those shown, and **Newest events** back.
+
+3. Select **Download CSV** for the events shown. Its last line says which vault, time and filters it is of.
 
 ### See who used one item
 
@@ -53,7 +57,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
    | **Refused requests** | Requests Key Vault refused, counted by person and vault |
    | **Activity by one person** | Everything one person did. Fill in **Person** |
 
-8. Pick **When** and select **Run report**. Select **Download CSV** to save it.
+8. Pick **When**, and **Up to** for a time that has gone by, and select **Run report**. Select **Download CSV** to save it.
 
    A report reads every vault you can see, up to the first 100 by name, and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 30 days.
 
@@ -80,7 +84,8 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 | You can't read the workspace | "This vault's logs go to a Log Analytics workspace you can't read." Ask for Log Analytics Reader on it |
 | You can't read Keyring's own table | "Keyring's own audit events go to a Log Analytics workspace you can't read." |
 | Log Analytics consent is missing | **Your organisation needs to approve Keyring** on the audit page only |
-| More than 500 events | "Showing the 500 most recent events. Narrow the filters to see older ones." |
+| More than 500 events | "Showing the 500 most recent events", with **Older events** for the ones before. A report counted by person has no older ones to go to: pick a shorter time |
+| The vault's log is in a table on the Basic or Auxiliary plan | "This vault's logs are in a table that Keyring can't query." On the Analytics plan it can |
 
 ## What is recorded
 

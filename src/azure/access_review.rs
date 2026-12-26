@@ -72,7 +72,7 @@ impl ReviewQuery {
             .join(", ");
         q.push_str(&kv_vault_events_kql(
             resource_specific,
-            &format!("{DAYS}d"),
+            &format!("ago({DAYS}d)"),
             self.before,
         ));
         let item_expr = if resource_specific {
@@ -275,7 +275,7 @@ pub async fn query(
 ) -> Result<Answer, AzureError> {
     super::audit::both_tables(
         workspace.resource_specific,
-        DAYS,
+        (DAYS, crate::azure::secrets::now_ts()),
         until,
         |resource_specific, before| {
             let q = ReviewQuery {

@@ -143,6 +143,8 @@ pub(crate) fn filter_forms(html: &str, typed: &str) -> Vec<FilterForm> {
                         let picks = match tag.get("type").unwrap_or("text") {
                             "hidden" => continue,
                             "checkbox" | "radio" => value,
+                            // A browser sends nothing else from one of these.
+                            "date" => "2026-11-30".to_owned(),
                             _ => typed.to_owned(),
                         };
                         fields.push((name.to_owned(), vec![picks]));
