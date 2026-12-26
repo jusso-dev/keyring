@@ -851,6 +851,16 @@ Read as "make a new version". The primary button is the accent, never danger.
   focusable="false"`, and every number in one is in text beside it, so
   neither colour nor shape carries anything alone.
 
+### Emails
+
+- One layout for every kind (`templates/notify/notice.html`): a heading, the
+  sentences, the facts as a two-column table (labels in ink-2, as in
+  `dl.props`), a list of items when there are several, one link per line,
+  and a footer that says why it came. No pictures, no logo, no button: a
+  mail program may block them, and the words are enough.
+- Mail programs ignore stylesheets, so styles are inline. The colours are the
+  hex of the tokens above, and the sizes those of the ramp.
+
 ### Share picker
 
 - On the Share form only, `static/share.js` turns the "Share with" box into

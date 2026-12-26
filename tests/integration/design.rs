@@ -270,6 +270,40 @@ fn a_reports_preview_has_its_colour() {
     }
 }
 
+/// Emails can't use the stylesheet, so they spell the same tokens out.
+#[test]
+fn emails_have_the_designs_colours_and_sizes() {
+    let mail = include_str!("../../templates/notify/notice.html");
+    let hexes = regex::Regex::new("#[0-9a-f]{6}").unwrap();
+    let known: Vec<String> = tokens()
+        .values()
+        .map(|(_, colour)| {
+            let [r, g, b] = srgb(*colour);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        })
+        .collect();
+    let mut used = 0;
+    for colour in hexes.find_iter(mail) {
+        used += 1;
+        assert!(
+            known.iter().any(|k| k == colour.as_str()),
+            "{} isn't a colour of the design's",
+            colour.as_str()
+        );
+    }
+    assert!(used > 5, "only {used} colours read");
+    let sizes = regex::Regex::new(r"font-size:(\d+px);line-height:(\d+px)").unwrap();
+    let ramp = ["12px 16px", "14px 20px", "20px 28px"];
+    for s in sizes.captures_iter(mail) {
+        let size = format!("{} {}", &s[1], &s[2]);
+        assert!(ramp.contains(&size.as_str()), "{size} isn't in the ramp");
+    }
+    assert_eq!(
+        mail.matches("font-size").count(),
+        sizes.find_iter(mail).count()
+    );
+}
+
 /// Every file under `dir` with one of these extensions, as one string.
 fn sources(dir: &str, extensions: &[&str]) -> String {
     let mut out = String::new();
