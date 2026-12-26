@@ -428,6 +428,53 @@ mod tests {
         assert_eq!(a.newest, old);
     }
 
+    /// Whatever is joined with a part that was cut short is cut short, and an
+    /// identity that either log calls managed is.
+    #[test]
+    fn what_one_part_says_the_whole_says() {
+        for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+            let part = |incomplete| Answer {
+                incomplete,
+                ..Answer::default()
+            };
+            assert_eq!(part(a).after(part(b)).incomplete, a || b, "{a} {b}");
+            let seen = |managed| {
+                vec![Caller {
+                    managed,
+                    ..caller("o1", "", 1, "2026-11-20T00:00:00Z", "")
+                }]
+            };
+            assert_eq!(add(vec![seen(a), seen(b)])[0].managed, a || b, "{a} {b}");
+        }
+    }
+
+    /// A workspace gives [`MAX_CALLERS`] at most, so that many may be all
+    /// there were or not, and the page can't call it all of them.
+    #[test]
+    fn callers_left_out_are_never_passed_over() {
+        let some = |from: usize, n: usize| -> Vec<Caller> {
+            (from..from + n)
+                .map(|i| caller(&format!("o{i}"), "", 1, "2026-11-20T00:00:00Z", ""))
+                .collect()
+        };
+        let half = MAX_CALLERS / 2;
+        for (lists, listed, capped) in [
+            (vec![some(0, MAX_CALLERS - 1)], MAX_CALLERS - 1, false),
+            (vec![some(0, MAX_CALLERS)], MAX_CALLERS, true),
+            (vec![some(0, half), some(half, half)], MAX_CALLERS, false),
+            (
+                vec![some(0, half + 1), some(half + 1, half)],
+                MAX_CALLERS,
+                true,
+            ),
+            (vec![some(0, half), some(0, half)], half, false),
+        ] {
+            let lens: Vec<usize> = lists.iter().map(Vec::len).collect();
+            let (all, cut) = merge(lists);
+            assert_eq!((all.len(), cut), (listed, capped), "{lens:?}");
+        }
+    }
+
     /// Someone seen in two logs keeps every address and program, each once.
     #[test]
     fn one_caller_keeps_what_each_log_saw() {

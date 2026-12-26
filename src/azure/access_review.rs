@@ -325,6 +325,20 @@ mod tests {
         assert_eq!(a.vault_events, 4);
         assert_eq!(a.cut_at.unwrap().1, "c");
         assert_eq!(of(0, None).after(of(0, Some("c"))).cut_at.unwrap().1, "c");
+        for (one, two) in [(false, false), (false, true), (true, false)] {
+            let part = |incomplete, newest: &str| Answer {
+                incomplete,
+                newest: newest.into(),
+                ..Answer::default()
+            };
+            let a = part(one, "2026-11-20").after(part(two, "2026-11-01"));
+            assert_eq!(
+                (a.incomplete, a.newest.as_str()),
+                (one || two, "2026-11-20")
+            );
+            let a = part(one, "").after(part(two, "2026-11-01"));
+            assert_eq!(a.newest, "2026-11-01", "this half had nothing");
+        }
         let full = of(1, None).after(of(MAX_PER_ITEM + 1, None));
         let x = &full.items[&(SECRET.to_owned(), "x".to_owned())];
         assert_eq!((x.callers.len(), x.capped), (MAX_PER_ITEM, true));

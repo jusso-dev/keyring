@@ -1155,6 +1155,16 @@ fn rbac_boundaries_and_wildcard_data_actions() {
             "unrelated {unrelated:?} must not match Key Vault"
         );
     }
+    // One of many is enough, wherever it is in the list.
+    let storage = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read";
+    let read = "Microsoft.KeyVault/vaults/secrets/getSecret/action";
+    for both in [[storage, read], [read, storage]] {
+        assert!(def(&both, &[]).has_key_vault_data_actions(), "{both:?}");
+        assert!(
+            !def(&both, &[read]).has_key_vault_data_actions(),
+            "{both:?}"
+        );
+    }
     // Wildcard role whose Key Vault access is completely excluded by notDataActions
     // must NOT be classified as having Key Vault data actions.
     assert!(

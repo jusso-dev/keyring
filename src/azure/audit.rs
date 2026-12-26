@@ -1064,6 +1064,24 @@ mod tests {
 
     /// Microsoft's own example of a setting that sends logs everywhere but to
     /// Log Analytics has a workspace with no ID.
+    /// Two halves of a log are partial when either is, and start where the
+    /// earlier one does.
+    #[test]
+    fn an_earlier_log_goes_behind() {
+        for (a, b) in [(false, false), (false, true), (true, false), (true, true)] {
+            let part = |partial, oldest: &str| VaultLog {
+                partial,
+                oldest: oldest.into(),
+                ..VaultLog::default()
+            };
+            let whole = part(a, "2026-11-20").after(part(b, "2026-11-01"));
+            assert_eq!(
+                (whole.partial, whole.oldest.as_str()),
+                (a || b, "2026-11-01")
+            );
+        }
+    }
+
     #[test]
     fn a_blank_workspace_isnt_one() {
         let read = |workspace: Value| {

@@ -72,8 +72,10 @@ pub(crate) struct KvState {
     pub keys: Mutex<BTreeMap<String, super::keys::StoredKey>>,
     pub deleted_keys: Mutex<BTreeMap<String, super::keys::DeletedKey>>,
     pub key_creates: Mutex<Vec<serde_json::Value>>,
-    /// Answer this many requests with 429 before serving normally.
+    /// Answer this many requests with 429 before serving normally, asking for
+    /// [`Self::throttle_secs`] each time.
     pub throttle_next: Mutex<u32>,
+    pub throttle_secs: Mutex<u64>,
     /// Answer this many requests with 503 and `Retry-After: 0` first.
     pub unavailable_next: Mutex<u32>,
     /// Wait this long before answering each request, as a slow vault does.
@@ -632,7 +634,7 @@ async fn record(
             *t -= 1;
             let mut res = err(429, "Throttled");
             res.headers_mut()
-                .insert("retry-after", axum::http::HeaderValue::from_static("0"));
+                .insert("retry-after", (*s.throttle_secs.lock().unwrap()).into());
             return res;
         }
     }

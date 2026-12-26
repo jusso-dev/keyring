@@ -117,6 +117,21 @@ async fn throttling_is_retried() {
     assert!(!html.contains("couldn't be read"));
 }
 
+/// A busy vault says how long to leave it, and asking again sooner makes it
+/// busier.
+#[tokio::test]
+async fn a_busy_vault_is_left_for_as_long_as_it_asks() {
+    let w = support::world().await;
+    w.kv.state.put("a", "x");
+    *w.kv.state.throttle_secs.lock().unwrap() = 1;
+    *w.kv.state.throttle_next.lock().unwrap() = 1;
+    let start = std::time::Instant::now();
+    let (status, _) = w.page("/v/kv-test/secrets/a").await;
+    assert_eq!(status, StatusCode::OK);
+    let took = start.elapsed();
+    assert!(took >= std::time::Duration::from_secs(1), "{took:?}");
+}
+
 #[tokio::test]
 async fn a_read_briefly_unavailable_is_retried() {
     let w = support::world().await;

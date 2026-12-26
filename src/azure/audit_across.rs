@@ -728,6 +728,44 @@ mod tests {
                 result_type: String::new(),
             },
         };
+        // Two workspaces that both gave all they had can still be too many.
+        let max = MAX_ROWS as usize;
+        let events = |from: usize, n: usize| {
+            let at = |i| ev(&format!("2026-11-01T00:00:00.{i:03}Z"));
+            Answer::Events((from..from + n).map(at).collect())
+        };
+        let refusals = |from: usize, n: usize| {
+            let by = |i| Refusal {
+                who: format!("p{i}"),
+                ..refusal(1, "2026-11-01", "SecretGet")
+            };
+            Answer::Refusals((from..from + n).map(by).collect())
+        };
+        for (one, two, cut) in [
+            ((0, max - 1), (0, max - 1), false),
+            ((0, max / 2), (max / 2, max / 2), false),
+            ((0, max / 2 + 1), (max / 2 + 1, max / 2), true),
+            ((0, max), (0, 1), true),
+        ] {
+            let (a, b) = (events(one.0, one.1), events(two.0, two.1));
+            assert_eq!(merge(vec![a, b], false).1, cut, "{one:?} {two:?}");
+            let (a, b) = (refusals(one.0, one.1), refusals(two.0, two.1));
+            assert_eq!(merge(vec![a, b], true).1, cut, "{one:?} {two:?}");
+        }
+        // Azure gives one vault's ID in more than one case.
+        let shouted = Refusal {
+            vault_id: KV_A.to_uppercase(),
+            ..refusal(1, "2026-11-01", "SecretGet")
+        };
+        let both = vec![
+            Answer::Refusals(vec![refusal(1, "2026-11-01", "SecretGet")]),
+            Answer::Refusals(vec![shouted]),
+        ];
+        let Answer::Refusals(r) = merge(both, true).0 else {
+            panic!()
+        };
+        assert_eq!(r.len(), 1);
+
         let many: Vec<VaultEvent> = (0..MAX_ROWS).map(|_| ev("2026-11-01")).collect();
         let (a, capped) = merge(
             vec![Answer::Events(many), Answer::Events(vec![ev("2026-11-09")])],
