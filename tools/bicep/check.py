@@ -8,7 +8,7 @@ a rule that nothing here breaks is an error, and the safe setups must come
 out safe. The same rules of the Terraform stacks are tested by
 infra/terraform/stacks/*/tests.
 
-Needs Bicep 0.49 or later, on the PATH or where the Azure CLI installs it.
+Needs Bicep 0.49 or later, where the Azure CLI installs it or on the PATH.
 No third-party Python.
 """
 
@@ -205,8 +205,9 @@ def literal(value: Any) -> str:
 
 
 def find_bicep() -> str:
+    # The Azure CLI's own first: CI pins that one, and runners have another.
     beside_the_cli = Path.home() / ".azure" / "bin" / "bicep"
-    found = shutil.which("bicep") or (str(beside_the_cli) if beside_the_cli.exists() else None)
+    found = str(beside_the_cli) if beside_the_cli.exists() else shutil.which("bicep")
     return found or sys.exit("Bicep isn't installed. `az bicep install` gets it.")
 
 

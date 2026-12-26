@@ -42,7 +42,7 @@ use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::batch::{self, Deadlines, Failure, Ran};
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::hints;
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::form::{MAX_KEY_TAG_NAME, MAX_TAGS, new_expiry, one_tag, value_len};
@@ -166,6 +166,8 @@ impl Op {
 #[derive(Default)]
 struct Posted {
     csrf: String,
+    /// See [`once_id`].
+    once: String,
     items: Vec<String>,
     op: String,
     tag_name: String,
@@ -193,6 +195,7 @@ impl Posted {
             let v = v.into_owned();
             match k.as_ref() {
                 "csrf" => p.csrf = v,
+                "once" => p.once = v,
                 "item" => p.items.push(v),
                 "op" => p.op = v,
                 "tag_name" => p.tag_name = v,
@@ -785,6 +788,8 @@ pub(crate) enum RowKind {
 #[template(path = "bulk/review.html")]
 struct ReviewPage {
     shell: Shell,
+    /// See [`once_id`].
+    once: String,
     vault: String,
     kind: Kind,
     change: String,
@@ -886,6 +891,7 @@ pub(crate) async fn review<K: Which>(
     }
     let page = render(&ReviewPage {
         shell,
+        once: once_id(&session, ""),
         vault,
         kind,
         change: op.describe(),
@@ -960,7 +966,7 @@ pub(crate) async fn apply<K: Which>(
     let Checked {
         vault,
         shell,
-        p,
+        mut p,
         op,
         names,
     } = checked(&state, &session, shell, kind, &vault, &body, now)?;
@@ -971,8 +977,15 @@ pub(crate) async fn apply<K: Which>(
             names.len(),
             kind.plural()
         );
+        p.once = once_id(&session, &p.once);
         return Err(fix_page(shell, vault, kind, p, names, "confirm_count", message).into());
     }
+    let see = match kind {
+        Kind::Secret => "See the secrets",
+        Kind::Certificate => "See the certificates",
+        Kind::Key => "See the keys",
+    };
+    let shell = spend_once(&session, &p.once, shell, (&kind.list_url(&vault), see))?;
 
     let api = Vault::new(&state, &session, &vault);
     let work_op = op.clone();
@@ -1053,6 +1066,9 @@ pub(crate) async fn apply<K: Which>(
         .iter()
         .filter(|r| !matches!(r.done, Done::Changed | Done::NoChange))
         .collect();
+    if changed + unknown == 0 {
+        session.0.release_form(&p.once);
+    }
     // The request's own event says how the change as a whole went.
     if !failed.is_empty() {
         let outcome = if changed == 0 && failed.iter().all(|r| r.done == Done::Denied) {

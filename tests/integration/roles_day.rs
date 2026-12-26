@@ -198,6 +198,44 @@ async fn agrees(w: &World, said: &str) {
     );
 }
 
+/// The page that says a role is on sends its form again on a reload, or on
+/// Back to it in Safari. A role that somebody has turned off stays off.
+#[tokio::test]
+async fn a_role_turned_off_isnt_turned_on_by_the_form_from_before() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.pim.live = Some(LivePim::default());
+        let schedule = format!(
+            "{VAULT}/providers/Microsoft.Authorization/roleEligibilitySchedules/{SECRETS_OFFICER}"
+        );
+        m.pim.eligible = vec![(VAULT.into(), SECRETS_USER.into(), schedule)];
+        let rules = pim_rules("PT8H", false, false, false);
+        m.pim.policies.insert(SECRETS_USER.into(), rules);
+    }
+    let (_, html) = w.page(PAGE).await;
+    let link = html.split("class=\"button\" href=\"").nth(1).unwrap();
+    let link = link.split('"').next().unwrap().replace("&#38;", "&");
+    let mut form = untouched_form(&w.page(&link).await.1, ACTIVATE);
+    form.retain(|(name, _)| name != "csrf");
+    let fields: Vec<_> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let on = || state(&w).0.on.len();
+    let res = w.post(ACTIVATE, &fields).await;
+    assert_eq!((res.status().as_u16(), on()), (200, 1));
+
+    change(&w, |p| p.on[0].from -= 600);
+    let off = [("role", SECRETS_USER), ("scope", VAULT)];
+    let res = w.post(DEACTIVATE, &off).await;
+    assert_eq!((res.status().as_u16(), on()), (303, 0));
+    let res = w.post(ACTIVATE, &fields).await;
+    assert_eq!(res.status().as_u16(), 409);
+    let html = body_text(res).await;
+    assert!(html.contains("This form was sent already"), "{html}");
+    assert!(html.contains("Open My access"), "{html}");
+    assert_eq!(on(), 0);
+}
+
 #[tokio::test]
 async fn a_long_day_of_roles_ends_where_pim_says() {
     let w = support::world().await;
@@ -213,8 +251,9 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
     }
     let r = &mut Rng::from_env(7);
     let mut did = std::collections::BTreeMap::<&str, usize>::new();
-    // An activation form somebody opened a while ago, and hasn't sent.
-    let mut left_open: Option<Vec<(String, String)>> = None;
+    // Activation forms open in three tabs, some for a while, each with
+    // whether PIM has taken it once.
+    let mut tabs: Vec<(Vec<(String, String)>, bool)> = Vec::new();
     for step in 0..600 {
         let now = now_unix();
         let (pim, eligible) = state(&w);
@@ -331,18 +370,26 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
                     continue;
                 }
                 let link = r.pick(&links).replace("&#38;", "&").replace("&amp;", "&");
-                let (status, html) = w.page(&link).await;
-                assert_eq!(status, 200, "{link}");
-                let mut form = untouched_form(&html, ACTIVATE);
-                form.retain(|(name, _)| name != "csrf");
-                left_open = Some(form);
+                // Now and then in two tabs.
+                for _ in 0..1 + r.usize(2) {
+                    let (status, html) = w.page(&link).await;
+                    assert_eq!(status, 200, "{link}");
+                    let mut form = untouched_form(&html, ACTIVATE);
+                    form.retain(|(name, _)| name != "csrf");
+                    if tabs.len() == 3 {
+                        tabs.remove(0);
+                    }
+                    tabs.push((form, false));
+                }
                 continue;
             }
             // And sends it, straight away or much later.
             _ => {
-                let Some(mut form) = left_open.clone() else {
+                if tabs.is_empty() {
                     continue;
-                };
+                }
+                let tab = r.usize(tabs.len());
+                let (mut form, spent) = tabs[tab].clone();
                 let get = |form: &[(String, String)], n: &str| {
                     form.iter().find(|(k, _)| k == n).unwrap().1.clone()
                 };
@@ -375,6 +422,8 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
                     ("eligible elsewhere", 422, "Your eligible roles changed")
                 } else if bad {
                     ("refused by the form", 422, "")
+                } else if spent {
+                    ("sent before", 409, "This form was sent already")
                 } else if on {
                     ("already on", 200, "This role is already on")
                 } else if pim.requests.iter().any(waits) {
@@ -408,6 +457,7 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
                 let more = after.on.len() - pim.on.len();
                 assert_eq!(more, usize::from(what == "on"), "{step}: {what}");
                 let more = after.requests.len() - pim.requests.len();
+                tabs[tab].1 |= more == 1;
                 assert_eq!(more, usize::from(matches!(what, "on" | "asked")), "{step}");
                 what
             }
@@ -417,6 +467,6 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
     }
     // By chance, another seed can miss one of the rarer ones.
     if std::env::var("PROPTEST_SEED").is_err() {
-        assert_eq!(did.len(), 15, "{did:?}");
+        assert_eq!(did.len(), 16, "{did:?}");
     }
 }

@@ -11,6 +11,7 @@
 {% call ui::error_summary(errors) %}{% endcall %}
 <form method="post" action="{{ shell.vault_prefix() }}/my-access/request" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="role" value="{{ role }}">
   <input type="hidden" name="back" value="{{ back }}">
   {%- if let Some((kind, name)) = item %}

@@ -15,6 +15,7 @@
 </details>
 <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/-/bulk{% if field == "confirm_count" %}/apply{% endif %}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  {% if field == "confirm_count" %}<input type="hidden" name="once" value="{{ p.once }}">{% endif %}
   <input type="hidden" name="op" value="{{ p.op }}">
   {% for n in names %}<input type="hidden" name="item" value="{{ n }}">
   {% endfor %}

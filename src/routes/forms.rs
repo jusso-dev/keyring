@@ -7,11 +7,55 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::routes::error::{PageError, Problem};
+use crate::auth::CurrentSession;
+use crate::azure::authz::is_guid;
+use crate::routes::error::{Halt, PageError, Problem};
 use crate::routes::lifecycle::Kind;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::is_valid_object_name;
+
+/// The one-use ID for a form that is answered with a page of its own, not a
+/// redirect. A browser sends such a form again on a reload of that page, and
+/// Safari on Back to it, and it would do its work again, over what others have
+/// changed since. A form shown again with an error is still the same one, so
+/// it keeps the ID it was `posted` with, unless that is spent.
+pub(crate) fn once_id(session: &CurrentSession, posted: &str) -> String {
+    if is_guid(posted) && !session.0.form_is_spent(posted) {
+        posted.to_owned()
+    } else {
+        crate::audit::new_uuid()
+    }
+}
+
+/// Spend the ID a form was `posted` with, just before the first thing it
+/// changes. When it is spent already, the page says so and leads to `see`, a
+/// path and what to call it. One that changed nothing gives it back with
+/// [`Session::release_form`]. A post with no ID came from no page of
+/// Keyring's, so no page will send it again.
+///
+/// [`Session::release_form`]: crate::auth::session::Session::release_form
+pub(crate) fn spend_once(
+    session: &CurrentSession,
+    posted: &str,
+    shell: Shell,
+    see: (&str, &'static str),
+) -> Result<Shell, Halt> {
+    if !is_guid(posted) || session.0.take_form(posted) {
+        return Ok(shell);
+    }
+    crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+    Err(PageError::new(
+        shell,
+        Problem::new(
+            StatusCode::CONFLICT,
+            "This form was sent already",
+            "Keyring took it the first time, and did nothing now. Not everything it asked for may have been done, so see how things are before you open it again.",
+        )
+        .leading_to(see.0, see.1),
+    )
+    .into())
+}
 
 /// Outcome of reading a bounded secret multipart file part (such as a `.env`,
 /// JSON, `.pfx` or `.pem` upload). The buffer is wiped on drop and across
@@ -114,7 +158,7 @@ pub(crate) fn stamp(shown: &impl serde::Serialize) -> String {
 }
 
 /// The page for a save whose [`stamp`] doesn't match any more.
-pub(crate) fn policy_changed(shell: Shell, what: &str, path: &str) -> crate::routes::error::Halt {
+pub(crate) fn policy_changed(shell: Shell, what: &str, path: &str) -> Halt {
     crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
     PageError::new(
         shell,

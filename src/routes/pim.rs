@@ -39,7 +39,7 @@ use crate::routes::access::Origin;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, NextStep, Offer, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, check_csrf, vault_path};
 
@@ -360,6 +360,9 @@ pub(super) struct ActivateQuery {
 pub(super) struct ActivateForm {
     #[serde(default)]
     csrf: String,
+    /// See [`once_id`].
+    #[serde(default)]
+    once: String,
     #[serde(default)]
     role: String,
     /// The eligibility the form showed. See [`Shown`].
@@ -631,6 +634,7 @@ pub(super) async fn activate_form(
     )
     .await?;
     let form = ActivateForm {
+        once: once_id(&session, ""),
         role: ready.eligibility.role.clone(),
         back: back.clone(),
         minutes: ready.max_minutes().min(60).to_string(),
@@ -774,10 +778,13 @@ pub(super) async fn activate(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(form): Form<ActivateForm>,
+    Form(mut form): Form<ActivateForm>,
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::MyAccess, &vault)?;
     let shell = check_csrf(&session, &vault, &form.csrf, shell)?;
+    // `once` is this post's, and the form's is for when it is shown again.
+    let once = form.once;
+    form.once = once_id(&session, &once);
     let back = safe_back(&vault, Some(&form.back));
     // Which eligibility the form showed. A post without one (or with one
     // that isn't a plain ARM value) can't say what the person agreed to,
@@ -848,6 +855,8 @@ pub(super) async fn activate(
         ticket_system: checked.ticket_system.as_deref(),
         ticket_number: checked.ticket_number.as_deref(),
     };
+    let mine = vault_path(&vault, "/my-access");
+    let shell = spend_once(&session, &once, shell, (&mine, "Open My access"))?;
     let sent = tokio::time::timeout(
         REQUEST_TIMEOUT,
         pim::activate(
@@ -858,6 +867,18 @@ pub(super) async fn activate(
         ),
     )
     .await;
+    // PIM said no, so the same form may be tried again.
+    if let Ok(Ok(pim::Answer {
+        outcome: Outcome::Refused,
+        ..
+    })) = &sent
+    {
+        session.0.release_form(&once);
+    } else if let Ok(Err(e)) = &sent
+        && !e.may_have_applied()
+    {
+        session.0.release_form(&once);
+    }
     let result = |outcome: Outcome, heading: &'static str, code: String| ResultPage {
         shell: shell.clone(),
         heading,

@@ -34,7 +34,7 @@ use crate::notify::access::{self, Request, SentTo, Taken};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, PageError, PageResult, Problem};
-use crate::routes::forms::FieldErrors;
+use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::pim::{OFFERED_NEEDS, is_offered_role, offered_name, role_for, safe_back};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, check_csrf, is_valid_object_name, vault_path};
@@ -126,6 +126,9 @@ pub(super) struct RequestQuery {
 pub(super) struct RequestForm {
     #[serde(default)]
     csrf: String,
+    /// See [`once_id`].
+    #[serde(default)]
+    once: String,
     #[serde(default)]
     role: String,
     /// `vault` or `item`.
@@ -148,6 +151,8 @@ pub(super) struct RequestForm {
 #[template(path = "access_request/form.html")]
 struct FormPage {
     shell: Shell,
+    /// See [`once_id`].
+    once: String,
     vault: String,
     role: &'static str,
     role_name: &'static str,
@@ -248,21 +253,22 @@ pub(super) async fn form(
         &n,
         back,
         whole_vault,
-        "",
-        "",
+        RequestForm {
+            once: once_id(&session, ""),
+            ..RequestForm::default()
+        },
         FieldErrors::new(),
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The form, with what was `typed` into it.
 fn form_page(
     shell: Shell,
     vault: String,
     n: &Named,
     back: String,
     whole_vault: bool,
-    reason: &str,
-    ticket: &str,
+    typed: RequestForm,
     errors: FieldErrors,
 ) -> Response {
     let status = if errors.is_empty() {
@@ -278,8 +284,9 @@ fn form_page(
         item: n.item.as_ref().map(|(k, name)| (k.as_str(), name.clone())),
         whole_vault,
         back,
-        reason: crate::reason::typed(reason, crate::reason::MAX_REASON_CHARS),
-        ticket: crate::reason::typed(ticket, crate::reason::MAX_TICKET_CHARS),
+        once: typed.once,
+        reason: crate::reason::typed(&typed.reason, crate::reason::MAX_REASON_CHARS),
+        ticket: crate::reason::typed(&typed.ticket, crate::reason::MAX_TICKET_CHARS),
         errors,
     };
     (status, render(&page)).into_response()
@@ -369,8 +376,10 @@ pub(super) async fn send(
                 &n,
                 back,
                 !for_item,
-                &form.reason,
-                &form.ticket,
+                RequestForm {
+                    once: once_id(&session, &form.once),
+                    ..form
+                },
                 errors,
             ));
         }
@@ -408,6 +417,11 @@ pub(super) async fn send(
             .into_response());
     }
 
+    // An hour later the limit is no help: the same form would ask again.
+    let mine = vault_path(&vault, "/my-access");
+    let shell = spend_once(&session, &form.once, shell, (&mine, "Open My access"))
+        .inspect_err(|_| state.access_requests.release(&key))?;
+
     // The vault as the person sees it in Resource Graph. One that can't be
     // read goes to the admins. So does one it doesn't list for them, which
     // is anyone with no role on the vault yet, if Key Vault says it is a
@@ -432,6 +446,7 @@ pub(super) async fn send(
             }
             None => {
                 state.access_requests.release(&key);
+                session.0.release_form(&form.once);
                 crate::audit::refuse(Refusal::InvalidRequest);
                 return Err(PageError::new(shell, Problem::vault_not_listed(&vault)).into());
             }

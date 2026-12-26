@@ -21,7 +21,6 @@ use crate::AppState;
 use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::authz::is_guid;
 use crate::azure::fanout::{Limits, Skipped};
 use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
@@ -38,7 +37,7 @@ use crate::routes::assets::render;
 use crate::routes::batch;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault;
-use crate::routes::forms::{FieldErrors, name_problem};
+use crate::routes::forms::{FieldErrors, name_problem, once_id, spend_once};
 use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{Pager, paginate};
 use crate::routes::reason::ReasonAsked;
@@ -782,10 +781,7 @@ struct SetFormView {
 #[template(path = "environments/set.html")]
 struct SetPage {
     shell: Shell,
-    /// The form's one-use ID ([`Session::take_form`]): sent again, it would
-    /// write every value again, over whatever was set since.
-    ///
-    /// [`Session::take_form`]: crate::auth::session::Session::take_form
+    /// See [`once_id`].
     once: String,
     targets: Vec<EnvTargetRow>,
     vaults_csv: String,
@@ -1007,7 +1003,7 @@ pub(super) async fn set_form(
 
     Ok(render_set_page(SetPage {
         shell,
-        once: crate::audit::new_uuid(),
+        once: once_id(&session, ""),
         targets,
         vaults_csv,
         form: SetFormView {
@@ -1602,12 +1598,7 @@ async fn check_and_write(
         tags.suggest = suggest;
         return Ok(render_set_page(SetPage {
             shell,
-            // Nothing was written, so it is still the same form.
-            once: if is_guid(&once) {
-                once
-            } else {
-                crate::audit::new_uuid()
-            },
+            once: once_id(&session, &once),
             targets,
             vaults_csv: selected_csv,
             form: SetFormView {
@@ -1640,19 +1631,12 @@ async fn check_and_write(
         }));
     }
 
-    if is_guid(&once) && !session.0.take_form(&once) {
-        crate::audit::refuse(Refusal::InvalidRequest);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                StatusCode::CONFLICT,
-                "This form was sent already",
-                "Keyring wrote its values the first time, so it wrote nothing now. To set them again, open the form again.",
-            )
-            .leading_to(&back_url, "Compare the environments"),
-        )
-        .into());
-    }
+    let shell = spend_once(
+        &session,
+        &once,
+        shell,
+        (&back_url, "Compare the environments"),
+    )?;
 
     // Write each target vault, each inside its own audit event so Keyring's
     // audit table tracks every vault separately. No vault is started late
@@ -1760,6 +1744,9 @@ async fn check_and_write(
             "partly_written"
         };
         crate::audit::end(outcome, code);
+    }
+    if written + unknown == 0 {
+        session.0.release_form(&once);
     }
 
     let failed = tried - written - unknown;

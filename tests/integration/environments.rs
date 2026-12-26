@@ -411,7 +411,22 @@ async fn the_set_form_sent_again_writes_nothing() {
         (1, 2)
     );
 
-    // One that was refused wrote nothing, so it can be put right and sent.
+    // Refused by every vault, it wrote nothing, so it can be sent again.
+    let form = filled(&w.get(&page).await.1);
+    for kv in [&w.dev, &w.prod] {
+        *kv.fail_method.lock().unwrap() = Some(Method::PUT);
+        *kv.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    }
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    for kv in [&w.dev, &w.prod] {
+        *kv.fail.lock().unwrap() = None;
+    }
+    let (status, html) = send(&form).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(w.dev.version_count("api-key"), 2);
+
+    // One with a mistake in it wrote nothing either.
     let mut wrong = filled(&w.get(&page).await.1);
     wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "not a name".into();
     let (status, _) = send(&wrong).await;
@@ -419,7 +434,7 @@ async fn the_set_form_sent_again_writes_nothing() {
     wrong.iter_mut().find(|(k, _)| k == "name").unwrap().1 = "api-key".into();
     let (status, html) = send(&wrong).await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert_eq!(w.prod.version_count("api-key"), 3);
+    assert_eq!(w.prod.version_count("api-key"), 4);
 }
 
 #[tokio::test]

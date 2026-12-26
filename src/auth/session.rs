@@ -522,6 +522,16 @@ impl Session {
         true
     }
 
+    /// Give a form's one-use `id` back: nothing it asked for was done, so it
+    /// may be sent again.
+    pub(crate) fn release_form(&self, id: &str) {
+        lock(&self.spent_forms).retain(|s| s != id);
+    }
+
+    pub(crate) fn form_is_spent(&self, id: &str) -> bool {
+        lock(&self.spent_forms).iter().any(|s| s == id)
+    }
+
     /// The list read from `vault` within the last [`LIST_TTL`], if any.
     pub(crate) fn cached_list(&self, vault: &str) -> Option<Arc<Vec<crate::expiry::Item>>> {
         self.cached_list_at(vault, Instant::now())
@@ -1403,6 +1413,9 @@ pub(crate) mod tests {
         assert!(s.take_form(&form(MAX_SPENT_FORMS)), "there is always room");
         assert_eq!(lock(&s.spent_forms).len(), MAX_SPENT_FORMS);
         assert!(!s.take_form(&form(1)));
+        s.release_form(&form(1));
+        assert!(!s.form_is_spent(&form(1)) && s.form_is_spent(&form(2)));
+        assert!(s.take_form(&form(1)));
     }
 
     #[test]

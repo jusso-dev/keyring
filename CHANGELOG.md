@@ -56,7 +56,7 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 
 ### Fixed
 - In Safari, drop-downs were 22 pixels tall beside fields of 35, and long names on **Environments** pushed the last vault and **Set values** out of sight.
-- **Set across environments** wrote every value again when its page of results was reloaded, or gone back to in Safari, over anything set since. A form is taken once.
+- A page of results that was reloaded, or gone back to in Safari, sent its form again. **Set across environments** wrote every value again and a bulk change was made again, over anything others had set since, and a PIM role that had been turned off came back on. These forms, and access requests, are taken once.
 - **Back** to a page that had shown a secret's value sent its form again: Safari showed the value again, with another read in the audit log, and Chrome an error page. Back goes to the secret's page.
 - A watched read told nobody when the item's `notify` tag named the reader and somebody outside `KEYRING_NOTIFY_ALLOWED_DOMAINS`, and used up one of the item's four emails an hour. Addresses that Keyring may not write to don't count for either.
 - After somebody approved a role, **My access** said that it was on while **Show value** and the other buttons stayed greyed out for up to five minutes. Opening My access, or being told that a role is already on, makes Keyring ask Azure again.

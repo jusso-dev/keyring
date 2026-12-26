@@ -46,6 +46,7 @@
 {% else %}
 <form method="post" action="{{ shell.vault_prefix() }}{{ kind.base() }}/-/bulk/apply"{% if shell.asks_reason_to_change() %} class="stacked" novalidate{% endif %}>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  <input type="hidden" name="once" value="{{ once }}">
   <input type="hidden" name="op" value="{{ op }}">
   <input type="hidden" name="tag_name" value="{{ tag_name }}">
   <input type="hidden" name="tag_value" value="{{ tag_value }}">
