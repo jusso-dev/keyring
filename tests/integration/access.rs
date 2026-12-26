@@ -507,3 +507,64 @@ async fn a_certificates_page_counts_access_to_its_secret_and_key() {
     let alice = row(&html, ALICE);
     assert!(alice.contains("read values") && alice.contains("Reads secret values"));
 }
+
+/// The file is what an auditor sorts and keeps, so every cell of it is held to
+/// what each person can do, for both kinds of vault.
+#[tokio::test]
+async fn the_csv_says_who_can_do_what_cell_by_cell() {
+    let lines = async |w: &support::World| -> Vec<String> {
+        let res = w.get("/v/kv-test/access.csv").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let text = support::body_text(res).await;
+        assert!(text.ends_with("\r\n"), "{text}");
+        let mut lines: Vec<String> = text.lines().skip(1).map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    let w = world(true).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments = vec![
+            a(SUB, OWNER_ROLE, ALICE, "User"),
+            a(RG, SECRETS_USER, OPS_GROUP, "Group"),
+            a(VAULT, CERT_OFFICER, APP, "ServicePrincipal"),
+        ];
+        // One on a single item isn't on the vault's list, on or eligible.
+        let item = format!("{VAULT}/secrets/db");
+        m.assignments.push(a(&item, SECRETS_USER, CAROL, "User"));
+        m.eligible = vec![
+            a(VAULT, SECRETS_USER, BOB, "User"),
+            a(&item, SECRETS_USER, CAROL, "User"),
+        ];
+        m.conditional = vec![OPS_GROUP.into()];
+    }
+    assert_eq!(
+        lines(&w).await,
+        [
+            format!("{ALICE},User,Owner,Active,Subscription,{SUB},Yes,No"),
+            format!("{OPS_GROUP},Group,Key Vault Secrets User,Active,Resource group,{RG},No,Yes"),
+            format!(
+                "{APP},App or managed identity,Key Vault Certificates Officer,Active,The vault,{VAULT},No,No"
+            ),
+            format!("{BOB},User,Key Vault Secrets User,Eligible,The vault,{VAULT},No,No"),
+        ]
+    );
+    let w = world(false).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        let policies = json!([
+            {"tenantId": support::TENANT, "objectId": ALICE, "permissions": {"secrets": ["get"]}},
+            {"tenantId": support::TENANT, "objectId": BOB, "applicationId": APP, "permissions": {"keys": ["sign"]}}
+        ]);
+        m.policies.insert("kv-test".into(), policies);
+        m.assignments = vec![a(RG, OWNER_ROLE, CAROL, "User")];
+    }
+    assert_eq!(
+        lines(&w).await,
+        [
+            format!("{ALICE},Type not given,Secrets: read values,Access policy,The vault,,No,No"),
+            format!("{BOB},Only through app {APP},Keys: sign,Access policy,The vault,,No,No"),
+            format!("{CAROL},User,Owner,Active,Resource group,{RG},Yes,No"),
+        ]
+    );
+}

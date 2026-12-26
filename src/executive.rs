@@ -2330,6 +2330,59 @@ mod tests {
         assert_eq!(snap.actions[0].title, "Turn on soft delete for 1 vault");
     }
 
+    /// Each cell of a vault's line in the CSV is under the heading that says
+    /// what it is.
+    #[test]
+    fn every_cell_of_a_vaults_line_is_under_its_heading() {
+        let now = 1_760_000_000;
+        let good = make_vault("kv-good", "prod", true, true, true);
+        let mut bad = make_vault("kv-bad", "dev", false, false, false);
+        bad.rbac = false;
+        bad.health.soft_delete = None;
+        let item = |name: &str, left: Option<i64>, age: i64| {
+            let ends = left.map(|d| now + d * DAY);
+            make_item("kv-bad", name, ItemType::Secret, ends, now - age * DAY)
+        };
+        let items = [
+            item("expired", Some(-1), 1),
+            item("soon", Some(20), 1),
+            item("soon-too", Some(3), 1),
+            item("old", Some(300), 500),
+            item("old-too", Some(300), 500),
+            item("old-three", Some(300), 500),
+            item("none", None, 1),
+        ];
+        let snap = snapshot(&[good, bad], &items, &[], &all_read());
+        let opts =
+            ReportOptions::sanitized("", "", "", "", "", "", false, true, true, true, true, "Q4");
+        let csv = to_csv(&snap, &opts, "now");
+        let heading: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+        assert_eq!((heading[0], heading.len()), ("Section", 17), "{csv}");
+        let cells = |vault: &str| -> BTreeMap<&str, &str> {
+            let start = format!("Vault,{vault},");
+            let line = csv.lines().find(|l| l.starts_with(&start)).unwrap();
+            heading.iter().copied().zip(line.split(',')).collect()
+        };
+        let (good, bad) = (cells("kv-good"), cells("kv-bad"));
+        for (name, for_good, for_bad) in [
+            ("Environment", "prod", "dev"),
+            ("Subscription", "Core Prod", "Core Prod"),
+            ("ValueOrItems", "0", "7"),
+            ("Expired", "0", "1"),
+            ("Expiring30d", "0", "2"),
+            ("Stale", "0", "3"),
+            ("NoExpiry", "0", "1"),
+            ("RBAC", "Pass", "Warn"),
+            ("SoftDelete", "Pass", "Unknown"),
+            ("PurgeProtection", "Pass", "Warn"),
+            ("NetworkRestricted", "Pass", "Warn"),
+            ("NamedOwners", "Pass", "Warn"),
+        ] {
+            assert_eq!(good[name], for_good, "kv-good {name}: {csv}");
+            assert_eq!(bad[name], for_bad, "kv-bad {name}: {csv}");
+        }
+    }
+
     /// People look the files' rows up by name, so those stay as 1.0.0 had
     /// them whatever a page calls them.
     #[test]
