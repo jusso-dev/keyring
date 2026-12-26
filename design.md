@@ -922,7 +922,11 @@ transitions off.
   carries `aria-current="page"`. One h1 per page; headings in order.
 - Targets are at least 24 by 24px. Menus are `<details>`, so they open with
   Enter or Space and need no script.
-- `@media print` hides `[data-secret-value]`.
+- Print (`@media print`) is for keeping a list or a review as a record.
+  Revealed values are hidden, and so is everything that can only be pressed
+  or opened. Every table shows all its columns and every name is whole. The
+  filters that are on print as words, so part of a list is never taken for
+  all of it. The page doesn't clip, so a browser can shrink it to the sheet.
 - No inline styles, no `<style>` blocks, no fonts from other sites, no images or data: URIs. Icons
   are inline `<svg>` with `aria-hidden="true"` or CSS glyphs.
 

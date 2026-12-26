@@ -612,6 +612,28 @@ fn stylesheet_hides_revealed_values_in_print() {
     assert!(print.contains("[data-secret-value] { visibility: hidden; }"));
 }
 
+/// A list on paper can't be scrolled or opened, so nothing in it is cut off
+/// or left out, and it says what it was filtered by.
+#[test]
+fn a_printed_table_has_every_column_and_whole_names() {
+    let css = include_str!("../../static/style.css");
+    let (screen, print) = css.split_once("@media print").expect("a print rule");
+    // Each class that a narrow screen leaves out comes back.
+    let left_out = regex::Regex::new(r"\.(col-p[0-9])[^{]*\{ display: none; \}").unwrap();
+    let mut columns = 0;
+    for found in left_out.captures_iter(screen) {
+        columns += 1;
+        assert!(print.contains(&format!(".{}", &found[1])), "{}", &found[1]);
+    }
+    assert!(columns >= 4, "only {columns} columns are ever left out");
+    let unclipped = print.split('}').find(|r| r.contains(":is(.clip,")).unwrap();
+    assert!(unclipped.contains("overflow-wrap: anywhere"), "{unclipped}");
+    // With this off, a browser shrinks a page that is too wide for the sheet.
+    assert!(print.contains("html, body { overflow: visible; }"));
+    let hidden = print.split_once("{ display: none; }").unwrap().0;
+    assert!(hidden.contains(".filters-submit") && !hidden.contains(".filters,"));
+}
+
 #[tokio::test]
 async fn reveal_pages_say_what_really_happens() {
     let w = support::world().await;
