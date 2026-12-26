@@ -75,18 +75,19 @@
     }
   }
 
-  // `list` without `entry`, then `entry` first when `add` is set.
+  // `list` without `entry`, then `entry` first when `add` is set. Key Vault
+  // takes a name in any capitals, and an address keeps the ones typed.
   function put(list, entry, add, max) {
+    var path = entry.path.toLowerCase();
     var rest = list.filter(function (e) {
-      return e.path !== entry.path;
+      return e.path.toLowerCase() !== path;
     });
     return (add ? [entry].concat(rest) : rest).slice(0, max);
   }
 
   function pinned(store, entry) {
-    return load(store).pinned.some(function (e) {
-      return e.path === entry.path;
-    });
+    var list = load(store).pinned;
+    return put(list, entry, false, MAX_PINNED).length < list.length;
   }
 
   function el(tag, cls, text) {

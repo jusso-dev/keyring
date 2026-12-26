@@ -68,6 +68,18 @@ test("the star is a button with a pressed state and a name for screen readers", 
   assert.deepEqual(stored(storage).pinned, []);
 });
 
+// Key Vault takes a name in any capitals, and an address keeps the ones typed.
+test("one item opened in other capitals is still one item", () => {
+  const storage = new Storage();
+  const star = (name) => all(itemPage(storage, name).main, "button")[0];
+  star("db-password").click();
+  const other = star("DB-Password");
+  assert.equal(other.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(stored(storage).recent.map((e) => e.name), ["DB-Password"]);
+  other.click();
+  assert.deepEqual(stored(storage).pinned, []);
+});
+
 test("a vault list page pins the vault and isn't recorded as recent", () => {
   const storage = new Storage();
   const { main } = page(

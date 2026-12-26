@@ -6,6 +6,7 @@ use axum::http::request::Parts;
 
 use crate::auth::CurrentSession;
 use crate::auth::session::IDLE_TIMEOUT;
+use crate::notify::NotifyType;
 use crate::routes::flash::Flash;
 
 /// The sections in the side navigation.
@@ -105,6 +106,10 @@ pub struct Shell {
     pub password_policy: crate::password_policy::PasswordPolicy,
     /// `KEYRING_REQUIRE_OWNER`, for the owner field.
     pub require_owner: bool,
+    /// Keyring emails an item's `notify` list when its value is read.
+    pub reads_emailed: bool,
+    /// And its owner (`KEYRING_NOTIFY_OWNER_ON_READ`).
+    pub owner_emailed: bool,
     /// `KEYRING_SHARING` is on.
     pub sharing: bool,
     /// Step-up is on, so some steps ask for a new sign-in.
@@ -242,6 +247,10 @@ impl<S: Send + Sync> FromRequestParts<S> for Shell {
             shell.reason = ReasonAsk::from_config(config);
             shell.password_policy = config.password_policy;
             shell.require_owner = config.require_owner;
+            if let Some(n) = &config.notify {
+                shell.reads_emailed = n.types.contains(&NotifyType::WatchedReads);
+                shell.owner_emailed = shell.reads_emailed && n.owner_on_read;
+            }
             shell.sharing = config.sharing;
             shell.step_up = config.step_up.is_on();
         }

@@ -65,14 +65,14 @@
   {% call ui::table_wrap("band-{}-caption"|format(b.band.slug())) %}
   <table class="ledger one-line same-cols age-cols">
     <caption class="visually-hidden" id="band-{{ b.band.slug() }}-caption">Value changed {{ b.band.label()|lower }} ago</caption>
-    <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Vault</th><th scope="col">Value changed</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Value changed</th><th scope="col">Vault</th><th scope="col">Type</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th></tr></thead>
     <tbody>
       {% for r in b.rows %}
       <tr{% if !r.enabled %} class="row-muted"{% endif %}>
         <th scope="row" class="item-name cell-fluid"><span class="name-badge"><a class="clip clip-lg" href="/v/{{ r.vault }}{{ r.kind.path() }}/{{ r.name }}">{{ r.name }}</a>{% if !r.enabled %} <span class="badge badge-muted">Disabled</span>{% endif %}</span></th>
-        <td>{{ r.kind.label() }}</td>
-        <td class="item-name nowrap">{{ r.vault }}</td>
         <td class="cell-wrap">{#- The heading says as much, so a narrow table leaves the badge out. -#}{% call ui::changed(r.changed, r.note, r.stale, "badge badge-warn col-p2") %}{% endcall %}</td>
+        <td class="item-name nowrap">{{ r.vault }}</td>
+        <td>{{ r.kind.label() }}</td>
         <td class="owner-cell cell-fluid">{% call ui::owner_cell(r.owner) %}{% endcall %}</td>
         <td class="col-p3 cell-fluid"><span class="clip clip-md">{{ ui::or_none(r.tags) }}</span></td>
       </tr>

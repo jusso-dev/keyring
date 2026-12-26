@@ -1167,15 +1167,15 @@ table.one-line tbody th, table.one-line tbody td { white-space: nowrap; overflow
 @media (min-width: 64rem) {
   .same-cols { table-layout: fixed; }
   .expiry-cols th:nth-child(1) { width: 25%; }
-  .expiry-cols th:nth-child(2) { width: 9%; }
+  .expiry-cols th:nth-child(2) { width: 18%; }
   .expiry-cols th:nth-child(3) { width: 18%; }
-  .expiry-cols th:nth-child(4) { width: 18%; }
+  .expiry-cols th:nth-child(4) { width: 9%; }
   .expiry-cols th:nth-child(5) { width: 17%; }
   .expiry-cols th:nth-child(6) { width: 13%; }
   .age-cols th:nth-child(1) { width: 23%; }
-  .age-cols th:nth-child(2) { width: 9%; }
+  .age-cols th:nth-child(2) { width: 20%; }
   .age-cols th:nth-child(3) { width: 18%; }
-  .age-cols th:nth-child(4) { width: 20%; }
+  .age-cols th:nth-child(4) { width: 9%; }
   .age-cols th:nth-child(5) { width: 17%; }
   .age-cols th:nth-child(6) { width: 13%; }
   .search-cols th:nth-child(1) { width: 17%; }
@@ -1232,8 +1232,14 @@ td.nowrap .muted { font-size: var(--text-caption); line-height: var(--lh-caption
   table.check-grid th, table.check-grid td { padding-left: var(--space-3xs); padding-right: var(--space-3xs); }
 }
 @container (max-width: 66rem) { .col-p2 { display: none; } }
+/* What a column left out below says, under the name of its row. */
+.narrow-only { display: none; }
+/* A button in a row is one word or two, never broken to fit. */
+td :is(button, .button) { white-space: nowrap; overflow-wrap: normal; }
 @container (max-width: 50rem) {
   .col-p1 { display: none; }
+  tbody th:has(> .narrow-only) { min-width: 8rem; }
+  .narrow-only { display: block; font-weight: 400; font-size: var(--text-caption); line-height: var(--lh-caption); }
   /* With fewer columns, a name is worth more of the room. */
   .item-list th.cell-fluid { width: 34%; }
 }

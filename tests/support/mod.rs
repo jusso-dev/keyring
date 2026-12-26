@@ -2012,6 +2012,17 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
         .filter(|e| e.read_by(query))
         .filter(|e| vaults.contains(&e.vault_id.to_ascii_lowercase()))
         .collect();
+    // How many events of any kind each vault has: a row for each that has any.
+    assert!(
+        query.ends_with(";\nunion found, (audit | summarize VaultEvents = count() by VaultId)")
+    );
+    let mut heard: Vec<(&str, usize)> = Vec::new();
+    for e in &mine {
+        match heard.iter_mut().find(|(v, _)| *v == e.vault_id) {
+            Some((_, n)) => *n += 1,
+            None => heard.push((&e.vault_id, 1)),
+        }
+    }
     let allowed = |e: &&RawEvent| (200..300).contains(&e.status);
     let picked: Vec<&RawEvent> = if query.contains("summarize Refused = count()") {
         let mut groups: Vec<(String, String, u64, String, Vec<String>)> = Vec::new();
@@ -2041,10 +2052,16 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
         groups.sort_by_key(|g| std::cmp::Reverse(g.2));
         let rows: Vec<serde_json::Value> = groups
             .into_iter()
-            .map(|(v, w, n, t, ops)| json!([v, w, n, t, ops.join(", ")]))
+            .map(|(v, w, n, t, ops)| json!([v, w, n, t, ops.join(", "), null]))
+            .chain(
+                heard
+                    .iter()
+                    .map(|(v, n)| json!([v, null, null, null, null, n])),
+            )
             .collect();
         return json!({"tables": [{"name": "PrimaryResult", "columns": [
-            {"name": "VaultId"}, {"name": "Who"}, {"name": "Refused"}, {"name": "LastSeen"}, {"name": "Operations"}
+            {"name": "VaultId"}, {"name": "Who"}, {"name": "Refused"}, {"name": "LastSeen"}, {"name": "Operations"},
+            {"name": "VaultEvents"}
         ], "rows": rows}]});
     } else if query.contains("join kind=leftsemi certificates") {
         mine.iter()
@@ -2103,14 +2120,20 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
                     "Success"
                 } else {
                     "Failure"
-                }
+                },
+                null
             ])
         })
+        .chain(
+            heard
+                .iter()
+                .map(|(v, n)| json!([null, v, null, null, null, null, null, null, null, n])),
+        )
         .collect();
     json!({"tables": [{"name": "PrimaryResult", "columns": [
         {"name": "TimeGenerated"}, {"name": "VaultId"}, {"name": "Who"}, {"name": "OperationName"},
         {"name": "Item"}, {"name": "ResultSignature"}, {"name": "CallerIpAddress"}, {"name": "Status"},
-        {"name": "ResultType"}
+        {"name": "ResultType"}, {"name": "VaultEvents"}
     ], "rows": rows}]})
 }
 

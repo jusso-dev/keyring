@@ -593,6 +593,17 @@ pub(crate) struct SiblingsView {
 }
 
 impl SiblingsView {
+    /// A vault by its environment, or by its name when another has the same
+    /// one or it has none.
+    pub(crate) fn short_name<'a>(&self, of: &'a SiblingEnv) -> &'a str {
+        let same = self.rows.iter().filter(|r| r.env.name == of.env.name);
+        if of.env.name.is_empty() || same.count() > 1 {
+            &of.vault
+        } else {
+            &of.env.name
+        }
+    }
+
     /// With what the links need to know of the secret itself.
     pub(crate) fn of_item(mut self, content_type: &str, can_copy_from_here: bool) -> Self {
         let content_type = (!content_type.is_empty()).then_some(content_type);

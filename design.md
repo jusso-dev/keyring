@@ -502,8 +502,9 @@ padding above and below each row. It stacks below 30rem.
   90 days. A fifth, "Date not given", shows only when it has items. The
   Over a year tile is warn; the rest are neutral. Age is a prompt to
   rotate, never an error.
-- Columns: Name, Type, Vault, Value changed (date, "N days ago" muted, and
-  the stale badge), Tags, Open.
+- Columns: Name, Value changed (date, "N days ago" muted, and the stale
+  badge), Vault, Type, Owner, Tags. On this view and by expiry date, the
+  date comes straight after the name, so a small screen shows both.
 - Tables under one another (Expiry, Age, Search) share their column widths
   (`table.same-cols`), so the columns line up down the page.
 - The stale badge, "Not changed in over a year" (or "over N days" when
@@ -650,13 +651,13 @@ padding above and below each row. It stacks below 30rem.
 - On the 403 page, under "What to ask for": one sentence saying the person is eligible, and a primary "Activate {role}" button. Nothing else on the page changes.
 - The activation form follows the other forms: breadcrumb, heading with the role muted, one sentence on what turning it on means, a warn notice when PIM needs approval (with approvers as PIM names them), the error summary, then How long (a select up to PIM's maximum), Why you need it (with the note not to type secrets or personal details), Ticket system and Ticket number, each marked optional unless PIM asks for it.
 - The result is a narrow panel: "Role turned on" with Try again, "Waiting for approval" with a link to PIM in the portal, or "PIM didn't turn the role on" with ARM's code under "Details:".
-- My access: heading, one sentence, warn notices for anything not read, then ledger tables, "On now" (Role with an ok badge "Activated", Comes from, Time left, a secondary Deactivate button), "Starting later" only when there is one (Role, Comes from, When it starts and ends, no button), "Eligible" (Role, Comes from, Eligible until, Activate, or a muted badge "On now", "Waiting for approval" or "Eligible from" a date) and "Waiting for approval" only when there is one (Role, Comes from, a muted badge). Empty states say what isn't there.
+- My access (on a narrow screen "Comes from" is a muted line under the role, so the button stays in sight): heading, one sentence, warn notices for anything not read, then ledger tables, "On now" (Role with an ok badge "Activated", Comes from, Time left, a secondary Deactivate button), "Starting later" only when there is one (Role, Comes from, When it starts and ends, no button), "Eligible" (Role, Comes from, Eligible until, Activate, or a muted badge "On now", "Waiting for approval" or "Eligible from" a date) and "Waiting for approval" only when there is one (Role, Comes from, a muted badge). Empty states say what isn't there.
 ### Request access
 
 - On the 403 page, only when no PIM Activate is offered: one sentence saying the person can ask the vault's owners and that Keyring can't grant access itself, and a primary "Request access" button. Nothing else on the page changes.
 - The form follows the activation form: breadcrumb, heading "Request access" with the role muted, one sentence on who gets it, the error summary, then "For" (two radios, this item or the whole vault, only when the page was an item's), "Why you need it" with the note not to type secrets, and "Ticket" marked optional. Primary "Send request" and Cancel.
 - The answer is a narrow panel "Sent to the vault's owners", the same for every accepted request, with Back and My access. A repeat within the hour gets a narrow panel "You've already asked". Neither names the owners.
-- My access: a "Request access" heading, one sentence, and a list of "Request {role}" links, only when there is a role to request.
+- My access: a "Request access" heading, one sentence, and a list of "Request {role}" links, only when there is a role to request. Otherwise one muted line says to ask whoever looks after the vault, with a link to Access.
 
 ### Reason (KEYRING_REQUIRE_REASON)
 

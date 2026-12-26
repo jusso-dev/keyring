@@ -7,6 +7,8 @@
 
 pub(crate) mod handlers;
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -175,6 +177,7 @@ struct DisablePage<'a> {
     kind: Kind,
     name: &'a str,
     effect: &'static str,
+    about: About,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -186,6 +189,7 @@ pub(crate) fn disable_page(
     vault: &str,
     kind: Kind,
     name: &str,
+    about: About,
     used_by: crate::routes::used_by::UsedBy,
 ) -> Response {
     render(&DisablePage {
@@ -194,6 +198,7 @@ pub(crate) fn disable_page(
         kind,
         name,
         effect: kind.disable_effect(),
+        about,
         used_by,
     })
     .into_response()
@@ -274,25 +279,54 @@ impl Recovery {
     }
 }
 
+/// What an item says of itself, for the pages that ask before it is deleted or
+/// disabled: that is where "ask this team first" has to be read.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct About {
+    pub note: String,
+    pub owner: crate::owner::Display,
+}
+
+impl About {
+    pub(crate) fn of(tags: &BTreeMap<String, String>) -> Self {
+        Self {
+            note: crate::description::of(tags).unwrap_or_default().to_owned(),
+            owner: crate::owner::OfItem::of(tags).owner_shown(),
+        }
+    }
+}
+
+/// What a check before a delete found out from the item.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Checked {
+    pub recovery: Recovery,
+    pub about: About,
+}
+
+impl Checked {
+    pub(crate) fn of(attributes: &Attributes, tags: Option<&BTreeMap<String, String>>) -> Self {
+        Self {
+            recovery: Recovery::of(attributes),
+            about: tags.map(About::of).unwrap_or_default(),
+        }
+    }
+}
+
 pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
-    delete_view_for(kind, vault, name, Recovery::default())
+    delete_view_for(kind, vault, name, Checked::default())
 }
 
 /// The delete confirmation, with the vault's real retention period when
 /// the caller has read it from the item.
-pub(crate) fn delete_view_for(
-    kind: Kind,
-    vault: &str,
-    name: &str,
-    recovery: Recovery,
-) -> ConfirmView {
+pub(crate) fn delete_view_for(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
     ConfirmView {
-        heading: format!("Delete {name}?"),
+        heading: format!("Delete {name} in {vault}?"),
+        about: found.about,
         warning: format!(
-            "{name} will move to deleted {} in {vault}. {} You can recover it {}.",
+            "{name} will move to deleted {}. {} You can recover it {}.",
             kind.plural(),
             kind.delete_effect(),
-            recovery.period()
+            found.recovery.period()
         ),
         expected: name.to_owned(),
         action: format!("{}/delete", kind.item_url(vault, name)),
@@ -306,6 +340,7 @@ pub(crate) fn delete_view_for(
 
 pub(crate) fn purge_view(kind: Kind, vault: &str, name: &str) -> ConfirmView {
     ConfirmView {
+        about: About::default(),
         heading: format!("Permanently delete {name}?"),
         warning: format!(
             "This permanently deletes {name} and every version of it from {vault}. It can't be recovered by you, Keyring or Microsoft."
@@ -730,7 +765,11 @@ mod tests {
         let unknown = Recovery::new(None, Some(0));
         assert_eq!(unknown.days, None);
         assert!(unknown.period().contains("7 to 90 days"));
-        let view = delete_view_for(Kind::Secret, "kv", "db", seven);
+        let found = Checked {
+            recovery: seven,
+            ..Checked::default()
+        };
+        let view = delete_view_for(Kind::Secret, "kv", "db", found);
         assert!(view.warning.contains("for 7 days"), "{}", view.warning);
         assert!(!view.warning.contains("usually 90"));
         let s = Recovery::new(Some("Recoverable"), Some(90)).sentence(Kind::Key);

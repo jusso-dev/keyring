@@ -7,7 +7,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::routes::error::{Halt, Need};
 use crate::routes::lifecycle::handlers::{Lifecycle, Stage};
-use crate::routes::lifecycle::{Kind, Recovery};
+use crate::routes::lifecycle::{Checked, Kind};
 use crate::routes::secrets::{api, azure_problem};
 use crate::routes::shell::Shell;
 
@@ -28,12 +28,12 @@ impl Lifecycle for Secrets {
         name: &str,
         shell: Shell,
         _stage: Stage,
-    ) -> Result<(Shell, Recovery), Halt> {
+    ) -> Result<(Shell, Checked), Halt> {
         match api(state, session, vault).properties(name).await {
             Ok(item) if item.managed.unwrap_or(false) => Err(
                 crate::routes::secrets::reveal::managed_problem(shell, vault, name),
             ),
-            Ok(item) => Ok((shell, Recovery::of(&item.attributes))),
+            Ok(item) => Ok((shell, Checked::of(&item.attributes, item.tags.as_ref()))),
             Err(err) => Err(azure_problem(
                 shell,
                 &err,

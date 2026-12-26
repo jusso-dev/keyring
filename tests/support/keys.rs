@@ -554,6 +554,7 @@ impl KvState {
     /// vault. If this is a key backing a certificate, then managed will be
     /// true.").
     pub(crate) fn add_managed_key(&self, name: &str, version: &str) {
+        let (exp, nbf) = self.cert_dates(name, version);
         let mut keys = self.keys.lock().unwrap();
         let k = keys.entry(name.into()).or_default();
         k.managed = true;
@@ -565,8 +566,8 @@ impl KvState {
             enabled: true,
             created: super::keyvault::base_time(),
             updated: super::keyvault::base_time(),
-            exp: None,
-            nbf: None,
+            exp,
+            nbf,
             tags: BTreeMap::new(),
         });
     }

@@ -567,7 +567,18 @@ async fn a_vault_with_an_id_that_cant_be_asked_about_is_said_to_be_missing() {
 async fn an_empty_report_claims_no_more_than_was_read() {
     let w = support::world().await;
     setup(&w);
-    w.arm.state.workspace_events.lock().unwrap().clear();
+    // Each vault was used, for nothing that these reports are about.
+    let used = |vault: &str| {
+        let when = "2026-11-09T10:00:00Z";
+        RawEvent::new(vault, when, "alex@example.com", "SecretList", "", 200)
+    };
+    *w.arm.state.workspace_events.lock().unwrap() = vec![
+        (
+            "/workspaces/shared".into(),
+            vec![used("kv-a"), used("kv-b")],
+        ),
+        ("/workspaces/own".into(), vec![used("kv-c")]),
+    ];
     let empty = |html: &str| {
         let at = html.find("class=\"empty-state\"").expect("an empty report");
         html[at..at + html[at..].find("</div>").unwrap()].to_owned()
@@ -616,4 +627,52 @@ async fn an_empty_report_claims_no_more_than_was_read() {
         said.contains("No refused requests in this time range."),
         "{said}"
     );
+}
+
+/// A vault that sent nothing at all may have been idle, or its events may
+/// never arrive. It is named, so an empty report isn't taken to say that
+/// nobody read its secrets.
+#[tokio::test]
+async fn a_vault_whose_log_is_silent_is_named() {
+    let w = support::world().await;
+    setup(&w);
+    let page = "/audit?report=reads";
+    let note = "whose events don&#39;t arrive.";
+    let (_, html) = w.page(page).await;
+    assert!(
+        !html.contains(note),
+        "every vault has sent something: {html}"
+    );
+    // kv-b falls silent. What the others did still shows.
+    w.arm.state.workspace_events.lock().unwrap()[0]
+        .1
+        .retain(|e| !e.vault_id.ends_with("/kv-b"));
+    let (_, html) = w.page(page).await;
+    assert!(html.contains("db-password") && !html.contains("api-token"));
+    let at = html.find("No event of any kind came from").expect("a note");
+    let said = &html[at..at + html[at..].find("</p>").unwrap()];
+    assert!(
+        said.contains(">kv-b</span>") && said.contains(note),
+        "{said}"
+    );
+    let csv = support::body_text(w.get("/audit.csv?report=reads").await).await;
+    let line = csv.lines().find(|l| l.starts_with("kv-b,")).unwrap();
+    assert!(line.starts_with("kv-b,NO EVENTS,"), "{line}");
+    assert!(!csv.contains("kv-a,NO EVENTS") && !csv.contains("kv-c,NO EVENTS"));
+    // A log that wasn't read whole says nothing about who is silent.
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/shared".into(), 403)];
+    let (_, html) = w.page(page).await;
+    assert!(!html.contains("No event of any kind"), "{html}");
+    // All of them silent: there is nothing to report either way.
+    w.arm.state.audit_fail_workspace.lock().unwrap().clear();
+    w.arm.state.workspace_events.lock().unwrap().clear();
+    for report in ["reads", "refused", "private-keys", "deletes"] {
+        let (_, html) = w.page(&format!("/audit?report={report}")).await;
+        assert!(
+            html.contains("No event of any kind has arrived from any of these vaults"),
+            "{report}: {html}"
+        );
+        assert!(!html.contains("Nothing in this time range"), "{report}");
+        assert!(!html.contains("No refused requests"), "{report}");
+    }
 }

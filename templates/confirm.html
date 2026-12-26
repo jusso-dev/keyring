@@ -5,6 +5,7 @@
 {% block content %}
 <div class="panel narrow">
   <h1>{{ confirm.heading }}</h1>
+  {% call ui::about_item(confirm.about) %}{% endcall %}
   {% if let Some(e) = confirm.error %}
   <p class="notice notice-error" tabindex="-1" data-error-summary id="confirm_name-error">{{ e }}</p>
   {% endif %}

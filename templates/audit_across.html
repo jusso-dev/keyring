@@ -42,6 +42,7 @@
 
 {% if ran %}
 {% if vaults_read > 0 %}<p class="muted">Covers {{ crate::text::count(vaults_read, "vault") }} through {{ crate::text::count(workspaces_read, "Log Analytics workspace") }}.</p>{% endif %}
+{% if !silent.is_empty() && !heard_nothing() %}<p class="notice">No event of any kind came from <span class="item-name">{{ silent_vaults() }}</span> in this time range. {{ silent_note() }}</p>{% endif %}
 
 {% if capped_vaults %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so this covers the first {{ max_vaults }} by name. Open a vault's own audit page to see others.</p>{% endif %}
 
@@ -71,7 +72,7 @@
 {% if is_grouped() %}
 {% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}
 {% if refusals.is_empty() %}
-<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% else %}No refused requests in this time range{% if left_out() %}, in the logs that were read{% endif %}. New events can take a few minutes to arrive.{% endif %}</p></div>
+<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}No event of any kind has arrived from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}No refused requests in this time range{% if left_out() %}, in the logs that were read{% endif %}. New events can take a few minutes to arrive.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
@@ -95,7 +96,7 @@
 {% endif %}
 {% else %}
 {% if rows.is_empty() %}
-<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% else %}Nothing in this time range{% if left_out() %}, in the logs that were read{% endif %}. Try a longer one. New events can take a few minutes to arrive.{% endif %}</p></div>
+<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}No event of any kind has arrived from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}Nothing in this time range{% if left_out() %}, in the logs that were read{% endif %}. Try a longer one. New events can take a few minutes to arrive.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">

@@ -108,6 +108,7 @@ pub(crate) async fn cer(
 fn pfx_view(vault: &str, name: &str, pem: bool) -> ConfirmView {
     let what = if pem { "a PEM file" } else { "a .pfx file" };
     ConfirmView {
+        about: Default::default(),
         heading: format!("Download {name} with its private key?"),
         warning: format!(
             "You'll get {what} holding the private key from {vault}. Anyone with the file can pretend to be this certificate's owner. Keep it somewhere safe and delete it when you're done."

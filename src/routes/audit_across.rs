@@ -99,6 +99,9 @@ struct Loaded {
     /// Vaults read, so the page can say what it covers.
     vaults_read: usize,
     workspaces_read: usize,
+    /// Vaults whose log was read and has nothing at all in the period: nobody
+    /// used them, or their events don't arrive.
+    silent: Vec<String>,
     no_logging: Vec<String>,
     settings_not_read: Vec<NotRead>,
     workspaces_not_read: Vec<WorkspaceNotRead>,
@@ -133,6 +136,10 @@ fn workspace_reason(err: &AzureError) -> String {
         other => fanout::reason(other),
     }
 }
+
+/// Why a vault with no events is named.
+const SILENT: &str =
+    "Keyring can't tell a vault that nobody used from one whose events don't arrive.";
 
 /// The last part of an ARM ID, for showing a workspace.
 fn last_segment(id: &str) -> &str {
@@ -251,6 +258,11 @@ async fn load(
     let mut ok = Vec::new();
     let mut workspaces_not_read = Vec::new();
     let mut vaults_read = std::collections::HashSet::new();
+    // Vaults that sent something, and ones whose log wasn't read whole.
+    let mut heard = std::collections::HashSet::new();
+    let mut unsure = std::collections::HashSet::new();
+    let lower =
+        |ids: &[String]| -> Vec<String> { ids.iter().map(|id| id.to_ascii_lowercase()).collect() };
     let mut first_error = None;
     for (key, result) in answers.read {
         let Some(group) = by_key.get(&key) else {
@@ -258,8 +270,10 @@ async fn load(
         };
         match result {
             Ok(a) => {
-                vaults_read.extend(group.vault_ids.iter().map(|id| id.to_ascii_lowercase()));
+                vaults_read.extend(lower(&group.vault_ids));
+                heard.extend(lower(&a.rows.heard));
                 if a.partial {
+                    unsure.extend(lower(&group.vault_ids));
                     workspaces_not_read.push(WorkspaceNotRead {
                         partial: true,
                         name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -267,9 +281,10 @@ async fn load(
                         reason: "Azure returned partial results. Some events may be missing".into(),
                     });
                 }
-                ok.push(a.rows);
+                ok.push(a.rows.answer);
             }
             Err(e) => {
+                unsure.extend(lower(&group.vault_ids));
                 if !matches!(e, AzureError::Status { status: 403, .. }) {
                     tracing::warn!(error = %e, "audit workspace query failed");
                 }
@@ -287,6 +302,7 @@ async fn load(
         let Some(group) = by_key.get(&s.vault) else {
             continue;
         };
+        unsure.extend(lower(&group.vault_ids));
         workspaces_not_read.push(WorkspaceNotRead {
             partial: false,
             name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -306,6 +322,12 @@ async fn load(
     {
         return Err(e);
     }
+    let mut silent: Vec<String> = vaults_read
+        .iter()
+        .filter(|id| !heard.contains(*id) && !unsure.contains(*id))
+        .map(|id| vault_name(&names, id))
+        .collect();
+    silent.sort();
     let workspaces_read = ok.len();
     let (answer, capped) = audit_across::merge(ok, q.report.grouped());
     Ok(Loaded {
@@ -313,6 +335,7 @@ async fn load(
         capped,
         vaults_read: vaults_read.len(),
         workspaces_read,
+        silent,
         no_logging,
         settings_not_read,
         workspaces_not_read,
@@ -458,6 +481,7 @@ struct AcrossPage {
     capped: bool,
     vaults_read: usize,
     workspaces_read: usize,
+    silent: Vec<String>,
     no_logging: Vec<String>,
     settings_not_read: Vec<NotRead>,
     workspaces_not_read: Vec<WorkspaceNotRead>,
@@ -489,6 +513,25 @@ impl AcrossPage {
     /// empty one would read as nothing having happened.
     fn nothing_read(&self) -> &'static str {
         "No vault's audit log was read, so this report can't say what happened."
+    }
+
+    fn silent_note(&self) -> &'static str {
+        SILENT
+    }
+
+    /// Every log that was read is empty, whatever the report asks for.
+    fn heard_nothing(&self) -> bool {
+        self.vaults_read > 0 && self.silent.len() == self.vaults_read
+    }
+
+    /// The vaults in [`Loaded::silent`], the first few by name.
+    fn silent_vaults(&self) -> String {
+        const NAMED: usize = 10;
+        let mut parts: Vec<String> = self.silent.iter().take(NAMED).cloned().collect();
+        if let Some(more) = self.silent.len().checked_sub(NAMED).filter(|n| *n > 0) {
+            parts.push(format!("{more} more"));
+        }
+        crate::text::and(&parts)
     }
 
     /// Some of what the person can see isn't in the report.
@@ -525,6 +568,7 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
         capped: false,
         vaults_read: 0,
         workspaces_read: 0,
+        silent: Vec::new(),
         no_logging: Vec::new(),
         settings_not_read: Vec::new(),
         workspaces_not_read: Vec::new(),
@@ -578,6 +622,7 @@ pub(super) async fn page(
     }
     page.vaults_read = loaded.vaults_read;
     page.workspaces_read = loaded.workspaces_read;
+    page.silent = loaded.silent;
     page.no_logging = loaded.no_logging;
     page.settings_not_read = loaded.settings_not_read;
     page.workspaces_not_read = loaded.workspaces_not_read;
@@ -645,6 +690,14 @@ fn to_csv(loaded: &Loaded, range: Range) -> String {
     }
     for v in &loaded.settings_not_read {
         w.not_read(&v.name, &v.reason, cols);
+    }
+    for v in &loaded.silent {
+        w.status_row(
+            v,
+            "NO EVENTS",
+            &format!("No event of any kind came from it in this time range. {SILENT}"),
+            cols,
+        );
     }
     for ws in &loaded.workspaces_not_read {
         w.status_row(

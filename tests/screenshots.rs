@@ -164,11 +164,7 @@ fn seed_payments(kv: &KvState) {
             v.tags = tags(&[("owner", "payments-team")]);
         },
     );
-    kv.put_with("payments-api-tls", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "payments-api-tls");
+    behind(kv, "payments-api-tls", &version);
 
     let version = kv.add_cert_version(
         "internal-gateway",
@@ -185,11 +181,7 @@ fn seed_payments(kv: &KvState) {
             v.tags = tags(&[("owner", "platform")]);
         },
     );
-    kv.put_with("internal-gateway", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "internal-gateway");
+    behind(kv, "internal-gateway", &version);
 
     // Keys: RSA with a rotation policy, EC, and one about to expire.
     kv.add_key_with("payments-signing", "RSA", |v| {
@@ -248,12 +240,18 @@ fn seed_payments(kv: &KvState) {
     }
 }
 
-/// Make the secret and key Key Vault keeps behind a certificate read as
-/// managed, as they do for real.
-fn mark_managed(kv: &KvState, name: &str) {
-    if let Some(s) = kv.secrets.lock().unwrap().get_mut(name) {
-        s.managed = true;
-    }
+/// The secret and key that Key Vault keeps behind a certificate version, with
+/// its dates and tags.
+fn behind(kv: &KvState, name: &str, version: &str) {
+    let kind = "application/x-pkcs12".into();
+    kv.add_backing_secret(name, version, "demo-pfx-placeholder", kind);
+    let tags = kv.certs.lock().unwrap()[name]
+        .versions
+        .last()
+        .unwrap()
+        .tags
+        .clone();
+    kv.copy_cert_tags(name, version, &tags);
 }
 
 fn seed_payments_dev(kv: &KvState) {
@@ -387,11 +385,7 @@ fn seed_identity(kv: &KvState) {
             v.exp = Some(n + 50 * DAY);
         },
     );
-    kv.put_with("sso-signing", "demo-pfx-placeholder", |v| {
-        v.content_type = Some("application/x-pkcs12".into());
-        v.version = version.clone();
-    });
-    mark_managed(kv, "sso-signing");
+    behind(kv, "sso-signing", &version);
 }
 
 fn vault_row(name: &str, sub: &str, env: &str, location: &str) -> serde_json::Value {

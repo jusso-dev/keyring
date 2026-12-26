@@ -68,6 +68,8 @@ impl ConfirmError {
 /// Fields for the shared confirm template.
 pub(crate) struct ConfirmView {
     pub heading: String,
+    /// The item's own description and owner, where they were read.
+    pub about: crate::routes::lifecycle::About,
     /// One or two sentences on what will happen.
     pub warning: String,
     /// Exactly what must be typed.

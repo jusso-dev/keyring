@@ -5,7 +5,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::routes::error::{Halt, Need};
 use crate::routes::lifecycle::handlers::{Lifecycle, Stage};
-use crate::routes::lifecycle::{Kind, Recovery};
+use crate::routes::lifecycle::{Checked, Kind};
 use crate::routes::shell::Shell;
 
 use super::unmanaged_key;
@@ -25,8 +25,8 @@ impl Lifecycle for Keys {
         name: &str,
         shell: Shell,
         _stage: Stage,
-    ) -> Result<(Shell, Recovery), Halt> {
+    ) -> Result<(Shell, Checked), Halt> {
         let (key, shell) = unmanaged_key(state, session, vault, name, shell).await?;
-        Ok((shell, Recovery::of(&key.attributes)))
+        Ok((shell, Checked::of(&key.attributes, key.tags.as_ref())))
     }
 }

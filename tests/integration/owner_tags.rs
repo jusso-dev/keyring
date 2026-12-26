@@ -1071,3 +1071,84 @@ async fn a_padded_owner_tag_from_the_portal_never_blocks_a_save() {
     assert_eq!(tags["env"], "test");
     assert!(!tags.contains_key("owner"));
 }
+
+/// What an item says of itself, "ask us first" say, and who to ask are on the
+/// page that asks before it is deleted or disabled, for every kind of item.
+#[tokio::test]
+async fn the_owner_and_description_are_on_the_page_before_a_delete() {
+    let w = support::world().await;
+    let tags: std::collections::BTreeMap<String, String> = [
+        ("owner".to_owned(), "payments@example.com".to_owned()),
+        ("description".to_owned(), "Ask payments <first>".to_owned()),
+    ]
+    .into();
+    w.kv.state.put_with("db", "x", |v| v.tags = tags.clone());
+    w.kv.state
+        .add_key_with("app-key", "RSA", |v| v.tags = tags.clone());
+    w.kv.state.add_cert("web-tls", false, "x");
+    w.kv.state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("web-tls")
+        .unwrap()
+        .versions[0]
+        .tags = tags;
+    w.kv.state.put("plain", "x");
+    for item in ["secrets/db", "keys/app-key", "certificates/web-tls"] {
+        for page in ["delete", "disable"] {
+            let (status, html) = w.page(&format!("/v/kv-test/{item}/{page}")).await;
+            assert_eq!(status, StatusCode::OK, "{item} {page}");
+            assert!(html.contains("Ask payments &#60;first&#62;"), "{html}");
+            assert!(html.contains("mailto:payments@example.com"), "{html}");
+            let h1 = html.split("<h1>").nth(1).unwrap().split("</h1>").next();
+            assert!(h1.unwrap().ends_with("in kv-test?"), "{h1:?}");
+        }
+    }
+    let (_, html) = w.page("/v/kv-test/secrets/plain/delete").await;
+    assert!(!html.contains("Owner:") && !html.contains("item-note"));
+}
+
+/// The form says whether the people it asks for hear anything, and of what.
+#[tokio::test]
+async fn the_form_says_what_the_addresses_are_emailed_about() {
+    let help = |html: &str, id: &str| {
+        let at = html.find(&format!("id=\"{id}-help\"")).expect("help");
+        html[at..at + html[at..].find("</p>").unwrap()].to_owned()
+    };
+    let emails = [
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID,
+        ),
+        ("IDENTITY_ENDPOINT", "http://127.0.0.1:9/token"),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER),
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-mail.australia.communication.azure.com",
+        ),
+        ("KEYRING_NOTIFY_SENDER", "DoNotReply@mail.example.com"),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com"),
+    ];
+    let watched = ("KEYRING_NOTIFY_TYPES", "watched-reads");
+    let owner_too = ("KEYRING_NOTIFY_OWNER_ON_READ", "true");
+    for (more, notify, owner) in [
+        (vec![], false, false),
+        (vec![("KEYRING_NOTIFY_TYPES", "destructive")], false, false),
+        (vec![watched], true, false),
+        (vec![watched, owner_too], true, true),
+    ] {
+        let on = if more.is_empty() {
+            &[][..]
+        } else {
+            &emails[..]
+        };
+        let w = support::world_with(&[on, &more[..]].concat()).await;
+        let (_, html) = w.page("/v/kv-test/secrets/-/new").await;
+        let said = help(&html, "notify");
+        assert_eq!(said.contains("Keyring emails them when"), notify, "{said}");
+        assert_eq!(said.contains("doesn't email them"), !notify, "{said}");
+        let said = help(&html, "owner");
+        assert_eq!(said.contains("Keyring emails it when"), owner, "{said}");
+    }
+}

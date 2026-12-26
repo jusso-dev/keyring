@@ -304,7 +304,10 @@ impl KvState {
 
     /// The secret version Key Vault keeps behind a certificate version, with
     /// the same name and version. Key Vault marks it `managed`, whether the
-    /// certificate was imported or created (real vault, 22-11-2026).
+    /// certificate was imported or created (real vault, 22-11-2026), and
+    /// gives it the certificate's dates: "Certificate attributes are mirrored
+    /// to attributes of the addressable key and secret"
+    /// (<https://learn.microsoft.com/azure/key-vault/certificates/about-certificates>).
     pub(crate) fn add_backing_secret(
         &self,
         name: &str,
@@ -312,13 +315,25 @@ impl KvState {
         value: &str,
         content_type: String,
     ) {
+        let (exp, nbf) = self.cert_dates(name, version);
         self.put_with(name, value, |sv| {
             sv.content_type = Some(content_type);
             sv.version = version.to_owned();
+            sv.exp = exp;
+            sv.nbf = nbf;
         });
         if let Some(sec) = self.secrets.lock().unwrap().get_mut(name) {
             sec.managed = true;
         }
+    }
+
+    /// The expiry and start dates of a certificate version.
+    pub(crate) fn cert_dates(&self, name: &str, version: &str) -> (Option<i64>, Option<i64>) {
+        let certs = self.certs.lock().unwrap();
+        let of = certs
+            .get(name)
+            .and_then(|c| c.versions.iter().find(|v| v.version == version));
+        of.map_or((None, None), |v| (v.exp, v.nbf))
     }
 
     /// Key Vault copies a certificate version's tags onto the backing secret

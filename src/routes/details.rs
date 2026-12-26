@@ -412,12 +412,13 @@ pub(crate) async fn disable_form<E: Editable>(
         E::current(&state, &session, &vault, &name, shell),
         super::used_by::for_item(&state, &session, &vault, E::KIND, &name),
     );
-    let (_, shell) = current?;
+    let (current, shell) = current?;
     Ok(super::lifecycle::disable_page(
         shell,
         &vault,
         E::KIND,
         &name,
+        super::lifecycle::About::of(&current.tags),
         used_by,
     ))
 }

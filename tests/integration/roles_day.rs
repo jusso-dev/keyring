@@ -135,7 +135,9 @@ async fn agrees(w: &World, said: &str) {
     let named = |caption: &str, last: &str| {
         let rows = rows(&html, caption).into_iter();
         let read = rows.map(|c| {
-            let name = c[0].trim_end_matches(" Activated").to_owned();
+            // On a narrow screen where it comes from is under the name.
+            let name = c[0].trim_end_matches(&c[1]).trim_end();
+            let name = name.trim_end_matches(" Activated").to_owned();
             (name, c[1].clone(), c.iter().any(|x| x.ends_with(last)))
         });
         sorted(read.collect())

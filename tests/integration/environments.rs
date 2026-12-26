@@ -330,6 +330,12 @@ async fn secret_detail_shows_sibling_environments_and_prefill_links_work() {
         html.contains("/v/kv-payments-dev/secrets/shared-api-key/copy?to_vault=kv-payments-prod")
     );
 
+    // The link says where the copy goes, not "this vault".
+    for (env, vault) in [("test", "kv-payments-test"), ("prod", "kv-payments-prod")] {
+        let link = format!(">Copy to {env}<span class=\"visually-hidden\">: {vault}</span></a>");
+        assert!(html.contains(&link), "{html}");
+    }
+
     // Following the pre-filled Create link populates #name.
     let (status, new_html) = w
         .get("/v/kv-payments-prod/secrets/-/new?name=shared-api-key")

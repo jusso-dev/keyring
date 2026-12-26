@@ -16,12 +16,12 @@
 {% call ui::table_wrap("active-caption") %}
 <table class="ledger">
   <caption class="visually-hidden" id="active-caption">Key Vault roles on now</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">Time left</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">Time left</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
   <tbody>
     {% for r in active %}
     <tr>
-      <th scope="row">{{ r.role_name }}{% if r.can_deactivate %} <span class="badge badge-ok">Activated</span>{% endif %}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }}{% if r.can_deactivate %} <span class="badge badge-ok">Activated</span>{% endif %} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
       <td>{% if r.can_deactivate %}<form method="post" action="{{ shell.vault_prefix() }}/my-access/deactivate">
         <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
@@ -40,12 +40,12 @@
 {% call ui::table_wrap("upcoming-caption") %}
 <table class="ledger">
   <caption class="visually-hidden" id="upcoming-caption">Key Vault roles assigned to you that start later</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">When</th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">When</th></tr></thead>
   <tbody>
     {% for r in upcoming %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
     </tr>
     {% endfor %}
@@ -60,12 +60,12 @@
 {% call ui::table_wrap("eligible-caption") %}
 <table class="ledger">
   <caption class="visually-hidden" id="eligible-caption">Key Vault roles you can turn on</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">Eligible until</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">Eligible until</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
   <tbody>
     {% for r in eligible %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
       <td>{% if r.state.is_empty() %}<a class="button button-secondary" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
     </tr>
@@ -79,12 +79,12 @@
 {% call ui::table_wrap("waiting-caption") %}
 <table class="ledger">
   <caption class="visually-hidden" id="waiting-caption">Your requests waiting for approval</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">State</th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">State</th></tr></thead>
   <tbody>
     {% for r in waiting %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td><span class="badge badge-muted">{{ r.state }}</span></td>
     </tr>
     {% endfor %}
@@ -99,5 +99,7 @@
 <ul>
   {% for (name, url) in requests %}<li><a href="{{ url }}">Request {{ name }}</a></li>{% endfor %}
 </ul>
+{% else %}
+<p class="muted">Need a role that isn't here? Ask whoever looks after this vault. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists who has a role on it now.</p>
 {% endif %}
 {% endblock %}

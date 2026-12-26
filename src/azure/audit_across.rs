@@ -114,7 +114,8 @@ impl Report {
         matches!(self, Self::Refused)
     }
 
-    /// The fixed text after the `let` lines and the shared source.
+    /// The fixed text after the `let` lines and the shared source: what the
+    /// report finds, as `found`.
     fn body(self) -> String {
         let allowed = format!(
             "| where Outcome in ('{}', '{}')\n",
@@ -124,14 +125,16 @@ impl Report {
         let latest = format!("| order by TimeGenerated desc\n| take {MAX_ROWS}");
         match self {
             Self::Reads => {
-                format!("audit\n| where OperationName == 'SecretGet'\n{allowed}{latest}")
+                format!(
+                    "let found = audit\n| where OperationName == 'SecretGet'\n{allowed}{latest}"
+                )
             }
             Self::PrivateKeys => format!(
                 "let certificates = audit\n\
                  | where OperationName startswith 'Certificate' and isnotempty(Item)\n\
                  | extend Key = tolower(Item)\n\
                  | distinct VaultId, Key;\n\
-                 audit\n\
+                 let found = audit\n\
                  | where OperationName == 'SecretGet'\n\
                  {allowed}\
                  | extend Key = tolower(Item)\n\
@@ -142,12 +145,12 @@ impl Report {
             Self::Changes => {
                 let ops: Vec<String> = CHANGE_OPERATIONS.iter().map(|o| format!("'{o}'")).collect();
                 format!(
-                    "audit\n| where OperationName in ({})\n{latest}",
+                    "let found = audit\n| where OperationName in ({})\n{latest}",
                     ops.join(", ")
                 )
             }
             Self::Refused => format!(
-                "audit\n\
+                "let found = audit\n\
                  | where Outcome == '{refused}'\n\
                  | summarize Refused = count(), LastSeen = max(TimeGenerated), Operations = strcat_array(make_set(OperationName, 10), ', ') by VaultId, Who\n\
                  | extend NoCaller = isempty(Who)\n\
@@ -155,7 +158,7 @@ impl Report {
                  | take {MAX_ROWS}",
                 refused = Outcome::Refused.kql()
             ),
-            Self::Person => format!("audit\n| where {WHO_MATCHES_KQL}\n{latest}"),
+            Self::Person => format!("let found = audit\n| where {WHO_MATCHES_KQL}\n{latest}"),
         }
     }
 }
@@ -213,9 +216,16 @@ impl ReportQuery {
         q.push_str(&outcome_kql());
         q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, ObjectId, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
         q.push_str(&self.report.body());
+        q.push_str(VAULTS_HEARD_KQL);
         q
     }
 }
+
+/// Added to what a report finds: how many events of any kind each vault has in
+/// the period. One with none isn't in it, so a vault whose log never arrives
+/// can be told apart from one where the report finds nothing.
+const VAULTS_HEARD_KQL: &str =
+    ";\nunion found, (audit | summarize VaultEvents = count() by VaultId)";
 
 /// One query's worth: a workspace and table, and the vaults that log there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,16 +281,44 @@ pub enum Answer {
     Refusals(Vec<Refusal>),
 }
 
+/// An [`Answer`], and the ARM IDs of the vaults that sent any event at all in
+/// the period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub answer: Answer,
+    pub heard: Vec<String>,
+}
+
 use super::audit::{QueryResult, row_text};
 
-fn parse(result: QueryResult, grouped: bool) -> Answer {
-    let Some(t) = result.tables.into_iter().next() else {
-        return if grouped {
-            Answer::Refusals(Vec::new())
-        } else {
-            Answer::Events(Vec::new())
+fn parse(result: QueryResult, grouped: bool) -> Found {
+    let Some(mut t) = result.tables.into_iter().next() else {
+        return Found {
+            answer: if grouped {
+                Answer::Refusals(Vec::new())
+            } else {
+                Answer::Events(Vec::new())
+            },
+            heard: Vec::new(),
         };
     };
+    // The rows of [`VAULTS_HEARD_KQL`] are the ones with something there.
+    let (events, vault) = (t.col("VaultEvents"), t.col("VaultId"));
+    let mut heard = Vec::new();
+    t.rows.retain(|r| {
+        let summary = !row_text(r, events).is_empty();
+        if summary {
+            heard.push(row_text(r, vault));
+        }
+        !summary
+    });
+    Found {
+        answer: parse_answer(&t, grouped),
+        heard,
+    }
+}
+
+fn parse_answer(t: &super::audit::Table, grouped: bool) -> Answer {
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
     let vi = idx("VaultId");
@@ -320,7 +358,7 @@ pub async fn query(
     loganalytics_url: &str,
     group: &WorkspaceGroup,
     q: &ReportQuery,
-) -> Result<super::audit::QueryRows<Answer>, AzureError> {
+) -> Result<super::audit::QueryRows<Found>, AzureError> {
     if group.vault_ids.is_empty() || !group.vault_ids.iter().all(|v| is_safe_resource_id(v)) {
         return Err(AzureError::Unreadable);
     }
@@ -490,12 +528,13 @@ mod tests {
             assert!(
                 t.starts_with("| ")
                     || t.starts_with("tostring(")
-                    || t.starts_with("audit")
-                    || t.starts_with("let certificates = audit"),
+                    || t.starts_with("let certificates = audit")
+                    || t.starts_with("let found = audit")
+                    || t.starts_with("union found, (audit | "),
                 "unexpected line: {line}"
             );
         }
-        assert!(body.ends_with(&format!("| take {MAX_ROWS}")));
+        assert!(body.ends_with(&format!("| take {MAX_ROWS}{VAULTS_HEARD_KQL}")));
     }
 
     #[test]
@@ -613,7 +652,7 @@ mod tests {
             "rows": [["2026-11-09T10:00:00Z", KV_A, "alex@example.com", "SecretGet", "db", "OK", "203.0.113.5", 200]]
         }]}))
         .unwrap();
-        let Answer::Events(e) = parse(r, false) else {
+        let Answer::Events(e) = parse(r, false).answer else {
             panic!("events")
         };
         assert_eq!(e[0].vault_id, KV_A);
@@ -623,7 +662,7 @@ mod tests {
             "rows": [[KV_A, "sam@example.com", 4, "2026-11-09T10:00:00Z", "SecretGet, SecretList"]]
         }]}))
         .unwrap();
-        let Answer::Refusals(r) = parse(r, true) else {
+        let Answer::Refusals(r) = parse(r, true).answer else {
             panic!("refusals")
         };
         assert_eq!(r[0].count, 4);

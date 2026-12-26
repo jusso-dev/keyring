@@ -66,6 +66,12 @@ If you deployed the VM templates from `main` before a release, `allowedProxySour
 
 ### Fixed
 - `/v/<vault>` on its own, and any page's address with a slash after it, said "Page not found". The first goes to the vault's secrets, and the slash is taken off.
+- A report across vaults said "Nothing in this time range" when a vault's log had never sent an event, which reads as nobody having used it. Vaults with no event of any kind are named, on the page and in the CSV, and a report where every log is silent says that it can't tell what happened.
+- "Copy to this vault" on a secret's page could be the row's vault or the page's. It says which, as "Copy to dev".
+- The pages that ask before a delete or disable give the item's description and owner, so "ask us first" is read in time, and both name the vault.
+- On a phone, **My access** had its buttons out of sight and **Expiry** its dates. The date is now beside the name, on a wide screen too.
+- The **Notify** and **Owner** fields say what Keyring emails those people about, or that it doesn't. A reveal limit left alone in **Set across environments** says that the one there is kept, and copying a secret says that its description, owner and notify list are among its tags.
+- A secret opened with other capitals in its name was a second item under **Recently opened**, and its pin didn't show. Key Vault takes either as the same name.
 - Printing a list or an access review cut off the columns past the edge of the sheet and shortened names and owners. All of both are printed, without the buttons, and with the filters that are on.
 - A blank page after a reveal. Showing a secret leaves `…/reveal` in the address bar, and reloading that address, reopening the tab, or signing in again from it gave an empty 405. Any address that only takes a form now goes to the page the form is on.
 - Deleting a certificate or key said only that it could be recovered until the vault's retention period ends, though Keyring had read how many days that is. The page and the message after give the number, as they do for a secret.

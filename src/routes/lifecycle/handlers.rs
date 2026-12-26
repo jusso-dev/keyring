@@ -20,7 +20,7 @@ use crate::routes::paging::PageQuery;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::{self, azure_problem, check_csrf, checked_name, write_problem};
 
-use super::{DeletedRow, Kind, Recovery};
+use super::{Checked, DeletedRow, Kind, Recovery};
 
 /// Where a delete check runs: showing the confirm form, or acting on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub(crate) trait Lifecycle: Send + Sync + 'static {
     const MANAGE: Need;
 
     /// Checks before a delete, such as refusing an item that belongs to a
-    /// certificate. Gives what the item says about recovery, when it says.
+    /// certificate. Gives what the item says of itself, when it was read.
     fn check_delete(
         state: &AppState,
         session: &CurrentSession,
@@ -47,7 +47,7 @@ pub(crate) trait Lifecycle: Send + Sync + 'static {
         name: &str,
         shell: Shell,
         stage: Stage,
-    ) -> impl Future<Output = Result<(Shell, Recovery), Halt>> + Send;
+    ) -> impl Future<Output = Result<(Shell, Checked), Halt>> + Send;
 }
 
 /// Key Vault's calls for a kind of item in the vault at `vault_url`.
@@ -107,10 +107,10 @@ pub(crate) async fn delete_form<L: Lifecycle>(
         L::check_delete(&state, &session, &vault, &name, shell, Stage::Form),
         crate::routes::used_by::for_item(&state, &session, &vault, L::KIND, &name),
     );
-    let (shell, recovery) = checked?;
+    let (shell, found) = checked?;
     Ok(super::delete_page(
         shell,
-        super::delete_view_for(L::KIND, &vault, &name, recovery),
+        super::delete_view_for(L::KIND, &vault, &name, found),
         used_by,
     ))
 }
@@ -135,7 +135,7 @@ pub(crate) async fn delete<L: Lifecycle>(
     let check = L::KIND.list_url(&vault);
     let guard =
         vault_ctx::item_guard(&state, &session, &shell, L::KIND, &vault, &name, &check).await?;
-    let (shell, recovery) =
+    let (shell, found) =
         L::check_delete(&state, &session, &vault, &name, shell, Stage::Submit).await?;
     let url = state.config.vault_url(&vault);
     let calls = calls::<L>(&state, &session, &url);
@@ -146,7 +146,7 @@ pub(crate) async fn delete<L: Lifecycle>(
             format!(
                 "Deleted {name}. You can recover it from deleted {} {}.",
                 L::KIND.plural(),
-                recovery.left()
+                found.recovery.left()
             ),
         )),
         Err(e) => Err(write_problem(

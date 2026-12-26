@@ -159,6 +159,13 @@
 {%- if !text.is_empty() %}<p class="item-note">{{ text }}</p>{% endif -%}
 {%- endmacro -%}
 
+{#- What an item says of itself, on a page that asks before it is deleted or
+    disabled. `a` is a lifecycle::About. -#}
+{%- macro about_item(a) -%}
+{% call note(a.note) %}{% endcall %}
+{%- if !a.owner.is_empty() %}<p>Owner: {% call owner_value(a.owner) %}{% endcall %}</p>{% endif -%}
+{%- endmacro -%}
+
 {#- A value, or a muted "None" so an empty cell doesn't read as a fault. -#}
 {%- macro or_none(text) -%}
 {%- if text.is_empty() %}<span class="muted">None</span>{% else %}{{ text }}{% endif -%}
@@ -209,7 +216,7 @@
 {%- macro owner_fields(v, owners, editing = false) -%}
 {%- let field_name = "owner" %}
   <label for="owner">Owner{% if !shell.require_owner %} <span class="muted">(optional)</span>{% endif %}</label>
-  <p class="field-help" id="owner-help">One email address: the person or team who looks after this. Saved as the <span class="mono">owner</span> tag.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="owner-help">One email address: the person or team who looks after this.{% if shell.owner_emailed %} Keyring emails it when somebody shows or copies the value or downloads the private key.{% endif %} Saved as the <span class="mono">owner</span> tag.{% if shell.require_owner %} Keyring is set to need one.{% elif editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.owner_odd %}
   <p class="field-help" id="owner-note">This owner was set outside Keyring and isn't one plain address. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -218,7 +225,7 @@
   {% include "_field_error.html" %}
 {%- let field_name = "notify" %}
   <label for="notify">Notify <span class="muted">(optional)</span></label>
-  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses, separated by commas. Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
+  <p class="field-help" id="notify-help">Up to {{ crate::owner::MAX_NOTIFY }} more addresses, separated by commas. {% if shell.reads_emailed %}Keyring emails them when somebody shows or copies the value or downloads the private key, not about expiry.{% else %}This Keyring doesn't email them.{% endif %} Saved as the <span class="mono">notify</span> tag.{% if editing %} Leave it empty to remove it.{% endif %}</p>
   {%- if v.notify_odd %}
   <p class="field-help" id="notify-note">This list was set outside Keyring and isn't plain addresses separated by commas. It's kept as it is unless you change it.</p>
   {%- endif %}
@@ -231,16 +238,16 @@
     reveal_limit::Field. Loosening it needs step-up and, when reasons are
     asked for before a reveal, a reason: those fields show here unless the
     form already asks for a reason for every change. -#}
-{%- macro reveal_field(r, noun) -%}
+{%- macro reveal_field(r, noun, blank = "No limit") -%}
 {%- let field_name = "reveal" %}
   <label for="reveal">Reveal limit</label>
-  <p class="field-help" id="reveal-help">{% if noun == "certificate" %}For its private key, which either limit stops being downloaded in Keyring.{% else %}Copy only keeps the value off the screen, though Copy still sends it to the browser. No reveal refuses to show or copy it.{% endif %} The Azure CLI and portal aren't limited. Saved as the <span class="mono">keyring-reveal</span> tag.{% if r.limited %} Loosening it is recorded{% if shell.step_up %}, and asks you to confirm it's you first: then you come back to this form and fill it in again{% endif %}.{% endif %}</p>
+  <p class="field-help" id="reveal-help">{% if noun == "certificate" %}For its private key, which either limit stops being downloaded in Keyring.{% else %}<strong>Copy only</strong> keeps the value off the screen, though Copy still sends it to the browser. <strong>No reveal</strong> refuses to show or copy it.{% endif %} The Azure CLI and portal aren't limited. Saved as the <span class="mono">keyring-reveal</span> tag.{% if r.limited %} Loosening it is recorded{% if shell.step_up %}, and asks you to confirm it's you first: then you come back to this form and fill it in again{% endif %}.{% endif %}</p>
   {%- if let Some(odd) = r.odd %}
   <p class="field-help" id="reveal-note">This limit was set outside Keyring as <span class="mono">{{ odd }}</span>, which Keyring doesn't know, so it treats it as No reveal. It's kept as it is unless you choose another.</p>
   {%- endif %}
   <select id="reveal" name="reveal"{% if r.odd.is_some() %}{% call aria("reveal", "reveal-help reveal-note") %}{% endcall %}{% else %}{% call aria("reveal", "reveal-help") %}{% endcall %}{% endif %}>
     {% if r.odd.is_some() %}<option value="keep"{% if r.is("keep") %} selected{% endif %}>Keep as set elsewhere (treated as no reveal)</option>{% endif %}
-    <option value=""{% if r.is("") %} selected{% endif %}>No limit</option>
+    <option value=""{% if r.is("") %} selected{% endif %}>{{ blank }}</option>
     <option value="copy-only"{% if r.is("copy-only") %} selected{% endif %}>Copy only{% if noun == "certificate" %} (no private key download){% endif %}</option>
     <option value="none"{% if r.is("none") %} selected{% endif %}>No reveal</option>
   </select>

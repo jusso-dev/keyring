@@ -5,7 +5,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::routes::error::{Halt, Need};
 use crate::routes::lifecycle::handlers::{Lifecycle, Stage};
-use crate::routes::lifecycle::{Kind, Recovery};
+use crate::routes::lifecycle::{Checked, Kind};
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::azure_problem;
 
@@ -26,9 +26,9 @@ impl Lifecycle for Certificates {
         name: &str,
         shell: Shell,
         stage: Stage,
-    ) -> Result<(Shell, Recovery), Halt> {
+    ) -> Result<(Shell, Checked), Halt> {
         match api(state, session, vault).get_cert(name, None).await {
-            Ok(cert) => Ok((shell, Recovery::of(&cert.attributes))),
+            Ok(cert) => Ok((shell, Checked::of(&cert.attributes, cert.tags.as_ref()))),
             Err(e) if stage == Stage::Form => Err(azure_problem(
                 shell,
                 &e,
@@ -36,7 +36,7 @@ impl Lifecycle for Certificates {
                 &Self::KIND.item_url(vault, name),
             )),
             // It is only read for the message.
-            Err(_) => Ok((shell, Recovery::default())),
+            Err(_) => Ok((shell, Checked::default())),
         }
     }
 }

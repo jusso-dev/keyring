@@ -46,7 +46,7 @@
 
   {% call ui::description_field(form.description, "secret") %}{% endcall %}
   {% call ui::owner_fields(form.owners, owner_options) %}{% endcall %}
-  {% call ui::reveal_field(form.reveal, "secret") %}{% endcall %}
+  {% call ui::reveal_field(form.reveal, "secret", "As it is now, or no limit on a new secret") %}{% endcall %}
 
   {% let field_name = "content_type" %}
   <label for="content_type">Content type <span class="muted">(optional)</span></label>
