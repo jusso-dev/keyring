@@ -47,6 +47,8 @@ pub(crate) enum Answer {
     AcceptAt(String),
     /// 202 with no `Operation-Location`.
     AcceptWithout,
+    /// None, while the connection stays open.
+    Never,
 }
 
 #[derive(Default)]
@@ -253,7 +255,9 @@ async fn send(
         res
     };
     let host = h("host");
-    match s.script.lock().unwrap().pop_front() {
+    let answer = s.script.lock().unwrap().pop_front();
+    match answer {
+        Some(Answer::Never) => std::future::pending().await,
         Some(Answer::Status(code, retry)) => {
             let mut res = (
                 StatusCode::from_u16(code).unwrap(),

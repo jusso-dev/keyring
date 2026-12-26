@@ -167,6 +167,28 @@ async fn batches_stay_under_one_megabyte() {
     }
 }
 
+/// One event too big to ever send is dropped and counted, and those around
+/// it still go.
+#[tokio::test]
+async fn an_event_too_large_to_send_holds_up_no_other() {
+    let r = rig(Tuning {
+        max_body_bytes: 4_000,
+        ..quick()
+    })
+    .await;
+    for n in 0..5 {
+        let mut ev = event(n);
+        if n % 2 == 1 {
+            ev.item_name = Some("x".repeat(4_000));
+        }
+        r.sink.enqueue(&ev);
+    }
+    until("the others", || r.sink.health().sent == 3).await;
+    assert_eq!(item_names(&r), ["item-0", "item-2", "item-4"]);
+    let h = r.sink.health();
+    assert_eq!((h.dropped_rejected, h.queued), (2, 0));
+}
+
 #[tokio::test]
 async fn a_429_waits_for_retry_after() {
     let r = rig(quick()).await;

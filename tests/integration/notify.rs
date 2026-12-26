@@ -431,6 +431,47 @@ async fn shutdown_counts_a_result_still_being_checked_as_unknown() {
     assert_eq!((h.unknown, h.dropped_at_shutdown, h.delivered), (1, 0, 0));
 }
 
+/// Shut down with one email being tried and one waiting. The one tried is
+/// only called unsent if ACS can't have had it.
+#[tokio::test]
+async fn shutdown_says_when_an_email_may_have_been_sent() {
+    let retry = Some(30);
+    for (script, first) in [
+        // No answer yet.
+        (vec![Answer::Never], "gave_up_maybe_sent"),
+        // A server error, which says nothing of the email, then waiting.
+        (vec![Answer::Status(500, retry)], "gave_up_maybe_sent"),
+        // Told to wait: it wasn't taken.
+        (vec![Answer::Status(429, retry)], "shutdown"),
+    ] {
+        let r = rig_with(|s| {
+            s.tuning.give_up_after = Duration::from_secs(60);
+            s.tuning.retry_after_max = Duration::from_secs(30);
+            s.tuning.shutdown_grace = Duration::from_millis(100);
+        })
+        .await;
+        r.acs.state.script.lock().unwrap().extend(script.clone());
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+        assert!(r.n.enqueue(notice(&["bo@example.com"])).is_queued());
+        until("a try", || !r.acs.state.attempts().is_empty()).await;
+        if !matches!(script[0], Answer::Never) {
+            until("its answer", || r.n.health().failed_attempts == 1).await;
+        }
+        r.n.shutdown().await;
+        let mut codes: Vec<String> = notify_rows(&r, 2)
+            .await
+            .iter()
+            .map(|row| row["ReasonCode"].as_str().unwrap().to_owned())
+            .collect();
+        codes.sort();
+        assert_eq!(codes, [first, "shutdown"], "{script:?}");
+        let h = r.n.health();
+        let unknown = u64::from(first != "shutdown");
+        assert_eq!((h.unknown, h.dropped_at_shutdown), (unknown, 2 - unknown));
+        assert_eq!(r.acs.state.attempts().len(), 1, "{script:?}");
+    }
+}
+
 #[tokio::test]
 async fn shutdown_counts_an_accepted_email_waiting_for_a_check_slot() {
     // Nine accepted, eight checks busy: the ninth waits for a slot, and

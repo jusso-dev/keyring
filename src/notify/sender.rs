@@ -32,7 +32,7 @@
 //!   string: only its status is parsed.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -204,11 +204,12 @@ enum Ending {
     /// ACS refused the request for good: nothing was sent.
     Rejected,
     /// Given up, or refused for good, after a try that may have reached ACS
-    /// (a network error, 5xx, 409 or 412): it may have been sent.
+    /// (a network error, 5xx, 409 or 412, or Keyring shut down before the
+    /// answer came): it may have been sent.
     GaveUpMaybeSent,
     /// Given up before ACS accepted it, and no try reached it.
     GaveUp,
-    /// Still queued or being tried when Keyring shut down.
+    /// Keyring shut down before any try reached ACS.
     Shutdown,
 }
 
@@ -257,6 +258,8 @@ pub struct Notifier {
     failing: Mutex<Option<Failing>>,
     /// The job being sent, so shutdown can count it.
     in_flight: Mutex<Option<JobRef>>,
+    /// Whether a try at that job may have reached ACS.
+    maybe_sent: AtomicBool,
     /// Accepted jobs whose result is still being checked, by a number of
     /// their own, so shutdown can count them.
     polling: Mutex<Vec<(u64, JobRef)>>,
@@ -315,6 +318,7 @@ impl Notifier {
             counts: Counts::default(),
             failing: Mutex::new(None),
             in_flight: Mutex::new(None),
+            maybe_sent: AtomicBool::new(false),
             polling: Mutex::new(Vec::new()),
             next_poll_id: AtomicU64::new(0),
             stop,
@@ -552,7 +556,11 @@ impl Notifier {
                 .map(|j| (j.kind, j.item, j.to))
                 .collect();
             if let Some(j) = lock(&self.in_flight).take() {
-                left.push(j);
+                if self.maybe_sent.load(Ordering::Relaxed) {
+                    self.finish(j.0, j.1.as_ref(), &j.2, Ending::GaveUpMaybeSent);
+                } else {
+                    left.push(j);
+                }
             }
             for (kind, item, to) in &left {
                 self.finish(*kind, item.as_ref(), to, Ending::Shutdown);
@@ -692,6 +700,7 @@ impl Notifier {
         let mut backoff = t.backoff_first;
         // Did a try possibly reach ACS and get processed?
         let mut maybe_sent = false;
+        self.maybe_sent.store(false, Ordering::Relaxed);
         // A refused identity gets one more try with a new token. Refused
         // again, a role is missing: waiting out the five-minute window for
         // every queued email would only hold up the rest.
@@ -737,6 +746,7 @@ impl Notifier {
                     w
                 }
             };
+            self.maybe_sent.store(maybe_sent, Ordering::Relaxed);
             // Never wait past the window: the next try would only get 412.
             let left = t.give_up_after.saturating_sub(started.elapsed());
             if wait >= left {
@@ -789,6 +799,8 @@ impl Notifier {
                 };
             }
         };
+        // Until there is an answer, it may have been sent.
+        self.maybe_sent.store(true, Ordering::Relaxed);
         let res = self
             .http
             .post(&self.settings.send_url)
