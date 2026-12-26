@@ -215,7 +215,10 @@ async fn a_role_turned_off_isnt_turned_on_by_the_form_from_before() {
         m.pim.policies.insert(SECRETS_USER.into(), rules);
     }
     let (_, html) = w.page(PAGE).await;
-    let link = html.split("class=\"button\" href=\"").nth(1).unwrap();
+    let link = html
+        .split("class=\"button button-secondary\" href=\"")
+        .nth(1)
+        .unwrap();
     let link = link.split('"').next().unwrap().replace("&#38;", "&");
     let mut form = untouched_form(&w.page(&link).await.1, ACTIVATE);
     form.retain(|(name, _)| name != "csrf");
@@ -362,7 +365,7 @@ async fn a_long_day_of_roles_ends_where_pim_says() {
             8 if !eligible.is_empty() => {
                 let (_, html) = w.page(PAGE).await;
                 let links: Vec<&str> = html
-                    .split("class=\"button\" href=\"")
+                    .split("class=\"button button-secondary\" href=\"")
                     .skip(1)
                     .map(|t| t.split('"').next().unwrap())
                     .collect();

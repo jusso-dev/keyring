@@ -67,7 +67,7 @@
       <th scope="row">{{ r.role_name }}</th>
       <td>{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
-      <td>{% if r.state.is_empty() %}<a class="button" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
+      <td>{% if r.state.is_empty() %}<a class="button button-secondary" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>

@@ -26,6 +26,6 @@
     <div class="actions"><button type="submit" class="button-secondary">Open</button></div>
   </form>
   {%- endif %}
-  <p><a class="button" href="{{ next_url }}">{{ next_label }}</a>{% if let Some((url, label)) = also %} <a href="{{ url }}">{{ label }}</a>{% endif %}</p>
+  <p><a class="button{% if problem.offer.is_some() || problem.request.is_some() %} button-secondary{% endif %}" href="{{ next_url }}">{{ next_label }}</a>{% if let Some((url, label)) = also %} <a href="{{ url }}">{{ label }}</a>{% endif %}</p>
 </div>
 {% endblock %}

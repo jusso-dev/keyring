@@ -186,7 +186,7 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 |---|---|---|
 | Sign in, signed out | `/auth/sign-in`, `/auth/signed-out` | No session needed |
 | Home | `/` | When things expire, Defender alerts, the security controls, the vaults to check first, and pinned and recently opened items |
-| Vaults | `/vaults` | Every vault the person can see, with environment badges |
+| Vaults | `/vaults` | Every vault the person can see, with its environment |
 | Environments | `/environments`, `/environments.csv` | Cross-environment secret parity matrix, drift notes, missing-secret actions and CSV export (never reads values) |
 | Set across environments | `/environments/set` | Create or update one secret across up to 8 environment vaults with distinct per-environment values and duplicate-value guard |
 | Secrets list, detail, versions | `/v/{vault}/secrets`, `/v/{vault}/secrets/{name}` | Reveal (or Copy only, under a reveal limit), copy, edit, reveal limit, set value, roll back, disable, delete, copy to another vault, Share |
@@ -207,7 +207,7 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Expiry, age | `/expiry`, `/expiry/age` | With CSV |
 | Vault health | `/vault-health` | With CSV |
 | Defender alerts | `/defender` | With CSV |
-| Executive report | `/reports/executive` | A page to print, with CSV, JSON and HTML exports |
+| Executive report | `/reports/executive` | Settings beside a preview, with HTML (to print), CSV and JSON downloads |
 | Search | `/search` | Across vaults |
 | Generator | `/generator` | Values shown once |
 | Error pages | Any | Plain English, the role to ask for, PIM offer where eligible |
