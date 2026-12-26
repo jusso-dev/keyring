@@ -421,7 +421,6 @@ async fn a_slow_workspace_is_listed_and_the_rest_still_show() {
     );
 }
 
-/// A 202 Accepted is allowed in every report, never counted as refused; a
 /// Azure's SDKs start with a request that has no token. However many there
 /// are, the people refused come first, and the page says what these are.
 #[tokio::test]
@@ -444,6 +443,7 @@ async fn requests_with_no_caller_come_after_the_people_refused() {
     assert!(csv.contains("\r\nkv-a,No caller given,9,"), "{csv}");
 }
 
+/// A 202 Accepted is allowed in every report, never counted as refused; a
 /// 401 is refused; a 429 is a failure, not a refusal.
 #[tokio::test]
 async fn reports_use_the_same_outcome_rule() {
@@ -663,6 +663,30 @@ async fn a_vault_whose_log_is_silent_is_named() {
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/shared".into(), 403)];
     let (_, html) = w.page(page).await;
     assert!(!html.contains("no event of any kind"), "{html}");
+    // Nor does one of two that a vault logs to, when the other wasn't.
+    let both = serde_json::json!({"value": [
+        settings_to("shared", true)["value"][0].clone(),
+        settings_to("own", false)["value"][0].clone(),
+    ]});
+    w.arm.state.diagnostics_for.lock().unwrap()[1].1 = Some(both);
+    for (fails, silent) in [(None, true), (Some(403), false), (Some(500), false)] {
+        *w.arm.state.audit_fail_workspace.lock().unwrap() = fails
+            .map(|f| ("/workspaces/own".into(), f))
+            .into_iter()
+            .collect();
+        let (_, html) = w.page(page).await;
+        assert_eq!(
+            html.contains("no event of any kind"),
+            silent,
+            "{fails:?}: {html}"
+        );
+    }
+    w.arm.state.audit_fail_workspace.lock().unwrap().clear();
+    *w.arm.state.audit_partial.lock().unwrap() = true;
+    let (_, html) = w.page(page).await;
+    assert!(html.contains("partial results"), "{html}");
+    assert!(!html.contains("no event of any kind"), "{html}");
+    *w.arm.state.audit_partial.lock().unwrap() = false;
     // All of them silent: there is nothing to report either way.
     w.arm.state.audit_fail_workspace.lock().unwrap().clear();
     w.arm.state.workspace_events.lock().unwrap().clear();
