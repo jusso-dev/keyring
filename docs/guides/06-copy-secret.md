@@ -17,9 +17,9 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 
 ## Steps
 
-1. Open the secret, and select **Copy to another vault**.
+1. Open the secret, then **More**, and select **Copy to another vault**.
 
-   "Keyring reads the value from" this vault "and writes it to the vault you pick, as you. The value is never shown."
+   "Keyring reads the value from" this vault "and writes it to the vault you pick. The value is never shown." It does both as you.
 
 2. Pick the vault in **Copy to vault**.
 
@@ -43,12 +43,15 @@ This walkthrough shows how to copy a secret's value from one vault to another wi
 | --- | --- |
 | A deleted secret with that name is kept in the target | "A deleted secret called" the name "is still kept in" the vault, "so Key Vault won't take a new one with that name. Recover it in" the vault "first, or pick another name. Nothing has been copied." |
 | The target name holds a certificate's private key | "Keyring won't write over it. Pick another name. Nothing has been copied." |
-| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value. Its older versions are kept." The tags you bring replace the ones it has. Whatever you don't bring stays as it is there, except an expiry date that has passed |
+| The name exists in the target | "already exists in" the vault. "The copy becomes its new version, and anything that reads it gets the new value." Its older versions are kept. The tags you bring replace the ones it has. Whatever you don't bring, or the source doesn't have, stays as it is there, except an expiry date that has passed, and a Keyring secret type such as Login, which describes the old value. If it is disabled there and **Enabled** is ticked, the page says that the copy turns it back on. If it is enabled there and **Enabled** isn't ticked, the page says that the copy turns it off: whatever reads it by its name then gets an error |
+| The copy would have more than 15 tags, counting the reveal limit | "would pass Key Vault's 15 tags", and which side to take one off. Nothing is copied, and the value isn't read |
+| A date you bring doesn't fit one the target keeps | "The start date would be on or after the expiry date". Untick **Start and expiry dates**, or change the dates first. Nothing is copied |
+| Key Vault gives no clear answer to the write | "Keyring can't tell if it was copied". Select **Check it now** to see the target's versions before you copy again |
 | Someone changed the target after you reviewed the copy | "The target changed since you checked it". Nothing was copied: review it again |
 | Keyring couldn't check the target | "Keyring couldn't check whether" the name "exists in" the vault. You can't copy until it can: check you can read secrets there, then try again |
-| Your Keyring needs an owner and the copy wouldn't have one | "Keyring is set to need an owner on every secret it writes, and this copy wouldn't have one". Give the source an owner with **Edit details**, or tick **Tags** |
+| Your Keyring needs an owner and the copy doesn't bring one, whether or not the target has its own | "Keyring is set to need an owner on every secret it writes, and this copy doesn't bring one". Give the source an owner with **Edit details**, or tick **Tags** |
 | The source belongs to a certificate | No **Copy to another vault** button. Certificates' backing secrets can't be copied |
-| The expiry date has passed | The copy brings the dates "except the expiry date, which has passed" |
+| The expiry date has passed | "It doesn't bring the expiry date, which has passed." |
 | Reason, step-up and audit checks | As for **Show value** (see [02 Secrets](02-secrets.md)) |
 | Azure refuses the write | "Not copied", naming Key Vault Secrets Officer. Nothing appears in the target |
 
@@ -61,7 +64,7 @@ A copy writes two Keyring audit events:
 - `secret.copy.read`, on the source vault and name, with the version read. It is `success` once the value was read, even if the write then failed.
 - `secret.copy.write`, on the target vault and name, with the new version, or `denied` or `failed` with Key Vault's code.
 
-A refusal before the read (form token, step-up, reason, audit unavailable, a target you can't see, a deleted target name) is a `secret.copy.read` event only, and nothing reached Key Vault. Key Vault's log shows `SecretGet` on the source and `SecretSet` on the target, both as you.
+A refusal before the read (form token, step-up, reason, audit unavailable, a target you can't see, a deleted target name) is a `secret.copy.read` event only, and no value was read. Key Vault's log shows `SecretGet` on the source and `SecretSet` on the target, both as you.
 
 ## Troubleshooting
 

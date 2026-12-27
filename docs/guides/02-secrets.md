@@ -22,11 +22,11 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 1. Select **Secrets**.
 
-   The list shows each secret's status, description, owner, content type, when its value last changed and when it expires. Open a secret to see its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those.
+   The list shows each secret's status, description, owner, content type ("json" for `application/json`), when its value last changed and when it expires. A narrow window leaves out the content type, the description and then the change date. Open a secret to see those and its tags. "Values stay hidden until you open a secret and ask to see one." Links above the list count the expired, expiring, disabled and long-unchanged secrets; select one to show just those. With more than 100 secrets they count the page you are on.
 
    ![The secrets list.](../images/screenshots/secrets-list.png)
 
-2. Filter with **Search** (a name, tag or owner), **Tag**, **Status**, **Not changed in over** (a number of days) and **Owned by me**, then press Enter or select **Apply**.
+2. Filter with **Search** (a name, tag, owner, description or content type), **Tag**, **Status**, **Not changed in over** (a number of days) and **Owned by me**, then press Enter or select **Apply**.
 
 3. Select a secret's name to open it.
 
@@ -38,11 +38,9 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 4. On the list, select **Create a secret**.
 
-5. Fill in **Name**: letters, numbers and hyphens, up to 127 characters. "You can't rename a secret later."
+5. Under **Type of secret**, keep **Password** for one value, or pick **Login**, **Database**, **API key** or **SSH private key** to keep several fields together in one secret.
 
-6. Under **Type of secret**, keep **Password** for one value, or pick **Login**, **Database**, **API key** or **SSH private key** to keep several fields together in one secret.
-
-   "Changing the type starts the form again." A typed secret is stored as JSON in the one secret, with a Keyring content type, so Key Vault only hands any of its fields out on a reveal.
+   "Choosing another starts the form again." A typed secret is stored as JSON in the one secret, with a Keyring content type, so Key Vault only hands any of its fields out on a reveal.
 
    ![Creating a Login secret.](../images/guides/02-create-login.png)
 
@@ -50,19 +48,21 @@ This walkthrough covers everything you do with one secret: create it (a plain va
    | --- | --- |
    | Password | **Value** |
    | Login | **URL**, **Username**, **Password**, **Notes** |
-   | Database | **Server**, **Database**, **Username**, **Password**, **Notes** |
+   | Database | **Server**, **Database**, **Username**, **Password** |
    | API key | **Key**, **Endpoint**, **Notes** |
-   | SSH private key | **Username**, **Host**, **Private key**, **Passphrase**, **Notes** |
+   | SSH private key | **Username**, **Host**, **Private key**, **Passphrase** |
+
+6. Fill in **Name**: letters, numbers and hyphens, up to 127 characters. "You can't rename a secret later."
 
 7. Type the value, or select **Generate a value** (or the generate link beside a typed field) to open the generator in a new tab (see the next section).
 
-8. Fill in the optional fields: **Content type** (plain secrets only), **Active from** and **Expires** (dates in UTC; "A secret works until the end of its expiry day."), **Description**, **Owner**, **Notify** and the **Tags** rows. [03 Tags, notes and owners](03-tags-notes-owners.md) explains the last four.
+8. Fill in the optional fields: **Content type** (plain secrets only), **Active from** and **Expires** (dates in UTC; "A secret expires at the end of its day." Apps can still read an expired secret, or one that isn't active yet: disable it to stop that), **Description**, **Owner**, **Notify** and the **Tags** rows. [03 Tags, notes and owners](03-tags-notes-owners.md) explains the last four.
 
 9. Leave **Enabled** ticked unless apps shouldn't read it yet.
 
 10. Select **Create secret**.
 
-    Keyring says "Created" and the name, and opens the secret. If something needs fixing, a box at the top says "Please fix" and lists each problem beside its field. For safety, the value box is empty again: type it again.
+    Keyring says "Created" and the name, and opens the secret. If something needs fixing, a box at the top says "Please fix" and lists each problem beside its field. For safety, the value box is empty again, and so are **Reason** and **Ticket** if your Keyring asks for them: type them again.
 
     ![A form with an error.](../images/screenshots/secret-form-error.png)
 
@@ -86,13 +86,13 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 15. Select **Copy**.
 
-    Keyring says "Copied. Keyring will try to clear the clipboard in 30 seconds." The value hides itself after 30 seconds; **Show for longer** restarts the count. Select **Hide** when you're done. Reloading the page asks Key Vault for the value again.
+    Keyring says "Copied. Keyring will try to clear the clipboard in 30 seconds." The value hides itself after 30 seconds; **Show for longer** restarts the count. Firefox and Safari don't let a page clear the clipboard by itself: when the time is up, Keyring asks you to click on the page, which clears it. Select **Hide** when you're done. Reloading the page asks Key Vault for the value again. Going back and then forward doesn't: Forward opens the secret's page.
 
 ### Change the details
 
 16. On the secret's page, select **Edit details**.
 
-    "Changes apply to the current version. The value doesn't change and no new version is made."
+    "The value doesn't change, and no new version is made."
 
 17. Change the dates, content type, description, owner, notify, tags or **Enabled**, and select **Save changes**.
 
@@ -104,7 +104,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
     The page is headed "New value for" and the name, and says "Saving makes a new version. The current value stays in the secret's versions, so you can roll back." **Used by in the last 30 days** below the form lists what read the secret lately, which may break when the value changes.
 
-19. Type the new value (or generate one) and select **Save new version**.
+19. Type the new value (or generate one) and select **Save new version**. For a typed secret, such as a Login, type every field again, not only the one that changed: Keyring doesn't read the old ones, and a field left blank is saved blank. When the value it has now has expired, **Expires** is empty and the form says when that was: pick a date for the new one, or leave it empty for none.
 
     Keyring says "Saved a new version of" the name, and "The old value is still in its versions."
 
@@ -112,11 +112,11 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 20. Select **Versions**.
 
-    Every value the secret has had is listed, newest first, with **Show value** for each enabled version and **Roll back to this** for each older one.
+    Every value the secret has had is listed, newest first, with **Show value** for each enabled version and **Roll back to this** for each older one that is enabled.
 
 21. Select **Roll back to this** on the version you want.
 
-    The page explains that Keyring copies that version's value into a new version, which becomes current, and that nothing is deleted.
+    The page explains that Keyring copies that version's value into a new version, which becomes current, and that nothing is deleted. Only the value and content type come from the old version. The tags and dates stay as the current version has them, except an expiry date that has passed. If the secret is disabled now, the new version is too: enable it afterwards.
 
 22. Select **Make a new version from** and the version.
 
@@ -124,13 +124,13 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 ### Disable and enable
 
-23. Select **Disable**. The page says what stops working, and "Nothing is deleted. Enable it again from its page to undo this." Select the disable button to confirm.
+23. Open **More** and select **Disable**. The page says what stops working, and "Nothing is deleted. Enable it again from its page to undo this." Only the current version is turned off: an app that asks for an older one by its version still gets it. To stop those too, disable them with the Azure portal or CLI. Select the disable button to confirm.
 
-24. To undo it, open the secret and select **Enable**.
+24. To undo it, open the secret, then **More**, and select **Enable**.
 
 ### Delete and recover
 
-25. Select **Delete**.
+25. Open **More** and select **Delete**.
 
     The page says the secret will move to deleted secrets, apps using it will stop being able to read it straight away, and how long it can be recovered for.
 
@@ -142,13 +142,13 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
     ![Deleted secrets.](../images/screenshots/deleted.png)
 
-28. Select **Recover** on its row, or **Details** and then **Recover** and the name.
+28. Select **Recover** on its row, or its name and then **Recover** and the name.
 
     Keyring says "Recovering" and the name: "It can take a few seconds to show". It comes back with every version and its value.
 
 ### Permanently delete
 
-29. Only if your Keyring allows it and the vault has no purge protection: open the deleted secret with **Details** and select **Permanently delete**.
+29. Only if your Keyring allows it and the vault has no purge protection: select the deleted secret's name and then **Permanently delete**.
 
 30. Type the name to confirm and select **Permanently delete**.
 
@@ -163,16 +163,18 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 | The expiry date has passed | "The expiry date has already passed. Pick a later date, or leave it blank." |
 | The start date is after the expiry | "The start date needs to be before the expiry date." |
 | You cleared an expiry date on Edit details | "Key Vault can't remove the expiry date from a version. To have no expiry, set a new value and leave Expires blank. Or pick a later date." |
-| Someone else saved the secret after you opened the form | **This secret changed since you opened it**, and nothing was saved |
+| Someone else saved the secret after you opened the form | **This secret changed since you opened it**, and nothing was saved. The form comes back as the secret is now, with a list of what yours had instead. Put back what you meant to change, and save |
+| Another change to the secret is still going through | **A change to this is still going through**, and nothing was sent. What you typed is still in the form, but for the value |
 | The value is over 25,600 characters | "Values can be up to 25,600 characters." |
 | The secret is disabled | No **Show value**: "This secret is disabled, so Key Vault won't hand out its value. Enable it first." |
 | It belongs to a certificate | "This secret belongs to the certificate" the name "and holds its private key." Manage it from the certificate |
-| The typed name didn't match | **The name didn't match**: "Nothing was deleted. To confirm, type" the name "exactly as shown." |
+| The typed name didn't match | The same page again, with "Nothing was deleted. To confirm, type" the name "exactly as shown." |
 | Permanent deletes are off | **Permanent delete is turned off**, saying deleted secrets can be recovered until Key Vault purges them on schedule |
+| Somebody recovered the secret and deleted it again after you opened the page to delete it permanently | "It was deleted again since you opened this", and nothing was permanently deleted. Open the deleted one and check it's the one you mean |
 | You tried to roll back to the current or a disabled version | **That's already the current version**, or **That version is disabled** |
 | Your Keyring asks for a reason | **Reason** (5 to 200 characters) and maybe **Ticket** beside the button. Without one: "Give a reason of 5 to 200 characters." |
 | Your Keyring asks you to confirm it's you | **Confirm it's you**: "Your organisation asks you to confirm it's you before showing values." Sign in again and you come back to the same step |
-| Your Keyring needs its audit records before a reveal | **Auditing is unavailable**: "Nothing was read. Try again in a few minutes" |
+| Your Keyring needs its audit records before a reveal | **Auditing is unavailable**: "Nothing was read or changed. Try again in a few minutes" |
 | Your Keyring has a password policy | See [13 Password policy and reveal limits](13-password-policy-and-reveal-limits.md) |
 | Your Keyring needs an owner | See [03 Tags, notes and owners](03-tags-notes-owners.md) |
 | Azure says no | **You don't have access**, with "What to ask for:" and the role, such as Key Vault Secrets Officer |
@@ -197,7 +199,7 @@ Each event names you, the vault, the secret and, for a reveal or rollback, the v
 | --- | --- |
 | A button is disabled with "Needs Key Vault Secrets Officer" | Your role doesn't allow it. Ask for the role, or use My access if you're eligible for it (see [10 Access](10-access.md)) |
 | **Copy** isn't shown | Your browser blocks the clipboard or JavaScript is off. Select the value and copy it yourself |
-| The clipboard wasn't cleared | Browsers only let a page clear the clipboard while its tab is in front. Clear it yourself |
+| The clipboard wasn't cleared | Keyring clears it only after its own **Copy**, and can't if you closed the tab first. Chrome and Edge let a page clear it only while its tab is in front, and Firefox and Safari only just after you click or press a key on the page. Go back to the page and click on it, or clear the clipboard yourself. That holds after you sign out in another tab too: the page hides the value and stays open for it |
 | A recovered secret isn't in the list yet | Wait a few seconds and refresh. Key Vault takes a moment |
 | **Key Vault couldn't do that right now** straight after a recover | The secret is still being recovered. Wait a few seconds and try again |
 

@@ -1,6 +1,7 @@
 //! Security checks across every route that changes something.
 
 use crate::support;
+use keyring::auth::step_up::{SignInFacts, unix};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -58,10 +59,99 @@ const MUTATING: &[&str] = &[
     "/auth/sign-out",
 ];
 
-async fn seeded() -> support::World {
+pub(crate) async fn seeded() -> support::World {
     // Sharing on, so its POST routes are checked here too.
-    let w =
-        support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await;
+    seed(support::world_with(&[("KEYRING_ALLOW_PURGE", "true"), ("KEYRING_SHARING", "true")]).await)
+        .await
+}
+
+/// The settings of [`seeded`], and every check that adds to a page or a post.
+pub(crate) const STRICT: [(&str, &str); 8] = [
+    ("KEYRING_ALLOW_PURGE", "true"),
+    ("KEYRING_SHARING", "true"),
+    ("KEYRING_REQUIRE_REASON", "all"),
+    ("KEYRING_REASON_TICKET_PATTERN", "(INC|CHG)[0-9]{7}"),
+    ("KEYRING_PASSWORD_POLICY", "min=14,upper,lower,digit,symbol"),
+    ("KEYRING_REQUIRE_OWNER", "true"),
+    ("KEYRING_STEP_UP_MAX_AGE", "720"),
+    ("KEYRING_STALE_AFTER_DAYS", "1"),
+];
+
+/// What a form needs besides [`fields_for`] to get past [`STRICT`].
+pub(crate) const STRICT_FIELDS: [(&str, &str); 4] = [
+    ("reason", "Checking every form"),
+    ("ticket", "INC0012345"),
+    ("owner", "ann@example.com"),
+    ("value", "Long-Enough-Value-1!"),
+];
+
+/// [`seeded`] with every check in [`STRICT`] on, by someone who has just
+/// signed in, so step-up asks for nothing more.
+pub(crate) async fn seeded_strict() -> support::World {
+    let w = support::world_with(&STRICT).await;
+    just_signed_in(&w);
+    seed(w).await
+}
+
+pub(crate) fn just_signed_in(w: &support::World) {
+    signed_in_at(w, unix(std::time::SystemTime::now()));
+}
+
+/// So long ago that step-up asks for it again.
+pub(crate) fn signed_in_long_ago(w: &support::World) {
+    signed_in_at(w, 1);
+}
+
+fn signed_in_at(w: &support::World, at: i64) {
+    let id = w.cookie.split_once('=').unwrap().1;
+    let facts = SignInFacts {
+        auth_time: Some(at),
+        ..SignInFacts::default()
+    };
+    w.state.sessions.get(id).unwrap().set_sign_in_facts(facts);
+}
+
+/// A form posted to `path` that makes a real change: what [`fields_for`]
+/// says, what the page itself carries, and what this route needs besides.
+/// `strict`: enough to get past [`STRICT`] too.
+pub(crate) async fn form_that_works(
+    w: &support::World,
+    path: &str,
+    strict: bool,
+) -> Vec<(&'static str, String)> {
+    let mut form = fields_for(path.trim_start_matches("/v/kv-test"));
+    if strict {
+        form.retain(|(k, _)| !STRICT_FIELDS.iter().any(|(s, _)| s == k));
+        form.extend(STRICT_FIELDS.map(|(k, v)| (k, v.to_owned())));
+    }
+    form.push(("description", "Changed by a sweep".into()));
+    let more: &[(&str, &str)] = match path.rsplit('/').next().unwrap() {
+        "renewal" => &[("renewal", "email"), ("renew_days", "21")],
+        "rotation" => &[
+            ("rotate_when", "create"),
+            ("rotate_days", "90"),
+            ("expiry", "365"),
+            ("notify_before", "30"),
+        ],
+        _ => &[],
+    };
+    form.extend(more.iter().map(|(k, v)| (*k, (*v).to_owned())));
+    if path.ends_with("/rollback") {
+        let versions: Vec<String> = w.kv.state.secrets.lock().unwrap()["db-password"]
+            .versions
+            .iter()
+            .map(|v| v.version.clone())
+            .collect();
+        form.push(("version", versions[0].clone()));
+        form.push(("current", versions.last().unwrap().clone()));
+    } else {
+        form.extend(crate::route_sweep::shown_by(w, path).await);
+    }
+    form
+}
+
+/// A secret, a certificate and a key in use, and one of each deleted.
+pub(crate) async fn seed(w: support::World) -> support::World {
     let s = &w.kv.state;
     let v1 = s.put("db-password", "one");
     s.put("db-password", "two");
@@ -71,14 +161,14 @@ async fn seeded() -> support::World {
     s.add_cert("old-cert", false, "x");
     w.post(
         "/v/kv-test/certificates/old-cert/delete",
-        &[("confirm_name", "old-cert")],
+        &[&[("confirm_name", "old-cert")][..], &STRICT_FIELDS].concat(),
     )
     .await;
     s.add_key_with("app-key", "RSA", |_| {});
     s.add_key_with("old-key", "RSA", |_| {});
     w.post(
         "/v/kv-test/keys/old-key/delete",
-        &[("confirm_name", "old-key")],
+        &[&[("confirm_name", "old-key")][..], &STRICT_FIELDS].concat(),
     )
     .await;
     let _ = v1;
@@ -86,7 +176,7 @@ async fn seeded() -> support::World {
 }
 
 /// A form body that would succeed if the checks weren't there.
-fn fields_for(path: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn fields_for(path: &str) -> Vec<(&'static str, String)> {
     let name = path
         .split('/')
         .filter(|p| !p.is_empty())
@@ -137,44 +227,17 @@ async fn post_raw(w: &support::World, path: &str, csrf: &str, origin: Option<&st
         .status()
 }
 
-fn kv_snapshot(w: &support::World) -> String {
+/// Everything Key Vault holds, so any change at all shows.
+pub(crate) fn kv_snapshot(w: &support::World) -> String {
     let s = &w.kv.state;
     format!(
         "{:?} {:?} {:?} {:?} {:?} {:?}",
-        s.secrets
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (
-                k.clone(),
-                v.versions.len(),
-                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
-            ))
-            .collect::<Vec<_>>(),
-        s.deleted.lock().unwrap().keys().collect::<Vec<_>>(),
-        s.certs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (
-                k.clone(),
-                v.versions.last().map(|x| (x.enabled, x.tags.clone()))
-            ))
-            .collect::<Vec<_>>(),
-        s.deleted_certs.lock().unwrap().keys().collect::<Vec<_>>(),
-        s.keys
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    v.versions.len(),
-                    v.versions.last().map(|x| (x.enabled, x.tags.clone())),
-                )
-            })
-            .collect::<Vec<_>>(),
-        s.deleted_keys.lock().unwrap().keys().collect::<Vec<_>>(),
+        s.secrets.lock().unwrap(),
+        s.deleted.lock().unwrap(),
+        s.certs.lock().unwrap(),
+        s.deleted_certs.lock().unwrap(),
+        s.keys.lock().unwrap(),
+        s.deleted_keys.lock().unwrap(),
     )
 }
 
@@ -256,6 +319,7 @@ async fn mutating_routes_list_is_complete() {
 #[tokio::test]
 async fn oversized_bodies_are_refused() {
     let w = support::world().await;
+    w.kv.state.put("db-password", "x");
     let big = "a".repeat(300 * 1024);
     let res = w
         .post(
@@ -264,6 +328,27 @@ async fn oversized_bodies_are_refused() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let html = support::body_text(res).await;
+    assert!(html.contains("That was too much to send"), "{html}");
+
+    // A form that holds no value or file takes far less.
+    let send = async |bytes: usize| {
+        let name = "a".repeat(bytes);
+        w.post(
+            "/v/kv-test/secrets/db-password/delete",
+            &[("confirm_name", name.as_str())],
+        )
+        .await
+        .status()
+    };
+    let most = keyring::routes::MAX_FORM_BYTES;
+    assert_eq!(send(most).await, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(send(most - 512).await, StatusCode::UNPROCESSABLE_ENTITY);
+    // Anything else a form can't be is another page.
+    let res = w.get("/v/kv-test/secrets?page=x").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let html = support::body_text(res).await;
+    assert!(html.contains("Keyring couldn&#39;t read that"), "{html}");
 }
 
 #[tokio::test]
@@ -531,4 +616,123 @@ async fn only_the_webhook_skips_the_origin_check() {
     assert_eq!(code.matches("exempt(").count(), 2, "the fn and its one use");
     assert!(src.contains("path == crate::notify::expiry::HOOK_PATH"));
     assert_eq!(keyring::notify::expiry::HOOK_PATH, "/hooks/eventgrid");
+}
+
+/// What the next page says after each change that was made.
+const TOLD: [(&str, &str); 25] = [
+    ("/secrets/-/new", "Created new-item."),
+    (
+        "/secrets/-/import/cancel",
+        "Keyring had no file waiting. If you pressed Import before this, look for the secrets in the list before you import them again.",
+    ),
+    (
+        "/secrets/-/deleted/{name}/recover",
+        "Recovering old-secret, with its value and versions. It can take a few seconds to show in secrets. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/secrets/-/deleted/{name}/purge",
+        "Permanently deleted old-secret.",
+    ),
+    (
+        "/secrets/{name}/delete",
+        "Deleted db-password. You can recover it from deleted secrets for 90 days.",
+    ),
+    (
+        "/secrets/{name}/value",
+        "Saved a new version of db-password. The old value is still in its versions.",
+    ),
+    ("/secrets/{name}/edit", "Saved changes to db-password."),
+    ("/secrets/{name}/enabled", "Disabled db-password."),
+    (
+        "/secrets/{name}/rollback",
+        "Rolled back db-password. Version (version) is a copy of (version) and is now current. Nothing was deleted.",
+    ),
+    (
+        "/certificates/-/upload/cancel",
+        "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again.",
+    ),
+    (
+        "/certificates/-/new",
+        "Creating new-item. This usually takes a few seconds.",
+    ),
+    (
+        "/certificates/-/deleted/{name}/recover",
+        "Recovering old-cert, with every version. It can take a few seconds to show in certificates. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/certificates/-/deleted/{name}/purge",
+        "Permanently deleted old-cert.",
+    ),
+    (
+        "/certificates/{name}/delete",
+        "Deleted web-tls. You can recover it from deleted certificates for 90 days.",
+    ),
+    ("/certificates/{name}/details", "Saved changes to web-tls."),
+    ("/certificates/{name}/enabled", "Disabled web-tls."),
+    (
+        "/certificates/{name}/renewal",
+        "Saved what happens near expiry for web-tls.",
+    ),
+    ("/keys/-/new", "Created new-item."),
+    (
+        "/keys/-/deleted/{name}/recover",
+        "Recovering old-key, with every version. It can take a few seconds to show in keys. Refresh that list if it isn&#39;t there yet.",
+    ),
+    (
+        "/keys/-/deleted/{name}/purge",
+        "Permanently deleted old-key.",
+    ),
+    ("/keys/{name}/details", "Saved changes to app-key."),
+    ("/keys/{name}/enabled", "Disabled app-key."),
+    (
+        "/keys/{name}/rotate",
+        "Rotated app-key. Version (version) is now current. Older versions still work for decrypting and verifying.",
+    ),
+    (
+        "/keys/{name}/rotation",
+        "Saved the rotation policy for app-key.",
+    ),
+    (
+        "/keys/{name}/delete",
+        "Deleted app-key. You can recover it from deleted keys for 90 days.",
+    ),
+];
+
+/// A change that was made is said to be, by name, at the top of the page it
+/// leads to: the words for that change and no other.
+#[tokio::test]
+async fn the_page_after_a_change_says_what_was_done() {
+    let version = regex::Regex::new("[0-9a-f]{8}").unwrap();
+    let mut told = Vec::new();
+    for (pattern, _, post) in crate::route_sweep::routes() {
+        if !post || !pattern.starts_with("/v/") {
+            continue;
+        }
+        let w = seeded().await;
+        let path = crate::route_sweep::fill(
+            &mut crate::bug_history_props::Rng::from_env(1),
+            &pattern,
+            true,
+        );
+        let form = form_that_works(&w, &path, false).await;
+        let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let res = w.post(&path, &fields).await;
+        let Some(flash) = support::flash_cookie(&res) else {
+            continue;
+        };
+        let to = support::location(&res);
+        let mut req = axum::http::Request::get(&to);
+        req = req.header("cookie", format!("{}; {flash}", w.cookie));
+        let req = req.body(axum::body::Body::empty()).unwrap();
+        let next = tower::ServiceExt::oneshot(w.app.clone(), req)
+            .await
+            .unwrap();
+        let html = support::body_text(next).await;
+        let at = html.find("data-flash>").expect("a message") + "data-flash>".len();
+        let said = html[at..].split("</p>").next().unwrap().to_owned();
+        let said = version.replace_all(&said, "(version)").into_owned();
+        told.push((pattern.trim_start_matches("/v/{vault}").to_owned(), said));
+    }
+    let told: Vec<_> = told.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    assert_eq!(told, TOLD, "{told:#?}");
 }

@@ -1,9 +1,9 @@
 name: Docs site
 
 # Builds the Docusaurus site in website/ from the Markdown in docs/, and
-# publishes it to GitHub Pages from main. This is the only workflow that uses
-# Node. The product (Cargo, the Dockerfile, ci.yml and release.yml) never
-# touches website/.
+# publishes it to GitHub Pages from main. ci.yml uses Node too, for the tests of
+# the browser scripts. The product (the crate and its image) never touches
+# website/.
 
 on:
   pull_request:

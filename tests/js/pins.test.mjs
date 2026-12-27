@@ -68,6 +68,18 @@ test("the star is a button with a pressed state and a name for screen readers", 
   assert.deepEqual(stored(storage).pinned, []);
 });
 
+// Key Vault takes a name in any capitals, and an address keeps the ones typed.
+test("one item opened in other capitals is still one item", () => {
+  const storage = new Storage();
+  const star = (name) => all(itemPage(storage, name).main, "button")[0];
+  star("db-password").click();
+  const other = star("DB-Password");
+  assert.equal(other.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(stored(storage).recent.map((e) => e.name), ["DB-Password"]);
+  other.click();
+  assert.deepEqual(stored(storage).pinned, []);
+});
+
 test("a vault list page pins the vault and isn't recorded as recent", () => {
   const storage = new Storage();
   const { main } = page(
@@ -76,6 +88,21 @@ test("a vault list page pins the vault and isn't recorded as recent", () => {
   );
   all(main, "button")[0].click();
   assert.deepEqual(stored(storage), { pinned: [vaultEntry()], recent: [] });
+});
+
+// The other tab shows the button as it was when it was opened.
+test("Pin does what the button says, whatever another tab did since", () => {
+  const storage = new Storage();
+  const [here, there] = [itemPage(storage), itemPage(storage)].map((p) => all(p.main, "button")[0]);
+  there.click();
+  here.click();
+  assert.equal(stored(storage).pinned.length, 1, "pinned, as it said");
+  assert.equal(here.getAttribute("aria-pressed"), "true");
+  there.click();
+  assert.deepEqual(stored(storage).pinned, []);
+  here.click();
+  assert.deepEqual(stored(storage).pinned, []);
+  assert.equal(here.getAttribute("aria-pressed"), "false");
 });
 
 test("the pinned list is capped at 50", () => {

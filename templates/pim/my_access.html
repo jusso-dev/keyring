@@ -5,29 +5,32 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb_here("My access") }}</ol></nav>
 <div class="title-row"><h1>My access <span class="muted">to {{ vault }}</span></h1></div>
-<p class="page-desc">Your own Key Vault roles that reach this vault: the ones on now, and the ones you can turn on through Privileged Identity Management (PIM). Read from Azure each time; Keyring keeps nothing.</p>
+<p class="page-desc">Your own roles on this vault: the ones on now, and the ones you can turn on through Privileged Identity Management (PIM).</p>
 </div>
 {% if sharing %}<p><a href="{{ shell.vault_prefix() }}/my-access/shares">My shares</a>: secrets shared with you, and the ones you shared.</p>{% endif %}
+{% if let Some((kind, name, url)) = item %}{% if !by_policies %}<p>For the {% if is_deleted %}deleted {% endif %}{{ kind }} <a href="{{ url }}" class="item-name">{{ name }}</a>: what you turn on leads back to it{% if !requests.is_empty() && !is_deleted %}, and a request for a role on {{ kind }}s can be for it alone{% endif %}.</p>{% endif %}{% endif %}
+{% if by_policies %}<div class="notice notice-warn"><p>This vault uses access policies, not Azure RBAC, so none of the roles below opens its secrets, certificates or keys. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists its policies. To be added to one, ask whoever looks after the vault.</p></div>{% endif %}
 {% for n in notes %}<div class="notice notice-warn"><p>{{ n }}</p></div>{% endfor %}
 <h2>On now</h2>
 {% if active.is_empty() %}
-<div class="empty-state"><p>No Key Vault role that reaches this vault is on for you{% if !notes.is_empty() %}, as far as Keyring could read{% endif %}.</p></div>
+<div class="empty-state"><p>No Key Vault role that reaches this {% if let Some((kind, _, _)) = item %}{{ kind }}{% else %}vault{% endif %} is on for you{% if !notes.is_empty() %}, as far as Keyring could read{% endif %}.</p></div>
 {% else %}
 {% call ui::table_wrap("active-caption") %}
-<table class="ledger">
+<table class="ledger same-cols role-cols">
   <caption class="visually-hidden" id="active-caption">Key Vault roles on now</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">Time left</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">Ends</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
   <tbody>
     {% for r in active %}
     <tr>
-      <th scope="row">{{ r.role_name }}{% if r.can_deactivate %} <span class="badge badge-ok">Activated</span>{% endif %}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }}{% if r.can_deactivate %} <span class="badge badge-ok">Activated</span>{% endif %} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
       <td>{% if r.can_deactivate %}<form method="post" action="{{ shell.vault_prefix() }}/my-access/deactivate">
         <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
         <input type="hidden" name="role" value="{{ r.role }}">
         <input type="hidden" name="scope" value="{{ r.scope }}">
-        <button type="submit" class="button-secondary">Deactivate</button>
+        {% if let Some((_, _, url)) = item %}<input type="hidden" name="back" value="{{ url }}">{% endif %}
+        <button type="submit" class="button-secondary">Deactivate<span class="visually-hidden"> {{ r.role_name }}: {{ r.origin }}</span></button>
       </form>{% endif %}</td>
     </tr>
     {% endfor %}
@@ -38,14 +41,14 @@
 {% if !upcoming.is_empty() %}
 <h2>Starting later</h2>
 {% call ui::table_wrap("upcoming-caption") %}
-<table class="ledger">
+<table class="ledger same-cols role-cols">
   <caption class="visually-hidden" id="upcoming-caption">Key Vault roles assigned to you that start later</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">When</th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">When</th></tr></thead>
   <tbody>
     {% for r in upcoming %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
     </tr>
     {% endfor %}
@@ -55,19 +58,19 @@
 {% endif %}
 <h2>Eligible</h2>
 {% if eligible.is_empty() %}
-<div class="empty-state"><p>You have no eligible PIM assignment of a Key Vault role that reaches this vault{% if !notes.is_empty() %}, as far as Keyring could read{% endif %}.</p></div>
+<div class="empty-state"><p>You have no eligible PIM assignment of a Key Vault role that reaches this {% if let Some((kind, _, _)) = item %}{{ kind }}{% else %}vault{% endif %}{% if !notes.is_empty() %}, as far as Keyring could read{% endif %}.</p></div>
 {% else %}
 {% call ui::table_wrap("eligible-caption") %}
-<table class="ledger">
+<table class="ledger same-cols role-cols">
   <caption class="visually-hidden" id="eligible-caption">Key Vault roles you can turn on</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">Eligible until</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">Eligible until</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
   <tbody>
     {% for r in eligible %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td>{{ r.ends }}</td>
-      <td>{% if r.state.is_empty() %}<a class="button" href="{{ r.activate_url }}">Activate</a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
+      <td>{% if by_policies %}{% elif r.state.is_empty() %}<a class="button button-secondary" href="{{ r.activate_url }}">Activate<span class="visually-hidden"> {{ r.role_name }}: {{ r.origin }}</span></a>{% else %}<span class="badge badge-muted">{{ r.state }}</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -77,14 +80,14 @@
 {% if !waiting.is_empty() %}
 <h2>Waiting for approval</h2>
 {% call ui::table_wrap("waiting-caption") %}
-<table class="ledger">
+<table class="ledger same-cols role-cols">
   <caption class="visually-hidden" id="waiting-caption">Your requests waiting for approval</caption>
-  <thead><tr><th scope="col">Role</th><th scope="col">Comes from</th><th scope="col">State</th></tr></thead>
+  <thead><tr><th scope="col">Role</th><th scope="col" class="col-p1">Comes from</th><th scope="col">State</th></tr></thead>
   <tbody>
     {% for r in waiting %}
     <tr>
-      <th scope="row">{{ r.role_name }}</th>
-      <td>{{ r.origin }}</td>
+      <th scope="row">{{ r.role_name }} <span class="narrow-only muted">{{ r.origin }}</span></th>
+      <td class="col-p1">{{ r.origin }}</td>
       <td><span class="badge badge-muted">{{ r.state }}</span></td>
     </tr>
     {% endfor %}
@@ -95,9 +98,11 @@
 {% endif %}
 {% if !requests.is_empty() %}
 <h2>Request access</h2>
-<p>Ask this vault's owners for a Key Vault role you don't have and can't turn on through PIM. Keyring emails them your request; it can't grant access itself.</p>
+<p>Ask this vault's owners for a Key Vault role you don't have and can't turn on through PIM. Keyring emails them your request; it can't grant access itself.{% if may_have %} Keyring couldn't read which roles you have now, so you may already have one of these.{% endif %}</p>
 <ul>
   {% for (name, url) in requests %}<li><a href="{{ url }}">Request {{ name }}</a></li>{% endfor %}
 </ul>
+{% elif !by_policies %}
+<p class="muted">Need a role that isn't here? Ask whoever looks after this vault. <a href="{{ shell.vault_prefix() }}/access">Access</a> lists who has a role on it now.</p>
 {% endif %}
 {% endblock %}

@@ -4,12 +4,14 @@
 //! size limit, with a short plain-text response. This swaps those for the
 //! styled page. The rejection's own text is dropped, because it can quote
 //! the query string or form field names.
+//!
+//! It also answers a visit to an address that only takes a form.
 
 use axum::extract::Request;
-use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::auth::CurrentSession;
 use crate::routes::error::{PageError, Problem};
@@ -17,12 +19,34 @@ use crate::routes::shell::Shell;
 
 pub(super) async fn layer(req: Request, next: Next) -> Response {
     let session = req.extensions().get::<CurrentSession>().cloned();
+    let visited = (req.method() == Method::GET).then(|| req.uri().path().to_owned());
     let res = next.run(req).await;
+    if let Some(path) = visited
+        && res.status() == StatusCode::METHOD_NOT_ALLOWED
+    {
+        return Redirect::to(page_above(&path)).into_response();
+    }
     if !is_rejection(&res) {
         return res;
     }
     let shell = session.as_ref().map(Shell::for_session).unwrap_or_default();
     PageError::new(shell, problem_for(res.status())).into_response()
+}
+
+/// Where a visit to a form's address goes: the page the form is on. A form
+/// that answers with a page leaves its own address in the address bar (a
+/// reveal does), so people reload it, reopen it and come back to it after
+/// signing in. Axum's answer to that is a 405 with nothing in it.
+fn page_above(path: &str) -> &str {
+    let above = path
+        .strip_suffix("/pending/cancel")
+        .or_else(|| path.rsplit_once('/').map(|(page, _)| page))
+        .unwrap_or_default();
+    // `-` only holds other addresses.
+    match above.strip_suffix("/-").unwrap_or(above) {
+        "" => "/",
+        page => page,
+    }
 }
 
 /// Pages are HTML and downloads have their own types, so a plain-text

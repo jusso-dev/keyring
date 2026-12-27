@@ -103,7 +103,7 @@ async fn finds_matches_across_vaults_and_says_which_were_not_read() {
     assert!(html.contains("<span class=\"badge badge-muted\">Disabled</span>"));
     // A note for each vault that couldn't be read.
     assert!(html.contains(
-        "<span class=\"item-name\">kv-locked</span>: You don&#39;t have a Key Vault role on it."
+        "<span class=\"item-name\">kv-locked</span>: You don&#39;t have a Key Vault role or access policy on it."
     ));
     assert!(html.contains("<span class=\"item-name\">kv-slow</span>: Took too long to answer."));
     assert!(!html.contains("db-hidden") && !html.contains("db-late"));
@@ -222,7 +222,7 @@ async fn an_empty_search_reads_nothing_and_the_top_bar_has_the_box() {
     let (_, html) = w.page("/vaults").await;
     let bar = &html[html.find("<header").unwrap()..html.find("</header>").unwrap()];
     assert!(bar.contains(
-        "<form class=\"site-search\" method=\"get\" action=\"/search\" role=\"search\">"
+        "<form class=\"site-search\" method=\"get\" action=\"/search\" role=\"search\" aria-label=\"Every vault\">"
     ));
     assert!(bar.contains("<label for=\"site-search-q\""));
     assert!(bar.contains("name=\"q\" type=\"search\""));
@@ -230,4 +230,65 @@ async fn an_empty_search_reads_nothing_and_the_top_bar_has_the_box() {
     let res = w.get("/auth/sign-in").await;
     let html = support::body_text(res).await;
     assert!(!html.contains("site-search"));
+}
+
+/// The page stops at a number of results. What it left out is said where it
+/// was found, and a heading never gives a cut number as the vault's own.
+#[tokio::test]
+async fn a_cut_list_says_what_each_vault_has() {
+    let most = keyring::routes::search::MAX_RESULTS;
+    let [a, b, c] = [most - 1, 3, 2].map(|n| {
+        let kv = Arc::new(KvState::default());
+        for i in 0..n {
+            kv.put(&format!("db-{i}"), "x");
+        }
+        kv
+    });
+    let vaults = vec![("kv-a", a), ("kv-b", b), ("kv-c", c)];
+    let w = support::world_of_vaults(vaults, Limits::STANDARD).await;
+    let (_, html) = w.page("/search?q=db-").await;
+    let heading = |vault: &str| {
+        let at = html.find(&format!("<h2 id=\"vault-{vault}\">"));
+        at.map(|i| html[i..].split("</h2>").next().unwrap().to_owned())
+    };
+    assert!(html.contains(&format!("{} matches. Showing the first {most}", most + 4)));
+    assert!(
+        heading("kv-a")
+            .unwrap()
+            .contains(&format!("({})", most - 1))
+    );
+    assert!(heading("kv-b").unwrap().contains("(1 of 3)"));
+    assert!(heading("kv-c").is_none());
+    let more = "There are more in <span class=\"item-name\">kv-c</span> (2).";
+    assert!(html.contains(more), "{html}");
+}
+
+/// A filter that the form has no choice for, as in an old or mistyped
+/// address, isn't one. The page would say that everything is shown.
+#[tokio::test]
+async fn a_filter_nobody_can_pick_is_ignored() {
+    let (w, _) = three_vaults().await;
+    for (path, bad) in [
+        ("/search?q=db", "&type=secrets&status=late"),
+        ("/expiry?vault=", "&type=secrets&group=soon"),
+        ("/expiry/age?vault=", "&type=secrets&band=ancient"),
+    ] {
+        let rows = |html: &str| html.matches("<th scope=\"row\"").count();
+        let (_, all) = w.page(path).await;
+        let (_, same) = w.page(&format!("{path}{bad}")).await;
+        assert!(rows(&all) > 0, "{path}: {all}");
+        assert_eq!(rows(&all), rows(&same), "{path}{bad}");
+    }
+    // One picked from the groups stays when another filter is applied.
+    for (path, field) in [
+        ("/expiry?group=expired", "group"),
+        ("/expiry/age?band=older", "band"),
+    ] {
+        let (_, html) = w.page(path).await;
+        let form = html.split("<form class=\"filters\"").nth(1).unwrap();
+        let form = form.split("</form>").next().unwrap();
+        let kept = path.split('=').nth(1).unwrap();
+        let input = format!("<input type=\"hidden\" name=\"{field}\" value=\"{kept}\">");
+        assert!(form.contains(&input), "{path}: {form}");
+    }
 }

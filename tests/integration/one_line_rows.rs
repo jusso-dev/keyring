@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use keyring::audit::Action;
 use serde_json::{Value, json};
 
-const UPN: &str = "kr-e2e-colleague-1118@yumait.au";
+const UPN: &str = "kr-e2e-colleague-1118@contoso.example";
 const LONG_NAME: &str = "payments-gateway-settlement-db-password";
 const LONG_NOTE: &str = "Connection string for the nightly settlement job that reconciles card payments with the bank file";
 
@@ -264,7 +264,16 @@ async fn keyring_activity_keeps_the_whole_reason_and_ticket_readable() {
     *w.arm.state.keyring_rows.lock().unwrap() = vec![reason_event("Rotation check", "CHG-1")];
     let (_, html) = w.page("/v/kv-test/audit/keyring").await;
     let why = col(&html, "keyring-caption", "Why");
-    assert!(why.contains(">Rotation check</td>"), "{why}");
+    assert!(why.contains(">Rotation check</span></td>"), "{why}");
+    assert!(!why.contains("<details"), "{why}");
+
+    // With a reason code as well, both are in the one cell, in full.
+    let mut both = reason_event("Rotation check", "CHG-1");
+    both.push(("ReasonCode", json!("share_date")));
+    *w.arm.state.keyring_rows.lock().unwrap() = vec![both];
+    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    let why = col(&html, "keyring-caption", "Why");
+    assert!(why.contains("<p>share_date: Rotation check</p>"), "{why}");
 }
 
 /// A time that isn't a whole UTC time is shown as it came, escaped, with

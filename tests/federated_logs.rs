@@ -122,8 +122,33 @@ async fn the_managed_identity_token_never_reaches_the_logs() {
         !logs.contains(support::IDENTITY_HEADER),
         "the identity header leaked into the logs:\n{logs}"
     );
+    // The person's own: what the sign-in and the refresh answered with, the ID
+    // token (every JWT starts so), and what proves the sign-in to Entra.
+    let sent = idp.state.token_requests.lock().unwrap().clone();
+    let verifier = sent
+        .iter()
+        .flatten()
+        .find(|(k, _)| k == "code_verifier")
+        .map(|(_, v)| v.clone())
+        .expect("a sign-in");
     assert!(
-        !logs.contains("user-api-token") && !logs.contains("obo:"),
-        "a token leaked into the logs:\n{logs}"
+        sent.iter().flatten().any(|(_, v)| v == "refresh_token"),
+        "a refresh"
     );
+    for token in [
+        "user-api-token",
+        "obo:",
+        "user-access-token-for-keyring-api",
+        "user-refresh",
+        "refreshed-user-token",
+        "rotated-refresh",
+        "eyJ",
+        &verifier,
+        &id,
+    ] {
+        assert!(
+            !logs.contains(token),
+            "{token} leaked into the logs:\n{logs}"
+        );
+    }
 }

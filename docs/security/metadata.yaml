@@ -5,8 +5,8 @@ cover-title: "Keyring"
 cover-name: "Security Architecture and Controls"
 cover-sub: "Every security check, trust boundary, threat mitigation and test proof"
 cover-note: "Draft for review. Describes what is built and tested in the repository; nothing implies formal endorsement or accreditation."
-version: "1.2"
-date: "21-11-2026"
+version: "1.3"
+date: "27-12-2026"
 status: "Draft for review"
 lang: en-AU
 toc-title: Contents
@@ -16,8 +16,8 @@ control: |
   | Item | Value |
   |---|---|
   | Document | Keyring Security Architecture and Controls |
-  | Version | 1.2 |
-  | Date | 21-11-2026 |
+  | Version | 1.3 |
+  | Date | 27-12-2026 |
   | Status | Draft for review |
   | Owner | Keyring security owner (to be confirmed) |
   | Audience | CISO office, IRAP / SOC 2 / ISO 27001 assessors, Entra ID and Azure administrators, developers |
@@ -29,3 +29,4 @@ control: |
   | Version | Date | Author | Change |
   |---|---|---|---|
   | 1.2 | 21-11-2026 | Keyring maintainers | First standalone security pack aligned with Solution Design Document v1.2: controls C1 to C28, trust boundaries, STRIDE threat model T1 to T36, source-to-test traceability, ISM / Essential Eight / NIST SP 800-53 mapping and verification boundaries |
+  | 1.3 | 27-12-2026 | Keyring maintainers | Adds control C29 and threats T37 to T39, and corrects statements that didn't match the code: what an email holds, who gets an access request, and what is logged of a request |

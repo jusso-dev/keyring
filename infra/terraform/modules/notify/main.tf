@@ -2,7 +2,9 @@
 #
 # Grants Keyring's managed identity the narrowest possible custom role (two
 # actions on this one Communication Services resource only: Read and Write).
-# No access keys or connection strings are ever created or output.
+# Keyring never reads or uses an access key, and none is output. The provider
+# does record the Communication Services resource's keys in Terraform state, as
+# it does for any azurerm_communication_service: see infra/terraform/README.md.
 
 locals {
   azure_managed = var.notify_domain == "AzureManaged"
@@ -31,6 +33,8 @@ resource "azurerm_communication_service" "this" {
 }
 
 resource "azurerm_communication_service_email_domain_association" "this" {
+  count = local.azure_managed || var.domain_verified ? 1 : 0
+
   communication_service_id = azurerm_communication_service.this.id
   email_service_domain_id  = azurerm_email_communication_service_domain.this.id
 }

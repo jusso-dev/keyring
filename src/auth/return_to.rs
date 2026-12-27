@@ -33,6 +33,9 @@ mod tests {
     fn keeps_local_paths() {
         assert_eq!(sanitise(Some("/vaults?q=prod")), "/vaults?q=prod");
         assert_eq!(sanitise(Some("/")), "/");
+        // The longest path kept, to the byte.
+        let longest = format!("/{}", "a".repeat(MAX_LEN - 1));
+        assert_eq!(sanitise(Some(&longest)), longest);
     }
 
     #[test]

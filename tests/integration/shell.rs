@@ -97,6 +97,10 @@ async fn security_headers_on_every_response() {
         assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
         assert_eq!(h.get("referrer-policy").unwrap(), "same-origin");
+        let opener = h.get("cross-origin-opener-policy").unwrap();
+        assert_eq!(opener, "same-origin");
+        let permissions = h.get("permissions-policy").unwrap().to_str().unwrap();
+        assert!(permissions.contains("camera=()"), "{permissions}");
     }
     // HTML isn't cached; static files are.
     let res = get(&app, "/", Some(&cookie)).await;
@@ -142,6 +146,15 @@ async fn flash_messages_show_once() {
     // Focused by the script, not a live region: it is there at load.
     assert!(html.contains("tabindex=\"-1\" data-flash>Secret saved"));
     assert!(!html.contains("role=\"status\""));
+
+    // A page that only leads on leaves it for the one that is shown: the
+    // address of a bulk review, say, after signing in again.
+    let bulk = "/v/kv-test/secrets/-/bulk";
+    let res = get(&app, bulk, Some(&format!("{cookie}; {flash_cookie}"))).await;
+    assert!(res.status().is_redirection(), "{}", res.status());
+    let set = res.headers().get_all("set-cookie");
+    let touched = |v: &axum::http::HeaderValue| v.to_str().unwrap().starts_with("keyring_flash=");
+    assert!(!set.iter().any(touched));
 
     // A forged flash cookie is ignored.
     let res = get(&app, "/", Some(&format!("{cookie}; keyring_flash=forged"))).await;

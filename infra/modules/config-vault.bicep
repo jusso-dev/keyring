@@ -1,9 +1,9 @@
 // Keyring's own config vault and identity.
 //
 // Holds two secrets Keyring needs to start: the Entra client secret and the
-// session secret. The app reads them through Key Vault references, using a
-// user-assigned managed identity with Key Vault Secrets User on THIS vault
-// only.
+// session secret. App Service and Container Apps read them through Key Vault
+// references, and the VM with a script at start, using a user-assigned managed
+// identity with Key Vault Secrets User on THIS vault only.
 //
 // That identity never gets access to anyone else's vaults. Every call
 // Keyring makes to user vaults uses the signed-in person's own token.
@@ -77,8 +77,9 @@ resource readSecrets 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-// The config vault holds the session secret: whoever reads it can forge
-// sessions. Its audit log says who did, and Keyring's own Vault health
+// The config vault holds the session secret, which seals sign-in state and
+// one-off messages (a session itself is a random ID in memory, so it can't be
+// made from this), and the client secret where there is one. Its audit log says who did, and Keyring's own Vault health
 // check (and infra/policy) flag a vault without one.
 resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!empty(diagnosticsWorkspaceId)) {
   name: 'keyring-config-audit'

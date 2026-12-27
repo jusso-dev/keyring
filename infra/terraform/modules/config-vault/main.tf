@@ -45,8 +45,9 @@ resource "azurerm_role_assignment" "read_secrets" {
   principal_type       = "ServicePrincipal"
 }
 
-# The config vault holds the session secret: whoever reads it can forge
-# sessions. Its audit log says who did, and Keyring's own Vault health check
+# The config vault holds the session secret, which seals sign-in state and
+# one-off messages (a session itself is a random ID in memory, so it can't be
+# made from this), and the client secret where there is one. Its audit log says who did, and Keyring's own Vault health check
 # (and infra/policy) flag a vault without one.
 resource "azurerm_monitor_diagnostic_setting" "audit" {
   count = var.diagnostics_workspace_id != "" ? 1 : 0

@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use support::{body_text, hidden_value, location};
 
 /// The hidden fields the edit form carries: the version it was opened on
@@ -136,34 +136,53 @@ async fn create_does_not_overwrite_an_existing_secret() {
     assert_eq!(w.kv.state.version_count("db-password"), 1);
 }
 
+/// A name that isn't free is said beside it, on the form as it was filled in.
+/// The value has to be entered again: it is never sent back.
+#[tokio::test]
+async fn a_name_that_isnt_free_keeps_the_form() {
+    let w = support::world().await;
+    for (code, says) in [
+        ("ObjectIsBeingRecovered", "is being recovered"),
+        ("ObjectIsBeingDeleted", "is being deleted"),
+        ("Conflict", "Key Vault is busy with a secret called db"),
+        ("ObjectIsDeletedButRecoverable", "is still being kept"),
+    ] {
+        let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, code);
+        *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+        let form = [
+            ("name", "db"),
+            ("value", "typed-Value-1"),
+            ("content_type", "text/typed"),
+            ("enabled", "on"),
+        ];
+        let res = w.post("/v/kv-test/secrets/-/new", &form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{code}");
+        let html = body_text(res).await;
+        assert!(html.contains(says), "{code}: {html}");
+        let named = html.contains("id=\"name-error\"");
+        let deleted = code == "ObjectIsDeletedButRecoverable";
+        assert_eq!(named, !deleted, "{code}: a deleted one has a notice");
+        assert_eq!(html.contains("Review and recover db"), deleted, "{code}");
+        assert!(html.contains("value=\"text/typed\""), "{code}: {html}");
+        assert!(!html.contains("typed-Value-1"), "{code}");
+        assert!(!html.contains("private detail"), "{code}");
+    }
+    // Key Vault says no more than "Conflict", and it is a deleted one.
+    w.kv.state.put("db", "x");
+    w.kv.state.soft_delete("db");
+    let fault = (Method::PUT, "/secrets/db$".to_owned(), 409, "Conflict");
+    *w.kv.state.fail_each.lock().unwrap() = vec![fault];
+    let form = [("name", "db"), ("value", "x"), ("enabled", "on")];
+    let html = body_text(w.post("/v/kv-test/secrets/-/new", &form).await).await;
+    assert!(html.contains("Review and recover db"), "{html}");
+    assert!(!html.contains("id=\"name-error\""), "{html}");
+}
+
 #[tokio::test]
 async fn create_offers_recovery_when_name_is_soft_deleted() {
     let w = support::world().await;
     w.kv.state.put("old-key", "x");
-    let res = w
-        .post(
-            "/v/kv-test/secrets/old-key/delete",
-            &[("confirm_name", "old-key")],
-        )
-        .await;
-    // Delete arrives in a later change; put the secret in the bin directly if needed.
-    if res.status() != StatusCode::SEE_OTHER {
-        let sec =
-            w.kv.state
-                .secrets
-                .lock()
-                .unwrap()
-                .remove("old-key")
-                .unwrap();
-        w.kv.state.deleted.lock().unwrap().insert(
-            "old-key".into(),
-            support::keyvault::Deleted {
-                secret: sec,
-                deleted: 1,
-                purge: 2,
-            },
-        );
-    }
+    w.kv.state.soft_delete("old-key");
     let res = w
         .post(
             "/v/kv-test/secrets/-/new",
@@ -586,16 +605,33 @@ async fn editing_refuses_a_form_opened_on_an_older_state() {
                 ("version", &version),
                 ("updated", &updated),
                 ("content_type", "text/plain"),
+                ("description", "Used by <billing>"),
+                ("tag-rows", "1"),
+                ("tag-name-1", "team"),
+                ("tag-value-1", "pay"),
                 ("enabled", "on"),
             ],
         )
         .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert!(
-        body_text(res)
-            .await
-            .contains("This secret changed since you opened it")
-    );
+    let html = body_text(res).await;
+    assert!(html.contains("This secret changed since you opened it"));
+    // The form as it is now, and what was typed beside it.
+    let (_, now) = edit_stamp(&w, "db-password").await;
+    assert_ne!(now, updated);
+    assert_eq!(hidden_value(&html, "updated"), Some(now));
+    assert!(!html.contains("name=\"enabled\" type=\"checkbox\" checked"));
+    for (what, had) in [
+        ("Description", "Used by &#60;billing&#62;"),
+        ("Tag team", "pay"),
+        ("Content type", "text/plain"),
+        ("Enabled", "Yes"),
+    ] {
+        let line = format!("<dt>{what}</dt><dd class=\"note\">{had}</dd>");
+        assert!(html.contains(&line), "{what}: {html}");
+    }
+    assert_eq!(html.matches("<dd class=\"note\">").count(), 4, "{html}");
+    crate::accessibility::page_basics(&html, "an outdated form");
     let v = w.kv.state.current("db-password").unwrap();
     assert!(!v.enabled, "not turned back on");
     assert_eq!(v.content_type, None);
@@ -712,6 +748,29 @@ async fn a_new_value_keeps_the_exact_expiry_and_start_times() {
     let shown_exp = keyring::dates::iso_date(exp);
     let shown_nbf = keyring::dates::iso_date(nbf);
     assert!(html.contains(&shown_exp) && html.contains(&shown_nbf));
+    // The form says so, and still does when it comes back with a mistake.
+    let kept = format!(
+        "it keeps the time that it has: {}.",
+        keyring::dates::format_datetime(exp)
+    );
+    assert!(html.contains(&kept));
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    for (path, fields) in [
+        ("value", vec![("value", ""), ("expires", &*shown_exp)]),
+        (
+            "edit",
+            vec![
+                ("version", &*version),
+                ("updated", &updated),
+                ("expires", ""),
+            ],
+        ),
+    ] {
+        let path = format!("/v/kv-test/secrets/db-password/{path}");
+        let res = w.post(&path, &fields).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert!(body_text(res).await.contains(&kept), "{path}");
+    }
     let res = w
         .post(
             "/v/kv-test/secrets/db-password/value",
@@ -728,6 +787,42 @@ async fn a_new_value_keeps_the_exact_expiry_and_start_times() {
     assert_eq!(v.value, "y");
     assert_eq!(v.exp, Some(exp), "10:00 kept, not moved to 23:59:59");
     assert_eq!(v.nbf, Some(nbf), "09:00 kept, not moved to midnight");
+}
+
+/// One that expired this morning, given a new value with today's date, lasts
+/// for the rest of today, and the form doesn't promise the old time.
+#[tokio::test]
+async fn a_new_value_for_today_outlives_an_expiry_that_passed_today() {
+    let w = support::world().await;
+    let n = keyring::azure::secrets::now_ts();
+    let midnight = n.div_euclid(86_400) * 86_400;
+    w.kv.state
+        .put_with("db-password", "x", |v| v.exp = Some(midnight));
+    let (_, html) = w.page("/v/kv-test/secrets/db-password/value").await;
+    assert!(!html.contains("it keeps the time that it has"));
+    // It isn't filled in: nobody would notice that it ends the new value too.
+    let said = format!(
+        "The value it has now expired on {}. Pick a date",
+        keyring::dates::format_datetime(midnight)
+    );
+    assert!(html.contains(&said), "{html}");
+    let field = html.split("id=\"expires\"").nth(1).unwrap();
+    let field = field.split('>').next().unwrap();
+    assert!(field.contains("value=\"\""), "{field}");
+    // On Edit details it is what the version has.
+    let (_, html) = w.page("/v/kv-test/secrets/db-password/edit").await;
+    let field = html.split("id=\"expires\"").nth(1).unwrap();
+    assert!(!field.split('>').next().unwrap().contains("value=\"\""));
+    let today = keyring::dates::iso_date(n);
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/value",
+            &[("value", "y"), ("expires", &today), ("enabled", "on")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let v = w.kv.state.current("db-password").unwrap();
+    assert_eq!((&*v.value, v.exp), ("y", Some(midnight + 86_399)));
 }
 
 #[tokio::test]
@@ -916,4 +1011,279 @@ async fn a_client_hanging_up_mid_write_does_not_lock_the_item() {
         )
         .await;
     assert_ne!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Every single write that Key Vault answers with a server error says it
+/// may have worked, and links to where that shows, never back to the form.
+#[tokio::test]
+async fn a_write_in_doubt_says_so_and_links_to_the_item() {
+    use axum::http::Method;
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-password", "old");
+    s.put("other", "old");
+    s.put("doomed", "old");
+    s.put("gone", "old");
+    s.soft_delete("gone");
+    s.add_key_with("app-key", "RSA", |_| {});
+    s.add_cert("web-tls", true, "UEZY");
+    let fail = |m: Method, path: &str| {
+        s.fail_each
+            .lock()
+            .unwrap()
+            .push((m, path.into(), 500, "InternalServerError"));
+    };
+    fail(Method::PUT, "/secrets/");
+    fail(Method::PATCH, "/secrets/");
+    fail(Method::DELETE, "/secrets/");
+    fail(Method::POST, "/recover");
+    fail(Method::POST, "/keys/");
+    fail(Method::PATCH, "/certificates/");
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "/v/kv-test/secrets/-/new",
+            vec![("name", "fresh"), ("value", "x"), ("enabled", "on")],
+            "/v/kv-test/secrets/fresh",
+        ),
+        (
+            "/v/kv-test/secrets/db-password/value",
+            vec![
+                ("value", "new"),
+                ("enabled", "on"),
+                ("version", &version),
+                ("updated", &updated),
+            ],
+            "/v/kv-test/secrets/db-password/versions",
+        ),
+        (
+            "/v/kv-test/secrets/other/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/secrets/other",
+        ),
+        (
+            "/v/kv-test/secrets/doomed/delete",
+            vec![("confirm_name", "doomed")],
+            "/v/kv-test/secrets",
+        ),
+        (
+            "/v/kv-test/secrets/-/deleted/gone/recover",
+            vec![],
+            "/v/kv-test/secrets/-/deleted",
+        ),
+        (
+            "/v/kv-test/keys/app-key/rotate",
+            vec![],
+            "/v/kv-test/keys/app-key",
+        ),
+        (
+            "/v/kv-test/certificates/web-tls/enabled",
+            vec![("state", "off")],
+            "/v/kv-test/certificates/web-tls",
+        ),
+    ];
+    for (path, fields, check) in cases {
+        let res = w.post_seen(path, &fields).await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{path}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("may or may not have been made"),
+            "{path}: {html}"
+        );
+        assert!(
+            html.contains(&format!("href=\"{check}\">Check it now</a>")),
+            "{path}: {html}"
+        );
+        assert!(!html.contains("Try again<"), "{path}: {html}");
+        assert!(!html.contains("private detail"), "{path}");
+    }
+}
+
+/// Key Vault keeps a start date once a version has one, so taking it off the
+/// form is refused with what to do instead, and nothing is sent.
+#[tokio::test]
+async fn a_start_date_cant_be_taken_off_a_version() {
+    let w = support::world().await;
+    w.kv.state
+        .put_with("db-password", "x", |v| v.nbf = Some(1_700_000_000));
+    let (version, updated) = edit_stamp(&w, "db-password").await;
+    let form = [
+        ("version", version.as_str()),
+        ("updated", updated.as_str()),
+        ("not_before", ""),
+        ("enabled", "1"),
+    ];
+    let res = w.post("/v/kv-test/secrets/db-password/edit", &form).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await.replace("&#39;", "'");
+    assert!(
+        html.contains("Key Vault can't remove the start date from a version."),
+        "{html}"
+    );
+    let now = w.kv.state.current("db-password").unwrap();
+    assert_eq!(now.nbf, Some(1_700_000_000));
+}
+
+/// Each version is on or off by itself. Somebody who read of a leaked value
+/// and pressed Disable doesn't turn off the new one that a colleague has set
+/// meanwhile, and think that the leaked one is off.
+#[tokio::test]
+async fn a_disable_is_of_the_version_that_was_on_the_page() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.put("db-password", "leaked");
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    assert!(page.contains("Older versions stay as they are"), "{page}");
+    let seen = support::hidden_value(&page, "version").expect("the version");
+    assert_eq!(seen, kv.current("db-password").unwrap().version);
+    kv.put("db-password", "new");
+    let path = "/v/kv-test/secrets/db-password/enabled";
+    let off = [("state", "off"), ("version", seen.as_str())];
+    let res = w.post(path, &off).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let said = body_text(res).await;
+    assert!(
+        said.contains("This secret changed since you opened it"),
+        "{said}"
+    );
+    assert!(kv.current("db-password").unwrap().enabled);
+    // The page as it is now turns off the one it shows.
+    let (_, page) = w.page("/v/kv-test/secrets/db-password/disable").await;
+    let seen = support::hidden_value(&page, "version").unwrap();
+    let off = [("state", "off"), ("version", seen.as_str())];
+    assert_eq!(w.post(path, &off).await.status(), StatusCode::SEE_OTHER);
+    assert!(!kv.current("db-password").unwrap().enabled);
+}
+
+/// Out of date, the form for a new value has everything but the value, which
+/// it says to type again.
+#[tokio::test]
+async fn an_outdated_new_value_is_typed_again() {
+    let w = support::world().await;
+    w.kv.state.put("db-password", "x");
+    let path = "/v/kv-test/secrets/db-password/value";
+    let (_, html) = w.page(path).await;
+    let version = hidden_value(&html, "version").unwrap();
+    let updated = hidden_value(&html, "updated").unwrap();
+    w.kv.state.put("db-password", "theirs");
+    let res = w
+        .post(
+            path,
+            &[
+                ("version", &version),
+                ("updated", &updated),
+                ("value", "HUNTER2-VALUE"),
+                ("enabled", "on"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("This secret changed since you opened it"));
+    assert!(html.contains("For safety, type it again."), "{html}");
+    assert!(!html.contains("HUNTER2"), "{html}");
+    assert!(!html.contains("Yours was different"), "{html}");
+    let now = w.kv.state.current("db-password").unwrap();
+    assert_eq!(hidden_value(&html, "version"), Some(now.version.clone()));
+}
+
+/// Another change to the item is still going through. What was typed stays in
+/// the form, bar a value, and the form is of what it was opened on, so a save a
+/// moment later still finds out what changed.
+#[tokio::test]
+async fn an_edit_that_has_to_wait_keeps_what_was_typed() {
+    use support::fault::{Broken, Fault};
+    let w = crate::hardening::seeded().await;
+    for (path, item) in [
+        ("secrets/db-password/edit", "secrets/db-password"),
+        ("secrets/db-password/value", "secrets/db-password"),
+        ("certificates/web-tls/details", "certificates/web-tls"),
+        ("keys/app-key/details", "keys/app-key"),
+    ] {
+        let path = format!("/v/kv-test/{path}");
+        let (_, html) = w.page(&path).await;
+        let of = |html: &str, f: &str| hidden_value(html, f).unwrap();
+        let (version, updated) = (of(&html, "version"), of(&html, "updated"));
+        // One with no clear answer, which holds it. The first one here holds it
+        // for the next as well.
+        *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::CutShort));
+        w.post(&format!("/v/kv-test/{item}/enabled"), &[("state", "off")])
+            .await;
+        *w.kv.state.fault.lock().unwrap() = None;
+        let fields = [
+            ("version", version.as_str()),
+            ("updated", &updated),
+            ("description", "What I typed"),
+            ("value", "HUNTER2-VALUE"),
+            ("enabled", "on"),
+        ];
+        let res = w.post(&path, &fields).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{path}");
+        let html = body_text(res).await;
+        for says in [
+            "A change to this is still going through",
+            "The form below still has what you typed, but for a value or a reason.",
+            ">What I typed</textarea>",
+            &format!("href=\"/v/kv-test/{item}\">Check it now</a>"),
+        ] {
+            assert!(html.contains(says), "{path}: {says}: {html}");
+        }
+        assert!(!html.contains("HUNTER2"), "{html}");
+        assert_eq!(
+            (of(&html, "version"), of(&html, "updated")),
+            (version, updated)
+        );
+        crate::accessibility::page_basics(&html, &path);
+    }
+}
+
+/// The same for the settings of a key and of a certificate.
+#[tokio::test]
+async fn a_setting_that_has_to_wait_keeps_what_was_picked() {
+    use support::fault::{Broken, Fault};
+    let w = crate::hardening::seeded().await;
+    for (item, page, fields, kept) in [
+        (
+            "keys/app-key",
+            "rotation",
+            &[
+                ("rotate_when", "expiry"),
+                ("rotate_days", "45"),
+                ("expiry", "365"),
+            ][..],
+            &["value=\"expiry\" checked", "value=\"45\"", "value=\"365\""][..],
+        ),
+        (
+            "certificates/web-tls",
+            "renewal",
+            &[("renewal", "email"), ("renew_days", "17")],
+            &["value=\"email\" checked", "value=\"17\""],
+        ),
+    ] {
+        let path = format!("/v/kv-test/{item}/{page}");
+        let (_, html) = w.page(&path).await;
+        let seen = hidden_value(&html, "seen").unwrap();
+        *w.kv.state.fault.lock().unwrap() = Some(Fault::writes(Broken::CutShort));
+        let off = [("state", "off")];
+        w.post(&format!("/v/kv-test/{item}/enabled"), &off).await;
+        *w.kv.state.fault.lock().unwrap() = None;
+        let fields: Vec<_> = [("seen", seen.as_str())]
+            .iter()
+            .chain(fields)
+            .copied()
+            .collect();
+        let res = w.post(&path, &fields).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{path}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains("A change to this is still going through"),
+            "{html}"
+        );
+        for part in kept {
+            assert!(html.contains(part), "{path}: {part}: {html}");
+        }
+        assert_eq!(hidden_value(&html, "seen"), Some(seen), "{path}");
+        crate::accessibility::page_basics(&html, &path);
+    }
 }

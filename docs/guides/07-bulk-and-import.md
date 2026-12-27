@@ -13,13 +13,13 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 ## Before you start
 
 - For a bulk change, know the change: a tag, the description, the owner, the notify list, an expiry date, or enable or disable.
-- For an import, have the file: up to 500 secrets and 1024 KB. A `.csv` file is read as CSV; anything else as `.env`.
+- For an import, have the file: up to 500 secrets and 1024 KB. A file ending `.csv`, or with the column names in its first line, is read as CSV; anything else as `.env`.
 
 ## Steps
 
 ### Change many at once
 
-1. On **Secrets**, **Certificates** or **Keys**, tick the items you want, up to 100.
+1. On **Secrets**, **Certificates** or **Keys**, tick the items you want, up to 100. The box in the heading ticks every one that shows, so filter the list first to tick only those. **With selected** says how many are ticked, those that the filter hides now included.
 
 2. Open **With selected** and pick the change in **Change**:
 
@@ -29,7 +29,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    | **Set the description**, **Remove the description** | **Description** (only for setting it) |
    | **Set the owner**, **Remove the owner** | **Owner** (only for setting it) |
    | **Set the notify list**, **Remove the notify list** | **Notify** (only for setting it) |
-   | **Set expiry date** (secrets and keys) | **Expiry date**. "Expiry date sets or changes the date. Key Vault can't remove one." |
+   | **Set expiry date** (secrets and keys) | **Expiry date**. "A date in UTC: each one expires at the end of that day. Key Vault can't remove an expiry date." |
    | **Enable**, **Disable** | Nothing |
 
 3. Select **Review changes**.
@@ -42,7 +42,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 5. Select the button that names the change, such as "Set the tag env=prod on 2 secrets".
 
-   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through.
+   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again.
 
 ### Import secrets from a file
 
@@ -50,8 +50,8 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 7. Choose the **File of secrets**:
 
-   - `.env`: one `NAME=value` per line. Values can be in quotes, and lines starting with `#` are skipped.
-   - CSV: a first line naming the columns `name,value`, and optionally `content_type`, `expires` (YYYY-MM-DD), `tags` (`env=prod;team=ops`), `description`, `owner` and `notify`.
+   - `.env`: one `NAME=value` per line. Lines starting with `#` are skipped, and a value with no quotes ends before a `#` that follows a space: the preview marks such a row **Ends at a #**. Put a value in single quotes to keep it exactly as it is. In double quotes, `\n`, `\r` and `\t` become a line break, a carriage return and a tab. A carriage return straight before a line break is taken out, as on every form.
+   - CSV: a first line naming the columns `name,value`, and optionally `content_type`, `expires` (YYYY-MM-DD), `tags` (`env=prod;team=ops`), `description`, `owner` and `notify`. Semicolons or tabs between the columns will do too. From Excel, save the sheet as "CSV UTF-8": a workbook (`.xlsx`) can't be read.
 
    Names are changed to fit Key Vault: `DB_PASSWORD` becomes `DB-PASSWORD`.
 
@@ -61,7 +61,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
 9. Fill in **Reason** if asked, and select **Import** and the count. Or select **Start again** to forget the file.
 
-   The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**.
+   The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**. Open a secret marked **Unknown** to see whether it was written before you import it again.
 
    Keyring keeps the file in memory only, until you import it, start again, or 10 minutes pass. After that, choose the file again.
 
@@ -72,17 +72,17 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 | Nothing ticked | "Tick at least one secret in the list first." |
 | More than 100 ticked | "You can change up to 100 secrets at a time." |
 | A certificate's backing secret or key is ticked | **Can't change**: it belongs to the certificate. The others change |
-| An item already has 15 tags | **Can't change** for that item |
-| An expiry date on certificates | Not offered: "A certificate's expiry date comes from the certificate. Renew it to change it." |
-| The typed number for Disable didn't match | **The number didn't match**, and nothing was disabled |
-| Your Keyring needs an owner | **Remove the owner** isn't offered. An import row without an owner: "It has no owner, and Keyring is set to need one. Add an owner column with an address for each row." |
+| An item already has 15 tags and the change would add one | **Can't change** for that item |
+| An expiry date on certificates | Not offered. A certificate's expiry date comes from the certificate, so renew it to change it |
+| The typed number for Disable didn't match | The number is asked for again, with "Nothing was disabled. To confirm, type" the number "exactly" |
+| Your Keyring needs an owner | **Remove the owner** isn't offered. An import row without an owner, unless the secret it goes onto has one: "It has no owner, and Keyring is set to need one. Add an owner column with an address for each row." |
 | Your Keyring has a password policy | A row whose value misses it: "Its value doesn't meet Keyring's password policy." The rest is imported |
 | A row has a Keyring content type | **Can't import**. Typed secrets (Login and the others) are made on the create form only |
 | A deleted secret has the name | **Blocked by a deleted secret**: "A deleted secret with this name can still be recovered. Recover or purge it first, or rename this one." |
 | The file is too big | "That file is over 1024 KB. Split it into smaller files." |
 | The import was started more than 10 minutes ago | **That import has expired**: "Choose the file again." |
 
-Importing a name that's already in the vault makes the file's value its new current version, and drops a typed secret's content type: the new version is a plain secret.
+Importing a name that's already in the vault makes the file's value its new current version. Anything the file leaves blank, such as the owner, a tag or the expiry date, keeps what the secret has now, except an expiry date that has passed. A disabled secret stays disabled. A typed secret, such as a Login, becomes a plain one without its fields.
 
 ## What is recorded
 
@@ -93,10 +93,11 @@ Importing a name that's already in the vault makes the file's value its new curr
 
 | Problem | What to do |
 | --- | --- |
-| **Review changes** is disabled with "Needs" and a role | The hint reads your role on the whole vault. If your role is on some items only, the change may still work: Key Vault decides each one |
+| **Review changes** is disabled with "Needs" and a role | Changing many at once needs the role on the whole vault. If yours is on some items only, change each from its own page |
 | Some rows say **Refused by Azure** | You lack the role on those items. The others went through |
-| Rows say **Not sent** | The request ran out of time. Import or change the rest again |
-| A `.env` import skips every row | Your Keyring needs an owner, and a `.env` file has no owner column. Use a CSV with an `owner` column |
+| **This form was sent already** | You reloaded the page of results of a bulk change or an import, or went back to it, and the browser sent the form again. Keyring did nothing the second time. Select the link to see how things are, and start again if there is more to change |
+| Rows say **Not sent** | The request ran out of time, or Keyring was being restarted. Import or change the rest again |
+| A `.env` import skips every row | Your Keyring needs an owner, and a `.env` file has no owner column, so it can only go onto secrets that have one. Use a CSV with an `owner` column |
 
 ## Related walkthroughs
 

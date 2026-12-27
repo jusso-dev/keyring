@@ -1,6 +1,7 @@
 # Packer template: build a hardened Azure Linux 3.0 (Gen2) VM image for
 # Keyring and publish it to an Azure Compute Gallery (ready for direct VM
-# deployments, VMSS, Confidential VMs or Azure Marketplace VM offers).
+# deployments, VMSS or Azure Marketplace VM offers). Not for Confidential
+# VMs: Microsoft doesn't list Azure Linux among the systems they support.
 #
 # Prerequisites:
 #   - Packer >= 1.11 with the azure plugin (`packer init .`)
@@ -8,8 +9,8 @@
 #     attested ghcr.io/jusso-dev/keyring@sha256:... image or `cargo build
 #     --release --target x86_64-unknown-linux-musl`)
 #   - An existing Azure Compute Gallery and Gen2 image definition
-#     (HyperVGeneration = V2, SecurityType = TrustedLaunchSupported or
-#     ConfidentialVMSupported)
+#     (HyperVGeneration = V2, SecurityType = TrustedLaunch, as the image is
+#     captured from a Trusted Launch VM)
 #
 # Usage:
 #   cp keyring.pkrvars.hcl.example keyring.pkrvars.hcl
@@ -74,13 +75,13 @@ variable "keyring_binary_path" {
 variable "security_type" {
   type        = string
   default     = "TrustedLaunch"
-  description = "TrustedLaunch or ConfidentialVM (must match the gallery image definition)."
+  description = "Security type of the build VM. Must match the gallery image definition's."
 }
 
 variable "vm_size" {
   type        = string
-  default     = "Standard_DC2as_v5"
-  description = "Build VM size (DCas_v5 supports both TrustedLaunch and ConfidentialVM)."
+  default     = "Standard_D2as_v5"
+  description = "Build VM size. The DC and EC families can't run TrustedLaunch."
 }
 
 source "azure-arm" "keyring" {
@@ -131,6 +132,11 @@ build {
   }
 
   provisioner "file" {
+    source      = "${path.root}/../systemd/journald-keyring.conf"
+    destination = "/tmp/journald-keyring.conf"
+  }
+
+  provisioner "file" {
     source      = "${path.root}/../scripts/fetch-config-secrets.sh"
     destination = "/tmp/fetch-config-secrets.sh"
   }
@@ -155,13 +161,21 @@ build {
       # Install hardened systemd service (enabled; waits for /etc/keyring/keyring.env).
       "install -D -m 0644 -o root -g root /tmp/keyring.service /etc/systemd/system/keyring.service",
       "rm -f /tmp/keyring.service",
+      # The journal drops no lines, however many come at once.
+      "install -D -m 0644 -o root -g root /tmp/journald-keyring.conf /etc/systemd/journald.conf.d/keyring.conf",
+      "rm -f /tmp/journald-keyring.conf",
       "systemctl daemon-reload",
       "systemctl enable keyring.service",
-      # Harden SSH defaults and disable password auth.
-      "printf 'PasswordAuthentication no\\nPermitRootLogin no\\nX11Forwarding no\\n' > /etc/ssh/sshd_config.d/99-keyring-hardening.conf",
+      # Harden SSH defaults and disable password auth. sshd keeps the first
+      # value it reads, and Azure Linux's sshd_config includes no other file.
+      "sed -i '1i PasswordAuthentication no\\nPermitRootLogin no\\nX11Forwarding no' /etc/ssh/sshd_config",
+      "/usr/sbin/sshd -t",
+      # Azure Linux's own firewall lets in SSH and nothing else.
+      "sed -i '/--dport 22 -j ACCEPT/a -A INPUT -p tcp -m tcp --dport 3000 -j ACCEPT' /etc/systemd/scripts/ip4save",
+      "grep -q -- '--dport 3000 -j ACCEPT' /etc/systemd/scripts/ip4save",
       # Clean package caches and generalize image for Azure Compute Gallery.
       "tdnf clean all",
-      "/usr/sbin/waagent -force -deprovision+user && export HISTSIZE=0 && sync"
+      "/usr/bin/waagent -force -deprovision+user && export HISTSIZE=0 && sync"
     ]
   }
 }

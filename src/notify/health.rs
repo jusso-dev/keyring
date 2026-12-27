@@ -50,8 +50,14 @@ pub const DEFAULT_BURST_THRESHOLD: u32 = 20;
 /// Largest `KEYRING_NOTIFY_BURST_THRESHOLD`.
 pub const MAX_BURST_THRESHOLD: u32 = 1000;
 
-/// Days before the client secret expires that an email is sent.
-pub const SECRET_STEPS: [i64; 4] = [30, 14, 7, 1];
+/// Days before the client secret expires that an email is sent. The setting
+/// has a date and no time, so on the day itself it hasn't expired yet for all
+/// Keyring knows.
+pub const SECRET_STEPS: [i64; 5] = [30, 14, 7, 1, 0];
+
+/// How many requests one person's or address's events are told apart for: more
+/// than anybody has under way at once.
+const MAX_REQUESTS: usize = 32;
 
 /// Most reason codes kept for one burst.
 const MAX_CODES: usize = 8;
@@ -100,6 +106,12 @@ fn since(later: SystemTime, earlier: SystemTime) -> Duration {
     later.duration_since(earlier).unwrap_or_default()
 }
 
+fn unix(at: SystemTime) -> i64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 /// Timings and sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
@@ -111,8 +123,12 @@ pub struct Tuning {
     pub burst_window: Duration,
     /// Most people and IPs tracked at once.
     pub max_keys: usize,
-    /// Most burst emails an hour, across all people and IPs.
+    /// Most burst emails an hour about people, whoever they are.
     pub max_burst_emails_per_hour: usize,
+    /// The same about addresses, with nobody signed in. Counted by itself, so
+    /// that somebody with no account can't use up the others, and lower, so
+    /// that the two leave an admin room for the other health notices.
+    pub max_address_emails_per_hour: usize,
 }
 
 impl Default for Tuning {
@@ -123,6 +139,7 @@ impl Default for Tuning {
             burst_window: Duration::from_secs(15 * 60),
             max_keys: 10_000,
             max_burst_emails_per_hour: 10,
+            max_address_emails_per_hour: 5,
         }
     }
 }
@@ -152,33 +169,64 @@ enum Key {
 struct Burst {
     /// Times of the latest refusals, at most threshold + 1.
     times: VecDeque<SystemTime>,
+    /// The latest requests counted, so that none is counted twice.
+    requests: VecDeque<u64>,
     /// Refusals in this incident, for the email.
     count: u64,
     codes: BTreeSet<String>,
     /// A sign-in name that looks like one, for the email.
     upn: Option<String>,
-    /// Emailed (or passed over by the cap) for this incident.
+    /// Emailed for this incident.
     alerted: bool,
 }
 
 #[derive(Debug, Default)]
 struct Bursts {
     map: HashMap<Key, Burst>,
-    /// Times of burst emails in the last hour.
-    sent: VecDeque<SystemTime>,
+    people: Emails,
+    addresses: Emails,
     /// The map is full and a `warn` line has said so.
     full_warned: bool,
-    /// The email cap was met and a `warn` line has said so.
+}
+
+/// Burst emails of one kind.
+#[derive(Debug, Default)]
+struct Emails {
+    /// When each in the last hour went.
+    sent: VecDeque<SystemTime>,
+    /// The cap was met and a `warn` line has said so.
     cap_warned: bool,
+}
+
+impl Emails {
+    /// Room for one more this hour? `Some(true)` for the last there is.
+    fn take(&mut self, now: SystemTime, most: usize) -> Option<bool> {
+        let hour = Duration::from_secs(3600);
+        while self.sent.front().is_some_and(|x| since(now, *x) >= hour) {
+            self.sent.pop_front();
+        }
+        if self.sent.len() >= most {
+            return None;
+        }
+        self.cap_warned = false;
+        self.sent.push_back(now);
+        Some(self.sent.len() == most)
+    }
 }
 
 /// The audit sink's incident.
 #[derive(Debug, Default, Clone, Copy)]
 struct SinkIncident {
-    /// When the watcher first saw the sink degraded, and its counts then.
-    since: Option<(SystemTime, SinkHealth)>,
+    /// When the watcher first saw the sink degraded.
+    since: Option<SystemTime>,
+    /// How many were dropped by the last look that found it well. The sink is
+    /// only called degraded some time after its first failure, so what went
+    /// before that is the incident's too.
+    dropped_before: u64,
     /// The "started" email has gone.
     alerted: bool,
+    /// It wasn't accepted, and isn't tried again before this.
+    again_at: Option<SystemTime>,
 }
 
 /// What a sink check decided.
@@ -194,23 +242,50 @@ fn dropped(h: &SinkHealth) -> u64 {
 
 impl SinkIncident {
     fn step(&mut self, h: SinkHealth, now: SystemTime, after: Duration) -> Option<SinkStep> {
+        let dropped = dropped(&h).saturating_sub(self.dropped_before);
         if h.degraded {
-            let (start, at_start) = *self.since.get_or_insert((now, h));
-            if !self.alerted && since(now, start) >= after {
+            let start = *self.since.get_or_insert(now);
+            let due = self.again_at.is_none_or(|at| now >= at);
+            if !self.alerted && due && since(now, start) >= after {
                 self.alerted = true;
-                return Some(SinkStep::Started {
-                    dropped: dropped(&h).saturating_sub(dropped(&at_start)),
-                });
+                return Some(SinkStep::Started { dropped });
             }
             return None;
         }
         let was = std::mem::take(self);
+        self.dropped_before = was.dropped_before + dropped;
         match was.since {
-            Some((start, at_start)) if was.alerted => Some(SinkStep::Recovered {
-                dropped: dropped(&h).saturating_sub(dropped(&at_start)),
+            // Told of, or tried to: then this is the first that anybody hears.
+            Some(start) if was.alerted || was.again_at.is_some() => Some(SinkStep::Recovered {
+                dropped,
                 minutes: since(now, start).as_secs() / 60,
             }),
             _ => None,
+        }
+    }
+
+    /// The email asked for at `at` wasn't accepted. The incident goes on, and
+    /// nobody has heard of it.
+    fn untold(&mut self, at: SystemTime) {
+        self.alerted = false;
+        self.again_at = Some(at + AGAIN);
+    }
+}
+
+/// An email that was asked for: when, and whether it is accepted.
+struct Asked {
+    at: SystemTime,
+    taken: tokio::sync::oneshot::Receiver<bool>,
+}
+
+impl Asked {
+    /// Whether it was accepted, once that is known.
+    fn answer(&mut self) -> Option<bool> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        match self.taken.try_recv() {
+            Ok(taken) => Some(taken),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Closed) => Some(false),
         }
     }
 }
@@ -226,7 +301,7 @@ pub enum SecretStep {
 
 /// The step for `days_left` whole days before the expiry date, if any.
 pub fn secret_step(days_left: i64) -> Option<SecretStep> {
-    if days_left <= 0 {
+    if days_left < 0 {
         return Some(SecretStep::Expired);
     }
     SECRET_STEPS
@@ -241,8 +316,41 @@ impl SecretStep {
     fn urgency(self) -> i64 {
         match self {
             Self::Within(d) => -d,
-            Self::Expired => 0,
+            Self::Expired => 1,
         }
+    }
+}
+
+/// How long after an email about something that goes on wasn't accepted it is
+/// tried again.
+const AGAIN: Duration = Duration::from_secs(3600);
+
+/// What has been emailed about the client secret's date.
+#[derive(Default)]
+struct SecretNotice {
+    /// The last step emailed by this process.
+    sent: Option<SecretStep>,
+    /// The one whose answer isn't known yet, and the step emailed before it.
+    asked: Option<(Asked, Option<SecretStep>)>,
+    /// Not before this, after one that wasn't accepted.
+    again_at: Option<SystemTime>,
+}
+
+impl SecretNotice {
+    /// Should `step` be emailed now?
+    fn is_due(&mut self, step: SecretStep, now: SystemTime) -> bool {
+        if let Some((mut asked, before)) = self.asked.take() {
+            match asked.answer() {
+                Some(true) => {}
+                None => self.asked = Some((asked, before)),
+                Some(false) => {
+                    self.sent = before;
+                    self.again_at = Some(asked.at + AGAIN);
+                }
+            }
+        }
+        self.sent.is_none_or(|s| s.urgency() < step.urgency())
+            && self.again_at.is_none_or(|at| now >= at)
     }
 }
 
@@ -255,10 +363,11 @@ pub struct HealthWatch {
     sink: Option<Arc<AuditSink>>,
     bursts: Mutex<Bursts>,
     sink_incident: Mutex<SinkIncident>,
+    /// Its "started" email, while nobody knows whether it was accepted.
+    sink_asked: Mutex<Option<Asked>>,
     /// Email sending is degraded and a `warn` line has said so.
     notify_degraded: Mutex<bool>,
-    /// The last secret step emailed by this process.
-    secret_sent: Mutex<Option<SecretStep>>,
+    secret: Mutex<SecretNotice>,
     stop: watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -288,8 +397,9 @@ impl HealthWatch {
             sink,
             bursts: Mutex::new(Bursts::default()),
             sink_incident: Mutex::new(SinkIncident::default()),
+            sink_asked: Mutex::new(None),
             notify_degraded: Mutex::new(false),
-            secret_sent: Mutex::new(None),
+            secret: Mutex::default(),
             stop,
             task: Mutex::new(None),
         })
@@ -342,7 +452,16 @@ impl HealthWatch {
     fn check_sink(&self, now: SystemTime) {
         let Some(sink) = &self.sink else { return };
         let h = sink.health();
+        let mut asked = lock(&self.sink_asked);
+        let answer = asked.as_mut().and_then(|a| Some((a.at, a.answer()?)));
+        if let Some((at, taken)) = answer {
+            *asked = None;
+            if !taken {
+                lock(&self.sink_incident).untold(at);
+            }
+        }
         let step = lock(&self.sink_incident).step(h, now, self.settings.tuning.sink_after);
+        let started = matches!(step, Some(SinkStep::Started { .. }));
         let n = match step {
             None => return,
             Some(SinkStep::Started { dropped }) => {
@@ -353,7 +472,7 @@ impl HealthWatch {
                 Notice::plain("Keyring's audit sink is failing")
                     .footer(HEALTH_FOOTER)
                     .line("Keyring hasn't been able to send its audit events to Log Analytics for over five minutes. They are still written to standard output, and are queued to be sent while there is room.")
-                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals and private key downloads are refused until it recovers.")
+                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals, private key downloads, copies to another vault, shares and revokes are refused until it recovers.")
                     .line("You will get one more email when it recovers.")
                     .fact("Dropped so far", dropped.to_string())
                     .fact("Waiting to be sent", h.queued.to_string())
@@ -363,12 +482,17 @@ impl HealthWatch {
                 Notice::plain("Keyring's audit sink has recovered")
                     .footer(HEALTH_FOOTER)
                     .line("Keyring is sending its audit events to Log Analytics again.")
-                    .line("Events dropped while it was failing are not in KeyringAudit_CL. They are still in Keyring's standard output log for that time.")
+                    .line(if dropped == 0 {
+                        "None were dropped while it was failing."
+                    } else {
+                        "Events dropped while it was failing are not in KeyringAudit_CL. They are still in Keyring's standard output log for that time."
+                    })
                     .fact("Failing for about", format!("{minutes} minutes"))
                     .fact("Dropped in this incident", dropped.to_string())
             }
         };
-        self.send(n);
+        let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
+        *asked = (started && put.may_go_later()).then_some(Asked { at: now, taken });
     }
 
     fn check_notify(&self) {
@@ -377,7 +501,9 @@ impl HealthWatch {
             Some(true) => tracing::warn!(
                 "health: email can't be sent through Azure Communication Services; health notices are not reaching the admins. /healthz/notify shows the current state"
             ),
-            Some(false) => tracing::info!("health: email is being sent again"),
+            Some(false) => tracing::info!(
+                "health: email is no longer failing: one was accepted, or none has failed for an hour"
+            ),
             None => {}
         }
     }
@@ -386,20 +512,13 @@ impl HealthWatch {
         let Some(expires) = self.settings.secret_expires else {
             return;
         };
-        let now_secs = now
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
+        let now_secs = unix(now);
         let days_left = expires.div_euclid(86_400) - now_secs.div_euclid(86_400);
         let Some(step) = secret_step(days_left) else {
             return;
         };
-        {
-            let mut sent = lock(&self.secret_sent);
-            if sent.is_some_and(|s| s.urgency() >= step.urgency()) {
-                return;
-            }
-            *sent = Some(step);
+        if !lock(&self.secret).is_due(step, now) {
+            return;
         }
         let date = crate::dates::format_date(expires);
         let n = match step {
@@ -412,11 +531,11 @@ impl HealthWatch {
                 tracing::warn!(days_left, date = %date, "health: Keyring's client secret expires soon");
                 Notice::plain("Keyring's client secret expires soon")
                     .line(&format!(
-                        "The client secret Keyring signs in to Entra with expires in {}.",
-                        if days_left == 1 {
-                            "1 day".to_owned()
+                        "The client secret Keyring signs in to Entra with expires {}.",
+                        if days_left == 0 {
+                            "today. Sign-in and every vault page will fail from the moment it does".to_owned()
                         } else {
-                            format!("{days_left} days")
+                            format!("in {}", crate::text::days(u32::try_from(days_left).unwrap_or(0)))
                         }
                     ))
             }
@@ -424,7 +543,13 @@ impl HealthWatch {
         .footer(HEALTH_FOOTER)
         .line("Add a new client secret to Keyring's app registration, set ENTRA_CLIENT_SECRET to it and KEYRING_CLIENT_SECRET_EXPIRES to its date, then restart Keyring. Or use the managed identity as the credential, which has no secret to expire.")
         .fact("Expiry date", date);
-        self.send(n);
+        let (put, taken) = self.notifier.enqueue_and_tell(self.to_admins(n));
+        let mut s = lock(&self.secret);
+        let before = s.sent;
+        s.asked = put
+            .may_go_later()
+            .then_some((Asked { at: now, taken }, before));
+        s.sent = Some(step);
     }
 
     fn prune(&self, now: SystemTime) {
@@ -437,16 +562,25 @@ impl HealthWatch {
         }
     }
 
-    /// Queue a notice. Whatever happens (queued, queue full, rate limited,
-    /// nobody allowed) the notice isn't retried: the sender has counted a
-    /// drop, and a later incident sends its own email.
+    /// Queue a notice about a burst. Whatever happens (queued, queue full,
+    /// rate limited, nobody allowed) it isn't retried: the sender has counted
+    /// a drop, and a later burst sends its own email.
     fn send(&self, n: Notice) {
-        let _ = self.notifier.enqueue(Notification {
+        let _ = self.notifier.enqueue(self.to_admins(n));
+    }
+
+    fn to_admins(&self, n: Notice) -> Notification<Notice> {
+        // It may be an hour before the email service takes it.
+        let n = n.fact(
+            "When",
+            crate::dates::format_datetime(unix(self.clock.now())),
+        );
+        Notification {
             kind: NotifyType::Health,
             to: self.notifier.admins().to_vec(),
             item: None,
             data: n,
-        });
+        }
     }
 
     /// Count one refusal; return the burst email to send, if this one
@@ -475,6 +609,7 @@ impl HealthWatch {
         }
         let e = b.map.entry(key.clone()).or_insert_with(|| Burst {
             times: VecDeque::new(),
+            requests: VecDeque::new(),
             count: 0,
             codes: BTreeSet::new(),
             upn: None,
@@ -486,6 +621,7 @@ impl HealthWatch {
             .is_some_and(|x| since(now, *x) >= t.burst_window)
         {
             e.times.clear();
+            e.requests.clear();
             e.count = 0;
             e.codes.clear();
             e.alerted = false;
@@ -497,11 +633,19 @@ impl HealthWatch {
         {
             e.times.pop_front();
         }
-        e.times.push_back(now);
-        while e.times.len() > threshold + 1 {
-            e.times.pop_front();
+        // One press of a button can be refused for each of a hundred items.
+        let again = ev.request.is_some_and(|r| e.requests.contains(&r));
+        if !again {
+            e.times.push_back(now);
+            while e.times.len() > threshold + 1 {
+                e.times.pop_front();
+            }
+            e.requests.extend(ev.request);
+            while e.requests.len() > MAX_REQUESTS {
+                e.requests.pop_front();
+            }
+            e.count += 1;
         }
-        e.count += 1;
         if let Some(code) = ev.reason_code.as_deref().filter(|c| is_code(c))
             && e.codes.len() < MAX_CODES
         {
@@ -513,42 +657,55 @@ impl HealthWatch {
         if e.alerted || e.times.len() <= threshold {
             return None;
         }
+        let (by, emails, most) = match key {
+            Key::Person(_) => ("person", &mut b.people, t.max_burst_emails_per_hour),
+            Key::Ip(_) => ("address", &mut b.addresses, t.max_address_emails_per_hour),
+        };
+        // Past the cap it isn't alerted, so the next refusal asks again.
+        let Some(last) = emails.take(now, most) else {
+            if !emails.cap_warned {
+                emails.cap_warned = true;
+                tracing::warn!(
+                    by,
+                    "health: more refusal bursts than health emails allowed this hour; the rest wait until there is room. Check the audit log for refused and denied events"
+                );
+            }
+            return None;
+        };
+        let e = b.map.get_mut(&key).expect("just counted");
         e.alerted = true;
         let (count, codes, upn) = (
             e.count,
             e.codes.iter().cloned().collect::<Vec<_>>(),
             e.upn.clone(),
         );
-        let hour = Duration::from_secs(3600);
-        while b.sent.front().is_some_and(|x| since(now, *x) >= hour) {
-            b.sent.pop_front();
-        }
-        if b.sent.len() >= t.max_burst_emails_per_hour {
-            if !b.cap_warned {
-                b.cap_warned = true;
-                tracing::warn!(
-                    "health: more refusal bursts than health emails allowed this hour; the rest are not emailed. Check the audit log for refused and denied events"
-                );
-            }
-            return None;
-        }
-        b.cap_warned = false;
-        b.sent.push_back(now);
         drop(b);
         tracing::warn!(
             count,
-            by = match key {
-                Key::Person(_) => "person",
-                Key::Ip(_) => "address",
-            },
+            by,
             "health: a burst of refused or denied requests; emailing the admins"
         );
-        Some(self.burst_notice(&key, upn.as_deref(), count, &codes))
+        let mut n = self.burst_notice(&key, upn.as_deref(), count, &codes);
+        if last {
+            n = n.line(&format!(
+                "This is the last email about {} for up to an hour. Look in Keyring's audit log for any others.",
+                match key {
+                    Key::Person(_) => "a person",
+                    Key::Ip(_) => "an address",
+                }
+            ));
+        }
+        Some(n)
     }
 
     fn burst_notice(&self, key: &Key, upn: Option<&str>, count: u64, codes: &[String]) -> Notice {
         let minutes = self.settings.tuning.burst_window.as_secs() / 60;
         let enc = crate::auth::return_to::encode;
+        let own_log = if self.sink.is_some() {
+            "Keyring's own audit log, the KeyringAudit_CL table in Log Analytics"
+        } else {
+            "Keyring's own audit log, on its standard output"
+        };
         let mut n = Notice::plain("Many refused requests in a short time").footer(HEALTH_FOOTER);
         n = match key {
             Key::Person(_) => n
@@ -556,19 +713,26 @@ impl HealthWatch {
                     "One person had more than {} requests refused or denied within {minutes} minutes. It may be a script with the wrong access, someone looking for what they can reach, or a stolen session.",
                     self.settings.burst_threshold
                 ))
-                .line("Check what they were trying to do in the audit report, and whether it was them. You will get no more email about this person until they have had no refusal for 15 minutes.")
+                .line(&format!(
+                    "Check what they were trying to do, and whether it was them. The audit report has what Key Vault refused. What Keyring refused itself, before it asked Key Vault, is only in {own_log}. You will get no more email about this person until they have had no refusal for {minutes} minutes."
+                ))
                 .fact("Person", upn.unwrap_or("an unnamed caller")),
             Key::Ip(ip) => n
                 .line(&format!(
                     "One address had more than {} requests refused or denied within {minutes} minutes, with nobody signed in. It may be a scanner or a broken client.",
                     self.settings.burst_threshold
                 ))
-                .line("Check the refused requests report and your network logs for this address. You will get no more email about it until it has had no refusal for 15 minutes.")
+                .line(&format!(
+                    "These requests never reached Key Vault, so no report in Keyring has them. Look for this address in {own_log}, and in your network logs. You will get no more email about it until it has had no refusal for {minutes} minutes."
+                ))
                 .fact("Address", ip.to_string()),
         };
         n = n.fact("Refused or denied", count.to_string());
         if !codes.is_empty() {
             n = n.fact("Reason codes", codes.join(", "));
+        }
+        if matches!(key, Key::Ip(_)) {
+            return n;
         }
         let base = &self.settings.base_url;
         match upn.filter(|u| crate::azure::audit::is_person(u)) {
@@ -587,7 +751,10 @@ impl HealthWatch {
 impl Observe for HealthWatch {
     fn observe(&self, ev: &AuditEvent) {
         if !matches!(ev.outcome, Outcome::Refused | Outcome::Denied)
-            || matches!(ev.action, Action::NotifySent | Action::NotifyFailed)
+            || matches!(
+                ev.action,
+                Action::NotifySent | Action::NotifyFailed | Action::NotifyWebhook
+            )
         {
             return;
         }
@@ -663,23 +830,75 @@ mod tests {
         assert_eq!(i.step(h(true, 4), at(299), five), None);
         assert_eq!(
             i.step(h(true, 10), at(300), five),
-            Some(SinkStep::Started { dropped: 7 })
+            Some(SinkStep::Started { dropped: 10 })
         );
         // Nothing in between.
         assert_eq!(i.step(h(true, 50), at(900), five), None);
         assert_eq!(
             i.step(h(false, 53), at(1500), five),
             Some(SinkStep::Recovered {
-                dropped: 50,
+                dropped: 53,
                 minutes: 25
             })
         );
         assert_eq!(i.step(h(false, 53), at(1530), five), None);
+        // Events refused before the sink counts as degraded are lost in the
+        // incident all the same, and those of an earlier one are not.
+        let mut j = i;
+        assert_eq!(j.step(h(true, 55), at(1560), five), None);
+        assert_eq!(
+            j.step(h(true, 55), at(1860), five),
+            Some(SinkStep::Started { dropped: 2 })
+        );
+        assert_eq!(
+            j.step(h(false, 55), at(1980), five),
+            Some(SinkStep::Recovered {
+                dropped: 2,
+                minutes: 7
+            })
+        );
+        // An email that wasn't accepted is asked for again an hour later, as
+        // long as it goes on. If it ends first, that is told of all the same.
+        for ends in [false, true] {
+            let mut k = SinkIncident::default();
+            assert_eq!(k.step(h(true, 1), at(0), five), None);
+            assert!(k.step(h(true, 1), at(300), five).is_some());
+            k.untold(at(300));
+            assert_eq!(k.step(h(true, 2), at(3_899), five), None);
+            if ends {
+                assert_eq!(
+                    k.step(h(false, 2), at(3_900), five),
+                    Some(SinkStep::Recovered {
+                        dropped: 2,
+                        minutes: 65
+                    })
+                );
+                assert_eq!(k.step(h(true, 2), at(3_930), five), None);
+                assert!(k.step(h(true, 2), at(4_230), five).is_some());
+            } else {
+                assert_eq!(
+                    k.step(h(true, 2), at(3_900), five),
+                    Some(SinkStep::Started { dropped: 2 })
+                );
+                assert_eq!(k.step(h(true, 2), at(9_000), five), None);
+            }
+        }
         // A short blip is never emailed, start or end.
         assert_eq!(i.step(h(true, 53), at(2000), five), None);
         assert_eq!(i.step(h(false, 53), at(2100), five), None);
         assert_eq!(i.step(h(true, 53), at(2200), five), None);
         assert_eq!(i.step(h(true, 53), at(2499), five), None);
+    }
+
+    #[test]
+    fn a_reason_code_is_only_a_plain_word() {
+        for ok in ["ForbiddenByRbac", "purge_disabled", "AKV.10032", "a-b"] {
+            assert!(is_code(ok), "{ok}");
+        }
+        for bad in ["", "two words", "<b>x</b>", "a\nb", "caf\u{e9}"] {
+            assert!(!is_code(bad), "{bad:?}");
+        }
+        assert!(is_code(&"a".repeat(64)) && !is_code(&"a".repeat(65)));
     }
 
     #[test]
@@ -695,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_steps_are_30_14_7_1_and_expired() {
+    fn secret_steps_are_30_14_7_1_the_day_and_expired() {
         assert_eq!(secret_step(45), None);
         assert_eq!(secret_step(31), None);
         assert_eq!(secret_step(30), Some(SecretStep::Within(30)));
@@ -705,7 +924,8 @@ mod tests {
         assert_eq!(secret_step(7), Some(SecretStep::Within(7)));
         assert_eq!(secret_step(2), Some(SecretStep::Within(7)));
         assert_eq!(secret_step(1), Some(SecretStep::Within(1)));
-        assert_eq!(secret_step(0), Some(SecretStep::Expired));
+        assert_eq!(secret_step(0), Some(SecretStep::Within(0)));
+        assert_eq!(secret_step(-1), Some(SecretStep::Expired));
         assert_eq!(secret_step(-40), Some(SecretStep::Expired));
         assert!(SecretStep::Expired.urgency() > SecretStep::Within(1).urgency());
         assert!(SecretStep::Within(7).urgency() > SecretStep::Within(14).urgency());
@@ -744,6 +964,7 @@ mod tests {
                 kind: NotifyType::Health,
                 item: None,
                 link: None,
+                last_of: None,
             })
             .unwrap();
         assert!(

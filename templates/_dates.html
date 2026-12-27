@@ -1,0 +1,18 @@
+{#- Active from and Expires, side by side, with one note for both. Needs
+    `form`, `errors` and `expires_help` (the IDs of what explains Expires) in
+    scope. -#}
+  <div class="field-row">
+    <div>
+      {% let field_name = "not_before" %}
+      <label for="not_before">Active from <span class="muted">(optional)</span></label>
+      <input id="not_before" name="not_before" type="date" value="{{ form.not_before }}"{% call ui::aria("not_before", "dates-help") %}{% endcall %}>
+      {% include "_field_error.html" %}
+    </div>
+    <div>
+      {% let field_name = "expires" %}
+      <label for="expires">Expires <span class="muted">(optional)</span></label>
+      <input id="expires" name="expires" type="date" value="{{ form.expires }}"{% call ui::aria("expires", expires_help) %}{% endcall %}>
+      {% include "_field_error.html" %}
+    </div>
+  </div>
+  <p class="field-help" id="dates-help">Dates are in UTC. A secret expires at the end of its day. The dates are only a record: Key Vault still gives apps a secret that has expired or isn't active yet, until it's disabled.</p>

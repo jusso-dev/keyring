@@ -1,4 +1,4 @@
-// Tests for the non-reveal parts of static/app.js (`copyPlain`, `liveFilter`,
+// Tests for the non-reveal parts of static/app.js (`copyPlain`,
 // `idleNotice`, table wrappers, focus, and character counters). The secret
 // reveal lifecycle (`reveal` and `say`) is owned and verified by
 // `tests/oracles/reveal.oracle.test.ts` (`npm run test:oracles`).
@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { page, settle } from "./stubs.mjs";
+import { Clock, page, settle } from "./stubs.mjs";
 
 // Let a `say()` land: it empties the region, then fills it 100 ms later.
 async function spoken(p) {
@@ -48,69 +48,23 @@ test("plain copy says what was copied, and when it failed", async () => {
   assert.equal(status.textContent, "Couldn't copy the JWK. Select it and copy it yourself.");
 });
 
-// A list page as templates/secrets/list.html renders it.
-function listPage(names, { paged = false } = {}) {
-  return page((h) => [
-    h("form", { "data-live-filter": "t" }, [h("input", { type: "search" })]),
-    h("div", { class: "table-wrap" }, [
-      h("table", { id: "t" }, [
-        h("caption", { text: "Secrets in kv-test" }),
-        h("tbody", {}, names.map((n) => h("tr", { "data-filter-text": n }))),
-      ]),
-    ]),
-    h("p", { "data-live-filter-empty": "", role: "status", hidden: true, text: "No secrets on this page match." }),
-    ...(paged ? [h("nav", { class: "pager" })] : []),
-  ]);
-}
-
-function type(p, text) {
-  const input = p.main.querySelector('input[type="search"]');
-  input.value = text;
-  input.dispatch("input");
-}
-
-test("the live filter hides rows at once and speaks the count after a pause", () => {
-  const p = listPage(["db-password", "db-user", "api-key"]);
-  const count = p.main.querySelector(".visually-hidden");
-  const rows = p.main.querySelectorAll("tr");
-  type(p, "d");
-  type(p, "db");
-  assert.deepEqual(rows.map((r) => r.hidden), [false, false, true]);
-  assert.equal(count.textContent, "");
-  p.clock.advance(300);
-  assert.equal(count.textContent, "2 of 3 secrets on this page match.");
-  assert.deepEqual(count.texts, ["2 of 3 secrets on this page match."], "spoken once");
-});
-
-test("the live filter points at the server search when there are more pages", () => {
-  const p = listPage(["db-password", "api-key"], { paged: true });
-  type(p, "api");
-  p.clock.advance(300);
-  assert.equal(
-    p.main.querySelector(".visually-hidden").textContent,
-    "1 of 2 secrets on this page matches. Press Filter to search every page.",
-  );
-});
-
-test("at zero only the visible message speaks", () => {
-  const p = listPage(["db-password"]);
-  const count = p.main.querySelector(".visually-hidden");
-  const empty = p.main.querySelector("[data-live-filter-empty]");
-  assert.equal(empty.textContent, "", "blank until needed");
-  type(p, "zzz");
-  assert.equal(empty.hidden, false);
-  p.clock.advance(300);
-  assert.equal(count.textContent, "");
-  assert.equal(empty.textContent, "No secrets on this page match.");
-  type(p, "");
-  p.clock.advance(300);
-  assert.equal(empty.hidden, true);
-  assert.equal(empty.textContent, "");
+// Back to a page that came from a post sends the post again, and this one
+// reads a secret. Safari also reloads the post, whatever the address says.
+// It keeps the place that Forward goes to from before the page is left, too:
+// by then it must be a page to ask for and not one to post.
+test("once a shown value is left, Back and Forward go where Hide does", () => {
+  const p = page((h) => [h("a", { href: "/v/kv/secrets/db", "data-hide-link": "", text: "Hide" })]);
+  assert.deepEqual(p.replaced, [], "a reload still asks for the value again");
+  p.win.dispatch("beforeunload");
+  assert.deepEqual(p.replaced, [p.win.location.href], "a reload still shows the value");
+  p.win.dispatch("pagehide");
+  assert.deepEqual(p.replaced, [p.win.location.href, "/v/kv/secrets/db"]);
 });
 
 // The idle notice.
 function idle(opts = {}) {
-  return page(() => [], { body: { "data-idle-seconds": "3600" }, ...opts });
+  const { session = "s1", ...rest } = opts;
+  return page(() => [], { body: { "data-idle-seconds": "3600", "data-session": session }, ...rest });
 }
 const notice = (p) => p.main.querySelector(".idle-notice");
 const stay = (p) => notice(p).querySelector("button");
@@ -132,7 +86,10 @@ test("the idle notice appears five minutes before the limit", async () => {
   assert.equal(notice(p).hidden, false);
   assert.equal(stay(p).hidden, false);
   assert.equal(stay(p).textContent, "Stay signed in");
-  assert.match(notice(p).querySelector("p").textContent, /signed out in about 5 minutes/);
+  // When, and not how long is left: nothing says it again as time goes by.
+  const at = new Date(1_000_000 + 60 * 60_000).toISOString().slice(11, 16);
+  const said = notice(p).querySelector("p").textContent;
+  assert.ok(said.startsWith(`You will be signed out at ${at} because`), said);
 });
 
 test("Stay signed in calls keepalive and resets the timer", async () => {
@@ -144,12 +101,69 @@ test("Stay signed in calls keepalive and resets the timer", async () => {
   assert.equal(p.fetches[0].url, "/auth/keepalive");
   assert.equal(p.fetches[0].opts.credentials, "same-origin");
   assert.equal(notice(p).hidden, true);
-  assert.equal(p.doc.activeElement.textContent, "You're still signed in.");
+  await spoken(p);
+  const done = p.main.children[1];
+  assert.equal(done.getAttribute("role"), "status");
+  assert.equal(done.textContent, "You're still signed in.");
   // A full hour from the keepalive, not from page load.
   p.clock.advance(54 * 60_000);
   assert.equal(notice(p).hidden, true);
   p.clock.advance(2 * 60_000);
   assert.equal(notice(p).hidden, false);
+});
+
+// Somebody half way down a long form.
+test("Stay signed in gives focus back to where it was, without scrolling", async () => {
+  const p = page((h) => [h("input", { name: "notes" })], { body: { "data-idle-seconds": "3600", "data-session": "s1" } });
+  const field = p.main.querySelector("input");
+  field.focus();
+  p.clock.advance(57 * 60_000);
+  stay(p).focus();
+  stay(p).click();
+  await settle();
+  assert.equal(p.doc.activeElement, field);
+  assert.equal(p.doc.focused.at(-1).preventScroll, true);
+  // The same when another tab closes the notice.
+  p.clock.advance(57 * 60_000);
+  stay(p).focus();
+  stay(p).click();
+  await settle();
+  assert.equal(p.doc.activeElement, field);
+  // Focus that is elsewhere by then stays there.
+  p.clock.advance(57 * 60_000);
+  p.doc.activeElement = field;
+  const before = p.doc.focused.length;
+  stay(p).click();
+  await settle();
+  assert.equal(p.doc.focused.length, before);
+  // From nowhere, it goes to the line that says so, and not to the top.
+  p.doc.activeElement = null;
+  p.clock.advance(57 * 60_000);
+  stay(p).focus();
+  stay(p).click();
+  await spoken(p);
+  assert.equal(p.doc.activeElement.textContent, "You're still signed in.");
+});
+
+// Its timer runs before the messages it missed are delivered.
+test("a tab that was asleep forgets nothing before it has heard", () => {
+  const clock = new Clock();
+  const tabs = [];
+  const removed = [];
+  const storage = { getItem: () => null, setItem() {}, removeItem: (k) => k === "keyring.pins" && removed.push(k) };
+  const a = idle({ clock, tabs, storage, script: ["pins.js", "app.js"] });
+  tabs[0].asleep = true;
+  clock.skip(50 * 60_000);
+  idle({ clock, tabs });
+  clock.skip(20 * 60_000);
+  a.doc.dispatch("visibilitychange");
+  clock.advance(0); // The timer that fell due while it slept.
+  tabs[0].wake();
+  clock.advance(5_000);
+  assert.deepEqual(removed, []);
+  assert.equal(notice(a).hidden, true, "used 20 minutes ago");
+  clock.advance(45 * 60_000);
+  assert.deepEqual(removed, ["keyring.pins"]);
 });
 
 test("key presses do not reset the idle timer", () => {
@@ -159,6 +173,47 @@ test("key presses do not reset the idle timer", () => {
   p.body.dispatch("keydown");
   p.clock.advance(15_000);
   assert.equal(notice(p).hidden, false);
+});
+
+// The server renewed the session, and no page was loaded to say so.
+test("a download keeps the page from saying the session ended", () => {
+  // What `closest` finds for the script's selector, on a link and in the text.
+  const link = (href) => ({
+    closest(s) {
+      assert.equal(s, "a[href^='/']:not([href*='#'])");
+      return href.startsWith("/") && !href.includes("#") ? {} : null;
+    },
+  });
+  const cases = [
+    [link("/expiry.csv"), true],
+    [link("#main"), false],
+    [link("/v/kv-test/secrets/a#versions-heading"), false],
+    [link("mailto:kim@example.com"), false],
+    [link("https://portal.azure.com/"), false],
+    [{}, false],
+  ];
+  for (const [target, kept] of cases) {
+    const p = idle();
+    p.clock.advance(50 * 60_000);
+    p.doc.dispatch("click", { target });
+    p.clock.advance(15 * 60_000);
+    assert.equal(notice(p).hidden, kept);
+  }
+  const p = idle();
+  p.clock.advance(50 * 60_000);
+  p.doc.dispatch("submit", { target: {} });
+  p.clock.advance(15 * 60_000);
+  assert.equal(notice(p).hidden, true, "a form that answers with a file");
+});
+
+test("being signed out clears the pinned names", async () => {
+  const removed = [];
+  const storage = { getItem: () => null, setItem() {}, removeItem: (k) => k === "keyring.pins" && removed.push(k) };
+  const p = idle({ storage, script: ["pins.js", "app.js"] });
+  p.clock.advance(59 * 60_000);
+  assert.deepEqual(removed, []);
+  p.clock.advance(2 * 60_000);
+  assert.deepEqual(removed, ["keyring.pins"]);
 });
 
 test("when the limit passes the notice says the person is signed out", async () => {
@@ -174,6 +229,7 @@ test("a background tab that comes back late shows the signed out message", async
   const p = idle();
   p.clock.skip(2 * 60 * 60_000);
   p.doc.dispatch("visibilitychange");
+  p.clock.advance(1_000);
   await spoken(p);
   assert.equal(stay(p).hidden, true);
   assert.match(notice(p).querySelector("p").textContent, /You have been signed out/);
@@ -188,6 +244,147 @@ test("a keepalive that finds the session gone says so", async () => {
   assert.match(notice(p).querySelector("p").textContent, /You have been signed out/);
 });
 
+test("focus on Stay signed in moves to the message when the button goes", async () => {
+  const p = idle({ fetch: () => Promise.resolve({ status: 200, redirected: true }) });
+  p.clock.advance(57 * 60_000);
+  stay(p).focus();
+  stay(p).click();
+  await spoken(p);
+  assert.equal(p.doc.activeElement, notice(p).querySelector("p"));
+});
+
+test("a session used in another tab isn't called signed out", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  clock.advance(56 * 60_000);
+  assert.equal(notice(a).hidden, false, "warned");
+  const b = idle({ clock, tabs });
+  assert.equal(notice(a).hidden, true, "a page loaded in another tab");
+  clock.advance(56 * 60_000);
+  assert.equal(notice(a).hidden, false);
+  assert.equal(notice(b).hidden, false);
+  stay(b).click();
+  await settle();
+  assert.equal(notice(a).hidden, true, "Stay signed in, in another tab");
+  clock.advance(61 * 60_000);
+  assert.equal(stay(a).hidden, true, "nothing in any tab for an hour");
+  assert.equal(stay(b).hidden, true);
+});
+
+test("a tab told late counts from when the session was used", () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  tabs[0].asleep = true;
+  clock.advance(30 * 60_000);
+  idle({ clock, tabs });
+  clock.advance(40 * 60_000);
+  assert.equal(stay(a).hidden, true, "it hasn't heard");
+  tabs[0].wake();
+  assert.equal(notice(a).hidden, true, "20 minutes left");
+  clock.advance(16 * 60_000);
+  assert.equal(notice(a).hidden, false);
+  assert.equal(stay(a).hidden, false, "warned, not signed out");
+});
+
+// Signing in again in another tab starts another session, and this page's form
+// token belongs to the one that ended.
+test("a tab that was signed out stays so when another tab signs in", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs });
+  clock.advance(61 * 60_000);
+  assert.equal(stay(a).hidden, true, "signed out");
+  idle({ clock, tabs, session: "s2" });
+  await spoken(a);
+  assert.equal(notice(a).hidden, false);
+  assert.match(notice(a).querySelector("p").textContent, /You have been signed out/);
+  // A page of the same session means that it hadn't ended: a download had
+  // kept it going, which no tab hears of.
+  idle({ clock, tabs });
+  assert.equal(notice(a).hidden, true);
+});
+
+// What was typed or shown stays on a page until somebody closes it, and the one
+// who signed out may be leaving a shared computer.
+test("signing out in one tab takes the others away once it is so", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  let over = false;
+  const answer = () => Promise.resolve(over ? { status: 200, redirected: true } : { status: 204, redirected: false });
+  const a = idle({ clock, tabs, fetch: answer });
+  const b = page((h) => [h("form", { action: "/auth/sign-out", "data-signs-out": "" }), h("form", { action: "/v/kv" })], {
+    clock, tabs, body: { "data-idle-seconds": "3600", "data-session": "s1" },
+  });
+  const [out, other] = b.doc.querySelectorAll("form");
+  const after = async (form) => {
+    b.doc.dispatch("submit", { target: form });
+    clock.advance(2_000);
+    await settle();
+    return a.assigned;
+  };
+  assert.deepEqual(await after(other), []);
+  assert.deepEqual(a.fetches, [], "nobody asks for nothing");
+  assert.deepEqual(await after(out), [], "not yet, or Keyring refused to");
+  over = true;
+  clock.advance(4_000);
+  await settle();
+  assert.deepEqual(a.assigned, ["/auth/signed-out"], "a slow one is asked about again");
+});
+
+// Its message says to sign in again, and what was typed is still there.
+test("a tab that timed out leaves at a later sign-out, too", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs, fetch: () => Promise.resolve({ status: 200, redirected: true }) });
+  clock.advance(61 * 60_000);
+  assert.equal(stay(a).hidden, true, "timed out");
+  tabs[0].onmessage({ data: { out: true } });
+  clock.advance(2_000);
+  await settle();
+  assert.deepEqual(a.assigned, ["/auth/signed-out"]);
+});
+
+test("a sign-out that never came is asked about four times", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = idle({ clock, tabs, fetch: () => Promise.reject(new Error("offline")) });
+  tabs[0].onmessage({ data: { out: true } });
+  for (let i = 0; i < 10; i += 1) {
+    clock.advance(20_000);
+    await settle();
+  }
+  assert.equal(a.fetches.length, 4);
+  assert.deepEqual(a.assigned, []);
+});
+
+// Only the page that a value was copied from can take it off the clipboard.
+test("a tab with a value on it hides that at a sign-out, and stays", async () => {
+  const clock = new Clock();
+  const tabs = [];
+  const a = page((h) => [h("section", { "data-reveal": "", "data-clear-after": "30" }, [
+    h("textarea", { "data-secret-value": "", value: "s3cret" }),
+    h("p", { "data-countdown": "" }, [h("span", { "data-countdown-secs": "" })]),
+    h("p", { "data-countdown-announce": "" }),
+    h("p", { "data-copy-status": "" }),
+    h("a", { href: "/v/kv/secrets/db", "data-hide-link": "", text: "Hide" }),
+  ])], {
+    clock, tabs, body: { "data-idle-seconds": "3600", "data-session": "s1" },
+    fetch: () => Promise.resolve({ status: 200, redirected: true }),
+  });
+  const field = a.main.querySelector("[data-secret-value]");
+  assert.equal(field.hidden, false);
+  tabs[0].onmessage({ data: { out: true } });
+  clock.advance(2_000);
+  await settle();
+  assert.deepEqual([field.value, field.hidden], ["", true]);
+  assert.deepEqual(a.assigned, []);
+  assert.deepEqual(a.replaced, [], "a reload asks for the page that this is");
+  await spoken(a);
+  assert.match(notice(a).querySelector("p").textContent, /signed out in another tab\. Reload/);
+});
+
 test("a keepalive that can't reach Keyring can be tried again", async () => {
   const p = idle({ fetch: () => Promise.reject(new Error("offline")) });
   p.clock.advance(57 * 60_000);
@@ -197,12 +394,13 @@ test("a keepalive that can't reach Keyring can be tried again", async () => {
   assert.match(notice(p).querySelector("p").textContent, /Couldn't reach Keyring/);
 });
 
-// Table wrappers as the _ui.html table_wrap macro renders them.
+// Table wrappers as the _ui.html table_wrap macro renders them (static/behaviors.js).
 function tables(widths) {
   return page((h) =>
     widths.map(([scrollWidth, clientWidth]) =>
       h("div", { class: "table-wrap", role: "region", tabindex: "0", "data-table-wrap": "", scrollWidth, clientWidth }),
     ),
+    { script: "behaviors.js" },
   );
 }
 
@@ -211,6 +409,22 @@ test("a table wrapper is a tab stop only while its table overflows", () => {
   const [wide, narrow] = p.main.querySelectorAll("[data-table-wrap]");
   assert.equal(wide.getAttribute("tabindex"), "0");
   assert.equal(narrow.hasAttribute("tabindex"), false);
+});
+
+test("a table's edge is marked while there is more past it", () => {
+  const p = tables([[900, 400], [300, 400]]);
+  const [wide, narrow] = p.main.querySelectorAll("[data-table-wrap]");
+  assert.equal(wide.hasAttribute("data-more"), true);
+  assert.equal(narrow.hasAttribute("data-more"), false);
+  wide.scrollLeft = 200;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), true);
+  wide.scrollLeft = 499.5;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), false, "at the end, give or take a rounded pixel");
+  wide.scrollLeft = 0;
+  wide.dispatch("scroll");
+  assert.equal(wide.hasAttribute("data-more"), true);
 });
 
 test("the tab stop follows the table when the window is resized", () => {

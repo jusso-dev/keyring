@@ -8,17 +8,17 @@ This document records the design of Keyring: what it is for, how it is built, wh
 - the platform teams who deploy Keyring into an Azure subscription and connect it to an Entra ID tenant;
 - the people who run it day to day.
 
-`docs/architecture.md` in the repository stays the short engineering reference, and the tests in `tests/docs.rs` read it. Where the two differ, the code is the source of truth, then `docs/architecture.md`, and this document should be corrected.
+`docs/architecture.md` in the repository stays the short engineering reference, and the tests in `tests/integration/docs.rs` read it. Where the two differ, the code is the source of truth, then `docs/architecture.md`, and this document should be corrected.
 
 ::: unconfirmed
-**Status.** Draft for review. Nobody has reviewed, approved or endorsed this design. The Key Vault REST calls and a browser run against a real tenant (17-11-2026) are confirmed. Sign-in and on-behalf-of in a deployed production instance, PIM, Conditional Access step-up, the deployments, the Sentinel content, the audit sink, email and the Event Grid webhook are built and tested against mock services only. So is everything added in version 1.1: request access, activity emails, reveal limits, the access review, the webhook subscription allow-list and secret sharing. Section 11.5 lists each open item.
+**Status.** Draft for review. Nobody has reviewed, approved or endorsed this design. The Key Vault REST calls and a browser run against a real tenant (17-11-2026) are confirmed. Sign-in and on-behalf-of in a deployed production instance, PIM, Conditional Access step-up, the deployments, the Sentinel content and the audit sink are built and tested against mock services only. Email from an Azure-managed domain and the Event Grid webhook ran against a real tenant on 18-11-2026. Of what version 1.1 added, the access review, the webhook subscription allow-list and secret sharing through PIM have run against mocks only. Section 11.5 lists each open item.
 :::
 
 ## Scope
 
 ### In scope
 
-Keyring as it is on the `main` branch at commit `b76c19a` (18-11-2026), with secret sharing as built in pull request #289:
+Keyring as it is on the `main` branch at the date in the document control table:
 
 - the web application (`src/`, `templates/`, `static/`), built as one Rust binary in one container image;
 - secrets, certificates and keys: list, read, create, change, delete, recover and, when turned on, purge;
@@ -28,7 +28,7 @@ Keyring as it is on the `main` branch at commit `b76c19a` (18-11-2026), with sec
 - sharing one secret with a person or security group, as a time-limited role assignment made as the person sharing, when `KEYRING_SHARING=true`;
 - copy to another vault, bulk changes, import, descriptions, tag rows, owner and notify tags, reveal limits (`keyring-reveal`) and the optional password policy;
 - email through Azure Communication Services: health notices, expiry notices pushed by Event Grid, access requests, activity emails (watched reads, deletes and bulk changes, PIM role use) and share notices;
-- the Bicep templates in `infra/` for App Service and Container Apps, the optional alerts, Sentinel and private networking modules.
+- the Bicep templates in `infra/` for App Service, Container Apps and a VM, the same in Terraform in `infra/terraform/`, the optional alerts, Sentinel and private networking modules.
 
 ### Out of scope, by design
 
@@ -51,7 +51,7 @@ Keyring deliberately does not do these things. Each is a decision, not a gap wai
 
 ### Added in version 1.1
 
-Version 1.0 listed five changes as in progress. All five are now on `main` and described as built: request access from the 403 page (#258), activity emails (#259), reveal limits (#261 part 2), the access review (#261 part 3) and the webhook subscription allow-list (#278). Version 1.1 also adds secret sharing (#286, pull request #289). None of these has run against a real tenant.
+Version 1.0 listed five changes as in progress. All five are now on `main` and described as built: request access from the 403 page (#258), activity emails (#259), reveal limits (#261 part 2), the access review (#261 part 3) and the webhook subscription allow-list (#278). Version 1.1 also adds secret sharing (#286, pull request #289). Of these, the access request, watched read, delete, bulk change and share emails ran against a real tenant on 18-11-2026. Section 11.5 lists what is still to confirm.
 
 ## Audience
 

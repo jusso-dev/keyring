@@ -171,7 +171,8 @@ async fn item_and_vault_pages_name_what_to_pin() {
 async fn sign_out_form_and_signed_out_page_clear_the_list() {
     let w = support::world().await;
     let (_, html) = w.page("/").await;
-    assert!(html.contains("<form method=\"post\" action=\"/auth/sign-out\" data-pins-clear>"));
+    let form = "<form method=\"post\" action=\"/auth/sign-out\" data-pins-clear data-signs-out>";
+    assert!(html.contains(form), "{html}");
     let (status, out) = w.page("/auth/signed-out").await;
     assert_eq!(status, StatusCode::OK);
     assert!(out.contains("data-pins-signed-out"));

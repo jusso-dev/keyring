@@ -14,10 +14,11 @@ use serde_json::Value;
 
 use crate::auth::session::Session;
 use crate::azure::audit::{
-    BadFilter, Event, MAX_ROWS, Outcome, Range, Workspace, is_person, is_safe_resource_id,
-    kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
+    BadFilter, Event, MAX_ROWS, Outcome, Period, Range, WHO_MATCHES_KQL, Workspace, is_person,
+    is_safe_resource_id, kql_string, kv_event_fields_kql, kv_source_kql, outcome_kql,
 };
 use crate::azure::{AzureClient, AzureError};
+use crate::dates::log_time_key;
 
 /// The fixed reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,13 +87,13 @@ impl Report {
         match self {
             Self::Reads => "Every allowed read of a secret's value.",
             Self::PrivateKeys => {
-                "Reads of a certificate's backing secret, which holds its private key. A secret read counts when the same vault's logs name a certificate with that name in the same period. Keyring's own download always does, other tools may not."
+                "Reads of a certificate's backing secret, which holds its private key. A secret read counts when somebody read or changed a certificate with that name in the same vault and period. Keyring's own download always does, other tools may not."
             }
             Self::Changes => {
                 "Every delete, permanent delete (purge) and recovery of a secret, certificate or key, allowed or refused."
             }
             Self::Refused => {
-                "Requests Key Vault refused (401 or 403), counted by person and vault, most refused first."
+                "Requests Key Vault refused (401 or 403), counted by person and vault, most refused first. Requests with no caller come last."
             }
             Self::Person => {
                 "Everything one person did, by part of their sign-in name, email or ID."
@@ -113,7 +114,8 @@ impl Report {
         matches!(self, Self::Refused)
     }
 
-    /// The fixed text after the `let` lines and the shared source.
+    /// The fixed text after the `let` lines and the shared source: what the
+    /// report finds, as `found`.
     fn body(self) -> String {
         let allowed = format!(
             "| where Outcome in ('{}', '{}')\n",
@@ -123,14 +125,17 @@ impl Report {
         let latest = format!("| order by TimeGenerated desc\n| take {MAX_ROWS}");
         match self {
             Self::Reads => {
-                format!("audit\n| where OperationName == 'SecretGet'\n{allowed}{latest}")
+                format!(
+                    "let found = audit\n| where OperationName == 'SecretGet'\n{allowed}{latest}"
+                )
             }
             Self::PrivateKeys => format!(
                 "let certificates = audit\n\
                  | where OperationName startswith 'Certificate' and isnotempty(Item)\n\
+                 {allowed}\
                  | extend Key = tolower(Item)\n\
                  | distinct VaultId, Key;\n\
-                 audit\n\
+                 let found = audit\n\
                  | where OperationName == 'SecretGet'\n\
                  {allowed}\
                  | extend Key = tolower(Item)\n\
@@ -141,19 +146,21 @@ impl Report {
             Self::Changes => {
                 let ops: Vec<String> = CHANGE_OPERATIONS.iter().map(|o| format!("'{o}'")).collect();
                 format!(
-                    "audit\n| where OperationName in ({})\n{latest}",
+                    "let found = audit\n| where OperationName in ({})\n{latest}",
                     ops.join(", ")
                 )
             }
             Self::Refused => format!(
-                "audit\n\
+                "let found = audit\n\
                  | where Outcome == '{refused}'\n\
-                 | summarize Refused = count(), LastSeen = max(TimeGenerated), Operations = strcat_array(make_set(OperationName, 10), ', ') by VaultId, Who\n\
-                 | order by Refused desc\n\
+                 | summarize Refused = count(), LastSeen = max(TimeGenerated), Operations = strcat_array(make_set(OperationName, {asked}), '\\n') by VaultId, Who\n\
+                 | extend NoCaller = isempty(Who)\n\
+                 | order by NoCaller asc, Refused desc\n\
                  | take {MAX_ROWS}",
-                refused = Outcome::Refused.kql()
+                refused = Outcome::Refused.kql(),
+                asked = MAX_OPERATIONS + 1,
             ),
-            Self::Person => format!("audit\n| where Who contains who\n{latest}"),
+            Self::Person => format!("let found = audit\n| where {WHO_MATCHES_KQL}\n{latest}"),
         }
     }
 }
@@ -162,13 +169,13 @@ impl Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportQuery {
     pub report: Report,
-    pub range: Range,
+    pub period: Period,
     /// Only for [`Report::Person`], where it is required.
     pub person: Option<String>,
 }
 
 impl ReportQuery {
-    pub fn new(report: Report, range: Range, person: &str) -> Result<Self, BadFilter> {
+    pub fn new(report: Report, period: impl Into<Period>, person: &str) -> Result<Self, BadFilter> {
         let person = person.trim();
         let person = if report == Report::Person {
             if !is_person(person) {
@@ -180,7 +187,7 @@ impl ReportQuery {
         };
         Ok(Self {
             report,
-            range,
+            period: period.into(),
             person,
         })
     }
@@ -199,21 +206,50 @@ impl ReportQuery {
             "let who = {};\n",
             kql_string(self.person.as_deref().unwrap_or(""))
         ));
-        let range = self.range.kql();
         let vaults = names.join(", ");
+        let to = self.period.end.map_or_else(String::new, |t| {
+            format!(
+                "\n| where TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )
+        });
         q.push_str(&kv_source_kql(
             "let audit = ",
             resource_specific,
-            range,
-            &format!("_ResourceId in~ ({vaults})"),
+            &self.period.start_kql(),
+            &format!("_ResourceId in~ ({vaults}){to}"),
         ));
         q.push_str(kv_event_fields_kql(resource_specific));
         q.push_str(&outcome_kql());
-        q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
-        q.push_str(&self.report.body());
+        q.push_str("| project TimeGenerated, VaultId = _ResourceId, Who, ObjectId, OperationName, Item, ResultSignature = tostring(column_ifexists('ResultSignature', '')), CallerIpAddress = Client, Status, ResultType = tostring(column_ifexists('ResultType', '')), Outcome;\n");
+        // Cut here and not above: the certificates that say which reads are of
+        // a private key may have been used after them.
+        let before = self.period.before.map_or_else(String::new, |t| {
+            format!(
+                "\n| where TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )
+        });
+        q.push_str(
+            &self
+                .report
+                .body()
+                .replace("let found = audit", &format!("let found = audit{before}")),
+        );
+        q.push_str(VAULTS_HEARD_KQL);
         q
     }
 }
+
+/// Added to what a report finds: how many events of any kind each vault has in
+/// the period, and when its first was. One with none isn't in it, so a vault
+/// whose log never arrives, or starts late, can be told apart from one where
+/// the report finds nothing.
+const VAULTS_HEARD_KQL: &str = ";\nunion found, (audit | summarize VaultEvents = count(), Oldest = min(TimeGenerated) by VaultId)";
+
+/// How many kinds of refused operation a row names. It asks for one more, to
+/// tell whether there are.
+pub const MAX_OPERATIONS: usize = 10;
 
 /// One query's worth: a workspace and table, and the vaults that log there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,7 +294,7 @@ pub struct Refusal {
     pub count: u64,
     /// Time of the latest, as Log Analytics gave it.
     pub last: String,
-    /// Operation names, comma separated.
+    /// Operation names, a line each, up to one more than [`MAX_OPERATIONS`].
     pub operations: String,
 }
 
@@ -269,16 +305,45 @@ pub enum Answer {
     Refusals(Vec<Refusal>),
 }
 
+/// An [`Answer`], and the vaults that sent any event at all in the period: the
+/// ARM ID of each, and the time of its first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub answer: Answer,
+    pub heard: Vec<(String, String)>,
+}
+
 use super::audit::{QueryResult, row_text};
 
-fn parse(result: QueryResult, grouped: bool) -> Answer {
-    let Some(t) = result.tables.into_iter().next() else {
-        return if grouped {
-            Answer::Refusals(Vec::new())
-        } else {
-            Answer::Events(Vec::new())
+fn parse(result: QueryResult, grouped: bool) -> Found {
+    let Some(mut t) = result.tables.into_iter().next() else {
+        return Found {
+            answer: if grouped {
+                Answer::Refusals(Vec::new())
+            } else {
+                Answer::Events(Vec::new())
+            },
+            heard: Vec::new(),
         };
     };
+    // The rows of [`VAULTS_HEARD_KQL`] are the ones with something there.
+    let (events, vault) = (t.col("VaultEvents"), t.col("VaultId"));
+    let oldest = t.col("Oldest");
+    let mut heard = Vec::new();
+    t.rows.retain(|r| {
+        let summary = !row_text(r, events).is_empty();
+        if summary {
+            heard.push((row_text(r, vault), row_text(r, oldest)));
+        }
+        !summary
+    });
+    Found {
+        answer: parse_answer(&t, grouped),
+        heard,
+    }
+}
+
+fn parse_answer(t: &super::audit::Table, grouped: bool) -> Answer {
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
     let vi = idx("VaultId");
@@ -318,19 +383,28 @@ pub async fn query(
     loganalytics_url: &str,
     group: &WorkspaceGroup,
     q: &ReportQuery,
-) -> Result<super::audit::QueryRows<Answer>, AzureError> {
+) -> Result<super::audit::QueryRows<Found>, AzureError> {
     if group.vault_ids.is_empty() || !group.vault_ids.iter().all(|v| is_safe_resource_id(v)) {
         return Err(AzureError::Unreadable);
     }
-    let result = super::audit::run_kql(
-        azure,
-        session,
-        loganalytics_url,
-        &group.workspace.resource_id,
-        q.kql(&group.vault_ids, group.workspace.resource_specific),
-        q.range.iso(),
-    )
-    .await?;
+    let timespan = q.period.iso();
+    let ask = |resource_specific| {
+        super::audit::run_kql(
+            azure,
+            session,
+            loganalytics_url,
+            &group.workspace.resource_id,
+            q.kql(&group.vault_ids, resource_specific),
+            &timespan,
+        )
+    };
+    let named = group.workspace.resource_specific;
+    let result = match ask(named).await {
+        // The table isn't there until the first event reaches it. Before
+        // that, the vaults may have logged to the other one.
+        Err(e) if super::used_by::is_missing_table(&e) => ask(!named).await?,
+        result => result?,
+    };
     Ok(super::audit::QueryRows {
         partial: result.error.is_some(),
         rows: parse(result, q.report.grouped()),
@@ -355,13 +429,13 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
                 match by.get_mut(&key) {
                     Some(e) => {
                         e.count = e.count.max(r.count);
-                        if r.last > e.last {
+                        if log_time_key(&r.last) > log_time_key(&e.last) {
                             e.last = r.last;
                         }
-                        for op in r.operations.split(", ").filter(|o| !o.is_empty()) {
-                            if !e.operations.split(", ").any(|x| x == op) {
+                        for op in r.operations.lines().filter(|o| !o.is_empty()) {
+                            if !e.operations.lines().any(|x| x == op) {
                                 if !e.operations.is_empty() {
-                                    e.operations.push_str(", ");
+                                    e.operations.push('\n');
                                 }
                                 e.operations.push_str(op);
                             }
@@ -374,7 +448,13 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
             }
         }
         let mut list: Vec<Refusal> = by.into_values().collect();
-        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| b.last.cmp(&a.last)));
+        list.sort_by(|a, b| {
+            // Requests with no caller come last: every client of Azure's own
+            // SDKs starts with one, so there are always many.
+            (a.who.is_empty().cmp(&b.who.is_empty()))
+                .then_with(|| b.count.cmp(&a.count))
+                .then_with(|| log_time_key(&b.last).cmp(log_time_key(&a.last)))
+        });
         capped |= list.len() > max;
         list.truncate(max);
         (Answer::Refusals(list), capped)
@@ -387,7 +467,7 @@ pub fn merge(answers: Vec<Answer>, grouped: bool) -> (Answer, bool) {
             list.push(e);
         }
         let mut list = super::audit::without_copies(list);
-        list.sort_by(|a, b| b.event.time.cmp(&a.event.time));
+        list.sort_by(|a, b| log_time_key(&b.event.time).cmp(log_time_key(&a.event.time)));
         capped |= list.len() > max;
         list.truncate(max);
         (Answer::Events(list), capped)
@@ -474,12 +554,13 @@ mod tests {
             assert!(
                 t.starts_with("| ")
                     || t.starts_with("tostring(")
-                    || t.starts_with("audit")
-                    || t.starts_with("let certificates = audit"),
+                    || t.starts_with("let certificates = audit")
+                    || t.starts_with("let found = audit")
+                    || t.starts_with("union found, (audit | "),
                 "unexpected line: {line}"
             );
         }
-        assert!(body.ends_with(&format!("| take {MAX_ROWS}")));
+        assert!(body.ends_with(&format!("| take {MAX_ROWS}{VAULTS_HEARD_KQL}")));
     }
 
     #[test]
@@ -521,8 +602,10 @@ mod tests {
         }
         assert!(k(Report::Refused).contains("summarize Refused = count()"));
         assert!(k(Report::Refused).contains("by VaultId, Who"));
+        assert!(k(Report::Refused).contains("| order by NoCaller asc, Refused desc\n"));
         assert!(k(Report::Person).contains("| where Who contains who"));
         assert!(k(Report::Person).contains("let who = \"alex\";"));
+        assert!(k(Report::Person).contains("strlen(who) >= 8 and ObjectId contains who"));
         // Other reports carry an empty who and never filter on it.
         assert!(k(Report::Reads).contains("let who = \"\";"));
         assert!(!k(Report::Reads).contains("Who contains"));
@@ -595,21 +678,21 @@ mod tests {
             "rows": [["2026-11-09T10:00:00Z", KV_A, "alex@example.com", "SecretGet", "db", "OK", "203.0.113.5", 200]]
         }]}))
         .unwrap();
-        let Answer::Events(e) = parse(r, false) else {
+        let Answer::Events(e) = parse(r, false).answer else {
             panic!("events")
         };
         assert_eq!(e[0].vault_id, KV_A);
         assert_eq!(e[0].event.item, "db");
         let r: QueryResult = serde_json::from_value(serde_json::json!({"tables": [{
             "columns": [{"name": "VaultId"}, {"name": "Who"}, {"name": "Refused"}, {"name": "LastSeen"}, {"name": "Operations"}],
-            "rows": [[KV_A, "sam@example.com", 4, "2026-11-09T10:00:00Z", "SecretGet, SecretList"]]
+            "rows": [[KV_A, "sam@example.com", 4, "2026-11-09T10:00:00Z", "SecretGet\nSecretList"]]
         }]}))
         .unwrap();
-        let Answer::Refusals(r) = parse(r, true) else {
+        let Answer::Refusals(r) = parse(r, true).answer else {
             panic!("refusals")
         };
         assert_eq!(r[0].count, 4);
-        assert_eq!(r[0].operations, "SecretGet, SecretList");
+        assert_eq!(r[0].operations, "SecretGet\nSecretList");
     }
 
     #[test]
@@ -624,7 +707,7 @@ mod tests {
         let (a, capped) = merge(
             vec![
                 Answer::Refusals(vec![refusal(2, "2026-11-01", "SecretGet")]),
-                Answer::Refusals(vec![refusal(3, "2026-11-02", "SecretGet, KeyGet")]),
+                Answer::Refusals(vec![refusal(3, "2026-11-02", "SecretGet\nKeyGet")]),
             ],
             true,
         );
@@ -632,7 +715,31 @@ mod tests {
         let Answer::Refusals(r) = a else { panic!() };
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].count, r[0].last.as_str()), (3, "2026-11-02"));
-        assert_eq!(r[0].operations, "SecretGet, KeyGet");
+        assert_eq!(r[0].operations, "SecretGet\nKeyGet");
+        // An operation both copies name is listed once, wherever it comes.
+        let (a, _) = merge(
+            vec![
+                Answer::Refusals(vec![refusal(1, "2026-11-01", "SecretGet\nKeyGet")]),
+                Answer::Refusals(vec![refusal(
+                    1,
+                    "2026-11-01",
+                    "KeyGet\nSecretList\nSecretGet",
+                )]),
+            ],
+            true,
+        );
+        let Answer::Refusals(r) = a else { panic!() };
+        assert_eq!(r[0].operations, "SecretGet\nKeyGet\nSecretList");
+        // A full answer may have been cut short, so it says so.
+        for (n, cut) in [(MAX_ROWS - 1, false), (MAX_ROWS, true)] {
+            let full = (0..n)
+                .map(|i| Refusal {
+                    who: format!("p{i}"),
+                    ..refusal(1, "2026-11-01", "SecretGet")
+                })
+                .collect();
+            assert_eq!(merge(vec![Answer::Refusals(full)], true).1, cut, "{n}");
+        }
 
         let ev = |t: &str| VaultEvent {
             vault_id: KV_A.into(),
@@ -647,6 +754,44 @@ mod tests {
                 result_type: String::new(),
             },
         };
+        // Two workspaces that both gave all they had can still be too many.
+        let max = MAX_ROWS as usize;
+        let events = |from: usize, n: usize| {
+            let at = |i| ev(&format!("2026-11-01T00:00:00.{i:03}Z"));
+            Answer::Events((from..from + n).map(at).collect())
+        };
+        let refusals = |from: usize, n: usize| {
+            let by = |i| Refusal {
+                who: format!("p{i}"),
+                ..refusal(1, "2026-11-01", "SecretGet")
+            };
+            Answer::Refusals((from..from + n).map(by).collect())
+        };
+        for (one, two, cut) in [
+            ((0, max - 1), (0, max - 1), false),
+            ((0, max / 2), (max / 2, max / 2), false),
+            ((0, max / 2 + 1), (max / 2 + 1, max / 2), true),
+            ((0, max), (0, 1), true),
+        ] {
+            let (a, b) = (events(one.0, one.1), events(two.0, two.1));
+            assert_eq!(merge(vec![a, b], false).1, cut, "{one:?} {two:?}");
+            let (a, b) = (refusals(one.0, one.1), refusals(two.0, two.1));
+            assert_eq!(merge(vec![a, b], true).1, cut, "{one:?} {two:?}");
+        }
+        // Azure gives one vault's ID in more than one case.
+        let shouted = Refusal {
+            vault_id: KV_A.to_uppercase(),
+            ..refusal(1, "2026-11-01", "SecretGet")
+        };
+        let both = vec![
+            Answer::Refusals(vec![refusal(1, "2026-11-01", "SecretGet")]),
+            Answer::Refusals(vec![shouted]),
+        ];
+        let Answer::Refusals(r) = merge(both, true).0 else {
+            panic!()
+        };
+        assert_eq!(r.len(), 1);
+
         let many: Vec<VaultEvent> = (0..MAX_ROWS).map(|_| ev("2026-11-01")).collect();
         let (a, capped) = merge(
             vec![Answer::Events(many), Answer::Events(vec![ev("2026-11-09")])],

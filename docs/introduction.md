@@ -22,7 +22,7 @@ Secrets, certificates and keys in every vault you can see, with search across va
 
 ## What it doesn't do
 
-- It doesn't store anything, and it has no access of its own to any vault.
+- It doesn't store anything, and it has no access of its own to any vault but the one that holds its own settings.
 - It doesn't rotate credentials on the system they belong to. See [Rotation](rotation.md).
 - It doesn't manage app registration secrets and certificates in Entra ID. See [App registration credentials](app-credentials.md).
 - It works with the Azure public cloud and one Entra tenant only, not Managed HSM, and it must run at the root of its host.
@@ -31,7 +31,7 @@ The full list is in the README under [What Keyring doesn't support](https://gith
 
 ## How this site is organised
 
-1. **Introduction**: this page.
+1. **Introduction**: this page, and **[Enterprise comparison & migration](comparison/01-enterprise-comparison.md)** beside other tools.
 2. **[Get started](get-started.md)**: try the demo, run against a real tenant, first sign-in.
 3. **[Deploy](deploy.md)**: the app registration, App Service or Container Apps, private vaults, settings, upgrade and removal.
 4. **[Walkthroughs](guides/00-about.md)**: one guide per page or task.

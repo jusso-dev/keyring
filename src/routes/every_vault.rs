@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::auth::session::Session;
 use crate::azure::certs::{CertItem, CertsApi};
-use crate::azure::fanout::{self, Fanned, reason};
+use crate::azure::fanout::{self, Fanned, Limits, reason};
 use crate::azure::keys::{KeyItem, KeysApi};
 use crate::azure::secrets::{SecretItem, SecretsApi};
 use crate::azure::vaults::{self, is_valid_vault_name};
@@ -51,7 +51,8 @@ pub(super) async fn choose(
     session: &CurrentSession,
     vault: &str,
 ) -> Result<Chosen, AzureError> {
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+    let url = &state.config.management_url;
+    let all = vaults::recent_vaults(&state.azure, &session.0, url, vault).await?;
     let mut vault_names: Vec<String> = all
         .iter()
         .map(|v| v.name.clone())
@@ -64,7 +65,7 @@ pub(super) async fn choose(
     } else {
         vault_names
             .iter()
-            .filter(|n| *n == vault)
+            .filter(|n| n.eq_ignore_ascii_case(vault))
             .cloned()
             .collect()
     };
@@ -91,7 +92,18 @@ pub(super) async fn read(
     session: &CurrentSession,
     wanted: Vec<String>,
 ) -> Fanned<Arc<Vec<Item>>> {
-    let limits = state.fanout;
+    read_within(state, session, wanted, state.fanout).await
+}
+
+/// The same, for a page that waits less, or more.
+pub(super) async fn read_within(
+    state: &AppState,
+    session: &CurrentSession,
+    wanted: Vec<String>,
+    limits: Limits,
+) -> Fanned<Arc<Vec<Item>>> {
+    // Past the longest that any page waits.
+    let gives_up = state.fanout.vault_timeout * 2;
     fanout::read_each_within(
         wanted,
         |vault| {
@@ -102,20 +114,28 @@ pub(super) async fn read(
                 if let Some(items) = sess.cached_list(&vault) {
                     return (items, None);
                 }
-                let generation = sess.list_generation();
-                let (items, why) = read_vault(&azure, &sess, url, &vault).await;
-                let items = Arc::new(items);
-                // Only a vault read in full is kept, so one that failed is
-                // asked again next time.
-                if why.is_none() {
-                    sess.keep_list_arc(
-                        &vault,
-                        items.clone(),
-                        std::time::Instant::now(),
-                        generation,
-                    );
+                // A task of its own, so that a slow vault goes on being read
+                // when the page stops waiting, and the next page has it.
+                let read = tokio::spawn(tokio::time::timeout(gives_up, async move {
+                    let generation = sess.list_generation();
+                    let (items, why) = read_vault(&azure, &sess, url, &vault).await;
+                    let items = Arc::new(items);
+                    // Only a vault read in full is kept, so one that failed is
+                    // asked again next time.
+                    if why.is_none() {
+                        sess.keep_list_arc(
+                            &vault,
+                            items.clone(),
+                            std::time::Instant::now(),
+                            generation,
+                        );
+                    }
+                    (items, why)
+                }));
+                match read.await {
+                    Ok(Ok(read)) => read,
+                    _ => (Arc::default(), Some(reason(&AzureError::Unreadable))),
                 }
-                (items, why)
             }
         },
         limits,
@@ -149,21 +169,7 @@ pub(super) async fn read_secrets(
                 };
                 match secrets.list().await {
                     Ok(list) => {
-                        let items = list
-                            .iter()
-                            .map(|x| Item {
-                                vault: vault.clone(),
-                                kind: ItemType::Secret,
-                                name: x.name().to_owned(),
-                                enabled: x.attributes.is_enabled(),
-                                expires: x.attributes.expires,
-                                not_before: x.attributes.not_before,
-                                created: x.attributes.created,
-                                content_type: x.content_type.clone().unwrap_or_default(),
-                                managed: x.managed.unwrap_or(false),
-                                tags: tag_vec(x.tags()),
-                            })
-                            .collect();
+                        let items = list.iter().map(|x| secret_item(&vault, x)).collect();
                         (Arc::new(items), None)
                     }
                     Err(e) => (Arc::new(Vec::new()), Some(reason(&e))),
@@ -175,10 +181,61 @@ pub(super) async fn read_secrets(
     .await
 }
 
-/// "You don't have..." becomes "you don't have...", leaving names like
-/// "Key Vault" and "Azure" alone.
-fn lower_first(s: &str) -> String {
-    crate::health::lower_first(s)
+fn secret_item(vault: &str, x: &SecretItem) -> Item {
+    Item {
+        vault: vault.to_owned(),
+        kind: ItemType::Secret,
+        name: x.name().to_owned(),
+        enabled: x.attributes.is_enabled(),
+        expires: x.attributes.expires,
+        not_before: x.attributes.not_before,
+        created: x.attributes.created,
+        content_type: x.content_type.clone().unwrap_or_default(),
+        managed: x.managed.unwrap_or(false),
+        tags: tag_vec(x.tags()),
+    }
+}
+
+/// The secret `name` in each vault that has one, from the session's copy of
+/// the vault's lists when that is fresh. Asks for that name alone, so it costs
+/// a call or two a vault however many secrets are in it.
+pub(super) async fn read_secret(
+    state: &AppState,
+    session: &CurrentSession,
+    wanted: Vec<String>,
+    name: &str,
+    fresh: bool,
+    limits: Limits,
+) -> Fanned<Vec<Item>> {
+    fanout::read_each_within(
+        wanted,
+        |vault| {
+            let azure = state.azure.clone();
+            let sess = session.0.clone();
+            let url = state.config.vault_url(&vault);
+            let name = name.to_owned();
+            async move {
+                if let Some(items) = sess.cached_list(&vault).filter(|_| !fresh) {
+                    let its = |i: &&Item| {
+                        i.kind == ItemType::Secret && i.name.eq_ignore_ascii_case(&name)
+                    };
+                    return (items.iter().filter(its).cloned().collect(), None);
+                }
+                let secrets = SecretsApi {
+                    azure: &azure,
+                    session: &sess,
+                    vault_url: url,
+                };
+                match secrets.properties(&name).await {
+                    Ok(x) => (vec![secret_item(&vault, &x)], None),
+                    Err(AzureError::Status { status: 404, .. }) => (Vec::new(), None),
+                    Err(e) => (Vec::new(), Some(reason(&e))),
+                }
+            }
+        },
+        limits,
+    )
+    .await
 }
 
 fn tag_vec(t: &BTreeMap<String, String>) -> Vec<(String, String)> {
@@ -289,14 +346,32 @@ pub(super) fn failed_reason(failed: &[(&'static str, &AzureError)]) -> Option<St
     match failed {
         [] => None,
         [(_, e), _, _] => Some(reason(e)),
-        some => {
-            let kinds: Vec<&str> = some.iter().map(|(k, _)| *k).collect();
-            Some(format!(
-                "Its {} couldn't be read ({}). The rest is included",
-                kinds.join(" and "),
-                lower_first(&reason(some[0].1))
-            ))
-        }
+        some => Some(format!(
+            "{}. The rest is included",
+            partly_read(some, |why| format!(" ({why})"))
+        )),
+    }
+}
+
+/// Which kinds of item couldn't be read, though others could, each reason
+/// put after its kinds by `because`.
+pub(super) fn partly_read(
+    failed: &[(&'static str, &AzureError)],
+    because: impl Fn(&str) -> String,
+) -> String {
+    // They have a role on the vault, or nothing would have been read.
+    let why = |e: &AzureError| match reason(e) {
+        r if r == fanout::NO_ROLE => fanout::NOT_FOR_THEM.to_owned(),
+        r => crate::health::lower_first(&r),
+    };
+    let said = |kinds: &str, why: &str| format!("Its {kinds} couldn't be read{}", because(why));
+    match failed {
+        [(a, e), (b, f)] if why(e) == why(f) => said(&format!("{a} and {b}"), &why(e)),
+        _ => failed
+            .iter()
+            .map(|(kind, e)| said(kind, &why(e)))
+            .collect::<Vec<_>>()
+            .join(". "),
     }
 }
 
@@ -319,4 +394,40 @@ pub(super) async fn forget_on_change(params: RawPathParams, req: Request, next: 
     let res = next.run(req).await;
     session.0.forget_list(&vault);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partly_read_vault_says_why_for_each_kind() {
+        let status = |status, code: &str| AzureError::Status {
+            status,
+            code: Some(code.into()),
+            message: None,
+        };
+        let role = status(403, "ForbiddenByRbac");
+        let busy = status(429, "Throttled");
+        assert_eq!(failed_reason(&[]), None);
+        assert_eq!(
+            failed_reason(&[("certificates", &role), ("keys", &role)]).unwrap(),
+            "Its certificates and keys couldn't be read (you don't have a Key Vault role or access policy for them). The rest is included"
+        );
+        let two = failed_reason(&[("certificates", &role), ("keys", &busy)]).unwrap();
+        assert!(two.starts_with("Its certificates couldn't be read (you don't have"));
+        assert!(
+            two.contains("). Its keys couldn't be read (Azure was throttling"),
+            "{two}"
+        );
+        assert_eq!(
+            partly_read(&[("keys", &role)], |why| format!(": {why}")),
+            "Its keys couldn't be read: you don't have a Key Vault role or access policy for them"
+        );
+        // Nothing read: the vault as a whole.
+        assert_eq!(
+            failed_reason(&[("secrets", &role), ("certificates", &role), ("keys", &role)]).unwrap(),
+            fanout::NO_ROLE
+        );
+    }
 }

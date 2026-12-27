@@ -35,6 +35,14 @@ const IDENTITY_API_VERSION: &str = "2019-08-01";
 /// Version of the Azure VM / VMSS Instance Metadata Service (IMDS) token API.
 const IMDS_API_VERSION: &str = "2018-02-01";
 
+/// How long to wait before each new try when the identity's token service is
+/// busy or, on a VM, being updated.
+/// <https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/how-to-use-vm-token>
+const RETRY_AFTER: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(1200)];
+
+/// How long a new token is waited for while the last one still works.
+const RENEW_FOR: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
+
 /// Check `IDENTITY_ENDPOINT` is a plain HTTP address on this machine or a
 /// link-local address, and return it in normal form. The client that calls
 /// it allows plain HTTP, so it must never be pointed at the network.
@@ -93,15 +101,27 @@ pub struct ManagedIdentityTokens {
     http: reqwest::Client,
     /// One slot per resource. The slot's lock is held while fetching, so
     /// concurrent callers for one resource make one request.
-    cached: std::sync::Mutex<HashMap<&'static str, Arc<Mutex<Cached>>>>,
+    cached: std::sync::Mutex<HashMap<&'static str, Arc<Cached>>>,
 }
 
-/// The last token, and the last failure so callers queued behind a failed
-/// fetch get its answer instead of each waiting out their own timeout.
 #[derive(Default)]
 struct Cached {
-    token: Option<(Secret, SystemTime)>,
-    failed: Option<(Instant, TokenError)>,
+    /// The last token and when it runs out. Never locked while one is
+    /// fetched.
+    token: std::sync::Mutex<Option<(Secret, SystemTime)>>,
+    /// Held while one is. Inside is the last failure, so that callers queued
+    /// behind a failed fetch get its answer instead of each waiting out their
+    /// own timeout.
+    fetching: Mutex<Option<(Instant, TokenError)>>,
+}
+
+impl Cached {
+    /// The token, if it lasts for more than `left` from now.
+    fn token(&self, left: Duration) -> Option<Secret> {
+        let cached = crate::lock(&self.token);
+        let (token, expires_at) = cached.as_ref()?;
+        (*expires_at > SystemTime::now() + left).then(|| token.clone())
+    }
 }
 
 impl ManagedIdentityTokens {
@@ -161,63 +181,99 @@ impl ManagedIdentityTokens {
     }
 
     /// A token for `resource` from the managed identity. Cached until 5
-    /// minutes before it expires. One fetch at a time per resource. A
+    /// minutes before it expires. One fetch at a time per resource, and while
+    /// the token there is still works, nobody else waits for it and it isn't
+    /// waited for long: every sign-in and every page needs one. With none, a
     /// caller that was waiting while a fetch failed gets that failure, the
     /// same way [`crate::azure::TokenBroker`] shares a failed exchange, so
     /// an outage costs one timeout and not one per queued request.
     pub async fn token(&self, resource: &'static str) -> Result<Secret, TokenError> {
         let started = Instant::now();
-        let slot = self
-            .cached
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let slot = crate::lock(&self.cached)
             .entry(resource)
             .or_default()
             .clone();
-        let mut cached = slot.lock().await;
-        if let Some((token, expires_at)) = cached.token.as_ref()
-            && expires_at
-                .duration_since(SystemTime::now())
-                .is_ok_and(|left| left > EXPIRY_SKEW)
-        {
-            return Ok(token.clone());
+        if let Some(token) = slot.token(EXPIRY_SKEW) {
+            return Ok(token);
         }
-        if let Some((at, err)) = cached.failed.as_ref()
-            && *at >= started
+        // The one there is lasts a few minutes more, and will do while no new
+        // one can be had.
+        let mut failed = match (slot.fetching.try_lock(), slot.token(Duration::ZERO)) {
+            (Ok(failed), _) => failed,
+            (Err(_), Some(old)) => return Ok(old),
+            (Err(_), None) => slot.fetching.lock().await,
+        };
+        // Whoever was before may have fetched it.
+        if let Some(token) = slot.token(EXPIRY_SKEW) {
+            return Ok(token);
+        }
+        let old = slot.token(Duration::ZERO);
+        if let Some((at, err)) = failed.as_ref()
             && at.elapsed() < FAILURE_MEMORY
         {
-            return Err(err.clone());
+            match old {
+                Some(token) => return Ok(token),
+                None if *at >= started => return Err(err.clone()),
+                None => {}
+            }
         }
-        match self.fetch(resource).await {
+        let fetch = self.fetch(resource);
+        let got = if old.is_some() {
+            tokio::time::timeout(RENEW_FOR, fetch)
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::warn!("managed identity token service is slow; using the last token");
+                    Err(TokenError::OwnIdentity("identity endpoint is slow".into()))
+                })
+        } else {
+            fetch.await
+        };
+        match got {
             Ok((token, expires_at)) => {
-                cached.token = Some((token.clone(), expires_at));
-                cached.failed = None;
+                *crate::lock(&slot.token) = Some((token.clone(), expires_at));
+                *failed = None;
                 Ok(token)
             }
             Err(e) => {
-                cached.failed = Some((Instant::now(), e.clone()));
-                Err(e)
+                *failed = Some((Instant::now(), e.clone()));
+                old.ok_or(e)
             }
         }
     }
 
     /// Forget the cached token for `resource`, so the next call fetches a
     /// new one. For a token the resource has just refused.
-    pub async fn forget(&self, resource: &'static str) {
-        let slot = self
-            .cached
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(resource)
-            .cloned();
+    pub fn forget(&self, resource: &'static str) {
+        let slot = crate::lock(&self.cached).get(resource).cloned();
         if let Some(slot) = slot {
-            slot.lock().await.token = None;
+            *crate::lock(&slot.token) = None;
         }
     }
 
+    /// Ask for a token, and once or twice more when the answer is one that
+    /// passes.
     async fn fetch(&self, resource: &str) -> Result<(Secret, SystemTime), TokenError> {
-        let mut url = Url::parse(&self.endpoint)
-            .map_err(|_| TokenError::Unreachable("identity endpoint is not a URL".into()))?;
+        let mut waits = RETRY_AFTER.iter();
+        loop {
+            let (err, passes) = match self.fetch_once(resource).await {
+                Ok(token) => return Ok(token),
+                Err(e) => e,
+            };
+            match waits.next() {
+                Some(wait) if passes => tokio::time::sleep(*wait).await,
+                _ => return Err(err),
+            }
+        }
+    }
+
+    /// One request. A failure comes with whether another try may work.
+    async fn fetch_once(&self, resource: &str) -> Result<(Secret, SystemTime), (TokenError, bool)> {
+        let mut url = Url::parse(&self.endpoint).map_err(|_| {
+            (
+                TokenError::OwnIdentity("identity endpoint is not a URL".into()),
+                false,
+            )
+        })?;
         let api_version = match &self.mode {
             IdentityMode::Platform(_) => IDENTITY_API_VERSION,
             IdentityMode::Imds => IMDS_API_VERSION,
@@ -229,7 +285,8 @@ impl ManagedIdentityTokens {
         let unreachable = |e: reqwest::Error| {
             let e = HttpError::from(e);
             tracing::warn!(error = %e, "managed identity token service unreachable");
-            TokenError::from(e)
+            // Each has waited as long as it may already.
+            (TokenError::OwnIdentity(e.to_string()), false)
         };
         let req = match &self.mode {
             IdentityMode::Platform(header) => self
@@ -246,9 +303,15 @@ impl ManagedIdentityTokens {
                 status = status.as_u16(),
                 "managed identity token service refused"
             );
-            return Err(TokenError::Unreachable(format!(
-                "identity endpoint returned {status}"
-            )));
+            // On a VM, 404 and 410 are how it says it is being updated.
+            let passes = matches!(
+                (status.as_u16(), &self.mode),
+                (429 | 500..=599, _) | (404 | 410, IdentityMode::Imds)
+            );
+            return Err((
+                TokenError::OwnIdentity(format!("identity endpoint returned {status}")),
+                passes,
+            ));
         }
         let body = res.bytes().await.map_err(unreachable)?;
         let parsed: IdentityToken = serde_json::from_slice(&body).map_err(|_| {
@@ -256,13 +319,17 @@ impl ManagedIdentityTokens {
                 status = status.as_u16(),
                 "unreadable managed identity token response"
             );
-            TokenError::Unreachable("unreadable identity token response".into())
+            (
+                TokenError::OwnIdentity("unreadable identity token response".into()),
+                false,
+            )
         })?;
         let now = SystemTime::now();
         let Some(expires_at) = parsed.expires_on.at() else {
             tracing::warn!("managed identity token response has no usable expires_on");
-            return Err(TokenError::Unreachable(
-                "unreadable identity token response".into(),
+            return Err((
+                TokenError::OwnIdentity("unreadable identity token response".into()),
+                false,
             ));
         };
         // Believe no lifetime past what Entra issues.
@@ -370,6 +437,45 @@ mod tests {
         ] {
             assert!(checked_endpoint(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    /// While the last token still works, a service that hangs holds up nobody
+    /// but the one who asks it, and them not for long. Without one, everybody
+    /// has to wait.
+    #[tokio::test]
+    async fn a_service_that_hangs_holds_up_nobody_with_a_token_in_hand() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        // Takes connections, and says nothing on them.
+        let hangs = tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                open.push(listener.accept().await.unwrap());
+            }
+        });
+        let http = crate::http::local_client().unwrap();
+        let tokens = Arc::new(ManagedIdentityTokens::new_imds(url, "id".into(), http));
+        let hold = |left: Duration| {
+            let slot = crate::lock(&tokens.cached).entry("r").or_default().clone();
+            *crate::lock(&slot.token) = Some((Secret::new("old"), SystemTime::now() + left));
+        };
+        hold(EXPIRY_SKEW / 2);
+        let first = tokio::spawn({
+            let tokens = tokens.clone();
+            async move { tokens.token("r").await }
+        });
+        tokio::time::sleep(RENEW_FOR / 4).await;
+        for _ in 0..20 {
+            let quick = tokio::time::timeout(RENEW_FOR / 4, tokens.token("r")).await;
+            assert_eq!(quick.expect("at once").unwrap().expose(), "old");
+        }
+        let first = tokio::time::timeout(10 * RENEW_FOR, first).await;
+        assert_eq!(first.expect("soon").unwrap().unwrap().expose(), "old");
+        // It has run out: there is nothing to do but wait.
+        hold(Duration::ZERO);
+        let none = tokio::time::timeout(3 * RENEW_FOR, tokens.token("r")).await;
+        assert!(none.is_err());
+        hangs.abort();
     }
 
     #[tokio::test]

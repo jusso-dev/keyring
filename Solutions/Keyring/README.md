@@ -36,7 +36,7 @@ az deployment group create \
   --parameters workspace=<workspace-name> workspace-location=<workspace-location>
 ```
 
-This registers the Keyring Content Hub solution (`contentPackages`) and its 17 `contentTemplates` (parsers, analytic rule templates, hunting queries and workbook) in Microsoft Sentinel. Enable individual analytic rules from **Microsoft Sentinel > Analytics > Rule templates** after reviewing thresholds and setting `keyringIps` for the two Key Vault correlation rules.
+This registers the Keyring Content Hub solution (`contentPackages`) and its 17 `contentTemplates` (parsers, analytic rule templates, hunting queries and workbook) in Microsoft Sentinel. Enable individual analytic rules from **Microsoft Sentinel > Analytics > Rule templates** after reviewing thresholds and setting `keyringIps` and `configVaults` for the two Key Vault correlation rules.
 
 ## Defender XDR note
 

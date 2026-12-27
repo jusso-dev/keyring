@@ -16,13 +16,18 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
+use crate::azure::AzureError;
 use crate::azure::certs::{LifetimeAction, Policy};
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::forms::FieldErrors;
+use crate::routes::error::{Need, PageError, PageResult, rejection_message};
+use crate::routes::forms::{FieldErrors, stamp};
+use crate::routes::lifecycle::Kind;
 use crate::routes::lifecycle::redirect_with;
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::unsaved::{Outdated, Unsaved};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 use super::create::{default_renew_days, lifetime_actions};
 use super::{api, current_vault};
@@ -39,6 +44,9 @@ pub(crate) struct RenewalForm {
     pub renewal: String,
     #[serde(default)]
     pub renew_days: String,
+    /// [`stamp`] of the actions the form was filled in from.
+    #[serde(default)]
+    pub seen: String,
 }
 
 /// What the policy says now, as far as this form is concerned.
@@ -99,6 +107,7 @@ impl Current {
                 csrf: String::new(),
                 renewal: renewal.into(),
                 renew_days: days,
+                seen: stamp(&p.lifetime_actions),
             },
             months,
             imported,
@@ -124,8 +133,11 @@ struct RenewalPage {
     unsupported: Vec<String>,
     /// Key Vault's own reason, after it refused the change.
     azure_message: Option<String>,
+    /// Set when somebody else changed the setting meanwhile.
+    unsaved: Option<Unsaved>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn renewal_page(
     shell: Shell,
     vault: String,
@@ -134,8 +146,11 @@ fn renewal_page(
     current: Current,
     errors: FieldErrors,
     azure_message: Option<String>,
+    unsaved: Option<Unsaved>,
 ) -> axum::response::Response {
-    let status = if errors.is_empty() && azure_message.is_none() {
+    let status = if let Some(u) = &unsaved {
+        u.status()
+    } else if errors.is_empty() && azure_message.is_none() {
         StatusCode::OK
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
@@ -155,6 +170,7 @@ fn renewal_page(
             has_action: current.has_action,
             unsupported: current.unsupported,
             azure_message,
+            unsaved,
         }),
     )
         .into_response()
@@ -183,6 +199,7 @@ pub(crate) async fn form(
         current,
         FieldErrors::new(),
         None,
+        None,
     ))
 }
 
@@ -196,10 +213,35 @@ pub(crate) async fn save(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard =
-        crate::routes::vault_ctx::cert_write_guard(&state, &session.0, &shell, &vault, &name)
-            .await?;
     let certs = api(&state, &session, &vault);
+    let check = Kind::Certificate.item_url(&vault, &name);
+    let claimed = crate::routes::vault_ctx::try_guard(
+        &state,
+        &session,
+        Kind::Certificate,
+        &vault,
+        &name,
+        &check,
+    );
+    let guard = match claimed.await {
+        Ok(guard) => guard,
+        // As for a rotation policy: the form as it was sent.
+        Err(problem) => {
+            return match crate::audit::aside(certs.get_cert(&name, None)).await {
+                Ok(b) => Ok(renewal_page(
+                    shell,
+                    vault,
+                    name,
+                    f,
+                    Current::from_policy(&b.policy.unwrap_or_default()),
+                    FieldErrors::new(),
+                    None,
+                    Some(Unsaved::NotSent(problem)),
+                )),
+                Err(_) => Err(PageError::new(shell, *problem).into()),
+            };
+        }
+    };
     let path = vault_path(&vault, &format!("/certificates/{name}/renewal"));
     // Read the policy as it is now: the validity sets the limit on days, and
     // the issuer decides whether Key Vault can renew it.
@@ -207,7 +249,30 @@ pub(crate) async fn save(
         Ok(b) => b,
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
-    let current = Current::from_policy(&bundle.policy.clone().unwrap_or_default());
+    let was = bundle.policy.clone().unwrap_or_default();
+    let current = Current::from_policy(&was);
+    if f.seen != current.form.seen {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        let now = current.form.clone();
+        let choice = |f: &RenewalForm| match f.renewal.as_str() {
+            "auto" => "Renew automatically",
+            "email" => "Email the vault's certificate contacts",
+            _ => "Do nothing",
+        };
+        let had = Outdated::default()
+            .field("Near expiry", choice(&f), choice(&now))
+            .field("Days before expiry", &f.renew_days, &now.renew_days);
+        return Ok(renewal_page(
+            shell,
+            vault,
+            name,
+            now,
+            current,
+            FieldErrors::new(),
+            None,
+            Some(Unsaved::Outdated(had)),
+        ));
+    }
     let mut errors = FieldErrors::new();
     let actions = if !matches!(f.renewal.as_str(), "auto" | "email" | "none") {
         errors.push("renewal", "Pick what should happen near expiry.");
@@ -235,24 +300,35 @@ pub(crate) async fn save(
     if !errors.is_empty() {
         let form = f.clone();
         return Ok(renewal_page(
-            shell, vault, name, form, current, errors, None,
+            shell, vault, name, form, current, errors, None, None,
         ));
     }
-    match guard
-        .write(certs.update_lifetime_actions(&name, &actions))
-        .await
-    {
+    let save = async {
+        let policy = certs.update_lifetime_actions(&name, &actions).await?;
+        let now = policy.lifetime_actions;
+        // An answer with neither what was sent nor what was there: nobody can
+        // tell what the setting is.
+        if same(&actions, &now) || same(&was.lifetime_actions, &now) {
+            Ok(now)
+        } else {
+            Err(AzureError::Unreadable)
+        }
+    };
+    match guard.write(save).await {
         // Key Vault answered, but its policy doesn't show what was sent. It
         // has kept values it was asked to change before (dates sent as null,
         // #187, and an empty action list), so say nothing changed rather than
         // report a change that didn't happen.
-        Ok(policy) if !applied(&actions, &policy.lifetime_actions) => {
+        Ok(now) if !same(&actions, &now) => {
+            crate::audit::end(crate::audit::Outcome::Failed, "not_applied");
             let mut errors = FieldErrors::new();
             errors.push(
                 "renewal",
                 "Key Vault answered, but it kept the old setting, so nothing changed. Change it in the Azure portal.",
             );
-            Ok(renewal_page(shell, vault, name, f, current, errors, None))
+            Ok(renewal_page(
+                shell, vault, name, f, current, errors, None, None,
+            ))
         }
         Ok(_) => Ok(redirect_with(
             &state,
@@ -268,16 +344,22 @@ pub(crate) async fn save(
                 current,
                 FieldErrors::new(),
                 Some(m),
+                None,
             )),
-            None => Err(azure_problem(shell, &e, Need::ManageCertificates, &path)),
+            None => Err(write_problem(
+                shell,
+                &e,
+                Need::ManageCertificates,
+                &path,
+                &path,
+            )),
         },
     }
 }
 
-/// True when Key Vault's policy shows the actions that were sent: the same
-/// number, each with the same type and day count. Other fields Key Vault may
-/// fill in are ignored.
-fn applied(sent: &[LifetimeAction], got: &[LifetimeAction]) -> bool {
+/// The same actions: as many, each with the same type and day count. Other
+/// fields Key Vault may fill in are ignored.
+fn same(sent: &[LifetimeAction], got: &[LifetimeAction]) -> bool {
     let key = |a: &LifetimeAction| {
         (
             a.action.action_type.clone(),
@@ -350,18 +432,15 @@ mod tests {
     #[test]
     fn a_change_counts_only_when_key_vault_shows_it() {
         let email = action("EmailContacts", Some(14), None);
-        assert!(applied(&[], &[]));
-        assert!(applied(
+        assert!(same(&[], &[]));
+        assert!(same(
             std::slice::from_ref(&email),
             std::slice::from_ref(&email)
         ));
         // "Do nothing" sent, the old action kept.
-        assert!(!applied(&[], &[action("AutoRenew", Some(30), None)]));
+        assert!(!same(&[], &[action("AutoRenew", Some(30), None)]));
         // Same type, different day count.
-        assert!(!applied(
-            &[email],
-            &[action("EmailContacts", Some(30), None)]
-        ));
+        assert!(!same(&[email], &[action("EmailContacts", Some(30), None)]));
     }
 
     #[test]

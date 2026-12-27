@@ -22,10 +22,13 @@ Security fixes apply to the latest `1.x` release and `main`. To check whether a 
 
 ## Verifying an image
 
-Each version tag's image is built by [`.github/workflows/release.yml`](.github/workflows/release.yml) and carries a signed build provenance attestation (published to `ghcr.io` when `KEYRING_PUBLISH_IMAGE=true`, or attached as an attested workflow archive). To check that a published image came from this repository's workflow, run:
+Each version tag's image is built by [`.github/workflows/release.yml`](.github/workflows/release.yml) and carries a signed build provenance attestation (published to `ghcr.io` when `KEYRING_PUBLISH_IMAGE=true`, or attached as an attested workflow archive). To check that a published image was built by this workflow from a version's tag, run:
 
 ```sh
-gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> --repo jusso-dev/keyring
+gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \
+  --repo jusso-dev/keyring \
+  --signer-workflow jusso-dev/keyring/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
 ```
 
 If the command fails, don't deploy that image.

@@ -29,6 +29,6 @@ param auditWorkspaceId = '' // a Log Analytics workspace's resource ID: Keyring 
 param auditRetentionInDays = 365 // days the KeyringAudit_CL table keeps rows
 param auditRequired = false // true: refuse reveals and private key downloads while the audit sink is failing
 param notifyDomain = '' // AzureManaged, or your own mail domain: Keyring sends email through ACS as its managed identity; see docs/deploy.md, "Email"
-param notifyTypes = '' // access-requests, watched-reads, destructive, role-use, health; empty sends none. Expiry email goes through infra/alerts (notifyVia = 'actionGroup')
+param notifyTypes = '' // access-requests, watched-reads, destructive, role-use, shares, health; empty sends none. Expiry email goes through infra/alerts (notifyVia = 'actionGroup')
 param notifyAdmins = '' // addresses for health and fallback notices
 param notifyAllowedDomains = '' // every recipient must be in one of these domains; empty allows any

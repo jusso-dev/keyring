@@ -12,18 +12,20 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::keys::{CreateKey, RotateAt, RotationPolicy, iso_days};
+use crate::azure::keys::{CreateKey, RotateAt, RotationPolicy, about_days, iso_days};
 use crate::azure::secrets::{Attributes, now_ts};
 use crate::dates;
 use crate::routes::assets::render;
-use crate::routes::error::{Need, PageResult, rejection_message};
-use crate::routes::forms::{CsrfForm, FieldErrors, name_problem};
-use crate::routes::lifecycle::Kind;
-use crate::routes::lifecycle::redirect_with;
+use crate::routes::error::{Need, PageError, PageResult, Problem, rejection_message};
+use crate::routes::forms::{FieldErrors, name_problem, stamp};
+use crate::routes::lifecycle::{Kind, NotFree, redirect_with};
 use crate::routes::secrets::form::with_fields;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, Suggestions, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::unsaved::{Outdated, Unsaved};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, checked_name, vault_path, write_problem,
+};
 
 use super::{api, current_vault, unmanaged_key};
 
@@ -191,6 +193,7 @@ pub(crate) fn build(
     };
     let tags: BTreeMap<String, String> =
         tag_rows::check(&f.tag_rows, &BTreeMap::new(), &mut errors);
+    tag_rows::check_key_names(&f.tag_rows, &mut errors);
     let none = BTreeMap::new();
     let tags = with_fields(&tags, &none, &f.description, f.owners(), rules, &mut errors);
     if !errors.is_empty() {
@@ -322,17 +325,24 @@ pub(crate) async fn create(
             return Ok(create_page(shell, vault, (f, suggest), errors));
         }
     };
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, Kind::Key, &vault, &name)
+            .await?;
     let keys = api(&state, &session, &vault);
     // Creating over an existing name adds a version, so refuse. Key Vault
     // may answer an unknown name with 404 or with an empty list.
     match keys.versions(&name).await {
         Ok(v) if !v.is_empty() => {
+            let of_a_certificate = v.iter().any(|k| k.managed.unwrap_or(false));
             let errors = FieldErrors::one(
                 "name",
-                format!(
-                    "There's already a key called {name}. Pick another name, or open it and rotate it."
-                ),
+                if of_a_certificate {
+                    format!("The certificate {name} has a key with this name. Pick another name.")
+                } else {
+                    format!(
+                        "There's already a key called {name}. Pick another name, or open it and rotate it."
+                    )
+                },
             );
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             return Ok(create_page(shell, vault, (f, suggest), errors));
@@ -353,13 +363,8 @@ pub(crate) async fn create(
             &vault_path(&vault, &format!("/keys/{name}")),
             format!("Created {name}."),
         )),
-        Err(AzureError::Status { status: 409, .. }) => {
-            let errors = FieldErrors::one(
-                "name",
-                format!(
-                    "A deleted key called {name} is still being kept. Recover it from deleted keys, or pick another name."
-                ),
-            );
+        Err(e @ AzureError::Status { status: 409, .. }) => {
+            let errors = FieldErrors::one("name", NotFree::of(&e).says(Kind::Key, &name));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
             Ok(create_page(shell, vault, (f, suggest), errors))
         }
@@ -382,11 +387,12 @@ pub(crate) async fn create(
                     Some(m),
                 ))
             }
-            None => Err(azure_problem(
+            None => Err(write_problem(
                 shell,
                 &e,
                 Need::ManageKeys,
                 &vault_path(&vault, "/keys/-/new"),
+                &vault_path(&vault, &format!("/keys/{name}")),
             )),
         },
     }
@@ -398,6 +404,12 @@ struct RotatePage {
     shell: Shell,
     vault: String,
     name: String,
+    /// The version that is current now, posted back.
+    seen: String,
+    /// Whether that version is enabled.
+    enabled: bool,
+    /// When that version expires, if it does.
+    expires: Option<String>,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -419,14 +431,28 @@ pub(crate) async fn rotate_form(
             &name
         ),
     );
-    let (_, shell) = checked?;
+    let (key, shell) = checked?;
     Ok(render(&RotatePage {
         shell,
         vault,
         name,
+        seen: key.version().to_owned(),
+        enabled: key.attributes.is_enabled(),
+        expires: key.attributes.expires.map(dates::format_date),
         used_by,
     })
     .into_response())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RotateForm {
+    #[serde(default)]
+    csrf: String,
+    /// The current version when the page was opened. A key has moved on if
+    /// it's another one, so posting the page twice, or after a colleague
+    /// rotated the key, doesn't rotate it again.
+    #[serde(default)]
+    seen: String,
 }
 
 pub(crate) async fn rotate(
@@ -434,33 +460,61 @@ pub(crate) async fn rotate(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
-    Form(f): Form<CsrfForm>,
+    Form(f): Form<RotateForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
+    let guard =
+        crate::routes::vault_ctx::write_guard(&state, &session, &shell, Kind::Key, &vault, &name)
+            .await?;
+    let (key, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
+    if key.version() != f.seen {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::CONFLICT,
+                "This key changed since you opened it",
+                format!("{name} has a new version since you opened the page, so it may already have been rotated. Nothing was changed. Check its versions, and rotate it again only if it still needs it."),
+            )
+            .leading_to(&vault_path(&vault, &format!("/keys/{name}")), "See the key"),
+        )
+        .into());
+    }
     match guard
         .write(api(&state, &session, &vault).rotate(&name))
         .await
     {
         Ok(b) => {
             let short: String = b.version().chars().take(8).collect();
+            let old = if key.attributes.is_enabled() {
+                "Older versions still work for decrypting and verifying."
+            } else {
+                "The version before it is still disabled."
+            };
+            let new = if b.attributes.is_enabled() {
+                "is now current"
+            } else {
+                "is now current, and disabled"
+            };
+            // Only the key's rotation policy gives a new version one.
+            let dates = match (key.attributes.expires, b.attributes.expires) {
+                (Some(_), None) => {
+                    " It has no expiry date, though the version before it had one. To set one, tick the key on the list and use Set expiry date."
+                }
+                _ => "",
+            };
             Ok(redirect_with(
                 &state,
                 &vault_path(&vault, &format!("/keys/{name}")),
-                format!(
-                    "Rotated {name}. Version {short} is now current. Older versions still work for decrypting and verifying."
-                ),
+                format!("Rotated {name}. Version {short} {new}. {old}{dates}"),
             ))
         }
-        Err(e) => Err(azure_problem(
-            shell,
-            &e,
-            Need::ManageKeys,
-            &vault_path(&vault, &format!("/keys/{name}")),
-        )),
+        Err(e) => {
+            let path = vault_path(&vault, &format!("/keys/{name}"));
+            Err(write_problem(shell, &e, Need::ManageKeys, &path, &path))
+        }
     }
 }
 
@@ -474,8 +528,32 @@ struct RotationPage {
     errors: FieldErrors,
     /// Parts of the current policy the form can't show.
     unsupported: Vec<String>,
+    now: InMonths,
     /// Key Vault's own reason, after it refused the policy.
     azure_message: Option<String>,
+    /// Set when somebody else changed the policy meanwhile.
+    unsaved: Option<Unsaved>,
+}
+
+/// What the policy has in months or years, and about how many days that is:
+/// the form shows days.
+#[derive(Default)]
+struct InMonths {
+    rotate: Option<(String, u32)>,
+    expiry: Option<(String, u32)>,
+    notify: Option<(String, u32)>,
+}
+
+impl InMonths {
+    fn of(p: &RotationPolicy) -> Self {
+        Self {
+            rotate: p.rotate_at().and_then(|r| match r {
+                RotateAt::AfterCreate(d) | RotateAt::BeforeExpiry(d) => about_days(&d),
+            }),
+            expiry: p.expiry().and_then(about_days),
+            notify: p.notify_before().and_then(about_days),
+        }
+    }
 }
 
 impl RotationPage {
@@ -501,6 +579,9 @@ pub(crate) struct RotationForm {
     /// Ticked to replace a policy that has parts the form can't show.
     #[serde(default)]
     pub replace: Option<String>,
+    /// [`stamp`] of the policy the form was filled in from.
+    #[serde(default)]
+    pub seen: String,
 }
 
 impl RotationForm {
@@ -510,6 +591,7 @@ impl RotationForm {
         if p.is_key_vault_default() {
             return Self {
                 rotate_when: "create".into(),
+                seen: stamp(p),
                 ..Self::default()
             };
         }
@@ -525,21 +607,25 @@ impl RotationForm {
             notify_before: show(p.notify_before_days()),
             expiry: show(p.expiry_days()),
             replace: None,
+            seen: stamp(p),
         }
     }
 }
 
+/// A number of days somebody typed. One left as it was (`was`) is Key
+/// Vault's own, so it is taken whatever it is.
 fn days_field(
     field: &'static str,
     v: &str,
     label: &str,
     min: u32,
+    was: Option<u32>,
     errors: &mut FieldErrors,
 ) -> Option<u32> {
     match v.trim() {
         "" => None,
         s => match s.parse::<u32>() {
-            Ok(d) if (min..=36_500).contains(&d) => Some(d),
+            Ok(d) if was == Some(d) || (min..=36_500).contains(&d) => Some(d),
             _ => {
                 errors.push(
                     field,
@@ -586,28 +672,51 @@ pub(crate) fn build_rotation(
             false
         }
     };
+    let original_rotate = current.rotate_at().and_then(|r| match (r, before_expiry) {
+        (RotateAt::AfterCreate(d), false) | (RotateAt::BeforeExpiry(d), true) => Some(d),
+        _ => None,
+    });
+    let original_notify = (!current.is_key_vault_default())
+        .then(|| current.notify_before())
+        .flatten();
+    let was_rotate = original_rotate.as_deref().and_then(iso_days);
+    let was_notify = original_notify.and_then(iso_days);
+    let was_expiry = current.expiry_days();
     let rotate = days_field(
         "rotate_days",
         &f.rotate_days,
-        "Rotate",
+        "Number of days",
         MIN_TRIGGER_DAYS,
+        was_rotate,
         &mut errors,
     );
     let notify = days_field(
         "notify_before",
         &f.notify_before,
-        "Notify before",
+        "Send a near-expiry event",
         MIN_TRIGGER_DAYS,
+        was_notify,
         &mut errors,
     );
-    let expiry = days_field("expiry", &f.expiry, "Expiry", MIN_EXPIRY_DAYS, &mut errors);
+    let expiry = days_field(
+        "expiry",
+        &f.expiry,
+        "Each version expires after",
+        MIN_EXPIRY_DAYS,
+        was_expiry,
+        &mut errors,
+    );
+    // Key Vault has two that were left alone together already, and counts
+    // months by the calendar, which Keyring can't.
+    let same_expiry = expiry == was_expiry;
     match (rotate, expiry, before_expiry) {
+        (Some(_), Some(_), _) if same_expiry && rotate == was_rotate => {}
         (Some(_), None, true) => errors.push("rotate_days", "Rotating before expiry counts back from expiry, so set an expiry too."),
-        (Some(r), Some(e), false) if r + MIN_GAP_DAYS > e => errors.push("rotate_days", format!(
+        (Some(r), Some(e), false) if r.saturating_add(MIN_GAP_DAYS) > e => errors.push("rotate_days", format!(
                 "Rotate the key at least {MIN_GAP_DAYS} days before it expires: pick {} days or fewer, or a longer expiry.",
                 e.saturating_sub(MIN_GAP_DAYS)
             )),
-        (Some(r), Some(e), true) if r + MIN_GAP_DAYS > e => errors.push("rotate_days", format!(
+        (Some(r), Some(e), true) if r.saturating_add(MIN_GAP_DAYS) > e => errors.push("rotate_days", format!(
                 "Key Vault needs each version to last at least {MIN_GAP_DAYS} days before it rotates: pick {} days or fewer, or a longer expiry.",
                 e.saturating_sub(MIN_GAP_DAYS)
             )),
@@ -621,6 +730,7 @@ pub(crate) fn build_rotation(
     }
     if let (Some(n), Some(e)) = (notify, expiry)
         && n >= e
+        && !(same_expiry && notify == was_notify)
     {
         errors.push("notify_before", "Pick fewer days than the expiry.");
     }
@@ -630,10 +740,6 @@ pub(crate) fn build_rotation(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let original_rotate = current.rotate_at().and_then(|r| match (r, before_expiry) {
-        (RotateAt::AfterCreate(d), false) | (RotateAt::BeforeExpiry(d), true) => Some(d),
-        _ => None,
-    });
     let rotate = keep_or_days(original_rotate.as_deref(), rotate).map(|d| {
         if before_expiry {
             RotateAt::BeforeExpiry(d)
@@ -641,9 +747,6 @@ pub(crate) fn build_rotation(
             RotateAt::AfterCreate(d)
         }
     });
-    let original_notify = (!current.is_key_vault_default())
-        .then(|| current.notify_before())
-        .flatten();
     Ok(RotationPolicy::from_parts(
         rotate,
         keep_or_days(original_notify, notify),
@@ -651,16 +754,20 @@ pub(crate) fn build_rotation(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rotation_page(
     shell: Shell,
     vault: String,
     name: String,
     form: RotationForm,
     errors: FieldErrors,
-    unsupported: Vec<String>,
+    current: &RotationPolicy,
     azure_message: Option<String>,
+    unsaved: Option<Unsaved>,
 ) -> axum::response::Response {
-    let status = if errors.is_empty() && azure_message.is_none() {
+    let status = if let Some(u) = &unsaved {
+        u.status()
+    } else if errors.is_empty() && azure_message.is_none() {
         StatusCode::OK
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
@@ -673,8 +780,10 @@ fn rotation_page(
             name,
             form,
             errors,
-            unsupported,
+            unsupported: current.unsupported(),
+            now: InMonths::of(current),
             azure_message,
+            unsaved,
         }),
     )
         .into_response()
@@ -712,7 +821,8 @@ pub(crate) async fn rotation_form(
         name,
         form,
         FieldErrors::new(),
-        p.unsupported(),
+        &p,
+        None,
         None,
     ))
 }
@@ -727,9 +837,31 @@ pub(crate) async fn save_rotation(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
-    let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let keys = api(&state, &session, &vault);
+    let check = Kind::Key.item_url(&vault, &name);
+    let claimed =
+        crate::routes::vault_ctx::try_guard(&state, &session, Kind::Key, &vault, &name, &check);
+    let guard = match claimed.await {
+        Ok(guard) => guard,
+        // The form as it was sent. What it reads is only for the page: the event
+        // is about what couldn't be sent.
+        Err(problem) => {
+            return match crate::audit::aside(keys.rotation_policy(&name)).await {
+                Ok(p) => Ok(rotation_page(
+                    shell,
+                    vault,
+                    name,
+                    f,
+                    FieldErrors::new(),
+                    &p,
+                    None,
+                    Some(Unsaved::NotSent(problem)),
+                )),
+                Err(_) => Err(PageError::new(shell, *problem).into()),
+            };
+        }
+    };
+    let (_, shell) = unmanaged_key(&state, &session, &vault, &name, shell).await?;
     let path = vault_path(&vault, &format!("/keys/{name}/rotation"));
     // Read the policy as it is now, so unchanged fields keep Key Vault's
     // own durations.
@@ -737,18 +869,41 @@ pub(crate) async fn save_rotation(
         Ok(p) => p,
         Err(e) => return Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
     };
-    let unsupported = current.unsupported();
+    if f.seen != stamp(&current) {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        let now = RotationForm::from_policy(&current);
+        let counts = |f: &RotationForm| match f.rotate_when.as_str() {
+            "expiry" => "days before each version expires",
+            _ => "days after each version is made",
+        };
+        let rotate = |f: &RotationForm| match f.rotate_days.trim() {
+            "" => String::new(),
+            days => format!("{days} {}", counts(f)),
+        };
+        let had = Outdated::default()
+            .field("Rotate", &rotate(&f), &rotate(&now))
+            .field("Each version expires after", &f.expiry, &now.expiry)
+            .field(
+                "Send a near-expiry event",
+                &f.notify_before,
+                &now.notify_before,
+            );
+        return Ok(rotation_page(
+            shell,
+            vault,
+            name,
+            now,
+            FieldErrors::new(),
+            &current,
+            None,
+            Some(Unsaved::Outdated(had)),
+        ));
+    }
     let policy = match build_rotation(&f, &current) {
         Ok(p) => p,
         Err(errors) => {
             return Ok(rotation_page(
-                shell,
-                vault,
-                name,
-                f,
-                errors,
-                unsupported,
-                None,
+                shell, vault, name, f, errors, &current, None, None,
             ));
         }
     };
@@ -765,10 +920,11 @@ pub(crate) async fn save_rotation(
                 name,
                 f,
                 FieldErrors::new(),
-                unsupported,
+                &current,
                 Some(m),
+                None,
             )),
-            None => Err(azure_problem(shell, &e, Need::ManageKeys, &path)),
+            None => Err(write_problem(shell, &e, Need::ManageKeys, &path, &path)),
         },
     }
 }
@@ -841,6 +997,7 @@ mod tests {
             notify_before: n.into(),
             expiry: e.into(),
             replace: None,
+            seen: String::new(),
         }
     }
 
@@ -950,6 +1107,54 @@ mod tests {
         let mut f = f;
         f.replace = Some("on".into());
         assert!(build_rotation(&f, &p).is_ok());
+    }
+
+    /// 12 months and 365 days are as long. A policy that Key Vault holds is
+    /// never too short for the form, and a number typed anew can be.
+    #[test]
+    fn times_left_alone_are_never_refused() {
+        let p = |rotate: &str, notify: &str, expiry: &str| {
+            policy(serde_json::json!({
+                "lifetimeActions": [
+                    {"trigger": {"timeAfterCreate": rotate}, "action": {"type": "Rotate"}},
+                    {"trigger": {"timeBeforeExpiry": notify}, "action": {"type": "Notify"}},
+                ],
+                "attributes": {"expiryTime": expiry},
+            }))
+        };
+        let current = p("P355D", "P3D", "P12M");
+        let f = RotationForm::from_policy(&current);
+        let saved = build_rotation(&f, &current).expect("left alone");
+        assert_eq!(saved.expiry(), Some("P12M"));
+        assert_eq!(saved.notify_before(), Some("P3D"));
+        // Another field changed: the others are still what they were.
+        let with = |change: &dyn Fn(&mut RotationForm)| {
+            let mut f = RotationForm::from_policy(&current);
+            change(&mut f);
+            build_rotation(&f, &current).map_err(|e| e[0].field)
+        };
+        assert!(with(&|f| f.rotate_days = "300".into()).is_ok());
+        assert_eq!(
+            with(&|f| f.notify_before = "4".into()).err(),
+            Some("notify_before")
+        );
+        assert_eq!(
+            with(&|f| f.rotate_days = "360".into()).err(),
+            Some("rotate_days")
+        );
+        assert_eq!(
+            with(&|f| f.expiry = "360".into()).err(),
+            Some("rotate_days")
+        );
+        // The same number, counted from the other end, is a new time.
+        let short = p("P5D", "P7D", "P90D");
+        let mut f = RotationForm::from_policy(&short);
+        assert!(build_rotation(&f, &short).is_ok());
+        f.rotate_when = "expiry".into();
+        assert_eq!(
+            build_rotation(&f, &short).err().unwrap()[0].field,
+            "rotate_days"
+        );
     }
 
     #[test]

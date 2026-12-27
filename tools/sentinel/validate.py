@@ -297,6 +297,40 @@ class Validator:
                     f"{where}: queryFrequency ({freq}) exceeds queryPeriod ({period})"
                 )
 
+    def check_key_vault_source(self, query: str, where: str) -> None:
+        if "KeyVaultCalls" not in query:
+            return
+        src = (INFRA_SENTINEL / "rules" / "keyvault-diagnostics.kql").read_text(encoding="utf-8")
+        if f"let KeyVaultCalls = {src.strip()};" not in query:
+            self.error(f"{where}: KeyVaultCalls drifted from infra/sentinel/rules/keyvault-diagnostics.kql")
+
+    def check_look_back(self, rule: dict[str, Any], where: str) -> None:
+        """A rule runs as often as its own query thinks it does (`step`, or
+        `window`), and Azure gives it every row it looks back for."""
+        unit_minutes = {"m": 1, "h": 60, "d": 1440}
+        query = str(rule.get("query", ""))
+        spans = {
+            name: int(amount) * unit_minutes[unit]
+            for name, amount, unit in re.findall(
+                r"^let (window|delay|step) = (\d+)([mhd]);", query, re.MULTILINE
+            )
+        }
+        if "window" not in spans:
+            return
+        freq = TIMESPAN_RE.fullmatch(str(rule.get("queryFrequency")))
+        period = TIMESPAN_RE.fullmatch(str(rule.get("queryPeriod")))
+        if not freq or not period:
+            return
+        freq_mins = int(freq.group(1)) * unit_minutes[freq.group(2)]
+        period_mins = int(period.group(1)) * unit_minutes[period.group(2)]
+        every = spans.get("step", spans["window"])
+        if freq_mins != every:
+            self.error(f"{where}: runs every {freq_mins} minutes, but its query reckons on {every}")
+        if period_mins < sum(spans.values()):
+            self.error(
+                f"{where}: looks back {period_mins} minutes, but its query needs {sum(spans.values())}"
+            )
+
     def validate_arm_template(self, path: Path, *, required_params: set[str]) -> None:
         rel = str(path.relative_to(REPO_ROOT))
         raw = path.read_text(encoding="utf-8")
@@ -453,6 +487,7 @@ class Validator:
             query = str(rule.get("query", ""))
             self.check_kql(query, where, require_let_bindings=True)
             self.check_entity_mappings(rule.get("entityMappings"), query, where)
+            self.check_look_back(rule, where)
 
             # Verify exact body parity with infra/sentinel/rules/*.kql
             src_kql_name = RULE_SOURCE_MAP.get(path.name)
@@ -462,6 +497,7 @@ class Validator:
                     self.error(
                         f"{where}: query drifted from infra/sentinel/rules/{src_kql_name}"
                     )
+            self.check_key_vault_source(query, where)
 
         # Hunting Queries
         hunting_files = manifest.get("Hunting Queries", [])
@@ -493,7 +529,11 @@ class Validator:
             src_kql_name = HUNTING_SOURCE_MAP.get(path.name)
             if src_kql_name:
                 src_kql = (INFRA_SENTINEL / "hunting" / src_kql_name).read_text(encoding="utf-8").strip()
-                if query.strip() != src_kql:
+                self.check_key_vault_source(query, where)
+                # One that reads Key Vault's log has its source set above it.
+                if not query.strip().endswith(src_kql) or (
+                    "let KeyVaultCalls = " not in query and query.strip() != src_kql
+                ):
                     self.error(
                         f"{where}: query drifted from infra/sentinel/hunting/{src_kql_name}"
                     )

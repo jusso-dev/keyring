@@ -181,8 +181,17 @@ pub(crate) async fn refuse_early(
     Some(axum::response::IntoResponse::into_response(halt))
 }
 
-/// A save that changes the limit. Notes the change on the audit event
-/// (fixed words only). When it loosens the limit, the same gates as a
+/// Note on the audit event, in fixed words, that a write changes the limit, if
+/// it does.
+pub(crate) fn note_change(current: &BTreeMap<String, String>, new: &BTreeMap<String, String>) {
+    let (from, to) = (reveal_limit::word(current), reveal_limit::word(new));
+    if from != to {
+        crate::audit::note_reveal_limit(from, to);
+    }
+}
+
+/// A save that changes the limit. Notes the change on the audit event. When it
+/// loosens the limit, the same gates as a
 /// reveal: step-up, then a reason when `KEYRING_REQUIRE_REASON` asks for
 /// one before a reveal and the reason gate didn't already check this
 /// action. A missing or bad reason is an error on the `reason` field.
@@ -198,10 +207,7 @@ pub(crate) fn loosening(
     ticket: &str,
     back: &str,
 ) -> Result<(Shell, FieldErrors), Halt> {
-    let (from, to) = (reveal_limit::word(current), reveal_limit::word(new));
-    if from != to {
-        crate::audit::note_reveal_limit(from, to);
-    }
+    note_change(current, new);
     if reveal_limit::of(new) >= reveal_limit::of(current) {
         return Ok((shell, FieldErrors::new()));
     }

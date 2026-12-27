@@ -57,7 +57,8 @@ pub(super) async fn layer(State(state): State<AppState>, req: Request, next: Nex
     if safe || exempt(req.uri().path()) || same_origin(req.headers(), &state.config.base_url) {
         return next.run(req).await;
     }
-    tracing::warn!(method = %req.method(), path = %req.uri().path(), "cross-site request refused");
+    let path = crate::telemetry::shown_path(req.uri().path());
+    tracing::warn!(method = %req.method(), %path, "cross-site request refused");
     // Refused before routing, so the action isn't known yet.
     crate::audit::set_action(crate::audit::Action::RequestRefused);
     crate::audit::refuse(crate::audit::Refusal::CrossSite);
@@ -108,6 +109,11 @@ mod tests {
             base
         ));
         assert!(!same_origin(&h(Some("https://evil.example"), None), base));
+        // The same length, and the same but for its last letters.
+        assert!(!same_origin(
+            &h(Some("https://keyring.example.net"), None),
+            base
+        ));
         assert!(!same_origin(
             &h(Some("https://keyring.example.com.evil.example"), None),
             base
@@ -133,6 +139,11 @@ mod tests {
             &h(Some("http://localhost:3000"), None),
             "http://localhost:3000"
         ));
+        // No origin of our own to compare with: nothing matches it.
+        let mut m = h(Some("keyring.example.com"), None);
+        assert!(!same_origin(&m, "keyring.example.com"));
+        m.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!same_origin(&m, "keyring.example.com"));
     }
 
     #[test]

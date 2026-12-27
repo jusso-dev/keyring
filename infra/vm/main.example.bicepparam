@@ -12,8 +12,8 @@ param sshPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyReplaceBefo
 
 // Optional: point at a Compute Gallery image built with infra/vm/packer/keyring.pkr.hcl
 param galleryImageId = ''
-param securityType = 'TrustedLaunch' // or 'ConfidentialVM' (AMD SEV-SNP encrypted memory)
-param vmSize = 'Standard_DC2as_v5'
+param securityType = 'TrustedLaunch' // or 'ConfidentialVM', with a DC or EC size and your own image (see README.md)
+param vmSize = 'Standard_D2as_v5'
 param useFederatedCredential = true
 param trustedProxyHops = 1
 param logFormat = 'json'

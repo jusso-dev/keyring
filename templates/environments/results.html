@@ -5,8 +5,11 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/environments", "Environments") }}{{ ui::crumb_here("Results") }}</ol></nav>
 <div class="title-row"><h1>Results for <span class="item-name">{{ name }}</span></h1></div>
-<p class="page-desc">{{ written }} environment{% if written != 1 %}s{% endif %} written{% if failed > 0 %}, {{ failed }} not written{% endif %}. Values are never shown.</p>
+<p class="page-desc">Values are never shown.</p>
 </div>
+<p class="notice {% if failed > 0 || unknown > 0 %}notice-warn{% else %}notice-ok{% endif %}">{{ written }} environment{% if written != 1 %}s{% endif %} written{% if failed > 0 %}, {{ failed }} not written{% endif %}{% if unknown > 0 %}, {{ unknown }} unknown{% endif %}.
+{%- if failed > 0 %} Each row below says why.{% endif %}
+{%- if unknown > 0 %} Open each one marked Unknown to check before you set it again.{% endif %}</p>
 
 {% call ui::table_wrap("env-results-caption") %}
 <table id="env-results">
@@ -14,7 +17,7 @@
   <thead>
     <tr>
       <th scope="col">Vault</th>
-      <th scope="col">Environment</th>
+      <th scope="col" class="col-p1">Environment</th>
       <th scope="col">Outcome</th>
       <th scope="col">Details</th>
     </tr>
@@ -22,8 +25,8 @@
   <tbody>
     {% for r in rows %}
     <tr>
-      <th scope="row" class="item-name">{{ r.vault }}</th>
-      <td class="nowrap"><span class="badge {% if r.env.is_production() %}badge-warn{% else %}badge-muted{% endif %}">{{ r.env.display() }}</span></td>
+      <th scope="row" class="item-name">{{ r.vault }}<span class="narrow-only muted">{{ ui::env(r.env.display(), r.env.is_production()) }}</span></th>
+      <td class="nowrap col-p1">{{ ui::env(r.env.display(), r.env.is_production()) }}</td>
       <td class="nowrap">
         {% match r.status %}
         {% when crate::routes::environments::EnvWriteStatus::Created %}<span class="badge badge-ok">Created</span>
@@ -32,16 +35,20 @@
         {% when crate::routes::environments::EnvWriteStatus::BlockedManaged %}<span class="badge badge-error">Managed</span>
         {% when crate::routes::environments::EnvWriteStatus::BlockedDeleted %}<span class="badge badge-error">Deleted</span>
         {% when crate::routes::environments::EnvWriteStatus::BlockedTyped %}<span class="badge badge-error">Typed secret</span>
+        {% when crate::routes::environments::EnvWriteStatus::Changed %}<span class="badge badge-error">Changed since</span>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}<span class="badge badge-error">Refused</span>
         {% when crate::routes::environments::EnvWriteStatus::Failed %}<span class="badge badge-error">Failed</span>
+        {% when crate::routes::environments::EnvWriteStatus::Unknown %}<span class="badge badge-warn">Unknown</span>
         {% endmatch %}
       </td>
       <td>
         {% match r.status %}
         {% when crate::routes::environments::EnvWriteStatus::Created | crate::routes::environments::EnvWriteStatus::NewVersion %}
           <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>{% if !r.version.is_empty() %} <span class="muted small mono">({{ r.version }})</span>{% endif %}
+        {% when crate::routes::environments::EnvWriteStatus::Unknown | crate::routes::environments::EnvWriteStatus::Changed %}
+          {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}
-          {{ r.why }} <a href="/v/{{ r.vault }}/my-access">Check my access in {{ r.vault }}</a>
+          {{ r.why }} <a href="/v/{{ r.vault }}/my-access{% if r.there %}?back=%2Fv%2F{{ r.vault }}%2Fsecrets%2F{{ name }}{% endif %}">Check my access in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::BlockedDeleted %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/-/deleted">Deleted secrets in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::BlockedTyped %}
@@ -57,6 +64,7 @@
 {% endcall %}
 
 <div class="actions">
-  <a class="button" href="{{ compare_url }}">Back to Environments</a>
+  {% if let Some(url) = again_url %}<a class="button" href="{{ url }}">Set the ones that failed</a>
+  <a href="{{ compare_url }}">Back to Environments</a>{% else %}<a class="button" href="{{ compare_url }}">Back to Environments</a>{% endif %}
 </div>
 {% endblock %}

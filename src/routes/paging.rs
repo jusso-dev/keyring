@@ -67,6 +67,24 @@ pub(crate) fn paginate<T>(
     (rows, pager)
 }
 
+/// The rows to show of one group, on a page that shows several. Beside the
+/// other groups that is the first [`PER_PAGE`], and the page links to the
+/// group on its own (`alone`), which is paged like any other list.
+pub(crate) fn group_rows<T>(
+    mut rows: Vec<T>,
+    alone: bool,
+    requested: Option<usize>,
+    noun: &'static str,
+    url: impl Fn(usize) -> String,
+) -> (Vec<T>, Option<Pager>) {
+    if alone {
+        let (rows, pager) = paginate(rows, requested, noun, url);
+        return (rows, Some(pager));
+    }
+    rows.truncate(PER_PAGE);
+    (rows, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +107,16 @@ mod tests {
         let (rows, p) = paginate(Vec::<u8>::new(), Some(4), "things", url);
         assert!(rows.is_empty());
         assert_eq!((p.page, p.pages), (1, 1));
+    }
+
+    #[test]
+    fn a_group_is_cut_short_beside_others_and_paged_alone() {
+        let all: Vec<usize> = (0..250).collect();
+        let (rows, pager) = group_rows(all.clone(), false, Some(2), "items", url);
+        assert_eq!((rows.len(), rows[0], pager), (100, 0, None));
+        let (rows, pager) = group_rows(all, true, Some(3), "items", url);
+        assert_eq!((rows.len(), rows[0]), (50, 200));
+        assert_eq!(pager.unwrap().pages, 3);
     }
 
     #[test]

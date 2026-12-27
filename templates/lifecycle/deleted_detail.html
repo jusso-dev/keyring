@@ -12,7 +12,10 @@
   <dt>Permanently deleted on</dt><dd>{% if row.purge.is_empty() %}<span class="muted">None</span>{% else %}{{ row.purge }} ({{ row.purge_note }}){% endif %}</dd>
   {% if !row.content_type.is_empty() %}<dt>Content type</dt><dd>{{ row.content_type }}</dd>{% endif %}
 </dl>
-<p>Recovering brings back the {{ kind.noun() }} {{ restores() }}. {{ recovery_sentence() }}</p>
+{% if row.managed %}
+<p>This {{ kind.noun() }} belongs to the certificate <a href="{{ Kind::Certificate.deleted_url(vault, row.name) }}">{{ row.name }}</a> and was deleted with it. Recover the certificate, and Key Vault brings this {{ kind.noun() }} back too.</p>
+{% else %}
+<p>Recovering brings back the {{ kind.noun() }} {{ restores() }}.{% if row.recovery.purge_protected %} The vault has purge protection, so nobody can permanently delete it sooner.{% endif %}</p>
 <div class="actions">
   <form method="post" action="{{ kind.deleted_url(vault, row.name) }}/recover">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
@@ -22,4 +25,5 @@
   {{ ui::link_button(hints.needs(Action::purge(*kind)), "purge", "{}/purge"|format(kind.deleted_url(vault, row.name)), "button button-danger", "Permanently delete") }}
   {% endif %}
 </div>
+{% endif %}
 {% endblock %}

@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use super::audit::{BadFilter, MAX_ROWS, Range, is_person, kql_string};
+use super::audit::{BadFilter, MAX_ROWS, Period, is_person, kql_string, starts_late};
 use crate::audit::Action;
 use crate::auth::session::Session;
 use crate::azure::{AzureClient, AzureError};
@@ -22,7 +22,7 @@ use crate::azure::{AzureClient, AzureError};
 pub const TABLE: &str = "KeyringAudit_CL";
 
 /// The columns the query reads, all from `crate::audit::sink::COLUMNS`
-/// (`tests/audit_keyring.rs` checks).
+/// (`tests/integration/audit_keyring.rs` checks).
 pub const COLUMNS_READ: [&str; 11] = [
     "TimeGenerated",
     "Action",
@@ -41,7 +41,7 @@ pub const COLUMNS_READ: [&str; 11] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyringQuery {
     pub vault: String,
-    pub range: Range,
+    pub period: Period,
     /// Item name, exact match (ignoring case).
     pub item: Option<String>,
     /// One of Keyring's own action names, from [`Action::ALL`] only.
@@ -53,7 +53,7 @@ pub struct KeyringQuery {
 impl KeyringQuery {
     pub fn new(
         vault: &str,
-        range: Range,
+        period: impl Into<Period>,
         item: &str,
         action: &str,
         person: &str,
@@ -76,36 +76,49 @@ impl KeyringQuery {
         let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         Ok(Self {
             vault: vault.to_owned(),
-            range,
+            period: period.into(),
             item: some(item),
             action: some(action),
             person: some(person),
         })
     }
 
-    /// The KQL. Values only appear as escaped string literals in `let`
+    /// The KQL, and a row about the whole table: how many events it has in the
+    /// time, of any vault, and when the first was. A list that is empty, or
+    /// starts late, can then be told apart from a log that wasn't kept yet.
+    /// A batch that Azure took, but whose answer was lost, is sent
+    /// again, so an event can be in the table twice: `EventId` tells. Values
+    /// only appear as escaped string literals in `let`
     /// lines; the rest is fixed text.
     pub fn kql(&self) -> String {
         let lit = |v: &Option<String>| kql_string(v.as_deref().unwrap_or(""));
+        let to = self.period.last().map_or_else(String::new, |t| {
+            format!(
+                " and TimeGenerated < datetime({})",
+                crate::dates::rfc3339(t)
+            )
+        });
         format!(
             "let vaultName = {vault};\n\
              let itemName = {item};\n\
              let act = {action};\n\
              let who = {person};\n\
-             {TABLE}\n\
-             | where TimeGenerated > ago({range})\n\
+             let events = {TABLE}\n\
+             | where TimeGenerated > {from}{to}\n\
              | where Vault =~ vaultName\n\
              | where isempty(itemName) or ItemName =~ itemName\n\
              | where isempty(act) or Action == act\n\
-             | where isempty(who) or ActorUpn contains who or ActorObjectId =~ who\n\
+             | where isempty(who) or ActorUpn contains who or (strlen(who) >= 8 and ActorObjectId contains who)\n\
+             | summarize take_any(*) by EventId, TimeGenerated\n\
              | project {columns}\n\
              | order by TimeGenerated desc\n\
-             | take {MAX_ROWS}",
+             | take {MAX_ROWS};\n\
+             union events, ({TABLE} | where TimeGenerated > {from}{to} | summarize TableEvents = count(), Oldest = min(TimeGenerated))",
             vault = kql_string(&self.vault),
             item = lit(&self.item),
             action = lit(&self.action),
             person = lit(&self.person),
-            range = self.range.kql(),
+            from = self.period.start_kql(),
             columns = COLUMNS_READ.join(", "),
         )
     }
@@ -130,13 +143,41 @@ pub struct KeyringEvent {
 
 use super::audit::{QueryResult, QueryRows, row_text};
 
-fn parse(result: QueryResult) -> Vec<KeyringEvent> {
-    let Some(t) = result.tables.into_iter().next() else {
-        return Vec::new();
+/// The events, newest first, and what the whole table has in the time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Read {
+    pub events: Vec<KeyringEvent>,
+    /// Events of any vault. `None` when Azure didn't say.
+    pub in_table: Option<u64>,
+    /// The time of the first of them, as Log Analytics gave it.
+    pub oldest: String,
+}
+
+impl Read {
+    /// The day the log starts, when that is well inside the time asked for.
+    pub fn starts(&self, period: Period) -> Option<i64> {
+        let end = period.end_or(crate::azure::secrets::now_ts());
+        starts_late(&self.oldest, period.range.days(), end)
+    }
+}
+
+fn parse(result: QueryResult) -> Read {
+    let Some(mut t) = result.tables.into_iter().next() else {
+        return Read::default();
     };
+    let (count, oldest) = (t.col("TableEvents"), t.col("Oldest"));
+    let mut read = Read::default();
+    t.rows.retain(|r| {
+        let of_table = row_text(r, count).parse().ok();
+        if of_table.is_some() {
+            (read.in_table, read.oldest) = (of_table, row_text(r, oldest));
+        }
+        of_table.is_none()
+    });
     let at: Vec<Option<usize>> = COLUMNS_READ.iter().map(|c| t.col(c)).collect();
     let get = |row: &[Value], i: usize| row_text(row, at[i]);
-    t.rows
+    read.events = t
+        .rows
         .iter()
         .take(MAX_ROWS as usize)
         .map(|r| KeyringEvent {
@@ -152,7 +193,12 @@ fn parse(result: QueryResult) -> Vec<KeyringEvent> {
             reason: get(r, 9),
             ticket: get(r, 10),
         })
-        .collect()
+        .collect();
+    // A union gives its rows in no order.
+    read.events.sort_by(|a, b| {
+        crate::dates::log_time_key(&b.time).cmp(crate::dates::log_time_key(&a.time))
+    });
+    read
 }
 
 /// Run the query against the workspace, as the person. `workspace_id` is
@@ -163,14 +209,14 @@ pub async fn query(
     loganalytics_url: &str,
     workspace_id: &str,
     q: &KeyringQuery,
-) -> Result<QueryRows<Vec<KeyringEvent>>, AzureError> {
+) -> Result<QueryRows<Read>, AzureError> {
     let result = super::audit::run_kql(
         azure,
         session,
         loganalytics_url,
         workspace_id,
         q.kql(),
-        q.range.iso(),
+        &q.period.iso(),
     )
     .await?;
     let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
@@ -183,6 +229,7 @@ pub async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::azure::audit::Range;
 
     #[test]
     fn checks_every_filter() {
@@ -217,9 +264,9 @@ mod tests {
         let q = KeyringQuery::new("kv-test", Range::Week, "db", "secret.reveal", "alex")
             .unwrap()
             .kql();
-        assert!(q.starts_with("let vaultName = \"kv-test\";\nlet itemName = \"db\";\nlet act = \"secret.reveal\";\nlet who = \"alex\";\nKeyringAudit_CL\n"));
+        assert!(q.starts_with("let vaultName = \"kv-test\";\nlet itemName = \"db\";\nlet act = \"secret.reveal\";\nlet who = \"alex\";\nlet events = KeyringAudit_CL\n"));
         assert!(q.contains("ago(7d)"));
-        assert!(q.ends_with("| take 500"));
+        assert!(q.contains("| take 500;\nunion events, (KeyringAudit_CL | where"));
         // After the let lines, no value appears.
         let body = &q[q.find("KeyringAudit_CL").unwrap()..];
         for v in ["kv-test", "\"db\"", "secret.reveal", "alex"] {
@@ -231,10 +278,10 @@ mod tests {
     fn reads_rows_by_column_name() {
         let r: QueryResult = serde_json::from_value(serde_json::json!({"tables": [{
             "columns": [{"name": "Reason"}, {"name": "TimeGenerated"}, {"name": "Action"}],
-            "rows": [["<b>why</b>", "2026-11-17T01:02:03Z", "secret.reveal"], [null, "t", "x"]]
+            "rows": [["<b>why</b>", "2026-11-17T01:02:03Z", "secret.reveal"], [null, "2026-11-16T01:02:03Z", "x"]]
         }]}))
         .unwrap();
-        let e = parse(r);
+        let e = parse(r).events;
         assert_eq!(e.len(), 2);
         assert_eq!(e[0].reason, "<b>why</b>");
         assert_eq!(e[0].action, "secret.reveal");

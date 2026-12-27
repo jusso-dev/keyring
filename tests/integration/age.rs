@@ -84,7 +84,7 @@ async fn groups_every_type_by_when_the_value_last_changed() {
     assert!(under.contains(">Certificate<"));
     // The badge, at the default threshold, on items past a year only.
     assert_eq!(
-        html.matches("<span class=\"badge badge-warn\">Not changed in over a year</span>")
+        html.matches("badge-warn col-p2\">Not changed in over a year</span>")
             .count(),
         2
     );
@@ -114,14 +114,18 @@ async fn lists_vaults_it_could_not_read_on_the_page_and_in_the_csv() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("couldn't be read"));
     assert!(html.contains(
-        "<span class=\"item-name\">kv-locked</span>: You don&#39;t have a Key Vault role on it"
+        "<span class=\"item-name\">kv-locked</span>: You don&#39;t have a Key Vault role or access policy on it"
     ));
     assert!(band(&html, "older").contains(">old<"));
     let csv = body_text(w.get("/expiry/age.csv").await).await;
     let lines: Vec<_> = csv.lines().collect();
     assert_eq!(lines.len(), 3, "{csv}");
     assert!(lines[1].starts_with("kv-good,Secret,old,Yes,"));
-    assert!(lines[2].starts_with("kv-locked,NOT READ,You don't have a Key Vault role on it"));
+    assert!(
+        lines[2].starts_with(
+            "kv-locked,NOT READ,You don't have a Key Vault role or access policy on it"
+        )
+    );
 }
 
 #[tokio::test]
@@ -205,9 +209,9 @@ async fn secrets_list_shows_when_the_value_changed_and_filters_on_it() {
     let _guard = w.kv.state.no_value_reads();
     let (status, html) = w.page("/v/kv-test/secrets").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("<th scope=\"col\">Value changed</th>"));
+    assert!(html.contains("<th scope=\"col\" class=\"col-p1\">Value changed</th>"));
     assert!(!html.contains("<th scope=\"col\">Updated</th>"));
-    assert!(html.contains("800 days ago"));
+    assert!(!html.contains("days ago"), "the badge says as much");
     assert!(
         html.contains("<a href=\"/v/kv-test/secrets?older=365\">1 not changed in over a year</a>")
     );
@@ -266,7 +270,8 @@ async fn the_badge_follows_keyring_stale_after_days() {
     // The bands stay fixed; only the badge moves.
     let (_, html) = w.page("/expiry/age").await;
     assert!(html.contains("Under 90 days <span class=\"muted\">(4)</span>"));
-    assert_eq!(html.matches(badge).count(), 3);
+    let words = badge.split_once('>').unwrap().1;
+    assert_eq!(html.matches(words).count(), 3);
 }
 
 #[tokio::test]
@@ -274,10 +279,36 @@ async fn no_vaults_and_unknown_vault() {
     let w = support::world().await;
     let (status, html) = w.page("/expiry/age").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Nothing to show"));
+    assert!(html.contains("You can't see any vaults yet"));
     seed_vaults(&w, &["kv-test"]);
     let (_, html) = w.page("/expiry/age?vault=kv-gone").await;
     assert!(html.contains("isn't one of the vaults you can see"));
     let csv = body_text(w.get("/expiry/age.csv?vault=kv-gone").await).await;
     assert!(csv.contains("kv-gone,NOT READ,Not in the list of vaults you can see"));
+}
+
+/// The same as the expiry dashboard: one band says how many the others have,
+/// a long one is cut short beside them, and is paged on its own.
+#[tokio::test]
+async fn one_band_keeps_the_other_counts_and_long_bands_are_paged() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let now = keyring::azure::secrets::now_ts();
+    for i in 0..120 {
+        w.kv.state.put_with(&format!("new{i:03}"), "x", |v| {
+            v.created = now - 86_400 - i;
+        });
+    }
+    w.kv.state
+        .put_with("ancient", "x", |v| v.created = now - 800 * 86_400);
+    let (_, html) = w.page("/expiry/age").await;
+    assert!(band(&html, "90").contains("The first 100 of 120."));
+    let (_, html) = w.page("/expiry/age?band=older").await;
+    assert!(html.contains(">ancient<") && !html.contains(">new000<"));
+    assert!(html.contains(">120</span> Under 90 days</a>"), "{html}");
+    assert!(html.contains("band=90\"><span"), "{html}");
+    assert!(html.contains("Show every group"));
+    let (_, html) = w.page("/expiry/age?band=90&page=2").await;
+    assert!(html.contains("Page 2 of 2, items 101 to 120"), "{html}");
+    assert_eq!(html.matches("<a class=\"clip clip-lg\"").count(), 20);
 }

@@ -29,7 +29,8 @@ pub fn notice(
     until: i64,
     removed_by_azure: bool,
 ) -> Notice {
-    let until = crate::dates::format_dmy(until);
+    // A day ends hours earlier or later where they are.
+    let until = format!("{} (UTC)", crate::dates::format_date(until));
     let (heading, intro, other_label) = match side {
         Side::Recipient => (
             "A secret was shared with you",
@@ -51,7 +52,7 @@ pub fn notice(
         ),
     };
     let end_note = if removed_by_azure {
-        format!("Azure removes this access at the end of {until}.")
+        "Azure removes this access at the end of that day.".to_owned()
     } else {
         "Azure won't remove this access on the end date. Keyring will show it as overdue until someone revokes it.".to_owned()
     };
@@ -70,6 +71,31 @@ mod tests {
     use super::*;
     use crate::notify::{EmailBody, EmailContext, ItemKind, NotifyType};
 
+    /// Whether the access ends by itself is what somebody plans around, so
+    /// each email says which it is.
+    #[test]
+    fn each_email_says_who_ends_the_access() {
+        let item = ItemRef::new("kv-test", ItemKind::Secret, "db-password").unwrap();
+        let until = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        for side in [Side::Recipient, Side::Sharer] {
+            for by_azure in [true, false] {
+                let text = notice(side, &item, "Ann", until, by_azure)
+                    .render(&EmailContext {
+                        kind: NotifyType::Shares,
+                        item: Some(&item),
+                        link: None,
+                        last_of: None,
+                    })
+                    .unwrap()
+                    .text;
+                let ends = text.contains("Azure removes this access at the end of that day.");
+                let stays = text.contains("Azure won't remove this access on the end date.");
+                assert_eq!((ends, stays), (by_azure, !by_azure), "{side:?}: {text}");
+                assert!(text.contains("until 25 Nov 2026 (UTC)."), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn a_hostile_name_stays_in_its_field() {
         let item = ItemRef::new("kv-test", ItemKind::Secret, "db-password").unwrap();
@@ -86,6 +112,7 @@ mod tests {
                 kind: NotifyType::Shares,
                 item: Some(&item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         assert!(!r.html.contains("<a href=\"https://evil"), "{}", r.html);
@@ -94,7 +121,7 @@ mod tests {
         for body in [&r.text, &r.html] {
             assert!(!body.contains('\u{202e}'));
             assert!(!body.contains("\nBcc:"));
-            assert!(body.contains("25-11-2026"));
+            assert!(body.contains("25 Nov 2026"));
             assert!(body.contains("db-password"));
             assert!(body.contains("kv-test"));
         }

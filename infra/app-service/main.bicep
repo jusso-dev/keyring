@@ -6,8 +6,9 @@
 // inbound private endpoint, and sending the container's output (Keyring's
 // audit events) to a Log Analytics workspace.
 //
-// The managed identity can only read Keyring's two config secrets. It has
-// no access to user vaults. See docs/deploy.md.
+// The managed identity reads Keyring's own config secrets and, when they are
+// turned on, sends audit events and email. It has no access to user vaults.
+// See docs/deploy.md.
 //
 // Validation only in CI. Nothing here is deployed by this repo.
 
@@ -16,7 +17,7 @@ targetScope = 'resourceGroup'
 @description('Azure region. Defaults to the resource group\'s.')
 param location string = resourceGroup().location
 
-@description('Short name used in resource names, for example keyring-prod.')
+@description('Short name used in resource names, for example keyring-prod. The site is <name>.azurewebsites.net, so nobody else on Azure may have it.')
 @minLength(3)
 @maxLength(18)
 param name string
@@ -99,15 +100,15 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
-@description('Conditional Access authentication context ID (c1 to c99) that a reveal, private key download, rollback or purge needs. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Conditional Access authentication context ID (c1 to c99) that a sensitive action needs: showing, copying or sharing a secret, a private key download, a rollback, turning on a PIM role, loosening a reveal limit or a purge. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
 param stepUpAuthContext string = ''
 
-@description('Minutes since the person last signed in for a reveal, private key download, rollback or purge to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Minutes since the person last signed in for a sensitive action, as above, to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
 @minValue(0)
 @maxValue(720)
 param stepUpMaxAge int = 0
 
-@description('Ask for a reason before a secret value is shown or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
+@description('Ask for a reason before a secret is shown, copied or shared or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
 @allowed([
   ''
   'off'
@@ -152,7 +153,7 @@ param staleAfterDays int = 0
 @maxValue(365)
 param expiryWarnDays int = 0
 
-@description('Resource ID of a Log Analytics workspace to send the container\'s output and HTTP logs to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
+@description('Resource ID of a Log Analytics workspace to send the container\'s output to. Leave empty to keep a short local log on the app instead (7 days, see docs/deploy.md).')
 param logAnalyticsWorkspaceId string = ''
 
 @description('Sign in to Entra with the app\'s managed identity instead of a client secret. Needs a federated credential on the app registration first (see docs/deploy.md). When true, no entra-client-secret is read from the config vault.')
@@ -166,7 +167,12 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals and private key downloads while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
+@description('Days that KeyringAudit_CL keeps rows in all: past auditRetentionInDays they are in the archive, which costs less and is searched with a search job. Up to 730, or a whole number of years as Azure counts them: 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018 or 4383. Lowering it deletes the rows past it.')
+@minValue(30)
+@maxValue(4383)
+param auditTotalRetentionInDays int = auditRetentionInDays
+
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')
@@ -175,7 +181,10 @@ param notifyDomain string = ''
 @description('Where ACS keeps its data at rest, such as Australia, Europe or United States.')
 param notifyDataLocation string = 'Australia'
 
-@description('Which notices to send, separated by commas: expiry, access-requests, watched-reads, destructive, role-use, health. Empty sends none.')
+@description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
+param notifyDomainVerified bool = true
+
+@description('Which notices to send, separated by commas: access-requests, watched-reads, destructive, role-use, shares, health. Empty sends none. Expiry notices go through infra/alerts instead.')
 param notifyTypes string = ''
 
 @description('Addresses, separated by commas, for health and fallback notices.')
@@ -189,7 +198,7 @@ param notifyAllowedDomains string = ''
 @maxValue(1000)
 param notifyRatePerHour int = 0
 
-@description('With health in notifyTypes: refused requests from one person in 15 minutes that count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
+@description('With health in notifyTypes: more than this many refused or denied requests from one person or address in 15 minutes count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
 @minValue(0)
 @maxValue(1000)
 param notifyBurstThreshold int = 0
@@ -204,10 +213,10 @@ param notifyOwnerOnRead bool = false
 #disable-next-line secure-secrets-in-params // a date, not a secret
 param clientSecretExpires string = ''
 
-@description('With expiry in notifyTypes: the subscription IDs, separated by commas, whose Key Vaults may send expiry events to Keyring (KEYRING_EVENTGRID_SUBSCRIPTIONS). Defaults to this deployment\'s subscription; add the ID of any other subscription a watched vault is in. Empty accepts any subscription, which Keyring warns about at start-up.')
+@description('Has no effect here, as this template refuses expiry in notifyTypes: infra/alerts sends that email. For a Keyring that you host yourself, it is KEYRING_EVENTGRID_SUBSCRIPTIONS: the subscription IDs, separated by commas, whose Key Vaults may send expiry events.')
 param eventGridSubscriptions string = subscription().subscriptionId
 
-@description('With expiry in notifyTypes: the aud Event Grid\'s token must carry (KEYRING_EVENTGRID_AUDIENCE). Leave empty for api://<client ID>. Set it to the client ID when the app registration issues v2 access tokens (requestedAccessTokenVersion 2), since aud is then the bare client ID. Use the same value as entraAudience in infra/alerts.')
+@description('Has no effect here, as this template refuses expiry in notifyTypes: infra/alerts sends that email. For a Keyring that you host yourself, it is KEYRING_EVENTGRID_AUDIENCE: the aud that Event Grid\'s token must carry.')
 param eventGridAudience string = ''
 
 param tags object = {}
@@ -244,7 +253,9 @@ module config '../modules/config-vault.bicep' = {
 
 // The audit sink, in the workspace's own resource group and subscription,
 // which may be an existing Sentinel workspace elsewhere.
-var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '/subscriptions/none/resourceGroups/none/providers/Microsoft.OperationalInsights/workspaces/none', '/')
+// Without one, a real place all the same: a scope is worked out even for what
+// isn't deployed.
+var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '${resourceGroup().id}/providers/Microsoft.OperationalInsights/workspaces/none', '/')
 resource auditWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useAuditSink) {
   scope: resourceGroup(auditWorkspaceParts[2], auditWorkspaceParts[4])
   name: auditWorkspaceParts[8]
@@ -259,6 +270,7 @@ module audit '../modules/audit-sink.bicep' = if (useAuditSink) {
     ruleName: '${name}-audit'
     identityPrincipalId: config.outputs.identityPrincipalId
     retentionInDays: auditRetentionInDays
+    totalRetentionInDays: auditTotalRetentionInDays
     tags: tags
   }
 }
@@ -287,6 +299,7 @@ module notify '../modules/notify.bicep' = if (useNotify) {
     name: name
     notifyDomain: notifyDomain
     dataLocation: notifyDataLocation
+    domainVerified: notifyDomainVerified
     identityPrincipalId: config.outputs.identityPrincipalId
     tags: tags
   }
@@ -341,6 +354,8 @@ var sessionSecretRef = '@Microsoft.KeyVault(VaultName=${config.outputs.vaultName
 // named whenever any of them needs it.
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
+var archiveCheck = auditTotalRetentionInDays >= auditRetentionInDays && (auditTotalRetentionInDays <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], auditTotalRetentionInDays)) ? 'ok' : fail('auditTotalRetentionInDays must be at least auditRetentionInDays, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383.')
+var reasonCheck = empty(reasonTicketPattern) || contains(['reveal', 'all'], requireReason) ? 'ok' : fail('reasonTicketPattern needs requireReason to be reveal or all.')
 var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
 var credentialSettings = concat(
   !empty(writeLockAccount)
@@ -460,12 +475,11 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   properties: {
     workspaceId: logAnalyticsWorkspaceId
     logs: [
+      // Not AppServiceHTTPLogs, the front end's own request log: it records
+      // query strings, which hold search text and names people looked up, and
+      // has a column for cookies. Keyring logs each request without them.
       {
         category: 'AppServiceConsoleLogs'
-        enabled: true
-      }
-      {
-        category: 'AppServiceHTTPLogs'
         enabled: true
       }
     ]
@@ -481,6 +495,7 @@ resource localLogs 'Microsoft.Web/sites/config@2024-04-01' = if (empty(logAnalyt
         level: 'Information'
       }
     }
+    // For a Linux container this is its output, not a request log.
     httpLogs: {
       fileSystem: {
         enabled: true
@@ -505,7 +520,7 @@ module inbound '../modules/private-endpoint.bicep' = if (!publicInbound) {
 }
 
 output appName string = site.name
-output checks string = '${privateVaultCheck} ${ingressCheck} ${expiryCheck} ${auditCheck} ${notifyCheck}'
+output checks string = '${privateVaultCheck} ${ingressCheck} ${expiryCheck} ${auditCheck} ${archiveCheck} ${reasonCheck} ${notifyCheck}'
 output defaultHostName string = site.properties.defaultHostName
 output configVaultName string = config.outputs.vaultName
 output identityPrincipalId string = config.outputs.identityPrincipalId

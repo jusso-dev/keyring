@@ -355,7 +355,21 @@ impl Default for Defender {
     }
 }
 
+/// Why the open alerts aren't counted, when there are that many.
+fn too_many_open() -> String {
+    format!(
+        "There are at least {MAX_ALERTS} open alerts, as many as Keyring reads at once: see them all in Defender for Cloud"
+    )
+}
+
 impl Defender {
+    /// More alerts are open than Keyring reads.
+    pub fn too_many(&self) -> bool {
+        self.alerts
+            .as_ref()
+            .is_err_and(|why| *why == too_many_open())
+    }
+
     pub fn not_read(why: &str) -> Self {
         Self {
             plans: Err(why.to_owned()),
@@ -386,9 +400,7 @@ impl Defender {
             // them would understate the open alerts, so say it couldn't.
             let out: Vec<Alert> = rows.iter().take(MAX_ALERTS).map(Alert::from_raw).collect();
             if out.len() >= MAX_ALERTS && out.last().is_some_and(|a| a.status.is_open()) {
-                return Err(format!(
-                    "There are more than {MAX_ALERTS} open alerts, more than Keyring reads at once: see them in Defender for Cloud"
-                ));
+                return Err(too_many_open());
             }
             let mut out = out;
             sort_newest_first(&mut out);
@@ -469,15 +481,15 @@ impl Defender {
     }
 }
 
+/// An alert's time to sort by. `None`, a time Keyring couldn't read, comes
+/// before every other.
+fn time_key(a: &Alert) -> Option<&str> {
+    a.time.iso.as_deref().map(crate::dates::log_time_key)
+}
+
 /// Newest first; alerts with a time Keyring couldn't read go last.
 pub fn sort_newest_first(alerts: &mut [Alert]) {
-    alerts.sort_by(|a, b| {
-        (b.time.iso.is_some(), &b.time.iso, a.severity).cmp(&(
-            a.time.iso.is_some(),
-            &a.time.iso,
-            b.severity,
-        ))
-    });
+    alerts.sort_by(|a, b| (time_key(b), a.severity).cmp(&(time_key(a), b.severity)));
 }
 
 /// Open alerts first by severity, then newest. For short lists such as Home.
@@ -490,7 +502,7 @@ pub fn most_urgent(alerts: &[Alert], n: usize) -> Vec<Alert> {
     open.sort_by(|a, b| {
         a.severity
             .cmp(&b.severity)
-            .then_with(|| b.time.iso.cmp(&a.time.iso))
+            .then_with(|| time_key(b).cmp(&time_key(a)))
     });
     open.truncate(n);
     open
@@ -500,7 +512,8 @@ const CSV_HEADER: &str =
     "Time (UTC),Severity,Status,Alert,Alert type,Vault,Subscription,Tactic,Entity,Portal link\r\n";
 const CSV_COLUMNS: usize = 10;
 
-/// CSV of alerts. Every text field goes through [`csv_field`].
+/// CSV of alerts. Every text field goes through
+/// [`CsvWriter::field`](crate::csv::CsvWriter::field).
 pub fn to_csv(alerts: &[Alert], subscription_names: &HashMap<String, String>) -> String {
     let mut w = crate::expiry::CsvWriter::with_header(CSV_HEADER, alerts.len() * 160);
     for a in alerts {
@@ -526,10 +539,15 @@ pub fn to_csv(alerts: &[Alert], subscription_names: &HashMap<String, String>) ->
 /// A line for something the export leaves out: `NOT READ` in the Status
 /// column and the reason in the Alert column.
 pub fn not_read_row(reason: &str) -> String {
+    note_row("NOT READ", reason)
+}
+
+/// A line that isn't an alert: what the file doesn't cover, and why.
+pub fn note_row(what: &'static str, reason: &str) -> String {
     let mut w = CsvWriter::with_header("", reason.len() + CSV_COLUMNS + 16);
     w.raw("");
     w.raw("");
-    w.raw("NOT READ");
+    w.raw(what);
     w.field(reason);
     for _ in 4..CSV_COLUMNS {
         w.raw("");
@@ -655,7 +673,7 @@ mod tests {
             capped
                 .open_for("kv-a")
                 .unwrap_err()
-                .contains("more than 1000 open alerts")
+                .contains("at least 1000 open alerts")
         );
         let mut closed: Vec<RawAlert> = (0..MAX_ALERTS)
             .map(|_| raw("kv-a", "Low", "Resolved", "2026-11-20T03:04:05Z"))

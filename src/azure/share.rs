@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use crate::auth::session::Session;
 use crate::azure::audit::is_safe_resource_id;
 use crate::azure::authz::{AUTHORIZATION_API, is_guid, list_all, role_guid};
-use crate::azure::pim::{Outcome, PIM_API, parse_time};
+use crate::azure::client::acknowledged;
+use crate::azure::pim::{Answer, Outcome, PIM_API, parse_time};
 use crate::azure::{AzureClient, AzureError, Resource};
 
 /// Key Vault Secrets User: read a secret's value. The only role Keyring
@@ -43,6 +44,11 @@ pub const MARKER_PREFIX: &str = "Shared by Keyring by ";
 
 /// ARM's code when PIM isn't licensed in the tenant (Entra ID P2).
 pub const LICENCE_REQUIRED: &str = "AadPremiumLicenseRequired";
+
+/// The tenant has no licence for PIM, so nothing in it was made through PIM.
+pub fn no_licence(e: &AzureError) -> bool {
+    matches!(e, AzureError::Status { code: Some(c), .. } if c == LICENCE_REQUIRED)
+}
 
 /// The ARM scope of one secret: `{vault ID}/secrets/{name}`, built only
 /// from a checked vault resource ID and a checked secret name.
@@ -85,9 +91,6 @@ pub fn read_marker(text: &str) -> Option<(String, i64)> {
         return None;
     }
     let (d, m, y) = (&date[0..2], &date[3..5], &date[6..10]);
-    if &date[2..3] != "-" || &date[5..6] != "-" {
-        return None;
-    }
     let day = crate::dates::parse_iso_date(&format!("{y}-{m}-{d}"))?;
     // Exactly what [`marker`] writes, and nothing more.
     (marker(oid, day) == text).then(|| (oid.to_ascii_lowercase(), day))
@@ -206,7 +209,7 @@ pub async fn grant_pim(
     session: &Session,
     management_url: &str,
     g: &Grant<'_>,
-) -> Result<Outcome, AzureError> {
+) -> Result<Answer, AzureError> {
     let scope = g.checked()?;
     let role = role_definition_id(g.vault_id);
     let text = marker(g.sharer_oid, g.until);
@@ -232,9 +235,7 @@ pub async fn grant_pim(
     let reply: StatusReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, &body)
         .await?;
-    Ok(Outcome::of(
-        reply.properties.status.as_deref().unwrap_or_default(),
-    ))
+    Answer::read(reply.properties.status)
 }
 
 /// PIM `AdminRemove` for a share Keyring made through PIM.
@@ -246,7 +247,7 @@ pub async fn revoke_pim(
     secret: &str,
     principal_id: &str,
     sharer_oid: &str,
-) -> Result<Outcome, AzureError> {
+) -> Result<Answer, AzureError> {
     let scope = secret_scope(vault_id, secret).ok_or(AzureError::Unreadable)?;
     if !is_guid(principal_id) || !is_guid(sharer_oid) {
         return Err(AzureError::Unreadable);
@@ -269,9 +270,7 @@ pub async fn revoke_pim(
     let reply: StatusReply = azure
         .send_json(session, Resource::Management, Method::PUT, &url, &body)
         .await?;
-    Ok(Outcome::of(
-        reply.properties.status.as_deref().unwrap_or_default(),
-    ))
+    Answer::read(reply.properties.status)
 }
 
 #[derive(Serialize)]
@@ -345,10 +344,11 @@ pub async fn revoke_plain(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version={AUTHORIZATION_API}",
         assignment.to_ascii_lowercase()
     );
-    azure
+    let body = azure
         .send(session, Resource::Management, Method::DELETE, &url, None)
-        .await
-        .map(|_| ())
+        .await?;
+    // 200 with the assignment, or 204 when it was already gone.
+    acknowledged(Resource::Management, &Method::DELETE, &url, &body, true)
 }
 
 /// A role assignment as a share needs it.
@@ -380,11 +380,35 @@ struct AssignmentProps {
     principal_type: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Object IDs, from Azure's own record.
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+}
+
+/// [`read_marker`], when it was written by whom it names. Anyone who can
+/// assign roles can put any text on an assignment or a request. Keyring's are
+/// made as the sharer, so where Azure says that someone else made or changed
+/// it, the text says nothing.
+pub(super) fn marker_by(
+    text: Option<&str>,
+    azure_says: &[&Option<String>],
+) -> Option<(String, i64)> {
+    let (sharer, until) = read_marker(text?)?;
+    azure_says
+        .iter()
+        .filter_map(|id| id.as_deref())
+        .filter(|id| !id.is_empty())
+        .all(|id| id.eq_ignore_ascii_case(&sharer))
+        .then_some((sharer, until))
 }
 
 fn assignment(w: Wrapped<AssignmentProps>) -> Option<Assignment> {
     let p = w.properties;
-    if !is_guid(&w.name) || !is_guid(&p.principal_id) || !is_safe_resource_id(&p.scope) {
+    // One given above every subscription reaches here too.
+    let safe = crate::azure::pim::is_known_scope(&p.scope);
+    if !is_guid(&w.name) || !is_guid(&p.principal_id) || !safe {
         return None;
     }
     let role = role_guid(&p.role_definition_id)?.to_ascii_lowercase();
@@ -397,7 +421,7 @@ fn assignment(w: Wrapped<AssignmentProps>) -> Option<Assignment> {
             .principal_type
             .filter(|t| t.bytes().all(|b| b.is_ascii_alphabetic()) && t.len() <= 32)
             .unwrap_or_default(),
-        keyring: p.description.as_deref().and_then(read_marker),
+        keyring: marker_by(p.description.as_deref(), &[&p.created_by, &p.updated_by]),
     })
 }
 
@@ -440,6 +464,17 @@ pub struct PimShare {
     pub created: Option<i64>,
 }
 
+/// Azure can take a few minutes to list the assignment that PIM made. One
+/// that isn't there after this long has been removed.
+const PIM_SETTLES: i64 = 15 * 60;
+
+impl PimShare {
+    /// Made so lately that Azure may not list its assignment yet.
+    pub fn is_new(&self, now: i64) -> bool {
+        self.created.is_some_and(|c| c + PIM_SETTLES >= now)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestProps {
@@ -459,13 +494,85 @@ struct RequestProps {
     justification: Option<String>,
     #[serde(default)]
     created_on: Option<String>,
+    #[serde(default)]
+    requestor_id: Option<String>,
+    #[serde(default)]
+    schedule_info: Option<ScheduleInfo>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleInfo {
+    #[serde(default)]
+    start_date_time: Option<String>,
+    #[serde(default)]
+    expiration: Option<Ends>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ends {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    end_date_time: Option<String>,
+    #[serde(default)]
+    duration: Option<String>,
+}
+
+/// What PIM was asked to do to a share after it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The same role was given anew, so what was there before had ended.
+    GivenAnew,
+    Removed,
+    GivenForGood,
+    /// Its end was moved, to this when the request says so in a way that
+    /// Keyring reads. Only `renewed` brings back one that had ended.
+    Moved {
+        to: Option<i64>,
+        renewed: bool,
+    },
+}
+
+impl RequestProps {
+    fn change(&self) -> Option<Change> {
+        let renewed = match self.request_type.as_deref()? {
+            "AdminAssign" => return Some(Change::GivenAnew),
+            "AdminRemove" => return Some(Change::Removed),
+            "AdminRenew" => true,
+            "AdminUpdate" | "AdminExtend" => false,
+            _ => return None,
+        };
+        let info = self.schedule_info.as_ref();
+        let Some(ends) = info.and_then(|i| i.expiration.as_ref()) else {
+            return Some(Change::Moved { to: None, renewed });
+        };
+        if ends
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("NoExpiration"))
+        {
+            return Some(Change::GivenForGood);
+        }
+        let at = |t: &Option<String>| t.as_deref().and_then(parse_time);
+        let to = at(&ends.end_date_time).or_else(|| {
+            let from = info
+                .and_then(|i| at(&i.start_date_time))
+                .or(at(&self.created_on))?;
+            from.checked_add(crate::dates::iso_seconds(ends.duration.as_deref()?)?)
+        });
+        Some(Change::Moved { to, renewed })
+    }
+}
+
+const DAY: i64 = 86_400;
 
 /// Keyring's PIM shares among the schedule requests at `scope` (`filter`
 /// `atScope()` at a secret, or `asRequestor()` at a vault): `AdminAssign`
 /// of Key Vault Secrets User with Keyring's fixed justification, that PIM
-/// accepted. A later `AdminRemove` for the same principal and scope cancels
-/// an earlier one, whoever asked for it, if ARM lists it: with
+/// accepted. What was asked for the same principal and scope since is taken
+/// into account, whoever asked, if ARM lists it (see [`still_stands`]): with
 /// `asRequestor()` only the signed-in person's own requests are, so a removal
 /// by someone else shows at the secret but not in their own list.
 pub async fn pim_shares(
@@ -481,56 +588,90 @@ pub async fn pim_shares(
     let url = format!(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests?api-version={PIM_API}&$filter={filter}"
     );
-    let rows: Vec<Wrapped<RequestProps>> = list_all(azure, session, management_url, url).await?;
+    Ok(standing(
+        list_all(azure, session, management_url, url).await?,
+    ))
+}
+
+/// Something done to whatever one principal had at a scope, and when.
+struct Later {
+    scope: String,
+    principal_id: String,
+    at: Option<i64>,
+    change: Change,
+}
+
+/// The shares still standing among PIM's schedule requests. Rows with
+/// anything but plain IDs are dropped.
+fn standing(rows: Vec<Wrapped<RequestProps>>) -> Vec<PimShare> {
     let mut shares: Vec<PimShare> = Vec::new();
-    let mut removed: Vec<(String, String, Option<i64>)> = Vec::new();
+    let mut later: Vec<Later> = Vec::new();
     for w in rows {
         let p = w.properties;
         let is_su =
             role_guid(&p.role_definition_id).is_some_and(|g| g.eq_ignore_ascii_case(SECRETS_USER));
-        if !is_su || !is_guid(&p.principal_id) || !is_safe_resource_id(&p.scope) {
-            continue;
-        }
         let done = p
             .status
             .as_deref()
-            .is_some_and(|s| Outcome::of(s) == Outcome::Done);
-        let created = p.created_on.as_deref().and_then(parse_time);
-        match p.request_type.as_deref() {
-            // `Revoked` on a request to assign means it was taken back.
-            Some("AdminAssign") if done && p.status.as_deref() != Some("Revoked") => {
-                let Some((sharer, until)) = p.justification.as_deref().and_then(read_marker) else {
-                    continue;
-                };
-                shares.push(PimShare {
-                    scope: p.scope,
-                    principal_id: p.principal_id.to_ascii_lowercase(),
-                    principal_type: p
-                        .principal_type
-                        .filter(|t| t.bytes().all(|b| b.is_ascii_alphabetic()) && t.len() <= 32)
-                        .unwrap_or_default(),
-                    sharer,
-                    until,
-                    created,
-                });
-            }
-            Some("AdminRemove") if done => {
-                removed.push((p.scope, p.principal_id.to_ascii_lowercase(), created));
-            }
-            _ => {}
+            .is_some_and(|s| Outcome::of(s) == Some(Outcome::Done));
+        if !is_su || !done || !is_guid(&p.principal_id) || !is_safe_resource_id(&p.scope) {
+            continue;
+        }
+        let Some(change) = p.change() else { continue };
+        let principal_id = p.principal_id.to_ascii_lowercase();
+        let at = p.created_on.as_deref().and_then(parse_time);
+        // `Revoked` on a request to assign means it was taken back.
+        let made = change == Change::GivenAnew && p.status.as_deref() != Some("Revoked");
+        let by_keyring = marker_by(p.justification.as_deref(), &[&p.requestor_id]);
+        if let (true, Some((sharer, until))) = (made, by_keyring) {
+            shares.push(PimShare {
+                scope: p.scope.clone(),
+                principal_id: principal_id.clone(),
+                principal_type: p
+                    .principal_type
+                    .filter(|t| t.bytes().all(|b| b.is_ascii_alphabetic()) && t.len() <= 32)
+                    .unwrap_or_default(),
+                sharer,
+                until,
+                created: at,
+            });
+        }
+        later.push(Later {
+            scope: p.scope,
+            principal_id,
+            at,
+            change,
+        });
+    }
+    // The latest last, and one with no time as if it were.
+    later.sort_by_key(|l| l.at.unwrap_or(i64::MAX));
+    shares.retain_mut(|s| still_stands(s, &later));
+    shares
+}
+
+/// Take `share` through what was done since, in order, and leave its end as
+/// it is now. False once it is no share of Keyring's: it was taken back,
+/// given for good, or the role was given anew. A change made after it had
+/// ended was to somebody else's assignment and says nothing about this one.
+fn still_stands(share: &mut PimShare, later: &[Later]) -> bool {
+    let mut ends = share.until + DAY - 1;
+    for l in later {
+        if l.principal_id != share.principal_id || !l.scope.eq_ignore_ascii_case(&share.scope) {
+            continue;
+        }
+        let since = l.at.zip(share.created).map(|(at, made)| at - made);
+        match l.change {
+            // Its own request is in the list too.
+            Change::GivenAnew if since.is_some_and(|s| s > 0) => return false,
+            Change::GivenAnew => {}
+            _ if since.is_some_and(|s| s < 0) => {}
+            Change::Moved { renewed: false, .. } if l.at.is_some_and(|at| at > ends) => {}
+            Change::Moved { to, .. } => ends = to.unwrap_or(ends),
+            Change::Removed | Change::GivenForGood => return false,
         }
     }
-    shares.retain(|s| {
-        !removed.iter().any(|(scope, pid, at)| {
-            scope.eq_ignore_ascii_case(&s.scope)
-                && *pid == s.principal_id
-                && match (at, s.created) {
-                    (Some(r), Some(c)) => *r >= c,
-                    _ => true,
-                }
-        })
-    });
-    Ok(shares)
+    share.until = ends.div_euclid(DAY) * DAY;
+    true
 }
 
 /// The Azure code that means PIM can't be used for this share, so Keyring
@@ -554,6 +695,7 @@ mod tests {
     const VAULT: &str =
         "/subscriptions/sub-a/resourceGroups/rg-kv/providers/Microsoft.KeyVault/vaults/kv-test";
     const OID: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+    const OTHER: &str = "aaaaaaaa-0000-0000-0000-000000000002";
 
     #[test]
     fn scopes_come_only_from_checked_parts() {
@@ -584,6 +726,41 @@ mod tests {
         assert!(role_definition_id(VAULT).starts_with("/subscriptions/sub-a/providers/"));
     }
 
+    /// Nothing goes to Azure for a share unless everything in it is what it
+    /// should be.
+    #[test]
+    fn a_share_is_checked_before_it_is_asked_for() {
+        let good = Grant {
+            vault_id: VAULT,
+            secret: "db",
+            principal_id: OTHER,
+            principal_type: "User",
+            sharer_oid: OID,
+            until: 0,
+        };
+        assert_eq!(good.checked().unwrap(), format!("{VAULT}/secrets/db"));
+        for bad in [
+            Grant {
+                secret: "../x",
+                ..good
+            },
+            Grant {
+                principal_id: "x",
+                ..good
+            },
+            Grant {
+                sharer_oid: "x",
+                ..good
+            },
+            Grant {
+                principal_type: "ServicePrincipal",
+                ..good
+            },
+        ] {
+            assert!(bad.checked().is_err());
+        }
+    }
+
     #[test]
     fn markers_are_fixed_form() {
         let day = crate::dates::parse_iso_date("2026-11-25").unwrap();
@@ -604,6 +781,330 @@ mod tests {
             assert_eq!(read_marker(bad), None, "{bad}");
         }
         assert_eq!(end_of_day(day), "2026-11-25T23:59:59Z");
+    }
+
+    /// ARM's rows name who is shared with and what: one with an ID that
+    /// isn't an ID is dropped, not shown or acted on.
+    #[test]
+    fn rows_with_anything_but_plain_ids_are_dropped() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        let row = |name: &str, principal: &str, scope: &str, role: &str| {
+            serde_json::json!({"name": name, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": principal,
+                "principalType": "User", "description": marker(OID, day),
+                "requestType": "AdminAssign", "status": "Provisioned",
+                "justification": marker(OID, day), "createdOn": "2026-11-18T00:00:00Z",
+            }})
+        };
+        let good = row(OID, &OID.to_ascii_uppercase(), &scope, &role);
+        let a = assignment(serde_json::from_value(good.clone()).unwrap()).unwrap();
+        assert_eq!(a.principal_id, OID);
+        assert_eq!(a.keyring, Some((OID.to_owned(), day)));
+        let pim = |v: serde_json::Value| standing(vec![serde_json::from_value(v).unwrap()]);
+        assert_eq!(pim(good).len(), 1);
+
+        assert!(
+            assignment(serde_json::from_value(row("x", OID, &scope, &role)).unwrap()).is_none()
+        );
+        for bad in [
+            row(OID, "someone", &scope, &role),
+            row(OID, OID, "/subscriptions/s/../t", &role),
+            row(OID, OID, "", &role),
+            row(OID, OID, &scope, "/x/roleDefinitions/owner"),
+        ] {
+            assert!(
+                assignment(serde_json::from_value(bad.clone()).unwrap()).is_none(),
+                "{bad}"
+            );
+            assert!(pim(bad.clone()).is_empty(), "{bad}");
+        }
+        // The text on one that Azure says someone else made, or changed, isn't
+        // Keyring's. An older answer without the fields is taken as it is.
+        let good = row(OID, OID, &scope, &role);
+        for (field, who, ours) in [
+            ("createdBy", OID.to_ascii_uppercase(), true),
+            ("createdBy", String::new(), true),
+            ("createdBy", OTHER.to_owned(), false),
+            ("updatedBy", OTHER.to_owned(), false),
+        ] {
+            let mut v = good.clone();
+            v["properties"][field] = who.clone().into();
+            let a = assignment(serde_json::from_value(v).unwrap()).unwrap();
+            assert_eq!(a.keyring.is_some(), ours, "{field} {who}");
+            let mut v = good.clone();
+            v["properties"]["requestorId"] = who.into();
+            assert_eq!(pim(v).len(), usize::from(ours));
+        }
+        // PIM's list is only of the one role Keyring shares.
+        let reader = "/x/roleDefinitions/21090545-7ca7-4776-b22c-e363652d74d2";
+        assert!(pim(row(OID, OID, &scope, reader)).is_empty());
+    }
+
+    /// Whatever order ARM lists them in, a share stands unless it was taken
+    /// back or removed after it was made.
+    #[test]
+    fn a_later_removal_ends_a_share_and_an_earlier_one_does_not() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = crate::dates::parse_iso_date("2026-11-25").unwrap();
+        let row = |kind: &str, status: &str, created: Option<&str>, scope: &str| {
+            serde_json::json!({"name": OID, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": OID,
+                "requestType": kind, "status": status,
+                "justification": marker(OID, day), "createdOn": created,
+            }})
+        };
+        let count = |rows: &[&serde_json::Value]| {
+            standing(
+                rows.iter()
+                    .map(|v| serde_json::from_value((*v).clone()).unwrap())
+                    .collect(),
+            )
+            .len()
+        };
+        let early = Some("2026-11-18T01:00:00Z");
+        let late = Some("2026-11-18T02:00:00Z");
+        let share = row("AdminAssign", "Provisioned", early, &scope);
+        for (removal, left, why) in [
+            (row("AdminRemove", "Revoked", late, &scope), 0, "later"),
+            (
+                row("AdminRemove", "Revoked", early, &scope),
+                0,
+                "same second",
+            ),
+            (
+                row("AdminRemove", "Revoked", None, &scope),
+                0,
+                "no time given",
+            ),
+            (
+                row("AdminRemove", "Revoked", late, &scope.to_ascii_uppercase()),
+                0,
+                "scope in another case",
+            ),
+            (
+                row("AdminRemove", "Failed", late, &scope),
+                1,
+                "never applied",
+            ),
+            (
+                row("AdminRemove", "Revoked", late, &format!("{scope}2")),
+                1,
+                "another secret",
+            ),
+        ] {
+            assert_eq!(count(&[&share, &removal]), left, "{why}");
+            assert_eq!(count(&[&removal, &share]), left, "{why}, listed first");
+        }
+        let again = row("AdminAssign", "Provisioned", late, &scope);
+        let removed = row("AdminRemove", "Revoked", early, &scope);
+        assert_eq!(count(&[&again, &removed]), 1, "shared again since");
+        assert_eq!(count(&[&row("AdminAssign", "Revoked", early, &scope)]), 0);
+        assert_eq!(count(&[&row("AdminAssign", "Denied", early, &scope)]), 0);
+        assert_eq!(
+            count(&[&row("SelfActivate", "Provisioned", early, &scope)]),
+            0
+        );
+    }
+
+    /// An admin moves a share's end in the portal. The page has the new day,
+    /// and one given for good isn't Keyring's to end any more.
+    #[test]
+    fn a_share_has_the_end_that_it_was_given_last() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = |d: &str| crate::dates::parse_iso_date(d).unwrap();
+        let row = |kind: &str, status: &str, at: &str, ends: Option<&str>| {
+            serde_json::json!({"name": OID, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": OID,
+                "requestType": kind, "status": status, "createdOn": format!("2026-11-18T{at}:00Z"),
+                "justification": if kind == "AdminAssign" { marker(OID, day("2026-11-25")) } else { "Longer".into() },
+                "scheduleInfo": {"expiration": {
+                    "type": if ends.is_some() { "AfterDateTime" } else { "NoExpiration" },
+                    "endDateTime": ends,
+                }},
+            }})
+        };
+        let share = row(
+            "AdminAssign",
+            "Provisioned",
+            "01:00",
+            Some("2026-11-25T23:59:59Z"),
+        );
+        let longer = row(
+            "AdminExtend",
+            "Provisioned",
+            "02:00",
+            Some("2026-12-24T09:30:00Z"),
+        );
+        let shorter = row(
+            "AdminUpdate",
+            "Provisioned",
+            "03:00",
+            Some("2026-11-20T00:00:00Z"),
+        );
+        let for_good = row("AdminUpdate", "Provisioned", "04:00", None);
+        let refused = row("AdminUpdate", "Denied", "05:00", None);
+        let before = row("AdminUpdate", "Provisioned", "00:30", None);
+        for (rows, until) in [
+            (vec![&share], Some("2026-11-25")),
+            (vec![&share, &longer], Some("2026-12-24")),
+            (vec![&shorter, &longer, &share], Some("2026-11-20")),
+            (vec![&share, &longer, &refused], Some("2026-12-24")),
+            (vec![&before, &share], Some("2026-11-25")),
+            (vec![&for_good, &share, &longer], None),
+        ] {
+            let rows = rows
+                .into_iter()
+                .map(|v| serde_json::from_value(v.clone()).unwrap());
+            let ends: Vec<i64> = standing(rows.collect()).iter().map(|s| s.until).collect();
+            assert_eq!(
+                ends,
+                until.map(day).into_iter().collect::<Vec<_>>(),
+                "{until:?}"
+            );
+        }
+    }
+
+    /// The end of a request comes in three shapes. One that Keyring can't read
+    /// leaves the end that it knows, and only `NoExpiration` means for good.
+    #[test]
+    fn an_end_is_a_time_a_length_or_none_at_all() {
+        let change = |kind: &str, info: serde_json::Value| {
+            let p: RequestProps = serde_json::from_value(serde_json::json!({
+                "requestType": kind, "createdOn": "2026-11-18T00:00:00Z", "scheduleInfo": info,
+            }))
+            .unwrap();
+            p.change()
+        };
+        let made = parse_time("2026-11-18T00:00:00Z").unwrap();
+        let moved = |to: Option<i64>| Some(Change::Moved { to, renewed: false });
+        for (info, want) in [
+            (
+                serde_json::json!({"expiration": {"type": "AfterDateTime", "endDateTime": "2026-11-20T00:00:00Z", "duration": null}}),
+                moved(Some(made + 2 * DAY)),
+            ),
+            (
+                serde_json::json!({"startDateTime": "2026-11-19T00:00:00Z", "expiration": {"type": "AfterDuration", "endDateTime": null, "duration": "P3D"}}),
+                moved(Some(made + 4 * DAY)),
+            ),
+            (
+                serde_json::json!({"expiration": {"type": "AfterDuration", "duration": "PT8H"}}),
+                moved(Some(made + 8 * 3600)),
+            ),
+            (
+                serde_json::json!({"expiration": {"type": "AfterDuration", "duration": "soon"}}),
+                moved(None),
+            ),
+            (serde_json::json!({"expiration": null}), moved(None)),
+            (serde_json::json!(null), moved(None)),
+            (
+                serde_json::json!({"expiration": {"type": "noExpiration"}}),
+                Some(Change::GivenForGood),
+            ),
+        ] {
+            assert_eq!(change("AdminUpdate", info.clone()), want, "{info}");
+            assert_eq!(change("AdminRemove", info), Some(Change::Removed));
+        }
+        assert_eq!(change("SelfActivate", serde_json::json!(null)), None);
+    }
+
+    /// A share that ended stays ended, whatever somebody else does later with
+    /// the same role for the same person: that is theirs to take away.
+    #[test]
+    fn a_share_that_ended_is_not_brought_back_by_another_assignment() {
+        let role = format!("/x/roleDefinitions/{SECRETS_USER}");
+        let scope = secret_scope(VAULT, "db").unwrap();
+        let day = |d: &str| crate::dates::parse_iso_date(d).unwrap();
+        // A request made on a day at noon. A share says who made it and until
+        // when; anything else is an admin's.
+        let row = |kind: &str, on: &str, share_until: Option<&str>, ends: Option<&str>| {
+            let text = share_until.map_or("Needs it".to_owned(), |u| marker(OID, day(u)));
+            serde_json::json!({"name": OID, "properties": {
+                "scope": scope, "roleDefinitionId": role, "principalId": OTHER,
+                "requestType": kind, "status": "Provisioned",
+                "createdOn": format!("{on}T12:00:00Z"), "justification": text,
+                "scheduleInfo": {"expiration": {
+                    "type": if ends.is_some() { "AfterDateTime" } else { "NoExpiration" },
+                    "endDateTime": ends.map(|e| format!("{e}T23:59:59Z")),
+                }},
+            }})
+        };
+        let end = Some("2026-12-31");
+        let share = row(
+            "AdminAssign",
+            "2026-10-01",
+            Some("2026-10-10"),
+            Some("2026-10-10"),
+        );
+        let theirs = row("AdminAssign", "2026-11-01", None, None);
+        let longer = row("AdminExtend", "2026-11-05", None, end);
+        let updated = row("AdminUpdate", "2026-11-05", None, end);
+        let renewed = row("AdminRenew", "2026-10-12", None, end);
+        let in_time = row("AdminExtend", "2026-10-10", None, end);
+        let again = row(
+            "AdminAssign",
+            "2026-11-01",
+            Some("2026-11-20"),
+            Some("2026-11-20"),
+        );
+        let early = row(
+            "AdminAssign",
+            "2026-10-05",
+            Some("2026-11-20"),
+            Some("2026-11-20"),
+        );
+        for (why, rows, until) in [
+            ("alone", vec![&share], vec!["2026-10-10"]),
+            ("given by an admin", vec![&share, &theirs], vec![]),
+            ("and extended", vec![&share, &theirs, &longer], vec![]),
+            (
+                "their request isn't listed",
+                vec![&share, &updated],
+                vec!["2026-10-10"],
+            ),
+            (
+                "extended on its last day",
+                vec![&share, &in_time],
+                vec!["2026-12-31"],
+            ),
+            (
+                "renewed after its end",
+                vec![&share, &renewed],
+                vec!["2026-12-31"],
+            ),
+            (
+                "renewed, then given anew",
+                vec![&share, &renewed, &theirs],
+                vec![],
+            ),
+            ("shared again", vec![&share, &again], vec!["2026-11-20"]),
+            (
+                "shared again before its end",
+                vec![&share, &early],
+                vec!["2026-11-20"],
+            ),
+            (
+                "again, and extended",
+                vec![&share, &again, &updated],
+                vec!["2026-12-31"],
+            ),
+        ] {
+            for turned in [false, true] {
+                let mut rows: Vec<Wrapped<RequestProps>> = rows
+                    .iter()
+                    .map(|v| serde_json::from_value((*v).clone()).unwrap())
+                    .collect();
+                if turned {
+                    rows.reverse();
+                }
+                let ends: Vec<i64> = standing(rows).iter().map(|s| s.until).collect();
+                let want: Vec<i64> = until.iter().map(|u| day(u)).collect();
+                assert_eq!(ends, want, "{why}");
+            }
+        }
     }
 
     #[test]

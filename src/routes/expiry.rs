@@ -22,6 +22,7 @@ use crate::rotation::Rotation;
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
 use crate::routes::every_vault::{self, MAX_VAULTS};
+use crate::routes::paging::{Pager, group_rows};
 use crate::routes::shell::{Section, Shell};
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -37,9 +38,30 @@ pub(super) struct ExpiryFilter {
     /// A group slug, or empty for all.
     #[serde(default)]
     pub group: String,
+    /// With a group: which page of it. Never in the links [`Self::query`]
+    /// makes, so a changed filter starts at the first page.
+    #[serde(default)]
+    pub page: Option<usize>,
+}
+
+/// The types an item filter knows.
+pub(super) const KINDS: [&str; 3] = ["secret", "certificate", "key"];
+
+/// Empty `value` unless it is one of `known`. The form would show a filter it
+/// doesn't know as not set, while the page came out empty.
+pub(super) fn only_known(value: &mut String, known: &[&str]) {
+    if !known.contains(&value.as_str()) {
+        value.clear();
+    }
 }
 
 impl ExpiryFilter {
+    fn known(mut self) -> Self {
+        only_known(&mut self.kind, &KINDS);
+        only_known(&mut self.group, &Group::ALL.map(Group::slug));
+        self
+    }
+
     fn matches(&self, i: &Item, now: i64) -> bool {
         if !self.kind.is_empty() && i.kind.slug() != self.kind {
             return false;
@@ -103,9 +125,14 @@ pub(super) struct GroupView {
     /// Items in the group whatever the group filter, which may leave `rows`
     /// empty.
     pub count: usize,
+    /// How many of the group's items here are disabled. Home and the reports
+    /// leave those out.
+    pub disabled: usize,
     /// This page with only this group.
     pub url: String,
     pub rows: Vec<RowView>,
+    /// When this is the only group shown.
+    pub pager: Option<Pager>,
 }
 
 pub(super) struct RowView {
@@ -138,11 +165,25 @@ struct ExpiryPage {
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
+    /// The page with every group again, when it shows only one.
+    all_url: Option<String>,
     filter: ExpiryFilter,
     csv_url: String,
     max_vaults: usize,
     /// Suggestions for the tag filter, from the items read.
     tag_options: Vec<String>,
+}
+
+impl ExpiryPage {
+    /// Goes before every count: a vault that couldn't be read in full, or
+    /// wasn't asked, may hold more.
+    fn least(&self) -> &'static str {
+        if self.skipped.is_empty() && !self.capped {
+            ""
+        } else {
+            "\u{2265}"
+        }
+    }
 }
 
 pub(super) async fn page(
@@ -151,6 +192,7 @@ pub(super) async fn page(
     shell: Shell,
     Query(filter): Query<ExpiryFilter>,
 ) -> PageResult {
+    let filter = filter.known();
     let shell = shell.at(Section::Expiry);
     let loaded = match load(&state, &session, &filter.vault).await {
         Ok(l) => l,
@@ -195,35 +237,46 @@ pub(super) async fn page(
     let groups = Group::ALL
         .iter()
         .enumerate()
-        .map(|(idx, g)| GroupView {
-            group: *g,
-            count: counts[idx],
-            url: format!(
+        .map(|(idx, g)| {
+            let url = format!(
                 "/expiry?{}",
                 ExpiryFilter {
                     group: g.slug().to_owned(),
                     ..filter.clone()
                 }
                 .query()
-            ),
-            rows: items
-                .iter()
-                .filter(|i| i.group(now) == *g)
-                .map(|i| RowView {
-                    vault: i.vault.clone(),
-                    kind: i.kind,
-                    name: i.name.clone(),
-                    enabled: i.enabled,
-                    expires: i.expires_text(),
-                    note: i.expires_note(now),
-                    owner: crate::owner::Display::of_owner(i.owner()),
-                    tags: i.tags_text(),
-                })
-                .collect(),
+            );
+            let all: Vec<&Item> = items.iter().filter(|i| i.group(now) == *g).collect();
+            let disabled = all.iter().filter(|i| !i.enabled).count();
+            let (rows, pager) =
+                group_rows(all, filter.group == g.slug(), filter.page, "items", |p| {
+                    format!("{url}&page={p}")
+                });
+            GroupView {
+                group: *g,
+                count: counts[idx],
+                disabled,
+                rows: rows
+                    .into_iter()
+                    .map(|i| RowView {
+                        vault: i.vault.clone(),
+                        kind: i.kind,
+                        name: i.name.clone(),
+                        enabled: i.enabled,
+                        expires: i.expires_text(),
+                        note: i.expires_note(now),
+                        owner: crate::owner::Display::of_owner(i.owner()),
+                        tags: i.tags_text(),
+                    })
+                    .collect(),
+                pager,
+                url,
+            }
         })
         .collect();
     Ok(render(&ExpiryPage {
         csv_url: format!("/expiry.csv?{}", filter.query()),
+        all_url: (!filter.group.is_empty()).then(|| format!("/expiry?{}", any_group.query())),
         shell,
         groups,
         failed,
@@ -245,6 +298,7 @@ pub(super) async fn csv(
     shell: Shell,
     Query(filter): Query<ExpiryFilter>,
 ) -> PageResult {
+    let filter = filter.known();
     let loaded = match load(&state, &session, &filter.vault).await {
         Ok(l) => l,
         Err(e) => {

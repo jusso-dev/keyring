@@ -174,7 +174,7 @@ impl PasswordPolicy {
     pub fn describe(&self) -> String {
         let mut needs: Vec<String> = Vec::new();
         if let Some(n) = self.min {
-            needs.push(format!("at least {n} characters"));
+            needs.push(format!("at least {}", crate::text::count(n, "character")));
         }
         needs.extend(self.classes().map(|(_, what, _)| what.to_owned()));
         let mut parts = Vec::new();
@@ -276,7 +276,7 @@ impl PasswordPolicy {
         if let Some(n) = self.min
             && length < n
         {
-            needs.push(format!("at least {n} characters"));
+            needs.push(format!("at least {}", crate::text::count(n, "character")));
         }
         for (on, ok, what) in [
             (self.upper, has_upper, "an upper case letter"),
@@ -536,6 +536,8 @@ mod tests {
             assert_eq!(check("common", v).as_deref(), Some(msg), "{v}");
         }
         assert_eq!(check("common", "password "), None, "compared whole");
+        // \u{170} ends in the same byte as `p`, and is another letter.
+        assert_eq!(check("common", "\u{170}assword"), None);
         assert_eq!(check("common", "correct horse battery staple"), None);
         // Every rule is reported, the list last.
         assert_eq!(

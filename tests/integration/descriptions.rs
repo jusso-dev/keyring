@@ -599,3 +599,50 @@ async fn a_note_of_only_spaces_can_be_cleared() {
     let tags = w.kv.state.current("db").unwrap().tags;
     assert!(!tags.contains_key("description"), "{tags:?}");
 }
+
+/// Somebody else saves first. The form comes back as the item is now, with
+/// what was typed beside it, and saves when it is sent again.
+#[tokio::test]
+async fn an_outdated_details_form_keeps_what_was_typed() {
+    let w = crate::hardening::seeded().await;
+    for (kind, name, noun) in [
+        ("certificates", "web-tls", "certificate"),
+        ("keys", "app-key", "key"),
+    ] {
+        let path = format!("/v/kv-test/{kind}/{name}/details");
+        let stamp = |html: &str| {
+            let of = |f: &str| hidden_value(html, f).unwrap();
+            (of("version"), of("updated"))
+        };
+        let send = async |(version, updated): &(String, String), note: &str, reveal: &str| {
+            let fields = [
+                ("version", version.as_str()),
+                ("updated", updated),
+                ("description", note),
+                ("tag-rows", "1"),
+                ("reveal", reveal),
+            ];
+            w.post(&path, &fields).await
+        };
+        let seen = stamp(&w.page(&path).await.1);
+        let res = send(&seen, "Theirs", "").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{kind}");
+        let res = send(&seen, "Mine", "copy-only").await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{kind}");
+        let html = body_text(res).await;
+        assert!(
+            html.contains(&format!("This {noun} changed since you opened it")),
+            "{html}"
+        );
+        let had = |what: &str, v: &str| {
+            html.contains(&format!("<dt>{what}</dt><dd class=\"note\">{v}</dd>"))
+        };
+        assert!(had("Description", "Mine"), "{html}");
+        // Only a certificate's form has a limit.
+        assert_eq!(had("Reveal limit", "Copy only"), kind == "certificates");
+        assert!(html.contains(">Theirs</textarea>"), "{html}");
+        crate::accessibility::page_basics(&html, "an outdated form");
+        let res = send(&stamp(&html), "Mine", "").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{kind}");
+    }
+}

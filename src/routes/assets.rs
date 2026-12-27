@@ -37,7 +37,7 @@ fn asset(name: &'static str, mime: &'static str, body: &'static str) -> Asset {
     }
 }
 
-static ASSETS: LazyLock<[Asset; 7]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 8]> = LazyLock::new(|| {
     [
         asset(
             "style.css",
@@ -68,6 +68,11 @@ static ASSETS: LazyLock<[Asset; 7]> = LazyLock::new(|| {
             "share.js",
             "text/javascript; charset=utf-8",
             include_str!("../../static/share.js"),
+        ),
+        asset(
+            "filter.js",
+            "text/javascript; charset=utf-8",
+            include_str!("../../static/filter.js"),
         ),
         asset(
             "behaviors.js",

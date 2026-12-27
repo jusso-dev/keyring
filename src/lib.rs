@@ -28,7 +28,11 @@ pub mod routes;
 pub mod secret;
 pub(crate) mod secret_types;
 pub mod serve;
+pub mod settings;
 pub mod telemetry;
+#[cfg(test)]
+mod test_rng;
+pub(crate) mod text;
 pub mod x509;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -72,6 +76,11 @@ pub struct AppState {
     ///
     /// [`Limits::STANDARD`]: crate::azure::fanout::Limits::STANDARD
     pub fanout: azure::fanout::Limits,
+    /// Longest any request may take. Always `routes::headers`' own limit
+    /// outside tests.
+    pub request_limit: std::time::Duration,
+    /// Set by `main` once it is asked to stop.
+    pub stopping: serve::Stopping,
     /// Sends Keyring's own audit events to Log Analytics, when set.
     pub audit_sink: Option<Arc<AuditSink>>,
     /// Sends email through Azure Communication Services, when set.
@@ -241,12 +250,14 @@ impl AppState {
             oidc: Arc::new(oidc),
             azure,
             fanout: azure::fanout::Limits::STANDARD,
+            request_limit: routes::headers::REQUEST_TIMEOUT,
             sealer: Arc::new(Sealer::new(&config.session_secret, "login")),
             flash_sealer: Arc::new(Sealer::new(&config.session_secret, "flash")),
             cookies: CookieOptions {
                 secure: config.is_https(),
             },
             csp,
+            stopping: serve::Stopping::default(),
             audit_observer,
             picker_limits: Arc::new(Mutex::new(notify::rate::BoundedWindowMap::new(
                 routes::share::PICKER_MAX_SESSIONS,

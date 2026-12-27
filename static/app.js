@@ -17,68 +17,6 @@
     }, 100);
   }
 
-  // Filter table rows as you type. The form still works without JS: it
-  // submits and the server filters. Only rows on this page are filtered.
-  function liveFilter(form) {
-    var table = document.getElementById(form.getAttribute("data-live-filter"));
-    var input = form.querySelector('input[type="search"]');
-    if (!table || !input) {
-      return;
-    }
-    var wrap = table.parentNode;
-    var empty = wrap.nextElementSibling;
-    if (empty && !empty.hasAttribute("data-live-filter-empty")) {
-      empty = null;
-    }
-    // The empty message stays blank until it is needed, so it is spoken
-    // once when the count reaches zero.
-    var emptyText = "";
-    if (empty) {
-      emptyText = empty.textContent;
-      empty.textContent = "";
-    }
-    var paged = !!(wrap.parentNode && wrap.parentNode.querySelector(".pager"));
-    var caption = table.querySelector("caption");
-    var plural = caption ? caption.textContent.trim().split(/\s+/)[0].toLowerCase() : "rows";
-    var rows = table.querySelectorAll("tbody tr[data-filter-text]");
-    var noun = rows.length === 1 ? plural.replace(/s$/, "") : plural;
-    // One quiet status line, spoken once typing pauses, not on every key.
-    var count = document.createElement("p");
-    count.className = "visually-hidden";
-    count.setAttribute("role", "status");
-    wrap.insertBefore(count, table);
-    var pause = null;
-    input.addEventListener("input", function () {
-      var q = input.value.trim().toLowerCase();
-      var shown = 0;
-      rows.forEach(function (row) {
-        var hit = row.getAttribute("data-filter-text").indexOf(q) !== -1;
-        row.hidden = !hit;
-        if (hit) {
-          shown += 1;
-        }
-      });
-      if (empty) {
-        empty.hidden = shown !== 0;
-        if (shown !== 0) {
-          empty.textContent = "";
-        }
-      }
-      clearTimeout(pause);
-      pause = setTimeout(function () {
-        // At zero only the visible message speaks.
-        count.textContent = q && shown !== 0
-          ? shown + " of " + rows.length + " " + noun + " on this page " +
-            (shown === 1 ? "matches." : "match.") +
-            (paged ? " Press Filter to search every page." : "")
-          : "";
-        if (empty && shown === 0) {
-          empty.textContent = emptyText;
-        }
-      }, 300);
-    });
-  }
-
   // A revealed secret: copy to clipboard, then after a delay clear the
   // clipboard (only if it still holds our value) and hide the value.
   function reveal(panel) {
@@ -119,7 +57,7 @@
       var clip = navigator.clipboard;
       var ours = clip.readText
         ? clip.readText().then(function (now) {
-            return now === value;
+            return now.replace(/\r\n/g, "\n") === value; // Windows keeps LF as CRLF.
           }, function () {
             return true;
           })
@@ -208,7 +146,7 @@
           say(status, "Copied. Keyring will try to clear the clipboard in " + delay + " seconds.");
         }, function () {
           pending--;
-          if (!gone) say(status, "Couldn't copy. Select the value and copy it yourself.");
+          if (!gone) say(status, "Couldn't copy. Let this page use the clipboard and try again, or select the value if it's shown.");
         });
         copyWait = copyWait.then(function () { return done; });
       });
@@ -310,6 +248,9 @@
     });
   }
 
+  // Signed out in another tab, with a value here that this page is to clear.
+  var staying = false;
+
   // Warn a few minutes before the idle sign-out, and offer more time.
   // Does nothing unless the page says how long the limit is.
   function idleNotice(body) {
@@ -320,69 +261,118 @@
     var lead = Math.min(300, Math.floor(limit / 5));
     var deadline = 0;
     var state = "";
-    var region = document.createElement("div");
-    region.className = "idle-status";
-    region.setAttribute("role", "status");
-    var box = document.createElement("div");
-    box.className = "notice notice-warn idle-notice";
-    var text = document.createElement("p");
-    var stay = document.createElement("button");
-    stay.type = "button";
+    var late = 0; // When it was first seen to be over.
+    function make(tag, attrs, inside) {
+      var el = document.createElement(tag);
+      Object.keys(attrs).forEach(function (a) { el.setAttribute(a, attrs[a]); });
+      if (inside) inside.appendChild(el);
+      return el;
+    }
+    var region = make("div", { "class": "idle-status", role: "status" });
+    var box = make("div", { "class": "notice notice-warn idle-notice" }, region);
+    var text = make("p", { tabindex: "-1" }, box);
+    var stay = make("button", { type: "button" }, box);
     stay.textContent = "Stay signed in";
-    box.appendChild(text);
-    box.appendChild(stay);
-    region.appendChild(box);
-    // Where focus goes once the notice closes, so it isn't lost. Outside the
-    // live region, so it is read once.
-    var done = document.createElement("p");
-    done.className = "visually-hidden";
-    done.setAttribute("tabindex", "-1");
+    // Says that the session goes on. When the button goes, focus goes back to
+    // where it came from, or here, and the page stays where it was scrolled to.
+    var done = make("p", { "class": "visually-hidden", role: "status", tabindex: "-1" });
+    var from = null;
+    stay.addEventListener("focus", function (e) { from = e.relatedTarget; });
+    function leaveButton() {
+      if (document.activeElement !== stay) return;
+      (from && document.contains(from) ? from : done).focus({ preventScroll: true });
+    }
     var main = document.getElementById("main") || body;
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
-    function reset() {
-      deadline = Date.now() + limit * 1000;
+    function reset(at) {
+      deadline = at + limit * 1000;
       state = "";
+      late = 0;
+      leaveButton();
       box.hidden = true;
       clearTimeout(text.keyringSay);
       text.textContent = "";
       done.textContent = "";
     }
-    function signedOut() {
+    // A page loaded in any tab keeps the session going. Each says when, and for
+    // which one: a tab signed out stays so when another signs in anew. One that
+    // was asleep is told late: count from then.
+    var mine = body.getAttribute("data-session");
+    var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
+    function used() {
+      reset(Date.now());
+      if (tabs) tabs.postMessage({ at: Date.now(), session: mine });
+    }
+    // Signed out in another tab: what is on this page, typed or shown, goes
+    // too. Keyring says whether it is so, which can take it a while.
+    function ended(waits) {
+      if (!waits.length || staying) return;
+      setTimeout(function () {
+        window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" }).then(function (res) {
+          if (!res.redirected && res.status !== 401) return ended(waits.slice(1));
+          if (!document.querySelector("[data-reveal]")) return window.location.replace("/auth/signed-out");
+          // Only this page can clear what was copied from it, and browsers let
+          // it once somebody is back here. So it hides the value and stays.
+          staying = true;
+          window.dispatchEvent(new window.Event("pagehide"));
+          signedOut("You have been signed out in another tab.");
+        }, function () { ended(waits.slice(1)); });
+      }, waits[0]);
+    }
+    document.addEventListener("submit", function (e) {
+      if (tabs && e.target.hasAttribute("data-signs-out")) tabs.postMessage({ out: true });
+    });
+    if (tabs) tabs.onmessage = function (e) {
+      if (e.data.out) ended([2000, 4000, 10000, 20000]);
+      else if (e.data.at + limit * 1000 > deadline && (state !== "out" || e.data.session === mine)) {
+        reset(e.data.at);
+        check();
+      }
+    };
+    // A download leaves its page open, and keeps the session going all the same.
+    function asked(e) {
+      var ours = e.type === "submit" || (e.target.closest && e.target.closest("a[href^='/']:not([href*='#'])"));
+      if (ours && state !== "out") setTimeout(used, 2000);
+    }
+    document.addEventListener("click", asked);
+    document.addEventListener("submit", asked);
+    function signedOut(why) {
+      document.dispatchEvent(new window.Event("keyring-signed-out")); // static/pins.js forgets its names.
+      if (document.activeElement === stay) text.focus();
       state = "out";
       stay.hidden = true;
       box.hidden = false;
-      say(text, "You have been signed out because nothing happened for a while. " +
-        "Reload the page to sign in again.");
+      say(text, (why || "You have been signed out because nothing happened for a while.") +
+        " Reload the page to sign in again.");
     }
-
     function check() {
       var left = deadline - Date.now();
       if (left <= 0 && state !== "out") {
-        signedOut();
+        // A tab that was asleep hears a moment later that another one kept the
+        // session going.
+        if (!late) setTimeout(check, 1000);
+        else if (Date.now() - late >= 1000) signedOut();
+        late = late || Date.now();
       } else if (left > 0 && left <= lead * 1000 && state === "") {
         state = "warned";
         stay.hidden = false;
         box.hidden = false;
-        var mins = Math.max(1, Math.round(left / 60000));
-        say(text, "You will be signed out in about " + mins +
-          (mins === 1 ? " minute" : " minutes") +
+        // The time and not how long is left, which this wouldn't keep up with.
+        var at = new Date(deadline).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        say(text, "You will be signed out at " + at +
           " because nothing has happened. Choose Stay signed in to keep working.");
       }
     }
 
-    function failed() {
-      say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
-    }
-
+    var failed = function () { say(text, "Couldn't reach Keyring. Choose Stay signed in to try again."); };
     stay.addEventListener("click", function () {
       window.fetch("/auth/keepalive", { credentials: "same-origin", cache: "no-store" })
         .then(function (res) {
           // An ended session is redirected to the sign-in page instead.
           if (res.status === 204) {
-            reset();
-            done.textContent = "You're still signed in.";
-            done.focus();
+            used();
+            say(done, "You're still signed in.");
           } else if (res.redirected || res.status === 401) {
             signedOut();
           } else {
@@ -391,7 +381,7 @@
         }, failed);
     });
 
-    reset();
+    used();
     setInterval(check, 15000);
     document.addEventListener("visibilitychange", check);
   }
@@ -403,25 +393,6 @@
   if (summary) {
     summary.focus();
   }
-
-  // A table wrapper is a tab stop, for keyboard scrolling, only while its
-  // table is wider than the box. Without this script every one is a stop.
-  var wraps = document.querySelectorAll("[data-table-wrap]");
-  var resizing = null;
-  function fit() {
-    wraps.forEach(function (w) {
-      if (w.scrollWidth > w.clientWidth) {
-        w.setAttribute("tabindex", "0");
-      } else {
-        w.removeAttribute("tabindex");
-      }
-    });
-  }
-  fit();
-  window.addEventListener("resize", function () {
-    clearTimeout(resizing);
-    resizing = setTimeout(fit, 150);
-  });
 
   // Characters left under a field with maxlength. Without the script the
   // line says the limit; the server checks it either way.
@@ -436,8 +407,21 @@
       box.addEventListener("input", show);
     }
   });
-  document.querySelectorAll("form[data-live-filter]").forEach(liveFilter);
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
   document.querySelectorAll("[data-reveal]").forEach(reveal);
+  // Back or Forward to a shown value would post its form, and read the secret,
+  // again. Once it is left, its place in the history is where Hide goes. No
+  // sooner, or Safari would reload it by posting to the new address. Safari
+  // has a place of its own for Forward by then: before it leaves, the page
+  // becomes one that was asked for, not posted, which leads to the secret too.
+  document.querySelectorAll("[data-hide-link]").forEach(function (link) {
+    function become(event, url) {
+      if (window.history) window.addEventListener(event, function () {
+        if (!staying) window.history.replaceState(null, "", url());
+      });
+    }
+    become("beforeunload", function () { return window.location.href; });
+    become("pagehide", function () { return link.href; });
+  });
   idleNotice(document.body);
 })();

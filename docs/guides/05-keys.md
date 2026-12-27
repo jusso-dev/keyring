@@ -20,7 +20,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 1. Select **Keys**.
 
-   "Keys never leave Key Vault. Keyring only shows their public parts." The list shows each key's status, description, owner, when it was created, when it expires and its tags.
+   "Keys never leave Key Vault. Keyring only shows their public parts." The list shows each key's status, description, owner, when it was created and when it expires. A narrow window leaves out the created date and the description. Open a key to see those and its tags. Links above the list count the expired, expiring and disabled ones, and **Search**, **Tag**, **Status** and **Owned by me** narrow it.
 
    ![The keys list.](../images/screenshots/keys-list.png)
 
@@ -28,15 +28,14 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 2. Select **Create a key**.
 
-3. Fill in **Name**, and **Description**, **Owner** and **Notify** if you like.
+3. Fill in **Name**, and pick the **Key type**. RSA 3072 is the recommended default. "EC keys are smaller and faster but can only sign."
 
-4. To change the defaults, open **Key type, operations, expiry and tags**:
+4. Change the rest if you like:
 
-   - **Key type**: RSA 3072 is the recommended default. "EC keys are smaller and faster but can only sign."
    - **Protect with a hardware security module (HSM)**: needs a Premium tier vault.
-   - **Allowed to**: leave all unticked for the usual set for the key type.
    - **Expires**: a date in UTC, or blank for no expiry.
-   - The **Tags** rows.
+   - **Description**, **Owner** and **Notify**, and the **Tags** rows.
+   - **Allowed to**: leave all unticked for the usual set for the key type.
 
 5. Select **Create key**.
 
@@ -46,7 +45,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 6. Open the key.
 
-   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. "Safe to share. The private key never leaves Key Vault."
+   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. "Safe to share. The private key never leaves Key Vault." A key given a start date in the portal or the CLI is marked **Not active yet** and shows **Active from** until that date.
 
    ![A key's page.](../images/screenshots/key-detail.png)
 
@@ -56,9 +55,9 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
    ![A key's rotation policy.](../images/screenshots/key-rotation.png)
 
-8. Under **Rotate**, pick **A number of days after each version is made** or **A number of days before each version expires**, and fill in **Rotate after or before** (days, at least 7).
+8. Under **Rotate**, pick **A number of days after each version is made** or **A number of days before each version expires**, and fill in **Number of days** (at least 7). Counting back does nothing for a key whose current version has no expiry date: rotate it once by hand, and the policy sets one on the new version.
 
-9. Fill in **Each version expires after** (days, at least 28, longer than the rotation period) and **Send a near-expiry event** (days before expiry, at least 7). "Every field is optional: leave one blank to turn that part off."
+9. Fill in **Each version expires after** (days, at least 28, longer than the rotation period) and **Send a near-expiry event** (days before expiry, at least 7). "Leave a field blank to turn that part off."
 
 10. Select **Save policy**.
 
@@ -68,15 +67,15 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 11. On the key's page, select **Rotate now**.
 
-    "Key Vault will make a new version of the key, and it becomes current." "Older versions stay, so data encrypted or signed with them can still be decrypted or verified." **Used by in the last 30 days** below lists what used the key lately.
+    "Key Vault will make a new version of the key, and it becomes current." "Older versions stay, so data encrypted or signed with them can still be decrypted or verified." For a key that is disabled the page says instead that the version it has stays disabled, and that the new one may be enabled. **Used by in the last 30 days** below lists what used the key lately.
 
 12. Select **Make a new version**.
 
-    Keyring says "Rotated" and the name, the new version, and "Older versions still work for decrypting and verifying."
+    Keyring says "Rotated" and the name, the new version, and "Older versions still work for decrypting and verifying.", or for a key that was disabled, "The version before it is still disabled." The new version has an expiry date only if the rotation policy sets one. To add one, tick the key on the list and use **Set expiry date** under **With selected**.
 
 ### Edit details, disable, delete
 
-13. **Edit details** changes the description, owner, notify and tags of the current version, with no new version. **Disable**, **Enable**, **Delete**, **Deleted keys** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)).
+13. **Edit details** changes the description, owner, notify and tags of the current version, with no new version. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted keys** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)).
 
 ## What Keyring deliberately can't do with keys
 
@@ -96,6 +95,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 | A deleted key has the name | "A deleted key called" the name "is still being kept. Recover it from deleted keys, or pick another name." |
 | Rotate before expiry with no expiry set | "Rotating before expiry counts back from expiry, so set an expiry too." |
 | Rotation too close to expiry | Key Vault needs at least 7 days between a rotation and the version's expiry, and the message says how many days to pick |
+| Somebody changed the policy after you opened the form | Nothing was saved, and the page says so. The form comes back as the policy is now, with a list of what yours had instead |
 | Key Vault refused the policy | "Key Vault didn't save the policy. Nothing was changed." with "Key Vault said:" and its message |
 | Permanently deleting a key | The confirmation adds "Anything encrypted with this key can never be decrypted again. Only do this if you're sure." |
 
@@ -115,7 +115,7 @@ Copying the public key writes nothing.
 
 | Problem | What to do |
 | --- | --- |
-| The rotation policy shows a near-expiry event you didn't set | Key Vault gives every new key a default policy (a notice 30 days before expiry). Keyring treats that as no policy set |
+| The Azure portal shows a near-expiry notice on a key that Keyring says has no rotation policy | Key Vault gives every new key a default policy (a notice 30 days before expiry). Keyring treats that as no policy set |
 | **Rotate now** is missing | The key belongs to a certificate. Renew the certificate instead |
 | Rotated, but an app still uses the old version | Apps that name a version keep using it. Apps that ask for the key by name get the new one |
 

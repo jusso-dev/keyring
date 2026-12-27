@@ -35,6 +35,11 @@ param identityPrincipalId string
 @maxValue(730)
 param retentionInDays int = 365
 
+@description('Days in all, with the archive after retentionInDays: up to 730, or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383 (3 to 12 years), as Azure takes them. Rows past it are gone, and lowering it deletes them.')
+@minValue(30)
+@maxValue(4383)
+param totalRetentionInDays int = retentionInDays
+
 param tags object = {}
 
 // The stream Keyring sends. `time` becomes TimeGenerated in the table.
@@ -94,7 +99,7 @@ resource table 'Microsoft.OperationalInsights/workspaces/tables@2022-10-01' = {
   properties: {
     plan: 'Analytics'
     retentionInDays: retentionInDays
-    totalRetentionInDays: retentionInDays
+    totalRetentionInDays: totalRetentionInDays
     schema: {
       name: 'KeyringAudit_CL'
       description: 'Keyring\'s own audit events, written by Keyring\'s managed identity. Actor columns name the person who acted.'

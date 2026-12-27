@@ -221,10 +221,16 @@ pub fn merge(
         Some(v) => {
             let max = crate::description::MAX_TAGS;
             if !out.contains_key(name) && out.len() >= max {
-                return Err(format!(
-                    "This already has {} tags, the most Key Vault allows, and the {name} tag would be one more. Remove a tag first, or leave this empty.",
-                    out.len()
-                ));
+                return Err(if out.len() == max {
+                    format!(
+                        "This already has {max} tags, the most Key Vault allows, and the {name} tag would be one more. Remove a tag first, or leave this empty."
+                    )
+                } else {
+                    format!(
+                        "With the {name} tag this would have {} tags, and Key Vault allows {max}. Remove some first.",
+                        out.len() + 1
+                    )
+                });
             }
             out.insert(name.to_owned(), v.to_owned());
         }
@@ -363,6 +369,11 @@ impl OfItem {
         Display::of(&self.notify)
     }
 
+    /// The "No owner" filter: nobody is named to look after it.
+    pub fn is_ownerless(&self) -> bool {
+        self.owner.is_empty()
+    }
+
     /// The "Owned by me" filter: `upn` from the verified session. No UPN
     /// matches nothing.
     pub fn names(&self, upn: Option<&str>) -> bool {
@@ -456,7 +467,8 @@ impl Display {
     /// An owner holds one address, so a comma makes it odd too.
     pub fn of_owner(value: &str) -> Self {
         let mut d = Self::of(value);
-        if d.entries.len() > 1 {
+        // Even one with nothing after it: nobody is emailed, or found, by that.
+        if !d.is_empty() && value.contains(',') {
             d = Self {
                 entries: vec![Shown::Text(value.trim().to_owned())],
                 odd: true,
@@ -517,8 +529,8 @@ pub fn vault_display(tags: &BTreeMap<String, String>) -> Display {
 pub struct Fields {
     pub owner: String,
     pub notify: String,
-    /// The stored value isn't what Keyring would write, and is shown as it
-    /// is with a note.
+    /// The stored value holds something other than plain addresses, and is
+    /// shown as it is with a note.
     pub owner_odd: bool,
     pub notify_odd: bool,
 }
@@ -553,14 +565,15 @@ impl Fields {
     }
 }
 
-/// A stored owner Keyring wouldn't have written: not one plain address.
+/// A stored owner that isn't one plain address. One written another way
+/// (`Alex@EXAMPLE.com`) is, so there is nothing to say about it.
 fn odd_owner(v: &str) -> bool {
-    !v.is_empty() && clean_owner(v, Rules::OFF).ok().flatten().as_deref() != Some(v)
+    !v.is_empty() && !matches!(clean_owner(v, Rules::OFF), Ok(Some(_)))
 }
 
-/// A stored notify list Keyring wouldn't have written.
+/// A stored notify list that isn't plain addresses separated by commas.
 fn odd_notify(v: &str) -> bool {
-    !v.is_empty() && clean_notify(v, Rules::OFF).ok().flatten().as_deref() != Some(v)
+    !v.is_empty() && !matches!(clean_notify(v, Rules::OFF), Ok(Some(_)))
 }
 
 fn unique<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<Address> {
@@ -578,6 +591,16 @@ fn unique<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_single_owner_fits_a_cell() {
+        let ann = "ann@example.com";
+        assert!(Display::of(ann).fits(ann.len()));
+        assert!(!Display::of(ann).fits(ann.len() - 1));
+        assert!(!Display::of("ann@example.com, bo@example.com").fits(100));
+        assert!(Display::of("").fits(0), "nothing to show");
+        assert!(Display::of("platform").fits(100));
+    }
 
     fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
@@ -882,20 +905,23 @@ mod tests {
     }
 
     #[test]
-    fn fields_note_values_keyring_would_not_write() {
+    fn fields_note_what_isnt_a_plain_address() {
         let f = Fields::of(&tags(&[
             ("owner", "alex@example.com"),
             ("notify", "a@example.com, b@example.com"),
         ]));
         assert!(!f.owner_odd && !f.notify_odd);
-        let cur = tags(&[
+        // Keyring would write these another way, but the note would be wrong.
+        let f = Fields::of(&tags(&[
             ("owner", "Alex@EXAMPLE.com"),
             ("notify", "a@example.com,b@example.com"),
-        ]);
+        ]));
+        assert!(!f.owner_odd && !f.notify_odd);
+        let cur = tags(&[("owner", "Payments Team"), ("notify", "a@example.com; b")]);
         let f = Fields::of(&cur);
         assert!(f.owner_odd && f.notify_odd);
         // Left alone on a refused post, the note stays; changed, it goes.
-        let f = Fields::posted(post("Alex@EXAMPLE.com", "x"), &cur);
+        let f = Fields::posted(post("Payments Team", "x"), &cur);
         assert!(f.owner_odd && !f.notify_odd);
         assert_eq!(f.notify, "x");
     }

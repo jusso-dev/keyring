@@ -14,6 +14,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::auth::assertion::Credential;
 use crate::auth::crypto::random_token;
@@ -54,6 +55,11 @@ pub struct PendingLogin {
     /// that, so a second refusal shows a page instead of looping.
     #[serde(default)]
     pub mfa: bool,
+    /// Which service's challenge it asks Entra to meet, if one's: see
+    /// [`super::session::challenge_tag`]. One that comes back after that would
+    /// only come back again.
+    #[serde(default)]
+    pub asked: Option<String>,
 }
 
 /// Written by hand so state, nonce and the PKCE verifier never print.
@@ -72,6 +78,9 @@ impl std::fmt::Debug for PendingLogin {
 pub enum SignInError {
     /// Couldn't reach Entra ID or read its answer.
     Unreachable(String),
+    /// Keyring couldn't get the credential it proves itself with. Entra wasn't
+    /// asked.
+    OwnIdentity(String),
     /// Entra sent back an error, for example the user cancelled or consent is needed.
     Provider { code: String, codes: Vec<u64> },
     /// The browser's side of the sign-in didn't match: no login cookie, an
@@ -87,6 +96,7 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable(m) => write!(f, "identity provider unreachable: {m}"),
+            Self::OwnIdentity(m) => write!(f, "no credential of Keyring's own: {m}"),
             Self::Provider { code, codes } => {
                 write!(f, "identity provider returned {code} {codes:?}")
             }
@@ -168,15 +178,18 @@ const MAX_METADATA_BYTES: usize = 1024 * 1024;
 
 /// A response body, read a chunk at a time and given up on as soon as it
 /// passes `max` bytes, so a misbehaving endpoint can't make Keyring hold a
-/// huge body in memory. `None` when it was too large.
+/// huge body in memory. `None` when it was too large. Overwritten when it is
+/// dropped.
 async fn read_capped(
     mut res: reqwest::Response,
     max: usize,
-) -> Result<Option<Vec<u8>>, reqwest::Error> {
+) -> Result<Option<Zeroizing<Vec<u8>>>, reqwest::Error> {
     if res.content_length().is_some_and(|n| n > max as u64) {
         return Ok(None);
     }
-    let mut body = Vec::new();
+    // Room for all of it at once: a copy left behind as it grew wouldn't be
+    // overwritten, and it may hold tokens.
+    let mut body = Zeroizing::new(Vec::with_capacity(max));
     while let Some(chunk) = res.chunk().await? {
         if body.len() + chunk.len() > max {
             return Ok(None);
@@ -266,8 +279,19 @@ impl Oidc {
             return Ok(doc);
         }
         // One fetch at a time. Whoever waited checks again, since the one
-        // before may have just fetched it.
-        let _guard = self.fetching.lock().await;
+        // before may have just fetched it. A copy that is only old will do
+        // meanwhile.
+        let _guard = match self.fetching.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let c = self.metadata.read().await;
+                if let Some((_, doc)) = c.good.as_ref().filter(|_| !c.stale) {
+                    return Ok(doc.clone());
+                }
+                drop(c);
+                self.fetching.lock().await
+            }
+        };
         if let Some(doc) = self.cached().await {
             return Ok(doc);
         }
@@ -307,7 +331,7 @@ impl Oidc {
 
     /// GET a JSON document: discovery or the key set. Only the status, not
     /// the body, goes in an error.
-    async fn get_json(&self, url: &str, what: &str) -> Result<Vec<u8>, DiscoveryError> {
+    async fn get_json(&self, url: &str, what: &str) -> Result<Zeroizing<Vec<u8>>, DiscoveryError> {
         let res = self
             .http
             .get(url)
@@ -457,6 +481,7 @@ impl Oidc {
                 unsaved,
                 step_up: step_up.is_some(),
                 mfa,
+                asked: None,
             },
         ))
     }
@@ -563,7 +588,7 @@ impl Oidc {
             .credential
             .form_fields()
             .await
-            .map_err(|e| SignInError::Unreachable(e.to_string()))?;
+            .map_err(|e| SignInError::OwnIdentity(e.to_string()))?;
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -601,7 +626,7 @@ impl Oidc {
         // are kept. Never the rest of the body.
         match serde_json::from_slice::<TokenErrorResponse>(&body) {
             Ok(r) => Err(SignInError::Provider {
-                code: safe_code(&r.error),
+                code: safe_code(entra::error_of(status, &r.error)),
                 codes: if r.error_codes.is_empty() {
                     aadsts_code(r.error_description.as_deref())
                         .into_iter()
@@ -619,20 +644,25 @@ impl Oidc {
     /// The tenant's published signing key with this `kid`, from the same
     /// cached key set sign-in uses. With `refetch`, a key that isn't in
     /// the cache marks it out of date and fetches the keys once more, as
-    /// sign-in does on a key rollover. `None` when there is no such key or
-    /// the keys can't be fetched.
-    pub async fn signing_key(&self, kid: &str, refetch: bool) -> Option<Jwk> {
-        let doc = self.metadata().await.ok()?;
+    /// sign-in does on a key rollover. `Ok(None)` when the tenant publishes
+    /// no such key; an error when Keyring can't tell, because the last
+    /// fetch of the keys failed.
+    pub async fn signing_key(&self, kid: &str, refetch: bool) -> Result<Option<Jwk>, SignInError> {
+        if refetch {
+            tracing::info!("webhook token signed with an unknown key; refetching signing keys");
+            self.forget_metadata().await;
+        }
+        let doc = self.metadata().await?;
         if let Some(k) = doc.jwks.find(kid) {
-            return Some(k.clone());
+            return Ok(Some(k.clone()));
         }
-        if !refetch {
-            return None;
+        // An old copy, kept because fetching a new one failed.
+        if self.metadata.read().await.failed_at.is_some() {
+            return Err(SignInError::Unreachable(
+                "the signing keys couldn't be refreshed".into(),
+            ));
         }
-        tracing::info!("webhook token signed with an unknown key; refetching signing keys");
-        self.forget_metadata().await;
-        let fresh = self.metadata().await.ok()?;
-        fresh.jwks.find(kid).cloned()
+        Ok(None)
     }
 
     /// Entra's sign-out URL, which sends the browser back to us afterwards.
@@ -742,6 +772,7 @@ mod tests {
             unsaved: false,
             step_up: false,
             mfa: false,
+            asked: None,
         };
         let out = format!("{p:?}");
         for hidden in ["state-value", "nonce-value", "verifier-value"] {

@@ -7,6 +7,7 @@ use base64::Engine;
 use support::{Part, body_text, hidden_value, location};
 
 const PLAIN: &[u8] = include_bytes!("../fixtures/test-plain.pfx");
+const NO_KEY: &[u8] = include_bytes!("../fixtures/test-nokey.pfx");
 const ENCRYPTED: &[u8] = include_bytes!("../fixtures/test-encrypted.pfx");
 const BUNDLE: &str = include_str!("../fixtures/test-bundle.pem");
 const CERT: &str = include_str!("../fixtures/test-cert.pem");
@@ -36,6 +37,35 @@ async fn preview(
     (status, body_text(res).await)
 }
 
+/// The preview says when a certificate can't be used now, whichever end of
+/// its dates that is.
+#[tokio::test]
+async fn the_preview_says_when_a_certificate_isnt_valid_now() {
+    const DAY: i64 = 86_400;
+    let now = support::now_unix();
+    let expired = "This certificate has already expired.";
+    let early = "This certificate isn't valid yet.";
+    for (from, to, says) in [
+        (now - 20 * DAY, now - DAY, Some(expired)),
+        (now + 9 * DAY, now + 90 * DAY, Some(early)),
+        (now - DAY, now + 90 * DAY, None),
+    ] {
+        let der = support::dated_cert(BUNDLE, from, to).unwrap();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let key = &BUNDLE[BUNDLE.find("-----BEGIN PRIVATE KEY").unwrap()..];
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n{key}");
+        let w = support::world().await;
+        let (status, html) = preview(&w, pem.as_bytes(), "web.pem", &[]).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("CN=keyring.test"), "{html}");
+        for notice in [expired, early] {
+            assert_eq!(html.contains(notice), says == Some(notice), "{html}");
+        }
+        let starts = format!("before {} may", keyring::dates::format_datetime(from));
+        assert_eq!(html.contains(&starts), says == Some(early), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn pfx_with_password_previews_then_imports() {
     let w = support::world().await;
@@ -55,7 +85,7 @@ async fn pfx_with_password_previews_then_imports() {
         html.contains("CN=keyring.test"),
         "subject shown before confirming"
     );
-    assert!(html.contains("Valid until"));
+    assert!(html.contains("<dt>Expires</dt>"));
     assert!(html.contains("Nothing has been saved yet"));
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
     // The file and password never come back to the browser.
@@ -92,7 +122,8 @@ async fn pfx_with_password_previews_then_imports() {
             &[("upload_id", &id)],
         )
         .await;
-    assert_eq!(res.status(), StatusCode::GONE);
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -117,6 +148,27 @@ async fn pfx_without_readable_certs_still_imports() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
+/// The button pressed twice: the second time isn't told to upload the file
+/// again, which would add another version.
+#[tokio::test]
+async fn an_upload_confirmed_twice_says_it_was_sent() {
+    let w = support::world().await;
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("This form was sent already"), "{html}");
+    assert!(html.contains("href=\"/v/kv-test/certificates\""), "{html}");
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
+    // One that Keyring never held, or holds no longer, has to come again.
+    let res = w.post(confirm, &[("upload_id", "another")]).await;
+    assert_eq!(res.status(), StatusCode::GONE);
+}
+
 #[tokio::test]
 async fn pfx_without_password_omits_it() {
     let w = support::world().await;
@@ -133,8 +185,21 @@ async fn pfx_without_password_omits_it() {
 
 #[tokio::test]
 async fn pem_with_cert_and_key_imports() {
+    imports_as_the_bundle(BUNDLE).await;
+}
+
+/// Key Vault refuses Windows line ends, and the lines OpenSSL writes above
+/// each block, so neither is sent.
+#[tokio::test]
+async fn a_pem_from_windows_or_openssl_imports() {
+    let from_openssl = format!("Bag Attributes\n    localKeyID: 01 00 00 00\n{BUNDLE}\n");
+    imports_as_the_bundle(&from_openssl).await;
+    imports_as_the_bundle(&from_openssl.replace('\n', "\r\n")).await;
+}
+
+async fn imports_as_the_bundle(pem: &str) {
     let w = support::world().await;
-    let (status, html) = preview(&w, BUNDLE.as_bytes(), "web.pem", &[]).await;
+    let (status, html) = preview(&w, pem.as_bytes(), "web.pem", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("CN=keyring.test"));
     assert!(!html.contains("PRIVATE KEY"));
@@ -167,7 +232,10 @@ async fn bad_files_get_plain_errors() {
             "x.pfx",
             "can&#39;t read this file",
         ),
-        (b"".as_slice(), "empty.pfx", "Choose a file"),
+        (NO_KEY, "public.pfx", "has no private key in it"),
+        (b"".as_slice(), "empty.pfx", "That file is empty"),
+        // What a browser sends when no file was picked.
+        (b"".as_slice(), "", "Choose a file"),
     ] {
         let (status, html) = preview(&w, bytes, file_name, &[]).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{file_name}");
@@ -183,6 +251,20 @@ async fn bad_files_get_plain_errors() {
         assert!(html.contains("KB"));
     }
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
+}
+
+/// Which of two files was meant can't be told, so neither is kept.
+#[tokio::test]
+async fn a_second_file_is_refused() {
+    let w = support::world().await;
+    let second = [Part::File("file", "b.pfx", PLAIN)];
+    let (status, html) = preview(&w, PLAIN, "a.pfx", &second).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("The upload didn&#39;t come through"),
+        "{html}"
+    );
+    assert!(hidden_value(&html, "upload_id").is_none(), "nothing kept");
 }
 
 #[tokio::test]
@@ -328,6 +410,45 @@ async fn oversized_upload_with_a_forged_token_reaches_nothing() {
     assert!(w.kv.state.log.lock().unwrap().is_empty());
 }
 
+/// A certificate needs a secret and a key of its own name, so it can't take
+/// the name of one that is there, or that is deleted and still kept.
+#[tokio::test]
+async fn a_name_a_plain_secret_or_key_has_isnt_free_for_a_certificate() {
+    let w = support::world().await;
+    let kv = &w.kv.state;
+    kv.put("a-secret", "v");
+    kv.put("old-secret", "v");
+    kv.soft_delete("old-secret");
+    kv.add_key_with("a-key", "RSA", |_| {});
+    for name in ["a-secret", "old-secret", "a-key"] {
+        let why = "one of those may have it already";
+        let (status, html) = preview(&w, PLAIN, "web.pfx", &[Part::Text("name", name)]).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        let id = hidden_value(&html, "upload_id").unwrap();
+        let confirm = "/v/kv-test/certificates/-/upload/confirm";
+        let res = w.post(confirm, &[("upload_id", &id)]).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{name}");
+        let html = support::body_text(res).await;
+        assert!(html.contains("Nothing was uploaded"), "{name}");
+        assert!(html.contains(why), "{name}");
+
+        let fields = [
+            ("name", name),
+            ("common_name", "app.example.com"),
+            ("validity_months", "12"),
+            ("issuer", "Self"),
+            ("key", "RSA-2048"),
+            ("format", "pfx"),
+            ("renewal", "auto"),
+            ("renew_days", "30"),
+        ];
+        let res = w.post("/v/kv-test/certificates/-/new", &fields).await;
+        assert_ne!(res.status(), StatusCode::SEE_OTHER, "{name}");
+        assert!(support::body_text(res).await.contains(why), "{name}");
+    }
+    assert!(kv.certs.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn uploading_onto_an_existing_name_says_so() {
     let w = support::world().await;
@@ -446,6 +567,89 @@ async fn opening_the_form_or_starting_again_forgets_the_file() {
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
 }
 
+/// "Start again", on a check page that was left open, says that nothing was
+/// uploaded only when nothing was.
+#[tokio::test]
+async fn starting_again_after_an_upload_does_not_deny_it() {
+    let w = support::world().await;
+    let start_again = async || {
+        let res = w.post("/v/kv-test/certificates/-/upload/cancel", &[]).await;
+        w.landed(res).await
+    };
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let said = start_again().await;
+    assert!(said.contains("Nothing was uploaded."), "{said}");
+
+    let (_, html2) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert_ne!(html, html2);
+    let id = hidden_value(&html2, "upload_id").unwrap();
+    w.post(
+        "/v/kv-test/certificates/-/upload/confirm",
+        &[("upload_id", &id)],
+    )
+    .await;
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
+    let said = start_again().await;
+    assert!(!said.contains("Nothing was uploaded."), "{said}");
+    assert!(
+        said.contains("look for the certificate in the list"),
+        "{said}"
+    );
+}
+
+/// What a certificate from a file takes away from the one it follows: Key
+/// Vault can't renew it, and its key may be readable where it wasn't, or not
+/// where it was.
+#[tokio::test]
+async fn the_check_page_says_what_the_upload_ends() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web", true, "UEZY");
+    let policy = |issuer: &str, action: &str, exportable: bool| {
+        let mut certs = w.kv.state.certs.lock().unwrap();
+        let p = &mut certs.get_mut("web").unwrap().policy;
+        p["issuer"]["name"] = issuer.into();
+        p["key_props"]["exportable"] = exportable.into();
+        p["lifetime_actions"] = serde_json::json!([{
+            "trigger": {"days_before_expiry": 30}, "action": {"action_type": action},
+        }]);
+    };
+    for (issuer, action, was, now, ends_renewal) in [
+        ("DigiCert-OV", "AutoRenew", true, true, true),
+        ("Self", "AutoRenew", false, false, true),
+        ("DigiCert-OV", "EmailContacts", false, true, false),
+        ("Unknown", "EmailContacts", true, false, false),
+    ] {
+        policy(issuer, action, was);
+        let mut parts = vec![
+            Part::File("file", "web.pfx", PLAIN),
+            Part::Text("name", "web"),
+            Part::Text("enabled", "on"),
+        ];
+        if now {
+            parts.push(Part::Text("exportable", "on"));
+        }
+        let res = w
+            .post_multipart("/v/kv-test/certificates/-/upload", &parts)
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        let case = format!("{issuer} {action} {was} {now}");
+        for (says, want) in [
+            (
+                "renews automatically now, and this upload ends that",
+                ends_renewal,
+            ),
+            (
+                "can't leave Key Vault now, and after this upload it can",
+                !was && now,
+            ),
+            ("now, and after this upload they can't", was && !now),
+        ] {
+            assert_eq!(html.contains(says), want, "{case}: {says}\n{html}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_forged_confirm_leaves_the_file_waiting() {
     let mut w = support::world().await;
@@ -547,7 +751,67 @@ async fn import_409_names_the_deleted_certificate() {
         .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     let html = body_text(res).await;
-    assert!(html.contains("A deleted certificate called web-tls can still be recovered"));
+    assert!(html.contains("A deleted certificate called web-tls is still being kept"));
+}
+
+/// Someone asked an issuer for the certificate in the portal, got it another
+/// way and uploads it. Key Vault refuses until the request has ended, which
+/// has nothing to do with deleted certificates.
+#[tokio::test]
+async fn import_409_for_a_request_in_progress_leads_to_it() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    let ask = |status: &str| {
+        w.kv.state
+            .certs
+            .lock()
+            .unwrap()
+            .get_mut("web-tls")
+            .unwrap()
+            .pending =
+            Some(serde_json::json!({"status": status, "issuer": {"name": "DigiCert-OV"}}));
+    };
+    ask("inProgress");
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(html.contains("Nothing was uploaded"), "{html}");
+    assert!(
+        html.contains("A request for web-tls hasn&#39;t finished"),
+        "{html}"
+    );
+    assert!(!html.contains("deleted"), "{html}");
+    assert!(
+        html.contains("href=\"/v/kv-test/certificates/web-tls\">See the certificate</a>"),
+        "{html}"
+    );
+    // A 409 with no request behind it isn't put down to one.
+    ask("cancelled");
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::POST,
+        "/import".into(),
+        409,
+        "Conflict",
+    ));
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("Key Vault won&#39;t take the name web-tls now"),
+        "{html}"
+    );
+    assert!(!html.contains("hasn&#39;t finished"), "{html}");
+    w.kv.state.fail_each.lock().unwrap().clear();
+    // Once it has ended the upload goes through.
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w.post(confirm, &[("upload_id", &id)]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
@@ -577,7 +841,7 @@ async fn busy_certificate_keeps_upload_until_issuance_finishes() {
     w.page("/v/kv-test/certificates/web-tls").await;
     assert_eq!(
         w.post(confirm, &fields).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::CONFLICT
     );
     assert!(w.kv.state.imports.lock().unwrap().is_empty());
     *w.kv.state.cert_extra.hold_self_signed.lock().unwrap() = false;
@@ -586,7 +850,10 @@ async fn busy_certificate_keeps_upload_until_issuance_finishes() {
         w.post(confirm, &fields).await.status(),
         StatusCode::SEE_OTHER
     );
-    assert_eq!(w.post(confirm, &fields).await.status(), StatusCode::GONE);
+    assert_eq!(
+        w.post(confirm, &fields).await.status(),
+        StatusCode::CONFLICT
+    );
     assert_eq!(w.kv.state.imports.lock().unwrap().len(), 1);
 }
 
@@ -625,6 +892,12 @@ async fn uploading_a_new_version_keeps_the_other_tags() {
     ];
     let (_, html) = preview(&w, PLAIN, "web.pfx", &extra).await;
     assert!(html.contains("keeps what it has now"), "{html}");
+    // What goes is named, with what it was. What stays isn't.
+    assert!(
+        html.contains("<dt>Replaces tag env</dt><dd class=\"note\">prod</dd>"),
+        "{html}"
+    );
+    assert!(!html.contains("Replaces owner"), "{html}");
     let id = hidden_value(&html, "upload_id").unwrap();
     w.post(
         "/v/kv-test/certificates/-/upload/confirm",
@@ -635,6 +908,54 @@ async fn uploading_a_new_version_keeps_the_other_tags() {
     let tags = &imports.last().expect("imported").body["tags"];
     assert_eq!(tags["owner"], "sam@example.com");
     assert_eq!(tags["env"], "test");
+}
+
+/// With no room for the tags it has and the new ones, nothing is uploaded
+/// and none are dropped without a word. The check page would only be a detour.
+#[tokio::test]
+async fn a_new_version_with_too_many_tags_to_keep_is_refused() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    let tags = (0..15).map(|i| (format!("t{i}"), "v".to_owned())).collect();
+    w.kv.state
+        .certs
+        .lock()
+        .unwrap()
+        .get_mut("web-tls")
+        .unwrap()
+        .versions[0]
+        .tags = tags;
+    let extra = [
+        Part::Text("tag-name-1", "one-more"),
+        Part::Text("tag-value-1", "v"),
+    ];
+    let (status, html) = preview(&w, PLAIN, "web.pfx", &extra).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("With the tags that web-tls has already, that makes 16."),
+        "{html}"
+    );
+    // The page that couldn't tell finds out when it is confirmed.
+    w.kv.state.fail_each.lock().unwrap().push((
+        axum::http::Method::GET,
+        "/certificates/web-tls".into(),
+        500,
+        "InternalServerError",
+    ));
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &extra).await;
+    w.kv.state.fail_each.lock().unwrap().clear();
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let form = [("upload_id", id.as_str())];
+    let res = w
+        .post("/v/kv-test/certificates/-/upload/confirm", &form)
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("would pass Key Vault&#39;s 15 tags"),
+        "{html}"
+    );
+    assert!(w.kv.state.imports.lock().unwrap().is_empty());
 }
 
 /// Disabling doesn't make a new version, but it is still a change.
@@ -657,4 +978,135 @@ async fn a_disable_since_the_check_page_is_not_undone() {
     // Checked again, the page says what it would do.
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
     assert!(html.contains("turns it back on"), "{html}");
+}
+
+/// A certificate with no key is the commonest wrong file. It is named for
+/// what it is, by its ending or by what's in it.
+#[tokio::test]
+async fn a_public_certificate_is_called_one() {
+    let w = support::world().await;
+    let der = support::pem_first_cert(CERT).unwrap();
+    for (file, name, public) in [
+        (&der[..], "web.cer", true),
+        (&der[..], "web.crt", true),
+        (&der[..], "web.pfx", true),
+        (&b"\x30\x03junk"[..], "web.cer", true),
+        (&b"\x30\x03junk"[..], "web.pfx", false),
+    ] {
+        let (status, html) = preview(&w, file, name, &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert_eq!(
+            html.contains("This is a public certificate only."),
+            public,
+            "{name} {}",
+            file.len()
+        );
+    }
+}
+
+/// Whether the name is taken is known, or said not to be. Never both.
+#[tokio::test]
+async fn an_unknown_name_is_said_only_when_it_couldnt_be_checked() {
+    let says = "check whether there's already a certificate called";
+    for (there, fails, unknown) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let w = support::world().await;
+        if there {
+            w.kv.state.add_cert("web-tls", true, "UEZY");
+        }
+        if fails {
+            *w.kv.state.fail_path.lock().unwrap() = Some("/certificates/web-tls".into());
+            *w.kv.state.fail.lock().unwrap() = Some((500, "InternalError"));
+        }
+        let (status, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert_eq!(html.contains(says), unknown, "{there} {fails}: {html}");
+    }
+}
+
+/// A request that isn't issued has nothing to replace, renew or turn on, and
+/// Key Vault takes no upload over one that is under way.
+#[tokio::test]
+async fn uploading_onto_a_request_says_what_it_is() {
+    let w = support::world().await;
+    w.kv.state
+        .cert_extra
+        .issuers
+        .lock()
+        .unwrap()
+        .push("CA".into());
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/new",
+            &[
+                ("name", "web-tls"),
+                ("common_name", "app.example.com"),
+                ("validity_months", "12"),
+                ("issuer", "CA"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(html.contains("web-tls is only a request so far"), "{html}");
+    for untrue in [
+        "already a certificate called",
+        "turns it back on",
+        "renews automatically now",
+    ] {
+        assert!(!html.contains(untrue), "{untrue}: {html}");
+    }
+    // Once the request has ended, the upload is what the name gets.
+    let ended = |op: Option<serde_json::Value>| {
+        w.kv.state
+            .certs
+            .lock()
+            .unwrap()
+            .get_mut("web-tls")
+            .unwrap()
+            .pending = op;
+    };
+    for op in [
+        None,
+        Some(serde_json::json!({"status": "failed", "issuer": {"name": "CA"}})),
+    ] {
+        ended(op);
+        let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+        assert!(
+            html.contains("No certificate was ever issued for web-tls."),
+            "{html}"
+        );
+        for untrue in [
+            "only a request so far",
+            "private key of web-tls",
+            "already a certificate called",
+        ] {
+            assert!(!html.contains(untrue), "{untrue}: {html}");
+        }
+    }
+}
+
+/// The certificate that the key belongs to is cut short, and the one that
+/// signed it is whole. That isn't a wrong key.
+#[tokio::test]
+async fn a_damaged_certificate_beside_a_whole_one_is_called_damaged() {
+    let w = support::world().await;
+    let (cert, key) = BUNDLE.split_at(BUNDLE.find("-----BEGIN PRIVATE KEY").unwrap());
+    let cut = cert.replacen("\nMII", "\nAAA", 1);
+    assert_ne!(cut, cert);
+    let ca = include_str!("../fixtures/demo-cert.pem");
+    let (status, html) = preview(&w, format!("{cut}{ca}{key}").as_bytes(), "web.pem", &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains("can&#39;t read the certificate in this PEM file"),
+        "{html}"
+    );
+    let (_, html) = preview(&w, format!("{ca}{key}").as_bytes(), "web.pem", &[]).await;
+    assert!(
+        html.contains("doesn&#39;t belong to its certificate"),
+        "{html}"
+    );
 }

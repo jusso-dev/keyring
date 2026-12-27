@@ -12,14 +12,20 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
-use crate::azure::secrets::{SecretItem, SetSecret, is_valid_version, now_ts};
+use crate::azure::secrets::{
+    ExpiryState, SecretItem, SetSecret, Timestamp, is_managed, is_valid_version, now_ts,
+};
 use crate::dates;
+use crate::reveal_limit::Limit;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::flash::{self, Flash};
-use crate::routes::secrets::{SecretRow, api, azure_problem, checked_name, current_vault};
+use crate::routes::lifecycle::Kind;
+use crate::routes::secrets::{
+    SecretRow, api, azure_problem, checked_name, current_vault, write_problem,
+};
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::vault_path;
+use crate::routes::vault_ctx::{no_such_secret, read_problem, vault_path};
 
 pub(crate) struct VersionRow {
     pub version: String,
@@ -27,12 +33,16 @@ pub(crate) struct VersionRow {
     pub created: String,
     pub enabled: bool,
     pub expires: String,
+    pub expired: bool,
     pub is_current: bool,
     pub content_type: String,
+    /// The stricter of its own reveal limit and the current version's, as a
+    /// reveal of it would go by.
+    pub limit: Limit,
 }
 
 impl VersionRow {
-    fn from_item(item: &SecretItem, is_current: bool) -> Self {
+    fn from_item(item: &SecretItem, current: Limit, is_current: bool, now: Timestamp) -> Self {
         let a = &item.attributes;
         let version = item.version().to_owned();
         Self {
@@ -41,8 +51,13 @@ impl VersionRow {
             created: a.created.map(dates::format_datetime).unwrap_or_default(),
             enabled: a.is_enabled(),
             expires: a.expires.map(dates::format_date).unwrap_or_default(),
+            expired: a.expiry_state(now) == ExpiryState::Expired,
             is_current,
-            content_type: super::type_shown(item.content_type.as_deref().unwrap_or_default()),
+            content_type: crate::secret_types::shown(
+                item.content_type.as_deref().unwrap_or_default(),
+            )
+            .to_owned(),
+            limit: current.max(crate::reveal_limit::of(item.tags())),
         }
     }
 }
@@ -77,15 +92,11 @@ async fn fetch_versions(
     vault: &str,
     name: &str,
 ) -> Result<(Shell, Vec<SecretItem>), Halt> {
+    let path = vault_path(vault, &format!("/secrets/{name}/versions"));
     match api(state, session, vault).versions(name).await {
         Ok(v) if !v.is_empty() => Ok((shell, v)),
-        Ok(_) => Err(PageError::new(shell, Problem::not_found()).into()),
-        Err(err) => Err(azure_problem(
-            shell,
-            &err,
-            Need::ReadSecrets,
-            &vault_path(vault, &format!("/secrets/{name}/versions")),
-        )),
+        Ok(_) => Err(no_such_secret(shell, &path)),
+        Err(err) => Err(azure_problem(shell, &err, Need::ReadSecrets, &path)),
     }
 }
 
@@ -101,7 +112,7 @@ pub(crate) async fn list(
     let versions = items
         .iter()
         .enumerate()
-        .map(|(i, item)| VersionRow::from_item(item, i == 0))
+        .map(|(i, item)| VersionRow::from_item(item, row.limit, i == 0, now))
         .collect();
     Ok(render(&VersionsPage {
         shell,
@@ -122,6 +133,9 @@ struct RollbackPage {
     current: VersionRow,
     /// The current expiry has passed, so the new version won't have one.
     expiry_dropped: bool,
+    /// The older version's reveal limit, when it is the stricter: it comes with
+    /// the value.
+    limit_added: &'static str,
     used_by: crate::routes::used_by::UsedBy,
 }
 
@@ -159,7 +173,7 @@ fn pick<'a>(
                 "That's already the current version",
                 "There's nothing to roll back to. Pick an older version from the list of versions.",
             )
-            .returning_to(&vault_path(vault, &format!("/secrets/{name}/versions"))),
+            .leading_to(&vault_path(vault, &format!("/secrets/{name}/versions")), "See its versions"),
         )
         .into()),
         // Key Vault won't hand out a disabled version's value.
@@ -170,7 +184,7 @@ fn pick<'a>(
                 "That version is disabled",
                 "Key Vault won't read the value of a disabled version, so Keyring can't copy it. Pick an enabled version.",
             )
-            .returning_to(&vault_path(vault, &format!("/secrets/{name}/versions"))),
+            .leading_to(&vault_path(vault, &format!("/secrets/{name}/versions")), "See its versions"),
         )
         .into()),
         Some(i) => Ok((shell, &items[i])),
@@ -199,16 +213,26 @@ pub(crate) async fn confirm(
         ),
     );
     let (shell, items) = fetched?;
-    if items.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&items) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, &vault, &name,
         ));
     }
     let (shell, target) = pick(&items, &q.version, shell, &vault, &name)?;
+    let shell = tags_fit(shell, &rolled_back_tags(&items, target), &vault, &name)?;
+    let now = now_ts();
     Ok(render(&RollbackPage {
         used_by,
-        target: VersionRow::from_item(target, false),
-        current: VersionRow::from_item(&items[0], true),
+        target: VersionRow::from_item(target, Limit::Open, false, now),
+        current: VersionRow::from_item(&items[0], Limit::Open, true, now),
+        limit_added: {
+            let old = crate::reveal_limit::of(target.tags());
+            if old > crate::reveal_limit::of(items[0].tags()) {
+                old.in_words()
+            } else {
+                ""
+            }
+        },
         expiry_dropped: items[0].attributes.expires.is_some()
             && carried_expiry(&items[0], now_ts()).is_none(),
         shell,
@@ -216,6 +240,43 @@ pub(crate) async fn confirm(
         name,
     })
     .into_response())
+}
+
+/// The tags that `target`, rolled back to, would have: the current version's,
+/// with the stricter `keyring-reveal` of the two. A rollback is never a way to
+/// drop the limit.
+fn rolled_back_tags(
+    items: &[SecretItem],
+    target: &SecretItem,
+) -> std::collections::BTreeMap<String, String> {
+    let tags = crate::reveal_limit::carry(items[0].tags(), target.tags());
+    crate::routes::reveal_limit::carry_current(tags, items)
+}
+
+/// Refuse a rollback that would take the secret past Key Vault's tags.
+fn tags_fit(
+    shell: Shell,
+    tags: &std::collections::BTreeMap<String, String>,
+    vault: &str,
+    name: &str,
+) -> Result<Shell, Halt> {
+    let max = crate::routes::secrets::form::MAX_TAGS;
+    if tags.len() <= max {
+        return Ok(shell);
+    }
+    crate::audit::refuse(crate::audit::Refusal::TagLimit);
+    Err(PageError::new(
+        shell,
+        Problem::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Too many tags",
+            format!(
+                "Keeping the reveal limit would take this secret past Key Vault's {max} tags. Remove one tag before rolling back."
+            ),
+        )
+        .leading_to(&vault_path(vault, &format!("/secrets/{name}/edit")), "Edit its tags"),
+    )
+    .into())
 }
 
 /// Step-up before a rollback. Comes back to the rollback's confirmation
@@ -263,9 +324,17 @@ pub(crate) async fn rollback(
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
     let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
-    let guard = crate::routes::vault_ctx::write_guard(&state, &shell, &vault, &name).await?;
+    let guard = crate::routes::vault_ctx::write_guard(
+        &state,
+        &session,
+        &shell,
+        Kind::Secret,
+        &vault,
+        &name,
+    )
+    .await?;
     let (shell, items) = fetch_versions(&state, &session, shell, &vault, &name).await?;
-    if items.iter().any(|v| v.managed == Some(true)) {
+    if is_managed(&items) {
         return Err(crate::routes::secrets::reveal::managed_problem(
             shell, &vault, &name,
         ));
@@ -281,14 +350,20 @@ pub(crate) async fn rollback(
                 "This secret changed since you opened it",
                 format!("Someone saved a new version of {name} after you opened the page, so nothing was rolled back. Check the versions again, then roll back if you still need to."),
             )
-            .returning_to(&back),
+            .leading_to(&back, "See its versions"),
         )
         .into());
     }
+    let tags = rolled_back_tags(&items, target);
+    // Before the value is read, for nothing.
+    let shell = tags_fit(shell, &tags, &vault, &name)?;
     let secrets = api(&state, &session, &vault);
     let old = match secrets.get_value(&name, Some(target.version())).await {
         Ok(b) => b,
-        Err(err) => return Err(azure_problem(shell, &err, Need::ReadSecrets, &back)),
+        Err(err) => {
+            let asked = Some(target.version());
+            return Err(read_problem(shell, &err, Need::ReadSecrets, &back, asked));
+        }
     };
     if old.item.managed.unwrap_or(false) {
         drop(old);
@@ -297,35 +372,13 @@ pub(crate) async fn rollback(
         ));
     }
     // The value isn't shown, so a rollback is allowed whatever the reveal
-    // limit. The new version takes the current version's tags, with the
-    // stricter `keyring-reveal` of the current version, the version
-    // restored from and what was just read, so a rollback is never a way
-    // to drop the limit.
-    let tags = crate::reveal_limit::carry(
-        &crate::reveal_limit::carry(items[0].tags(), target.tags()),
-        old.item.tags(),
-    );
-    // The new version takes the old value and content type. Enabled,
-    // dates and tags come from the current version, so rolling back a
-    // value doesn't also turn a disabled secret back on or bring back an
-    // old expiry date. The confirm page says so.
-    let tags = crate::routes::reveal_limit::carry_current(tags, &items);
-    if tags.len() > crate::routes::secrets::form::MAX_TAGS {
-        crate::audit::refuse(crate::audit::Refusal::TagLimit);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                "Too many tags",
-                format!(
-                    "Keeping the reveal limit would take this secret past Key Vault's {} tags. Remove one tag before rolling back.",
-                    crate::routes::secrets::form::MAX_TAGS
-                ),
-            )
-            .returning_to(&back),
-        )
-        .into());
-    }
+    // limit, and what was just read may have a stricter one. The new version
+    // takes the old value and content type. Enabled, dates and tags come from
+    // the current version, so rolling back a value doesn't also turn a disabled
+    // secret back on or bring back an old expiry date. The confirm page says so.
+    let tags = crate::reveal_limit::carry(&tags, old.item.tags());
+    let shell = tags_fit(shell, &tags, &vault, &name)?;
+    crate::routes::reveal_limit::note_change(items[0].tags(), &tags);
     let current = &items[0].attributes;
     let body = SetSecret {
         value: old.value,
@@ -356,6 +409,12 @@ pub(crate) async fn rollback(
             );
             Ok(res)
         }
-        Err(err) => Err(azure_problem(shell, &err, Need::ManageSecrets, &back)),
+        Err(err) => Err(write_problem(
+            shell,
+            &err,
+            Need::ManageSecrets,
+            &back,
+            &back,
+        )),
     }
 }

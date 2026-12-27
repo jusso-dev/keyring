@@ -1,5 +1,7 @@
 // Hand-written stand-ins for the parts of the browser that static/app.js,
-// static/pins.js, static/tags.js, static/share.js and static/behaviors.js use: a few DOM elements, a clock with timers, the clipboard and fetch.
+// static/filter.js, static/pins.js, static/tags.js, static/share.js and
+// static/behaviors.js use: a few DOM elements, a clock with timers, the
+// clipboard and fetch.
 // No packages. Only as much as the script needs.
 
 import fs from "node:fs";
@@ -8,6 +10,7 @@ import vm from "node:vm";
 const read = (name) => fs.readFileSync(new URL(`../../static/${name}`, import.meta.url), "utf8");
 const SCRIPTS = {
   "app.js": read("app.js"),
+  "filter.js": read("filter.js"),
   "pins.js": read("pins.js"),
   "tags.js": read("tags.js"),
   "share.js": read("share.js"),
@@ -71,6 +74,7 @@ export class Element {
     // Layout sizes, for the table wrapper. Tests set them by hand.
     this.scrollWidth = 0;
     this.clientWidth = 0;
+    this.scrollLeft = 0;
     this.texts = []; // Every textContent set, in order, for live region checks.
     this._text = "";
     for (const [k, v] of Object.entries(attrs)) {
@@ -169,6 +173,13 @@ export class Element {
     for (let n = other; n; n = n.parentNode) if (n === this) return true;
     return false;
   }
+  // One tag name is all that the scripts ask for in a list.
+  closest(tag) {
+    let el = this;
+    while (el && el.tagName !== tag) el = el.parentNode;
+    return el || null;
+  }
+
   querySelectorAll(sel) {
     const parts = sel.trim().split(/\s+/).map(parseCompound);
     const last = parts[parts.length - 1];
@@ -192,23 +203,31 @@ export class Element {
   }
   dispatch(type, extra = {}) {
     const event = { type, target: this, defaultPrevented: false, ...extra };
+    let stopped = false;
     event.preventDefault = () => {
       event.defaultPrevented = true;
     };
-    for (const fn of this.listeners[type] || []) fn(event);
+    event.stopImmediatePropagation = () => {
+      stopped = true;
+    };
+    for (const fn of this.listeners[type] || []) if (!stopped) fn(event);
     return event;
   }
   click() {
     return this.dispatch("click");
   }
-  focus() {
+  // `focused` keeps what each was asked with, such as `preventScroll`.
+  focus(opts) {
+    const from = this.ownerDocument.activeElement;
     this.ownerDocument.activeElement = this;
+    (this.ownerDocument.focused ||= []).push(opts);
+    this.dispatch("focus", { relatedTarget: from === this ? null : from });
   }
 }
 
 // A fake clock. Timers only run when the test moves time on, so a test can
 // also model a background tab, where the clock moves but timers don't fire.
-class Clock {
+export class Clock {
   constructor() {
     this.now = 1_000_000;
     this.timers = new Map();
@@ -267,9 +286,8 @@ export class Clipboard {
 // children)` makes an element. Then run app.js (or `script`) against it.
 export function page(
   build,
-  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", storage } = {},
+  { clipboard = new Clipboard(), body = {}, opener = null, fetch, script = "app.js", search = "", storage, tabs, clock = new Clock() } = {},
 ) {
-  const clock = new Clock();
   const doc = {
     activeElement: null,
     visibilityState: "visible",
@@ -286,6 +304,8 @@ export function page(
     querySelectorAll: (s) => bodyEl.querySelectorAll(s),
     addEventListener: Element.prototype.addEventListener,
     dispatch: Element.prototype.dispatch,
+    dispatchEvent: (e) => doc.dispatch(e.type),
+    contains: (el) => bodyEl.contains(el),
   });
   // `*` matches any element in the stub.
   const qsa = Element.prototype.querySelectorAll;
@@ -293,18 +313,32 @@ export function page(
     return s === "*" ? [...this.descendants()] : qsa.call(this, s);
   };
   const assigned = [];
+  const replaced = [];
   const fetches = [];
   const win = {
     listeners: {},
     opener,
     closed: false,
     localStorage: storage,
-    location: { origin: "https://keyring.example", assign: (u) => assigned.push(u) },
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    location: {
+      origin: "https://keyring.example",
+      href: `https://keyring.example/here${search}`,
+      search,
+      assign: (u) => assigned.push(u),
+      replace: (u) => assigned.push(u),
+    },
+    history: { replaceState: (state, title, url) => replaced.push(url) },
     close() {
       this.closed = true;
     },
     addEventListener: Element.prototype.addEventListener,
     dispatch: Element.prototype.dispatch,
+    dispatchEvent: (e) => win.dispatch(e.type),
   };
   if (fetch !== null) {
     win.fetch = (url, opts) => {
@@ -312,11 +346,36 @@ export function page(
       return (fetch || (() => Promise.resolve({ status: 204, redirected: false })))(url, opts);
     };
   }
+  // Other tabs of the same browser: pages given the same list. A message
+  // goes to every one but the sender. `asleep` holds a tab's messages.
+  if (tabs) {
+    win.BroadcastChannel = class {
+      constructor() {
+        tabs.push(this);
+        this.held = [];
+      }
+      postMessage(data) {
+        for (const t of tabs) if (t !== this) t.asleep ? t.held.push({ data }) : t.onmessage({ data });
+      }
+      wake() {
+        this.asleep = false;
+        for (const e of this.held.splice(0)) this.onmessage(e);
+      }
+    };
+  }
   const ctx = vm.createContext({
     document: doc,
     window: win,
     navigator: { clipboard },
-    Date: { now: () => clock.now },
+    // In UTC, so that what a test reads doesn't go by where it runs.
+    Date: class extends Date {
+      static now() {
+        return clock.now;
+      }
+      toLocaleTimeString() {
+        return this.toISOString().slice(11, 16);
+      }
+    },
     setTimeout: (fn, ms) => clock.add(fn, ms, false),
     clearTimeout: (id) => clock.clear(id),
     setInterval: (fn, ms) => clock.add(fn, ms, true),
@@ -324,7 +383,7 @@ export function page(
   });
   // `script` may be a list, run in order, as the page's deferred scripts are.
   for (const name of [].concat(script)) vm.runInContext(SCRIPTS[name], ctx, { filename: `static/${name}` });
-  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, fetches, h };
+  return { doc, win, main, body: bodyEl, clock, clipboard, assigned, replaced, fetches, h };
 }
 
 // Let promise callbacks run.

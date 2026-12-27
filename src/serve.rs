@@ -2,7 +2,14 @@
 //!
 //! Like `axum::serve`, plus limits on slow or greedy clients:
 //! - request headers must arrive within [`HEADER_READ_TIMEOUT`], so a client
-//!   trickling headers can't hold a connection open;
+//!   trickling headers, or sending nothing, can't hold a connection open;
+//! - a connection carries one request. Were it kept for the next one, the
+//!   limit above would close it after ten quiet seconds, and a proxy that
+//!   sent a request on it at that moment would show a gateway error in place
+//!   of the answer. App Service and Container Apps keep theirs for minutes,
+//!   with no setting for it. A new connection from the proxy beside it costs
+//!   nothing next to a call to Azure, and its place under the cap is free as
+//!   soon as the answer is sent;
 //! - at most [`MAX_CONNECTIONS`] connections are open at once. Past that,
 //!   new ones wait in the listen backlog instead of using up file handles;
 //! - a connection is asked to close after [`MAX_CONNECTION_AGE`], and is cut
@@ -36,6 +43,30 @@ pub const MAX_CONNECTION_AGE: Duration = Duration::from_secs(5 * 60);
 /// How long a closing connection gets to finish. Longer than the 90 second
 /// request limit, so a slow page in progress still completes.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(2 * 60);
+/// How often to log that connections can't be accepted, while it lasts.
+const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// Set once Keyring is asked to stop, so that work of many steps, such as an
+/// import, starts no more of them and can answer inside [`SHUTDOWN_GRACE`].
+#[derive(Clone, Default)]
+pub struct Stopping(Arc<watch::Sender<bool>>);
+
+impl Stopping {
+    pub fn begin(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn has_begun(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Until [`Self::begin`].
+    pub async fn wait(&self) {
+        let mut rx = self.0.subscribe();
+        // The sender is `self.0`, so it can't have gone.
+        let _ = rx.wait_for(|begun| *begun).await;
+    }
+}
 
 pub async fn serve(
     listener: TcpListener,
@@ -73,11 +104,14 @@ pub async fn serve_with(
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
+        .keep_alive(false)
         .max_buf_size(64 * 1024);
     let slots = Arc::new(Semaphore::new(limits.max_connections));
     // Flips to true when shutdown starts, telling every connection to close.
     let (stop_tx, stop_rx) = watch::channel(false);
     tokio::pin!(shutdown);
+    // When a refused connection was last logged, and how many since.
+    let (mut warned, mut failed) = (None::<tokio::time::Instant>, 0u32);
     loop {
         // Wait for a free slot before accepting, so extra clients queue in
         // the backlog rather than being accepted and dropped.
@@ -89,8 +123,14 @@ pub async fn serve_with(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(e) => {
-                    // Usually too many open files; back off briefly.
-                    tracing::warn!(error = %e, "accept failed");
+                    // Usually too many open files. Back off briefly, and say
+                    // so once a minute rather than at each try.
+                    failed += 1;
+                    if warned.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
+                        tracing::warn!(error = %e, tries = failed, "couldn't take a new connection");
+                        warned = Some(tokio::time::Instant::now());
+                        failed = 0;
+                    }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }

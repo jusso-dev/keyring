@@ -52,6 +52,26 @@ struct VaultList {
     selected: Option<String>,
     /// Suggestions for the tag filter, from every vault's tags.
     tag_options: Vec<String>,
+    /// What was typed to open isn't a vault's name.
+    bad_name: bool,
+}
+
+impl VaultList {
+    /// The vault that the menu is on. Azure's own spelling of a name may have
+    /// capitals that an address typed by hand didn't.
+    fn is_current(&self, v: &Vault) -> bool {
+        (self.selected.as_deref()).is_some_and(|s| s.eq_ignore_ascii_case(&v.name))
+    }
+}
+
+impl VaultList {
+    /// Some vault here keeps no audit log. One that sends it elsewhere than to
+    /// Log Analytics has one, though Keyring can't read it.
+    fn any_audit_off(&self) -> bool {
+        self.vaults
+            .iter()
+            .any(|(_, a)| matches!(a, AuditBadge::Off))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -61,6 +81,8 @@ pub(super) struct ListQuery {
     filter: VaultFilter,
     #[serde(default)]
     page: Option<usize>,
+    /// "Open a vault by its name". Not a filter.
+    open: Option<String>,
 }
 
 fn page_url(filter: &VaultFilter, page: usize) -> String {
@@ -79,6 +101,15 @@ pub(super) async fn list(
     shell: Shell,
     Query(query): Query<ListQuery>,
 ) -> Response {
+    // Azure lists a vault only to someone who can read the vault itself.
+    // Key Vault Secrets User, for one, can't, and can still read what is in
+    // it. Whether they may is Key Vault's to say.
+    let asked = query.open.is_some();
+    let open = query.open.as_deref().unwrap_or_default();
+    let open = open.trim().to_ascii_lowercase();
+    if vaults::is_valid_vault_name(&open) {
+        return Redirect::to(&vault_path(&open, "/secrets")).into_response();
+    }
     let shell = shell.at(Section::Vaults);
     let all =
         match vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await {
@@ -97,7 +128,11 @@ pub(super) async fn list(
         {
             subscriptions.push(SubscriptionOption {
                 id: v.subscription_id.clone(),
-                name: v.subscription_name.clone(),
+                name: if v.subscription_name.is_empty() {
+                    v.subscription_id.clone()
+                } else {
+                    v.subscription_name.clone()
+                },
                 selected: v
                     .subscription_id
                     .eq_ignore_ascii_case(&query.filter.subscription),
@@ -152,6 +187,7 @@ pub(super) async fn list(
         page,
         pages,
         tag_options,
+        bad_name: asked,
     };
     render(&page_view).into_response()
 }

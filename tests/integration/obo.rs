@@ -368,6 +368,59 @@ async fn a_401_gets_a_fresh_token_and_retries_once() {
     assert_ne!(seen[0], seen[1], "second try should use a new token");
 }
 
+/// Azure turns down a token (the person's access changed, say) while a page
+/// is reading many vaults with it. One new token does for all of them,
+/// however far apart the refusals come back.
+#[tokio::test]
+async fn many_refused_at_once_share_one_new_token() {
+    let h = harness().await;
+    // Refuses the first token it sees for good, each time a little later.
+    let refused = Arc::new(Mutex::new((String::new(), 0u64)));
+    let app = Router::new().route(
+        "/",
+        get(move |headers: HeaderMap| {
+            let refused = refused.clone();
+            async move {
+                let token = bearer(&headers);
+                let wait = {
+                    let mut r = refused.lock().unwrap();
+                    if r.0.is_empty() {
+                        r.0.clone_from(&token);
+                    }
+                    (r.0 == token).then(|| {
+                        r.1 += 1;
+                        Duration::from_millis(10 * r.1)
+                    })
+                };
+                let Some(wait) = wait else {
+                    return ([("content-type", "application/json")], r#"{"value":7}"#)
+                        .into_response();
+                };
+                tokio::time::sleep(wait).await;
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let (state, session, url) = (h.state.clone(), h.session.clone(), url.clone());
+        tasks.spawn(async move {
+            state
+                .azure
+                .get_json::<Value>(&session, Resource::KeyVault, &url)
+                .await
+        });
+    }
+    for read in tasks.join_all().await {
+        assert_eq!(read.unwrap().value, 7);
+    }
+    let exchanges = h.idp.state.requests_of(OBO_GRANT).len();
+    assert_eq!(exchanges, 2, "the first token, and one to replace it");
+}
+
 #[tokio::test]
 async fn conditional_access_challenge_is_passed_to_the_next_sign_in() {
     let h = harness().await;
@@ -509,4 +562,48 @@ async fn callers_queued_behind_a_failed_exchange_share_its_error() {
         .await
         .unwrap();
     assert_eq!(h.idp.state.requests_of(OBO_GRANT).len(), 2);
+}
+
+/// The person's own token has run out and Entra doesn't renew it: calls for
+/// four services at once ask once between them, and don't wait their turn to
+/// each be told the same.
+#[tokio::test]
+async fn callers_queued_behind_a_failed_refresh_share_its_error() {
+    let h = harness_with(Duration::ZERO, Some("user-refresh")).await;
+    *h.idp.state.grant_error.lock().unwrap() = Some(("temporarily_unavailable", 90033));
+    *h.idp.state.token_delay.lock().unwrap() = Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let broker = h.state.azure_broker();
+    let ask = |resource| broker.token_for(&h.session, resource);
+    let (a, b, c, d) = tokio::join!(
+        ask(Resource::KeyVault),
+        ask(Resource::Management),
+        ask(Resource::LogAnalytics),
+        ask(Resource::Graph),
+    );
+    for r in [a, b, c, d] {
+        assert!(r.is_err());
+    }
+    assert_eq!(h.idp.state.requests_of("refresh_token").len(), 1);
+    assert!(started.elapsed() < Duration::from_millis(600));
+    // One made afterwards tries again.
+    *h.idp.state.grant_error.lock().unwrap() = None;
+    *h.idp.state.token_delay.lock().unwrap() = Duration::ZERO;
+    ask(Resource::Management).await.unwrap();
+    assert_eq!(h.idp.state.requests_of("refresh_token").len(), 2);
+}
+
+/// A policy on Key Vault itself, such as a compliant device, is only met or
+/// not at the exchange. The page sends the admin to the policy, as the
+/// sign-in page does, not to the app registration.
+#[tokio::test]
+async fn a_policy_that_blocks_azure_is_said_to_be_one() {
+    let w = support::world().await;
+    *w.idp.state.grant_error.lock().unwrap() = Some(("invalid_grant", 53000));
+    let (status, html) = w.page("/v/kv-test/secrets").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains("sign-in rules weren&#39;t met"), "{html}");
+    assert!(html.contains("which Conditional Access policy applies"));
+    assert!(html.contains("invalid_grant (AADSTS53000)"), "{html}");
+    assert!(!html.contains("app registration"), "{html}");
 }

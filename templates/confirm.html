@@ -5,6 +5,7 @@
 {% block content %}
 <div class="panel narrow">
   <h1>{{ confirm.heading }}</h1>
+  {% call ui::about_item(confirm.about) %}{% endcall %}
   {% if let Some(e) = confirm.error %}
   <p class="notice notice-error" tabindex="-1" data-error-summary id="confirm_name-error">{{ e }}</p>
   {% endif %}
@@ -14,9 +15,10 @@
   {% endif %}
   <form method="post" action="{{ confirm.action }}">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+    {% if !confirm.seen.is_empty() %}<input type="hidden" name="seen" value="{{ confirm.seen }}">{% endif %}
     <label for="confirm_name">Type <strong class="item-name">{{ confirm.expected }}</strong> to confirm</label>
     <input id="confirm_name" name="confirm_name" type="text" required{% call ui::ident() %}{% endcall %}{% if confirm.error.is_some() %} aria-invalid="true" aria-describedby="confirm_name-error"{% endif %}>
-    {% if shell.asks_reason_to_change() || (confirm.reveals && shell.asks_reason_to_reveal()) %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
+    {% if shell.asks_reason_to_change() || (confirm.reveals && shell.asks_reason_to_reveal()) %}{% call ui::reason_fields("", "", "", "", "", true, confirm.error.is_some()) %}{% endcall %}{% endif %}
     <div class="actions">
       <button type="submit" class="button-danger">{{ confirm.button }}</button>
       <a href="{{ confirm.cancel_url }}">Cancel</a>

@@ -181,6 +181,14 @@ impl Hints {
     }
 }
 
+impl Hints {
+    /// Sharing makes a role assignment, which none of the person's roles on
+    /// this item allows. False when that couldn't be read.
+    pub(crate) fn cant_share(&self) -> bool {
+        self.perms.as_ref().is_some_and(|p| !p.may_assign_roles())
+    }
+}
+
 /// Hints for a vault-wide action, such as "Create a secret". Read at the
 /// vault's scope.
 pub(crate) async fn for_vault(state: &AppState, session: &CurrentSession, vault: &str) -> Hints {

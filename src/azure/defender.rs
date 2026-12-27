@@ -15,10 +15,11 @@ use crate::azure::vaults::run_query;
 use crate::azure::{AzureClient, AzureError};
 use crate::defender::{ALERT_DAYS, Defender, MAX_ALERTS, RawAlert};
 
-/// Each subscription's Defender for Key Vault plan.
+/// Each subscription's Defender for Key Vault plan. Resource Graph gives the
+/// next page only of a query that has the rows' `id`.
 pub const PLANS_QUERY: &str = "securityresources \
 | where type =~ 'microsoft.security/pricings' and name =~ 'KeyVaults' \
-| project subscriptionId, pricingTier = tostring(properties.pricingTier)";
+| project id, subscriptionId, pricingTier = tostring(properties.pricingTier)";
 
 /// Resource Graph's `securityresources` rows use PascalCase property names
 /// (`properties.AlertType`, `Severity`, `Status`, `ResourceIdentifiers`, as
@@ -78,7 +79,7 @@ pub fn reason(e: &AzureError) -> String {
             "Azure was throttling requests. Try again in a minute".into()
         }
         AzureError::Network(_) => "Couldn't reach Azure Resource Graph".into(),
-        AzureError::Token(_) => "Sign-in needs refreshing".into(),
+        AzureError::Token(t) => t.in_short().into(),
         _ => "Azure Resource Graph returned an error".into(),
     }
 }

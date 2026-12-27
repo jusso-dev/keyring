@@ -206,6 +206,8 @@ def build_main_template() -> dict[str, Any]:
         schema_version = str(parser["Normalization"]["Version"])
 
         saved_search_props: dict[str, Any] = {
+            # Without it Azure refuses to change a saved search it already has.
+            "etag": "*",
             "category": "ASIM",
             "displayName": title,
             "query": query,
@@ -322,6 +324,8 @@ def build_main_template() -> dict[str, Any]:
                 "eventGroupingSettings", {"aggregationKind": "AlertPerResult"}
             ),
         }
+        if rule.get("incidentConfiguration"):
+            rule_template_props["incidentConfiguration"] = rule["incidentConfiguration"]
 
         nested_rule = {
             "type": "Microsoft.OperationalInsights/workspaces/providers/alertRuleTemplates",
@@ -475,7 +479,7 @@ def build_main_template() -> dict[str, Any]:
         wb_raw = (SOLUTION_DIR / rel_path).read_text(encoding="utf-8")
         # Compact canonical JSON string for serializedData.
         wb_serialized = json.dumps(json.loads(wb_raw), separators=(",", ":"))
-        wb_version = "1.0.0"
+        wb_version = "1.0.1"
 
         workbook_resource = {
             "type": "Microsoft.Insights/workbooks",
@@ -623,7 +627,9 @@ def build_main_template() -> dict[str, Any]:
             },
             "workbook1-id": {
                 "type": "string",
-                "defaultValue": "[newGuid()]",
+                # The same one each time, as infra/sentinel/main.bicep has it: a
+                # new ID would leave the old workbook beside the new.
+                "defaultValue": "[guid(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'keyring-workbook')]",
                 "metadata": {
                     "description": "Unique identifier for the Keyring audit workbook resource."
                 },

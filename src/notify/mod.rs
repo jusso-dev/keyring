@@ -15,8 +15,8 @@
 //!   it is set, and each held to a rate limit per recipient per type.
 //! - **What is in it.** A fixed subject (`[Keyring]`, the type, and the item
 //!   when there is one) and a body from an Askama template pair, plain text
-//!   and HTML. Never a secret value, token, private key, Azure error message
-//!   or reason text. Free text placed in a body has control and invisible
+//!   and HTML. Never a secret value, token, private key or Azure error message,
+//!   and no reason text but that of an access request. Free text placed in a body has control and invisible
 //!   characters taken out, and the HTML part is escaped.
 //! - **Personal data.** Recipient addresses appear nowhere unless
 //!   `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true`, which puts them on audit events
@@ -261,20 +261,7 @@ pub fn parse_domains(raw: &str) -> Result<Vec<String>, String> {
 /// Free text for a body: each run of whitespace and control or invisible
 /// characters becomes one space, ends trimmed, cut to `max` characters.
 pub fn clean_line(raw: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in raw.chars() {
-        if c.is_whitespace() || crate::reason::is_unsafe(c) {
-            gap = true;
-            continue;
-        }
-        if gap && !out.is_empty() {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    out.chars().take(max).collect()
+    crate::text::one_line(raw).chars().take(max).collect()
 }
 
 /// Which kind of Key Vault item a notice is about.
@@ -371,6 +358,9 @@ pub struct EmailContext<'a> {
     pub item: Option<&'a ItemRef>,
     /// The item's page in Keyring, when there is an item.
     pub link: Option<&'a str>,
+    /// Set on the last email of this kind that somebody it goes to can have
+    /// within the hour: how many that is.
+    pub last_of: Option<u32>,
 }
 
 /// A rendered body.
@@ -511,6 +501,7 @@ struct EmailText<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 #[derive(askama::Template)]
@@ -520,6 +511,7 @@ struct EmailHtml<'a> {
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
     kind: &'a str,
+    last_of: Option<u32>,
 }
 
 impl EmailBody for Notice {
@@ -531,6 +523,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -538,6 +531,7 @@ impl EmailBody for Notice {
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
+                last_of: ctx.last_of,
                 kind,
             }
             .render()?,
@@ -573,6 +567,15 @@ pub enum Enqueued {
 impl Enqueued {
     pub fn is_queued(self) -> bool {
         matches!(self, Self::Queued { .. })
+    }
+
+    /// Another try later might get through. With nobody to send to, or with
+    /// email off, it would change nothing.
+    pub fn may_go_later(self) -> bool {
+        matches!(
+            self,
+            Self::Queued { .. } | Self::QueueFull | Self::RateLimited
+        )
     }
 
     pub fn is_queue_full(self) -> bool {
@@ -726,6 +729,7 @@ mod tests {
                 kind: NotifyType::Expiry,
                 item: Some(&item),
                 link: Some(&link),
+                last_of: None,
             })
             .unwrap();
         assert!(!r.html.contains("<script>"), "{}", r.html);

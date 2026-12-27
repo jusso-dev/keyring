@@ -7,5 +7,6 @@ using './keyvault-guardrails.bicep'
 
 param initiativeName = 'keyring-keyvault-guardrails'
 param enforcementEffect = 'Audit' // Switch to 'Deny' once Vault Health is green
+param publicAccessEffect = 'Audit' // 'Deny' only once every vault has a private endpoint
 param auditIfNotExistsEffect = 'AuditIfNotExists'
 param createAssignment = true

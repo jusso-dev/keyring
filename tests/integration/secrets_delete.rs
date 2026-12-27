@@ -5,15 +5,6 @@ use crate::support;
 use axum::http::StatusCode;
 use support::{body_text, location};
 
-/// The flash cookie a redirect set, as `name=value`.
-fn flash_cookie(res: &axum::http::Response<axum::body::Body>) -> Option<String> {
-    res.headers()
-        .get_all("set-cookie")
-        .iter()
-        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned())
-        .find(|c| c.starts_with("keyring_flash="))
-}
-
 #[tokio::test]
 async fn delete_needs_the_name_typed() {
     let w = support::world().await;
@@ -120,7 +111,7 @@ async fn recover_flash_says_it_can_take_a_few_seconds() {
     let res = w
         .post("/v/kv-test/secrets/-/deleted/db-password/recover", &[])
         .await;
-    let flash = flash_cookie(&res).unwrap();
+    let flash = support::flash_cookie(&res).unwrap();
     w.cookie = format!("{}; {flash}", w.cookie);
     let (_, html) = w.page("/v/kv-test/secrets/-/deleted").await;
     assert!(html.contains("Recovering db-password"), "{html}");
@@ -276,6 +267,52 @@ async fn purge_when_enabled_needs_typed_name_and_warns_twice() {
     );
 }
 
+/// The page is about one deleted secret. Another may have its name by the time
+/// the button is pressed, and a purge can't be undone.
+#[tokio::test]
+async fn a_purge_is_of_the_one_that_the_page_showed() {
+    let w = support::world_with(&[("KEYRING_ALLOW_PURGE", "true")]).await;
+    let there = |w: &support::World| w.kv.state.deleted.lock().unwrap().contains_key("db");
+    w.kv.state.put("db", "old");
+    w.kv.state.soft_delete("db");
+    w.kv.state
+        .deleted
+        .lock()
+        .unwrap()
+        .get_mut("db")
+        .unwrap()
+        .deleted -= 60;
+    let purge = "/v/kv-test/secrets/-/deleted/db/purge";
+    let (_, html) = w.page(purge).await;
+    let seen = support::hidden_value(&html, "seen").expect("which one it is about");
+    // A colleague recovers it, gives it a new value and deletes it again.
+    w.kv.state.deleted.lock().unwrap().clear();
+    w.kv.state.put("db", "new");
+    w.kv.state.soft_delete("db");
+    let form = [("confirm_name", "db"), ("seen", seen.as_str())];
+    let res = w.post(purge, &form).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("It was deleted again since you opened this"),
+        "{html}"
+    );
+    assert!(there(&w), "still there to recover");
+    // From its own page it goes, a mistyped name first.
+    let (_, html) = w.page(purge).await;
+    let seen = support::hidden_value(&html, "seen").unwrap();
+    let res = w
+        .post(purge, &[("confirm_name", "d"), ("seen", &seen)])
+        .await;
+    let again = support::hidden_value(&body_text(res).await, "seen").unwrap();
+    assert_eq!(again, seen);
+    let res = w
+        .post(purge, &[("confirm_name", "db"), ("seen", &again)])
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert!(!there(&w));
+}
+
 #[tokio::test]
 async fn delete_without_rights_explains() {
     let w = support::world().await;
@@ -323,7 +360,8 @@ async fn deleted_secret_page_keeps_its_content_type_and_retention() {
         "{html}"
     );
     assert!(html.contains("with every version and its value"));
-    assert!(html.contains("Deleted secrets in this vault can be recovered for 7 days."));
+    assert!(html.contains("(in 7 days)</dd>"), "{html}");
+    assert!(!html.contains("can be recovered for"), "{html}");
     let (_, html) = w.page("/v/kv-test/secrets/-/deleted").await;
     assert!(html.contains("Deleted secrets <span class=\"muted\">in"));
     assert!(html.contains("action=\"/v/kv-test/secrets/-/deleted/db-password/recover\""));

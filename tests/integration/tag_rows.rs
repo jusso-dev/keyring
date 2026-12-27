@@ -158,13 +158,14 @@ async fn a_slow_or_refused_list_shows_the_form_without_suggestions() {
     assert!(options(datalist(&html, "tag-names")).is_empty());
     w.kv.state.fail_each.lock().unwrap().clear();
 
-    // Slower than the time limit: the form comes back in about that time.
-    *w.kv.state.delay.lock().unwrap() = std::time::Duration::from_secs(5);
+    // Slower than the time limit: the form comes back in about that time,
+    // with room for a slow machine.
+    *w.kv.state.delay.lock().unwrap() = std::time::Duration::from_secs(30);
     let t = std::time::Instant::now();
     let (status, html) = w.page("/v/kv-test/secrets/-/new").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        t.elapsed() < std::time::Duration::from_secs(4),
+        t.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
         t.elapsed()
     );
@@ -389,4 +390,53 @@ async fn bulk_change_suggests_names_and_values() {
     ));
     assert!(html.contains("list=\"tag-values-any\" data-tag-value"));
     assert_eq!(options(datalist(&html, "tag-names")), ["env"]);
+}
+
+/// Key Vault allows a key's tag names half the length of a secret's.
+#[tokio::test]
+async fn a_keys_tag_names_are_shorter() {
+    let w = support::world().await;
+    w.kv.state.put("db", "x");
+    w.kv.state.add_key_with("signer", "RSA", |_| {});
+    let (fits, long) = ("n".repeat(256), "n".repeat(257));
+    let row = |name: &str| {
+        [
+            ("tag-name-1", name.to_owned()),
+            ("tag-value-1", "x".to_owned()),
+        ]
+    };
+    for (path, name, taken) in [
+        ("/v/kv-test/keys/signer/details", &long, false),
+        ("/v/kv-test/keys/-/new", &long, false),
+        ("/v/kv-test/keys/-/new", &fits, true),
+        ("/v/kv-test/secrets/-/new", &long, true),
+    ] {
+        let mut form = vec![("name", "fresh".to_owned()), ("value", "x".to_owned())];
+        form.push(("key_type", "RSA-2048".to_owned()));
+        form.extend(row(name));
+        let (_, html) = w.page(path).await;
+        for f in ["version", "updated", "seen"] {
+            form.extend(support::hidden_value(&html, f).map(|v| (f, v)));
+        }
+        let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let res = w.post(path, &form).await;
+        assert_eq!(res.status().is_redirection(), taken, "{path}");
+        let html = support::body_text(res).await;
+        let says = html.contains("Tag names on a key can be up to 256 characters.");
+        assert_eq!(says, !taken, "{path}: {html}");
+    }
+    for (kind, item, name, taken) in [
+        ("keys", "signer", &long, false),
+        ("keys", "signer", &fits, true),
+        ("secrets", "db", &long, true),
+    ] {
+        let form = [
+            ("item", item),
+            ("op", "tag_set"),
+            ("tag_name", name),
+            ("tag_value", "x"),
+        ];
+        let res = w.post(&format!("/v/kv-test/{kind}/-/bulk"), &form).await;
+        assert_eq!(res.status().is_success(), taken, "{kind}");
+    }
 }

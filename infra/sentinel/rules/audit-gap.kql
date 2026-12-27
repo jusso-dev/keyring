@@ -1,14 +1,22 @@
 // No Keyring events at all in the window while Key Vault logged calls from
 // Keyring's outbound addresses that only an audited action makes: the audit
-// sink is broken or turned off.
-// Set by main.bicep: window, KeyVaultCalls, keyringIps
-let KeyringEvents = toscalar(KeyringAudit_CL | where TimeGenerated > ago(window) | count);
+// sink is broken or turned off. Keyring's own config vault is left out: Azure
+// reads the session secret from it at start and on a refresh, with nobody
+// signed in.
+// The calls are those of the window that ended `delay` ago, and the events
+// any since it began, so that an event still on its way isn't a gap.
+// One event from any Keyring that writes to this table is enough to say that
+// there is none: with several, a gap in one of them isn't seen.
+// Set by main.bicep: window, delay, KeyVaultCalls, keyringIps, configVaults
+let KeyringEvents = toscalar(KeyringAudit_CL | where TimeGenerated > ago(window + delay) | count);
 KeyVaultCalls
-| where TimeGenerated > ago(window)
-| where CallerIpAddress in (keyringIps)
-| where OperationName in ("SecretGet", "SecretSet", "SecretDelete", "SecretPurge", "SecretRecover",
-    "CertificateImport", "CertificateCreate", "CertificateDelete", "CertificatePurge", "CertificateRecover",
-    "KeyCreate", "KeyRotate", "KeyDelete", "KeyPurge", "KeyRecover")
+| where TimeGenerated between (ago(window + delay) .. ago(delay))
+| where CallerIpAddress in (keyringIps) or ipv4_is_in_any_range(CallerIpAddress, keyringIps)
+| where tostring(split(ResourceId, "/")[-1]) !in~ (configVaults)
+| where OperationName in ("SecretGet", "SecretSet", "SecretUpdate", "SecretDelete", "SecretPurge", "SecretRecover",
+    "CertificateImport", "CertificateCreate", "CertificateUpdate", "CertificatePolicyUpdate",
+    "CertificateDelete", "CertificatePurge", "CertificateRecover",
+    "KeyCreate", "KeyUpdate", "KeyRotate", "KeyDelete", "KeyPurge", "KeyRecover")
 | summarize KeyVaultCallCount = count(), Operations = make_set(OperationName, 20),
     CallerIpAddress = take_any(CallerIpAddress), LastTime = max(TimeGenerated), TimeGenerated = max(TimeGenerated)
     by ResourceId

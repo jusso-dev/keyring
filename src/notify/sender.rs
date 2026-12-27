@@ -7,12 +7,14 @@
 //!   token, an access key or a connection string.
 //! - **Sending.** `POST {endpoint}/emails:send?api-version=`[`API_VERSION`]
 //!   with `Repeatability-Request-Id` (a new UUID) and
-//!   `Repeatability-First-Sent` (when it was first tried). A retry sends
-//!   the same ID, the same first-sent time and the same body, so ACS can
-//!   tell it from a new email. ACS remembers a request for five minutes,
-//!   so once an email is [`Tuning::give_up_after`] old the sender stops
-//!   trying it. It is never tried again under a new ID, which could send
-//!   it twice.
+//!   `Repeatability-First-Sent` (when it was first tried). Once a try may
+//!   have got through, each one after it has the same ID, first-sent time
+//!   and body, so ACS can tell it from a new email. ACS remembers a request
+//!   for five minutes, so once an email is [`Tuning::give_up_after`] old the
+//!   sender stops trying it. A new ID then could send it twice.
+//!   After a 4xx nothing was sent, and ACS would answer the same ID with the
+//!   same 4xx for as long as it remembers it, so the next try has a new one:
+//!   <https://learn.microsoft.com/rest/api/communication/repeatable-requests>
 //! - **Answers.** 202 is accepted. 429, 408 and 5xx are retried, honouring
 //!   `Retry-After`. 409 means the first try is still being processed, and
 //!   is retried the same way. 412 means the first try is too old to match,
@@ -32,17 +34,17 @@
 //!   string: only its status is parsed.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use url::Url;
 
-use super::rate::RateLimit;
+use super::rate::{Allowed, RateLimit};
 use super::{
     Address, EmailBody, EmailContext, Enqueued, ItemRef, MAX_BODY_BYTES, MAX_RECIPIENTS,
     Notification, NotifyType, subject,
@@ -75,6 +77,10 @@ pub struct Tuning {
     /// How long after its first try an email is given up. ACS remembers a
     /// repeatable request for five minutes.
     pub give_up_after: Duration,
+    /// How long after its first try an email is given up when ACS has only
+    /// said that its limit is reached. Nothing is with ACS then, so there is
+    /// nothing for it to remember, and its limits are by the hour.
+    pub limited_for: Duration,
     /// First wait before a retry. Doubles each time, up to `backoff_max`.
     pub backoff_first: Duration,
     pub backoff_max: Duration,
@@ -82,10 +88,15 @@ pub struct Tuning {
     pub poll_wait_max: Duration,
     /// Wait between polls when ACS doesn't say.
     pub poll_wait_default: Duration,
-    /// Longest `Retry-After` believed on a send.
+    /// Longest `Retry-After` believed on a send. As long as `give_up_after`
+    /// by default: an email ACS wants later than that is given up without
+    /// asking again inside the wait.
     pub retry_after_max: Duration,
     /// How long sending must have been failing to count as degraded.
     pub degraded_after: Duration,
+    /// How long after the last failure sending stops counting as degraded.
+    /// With nothing to send there is no success to clear it.
+    pub degraded_for: Duration,
     /// How long shutdown waits to send what is queued.
     pub shutdown_grace: Duration,
     /// The per-recipient rate limit's window. One hour outside tests.
@@ -97,12 +108,14 @@ impl Default for Tuning {
         Self {
             queue_capacity: 1_000,
             give_up_after: Duration::from_secs(300),
+            limited_for: Duration::from_secs(65 * 60),
             backoff_first: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             poll_wait_max: Duration::from_secs(30),
             poll_wait_default: Duration::from_secs(5),
-            retry_after_max: Duration::from_secs(60),
+            retry_after_max: Duration::from_secs(300),
             degraded_after: Duration::from_secs(60),
+            degraded_for: Duration::from_secs(3600),
             shutdown_grace: Duration::from_secs(10),
             rate_window: Duration::from_secs(3600),
         }
@@ -135,6 +148,9 @@ struct Job {
     item: Option<ItemRef>,
     to: Vec<Address>,
     body: Vec<u8>,
+    /// Told whether ACS took it, for whoever waits to know. Dropped unused
+    /// when Keyring shuts down first.
+    taken: Option<oneshot::Sender<bool>>,
 }
 
 /// Counts since start, for `/healthz/notify`.
@@ -167,6 +183,23 @@ pub struct Health {
     pub failed_attempts: u64,
 }
 
+/// Sending has failed with no success since.
+#[derive(Debug, Clone, Copy)]
+struct Failing {
+    since: Instant,
+    last: Instant,
+}
+
+/// How an email ACS refused for good ended. An earlier try may still have
+/// reached it (see [`Ending::GaveUpMaybeSent`]).
+fn rejected(maybe_sent: bool) -> Ending {
+    if maybe_sent {
+        Ending::GaveUpMaybeSent
+    } else {
+        Ending::Rejected
+    }
+}
+
 /// How one email ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -180,12 +213,13 @@ enum Ending {
     Canceled,
     /// ACS refused the request for good: nothing was sent.
     Rejected,
-    /// Given up before ACS accepted it, after a try that may have reached
-    /// it (a network error, 5xx, 409 or 412): it may have been sent.
+    /// Given up, or refused for good, after a try that may have reached ACS
+    /// (a network error, 5xx, 409 or 412, or Keyring shut down before the
+    /// answer came): it may have been sent.
     GaveUpMaybeSent,
     /// Given up before ACS accepted it, and no try reached it.
     GaveUp,
-    /// Still queued or being tried when Keyring shut down.
+    /// Keyring shut down before any try reached ACS.
     Shutdown,
 }
 
@@ -231,9 +265,11 @@ pub struct Notifier {
     queue: Mutex<VecDeque<Job>>,
     wake: Notify,
     counts: Counts,
-    failing_since: Mutex<Option<Instant>>,
+    failing: Mutex<Option<Failing>>,
     /// The job being sent, so shutdown can count it.
     in_flight: Mutex<Option<JobRef>>,
+    /// Whether a try at that job may have reached ACS.
+    maybe_sent: AtomicBool,
     /// Accepted jobs whose result is still being checked, by a number of
     /// their own, so shutdown can count them.
     polling: Mutex<Vec<(u64, JobRef)>>,
@@ -290,8 +326,9 @@ impl Notifier {
             queue: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
             counts: Counts::default(),
-            failing_since: Mutex::new(None),
+            failing: Mutex::new(None),
             in_flight: Mutex::new(None),
+            maybe_sent: AtomicBool::new(false),
             polling: Mutex::new(Vec::new()),
             next_poll_id: AtomicU64::new(0),
             stop,
@@ -327,6 +364,26 @@ impl Notifier {
     /// be sent to, otherwise [`Enqueued::NoRecipients`] (nobody given, or
     /// nobody allowed).
     pub fn enqueue<B: EmailBody>(&self, n: Notification<B>) -> Enqueued {
+        self.put(n, None)
+    }
+
+    /// The same, for a caller that has to know what became of the email. When
+    /// it is queued, the receiver gives `true` once ACS took it, and `false`
+    /// once Keyring gave up on it, even if ACS may have it all the same. An
+    /// error is Keyring shutting down before either.
+    pub fn enqueue_and_tell<B: EmailBody>(
+        &self,
+        n: Notification<B>,
+    ) -> (Enqueued, oneshot::Receiver<bool>) {
+        let (tell, taken) = oneshot::channel();
+        (self.put(n, Some(tell)), taken)
+    }
+
+    fn put<B: EmailBody>(
+        &self,
+        n: Notification<B>,
+        taken: Option<oneshot::Sender<bool>>,
+    ) -> Enqueued {
         if !self.is_on(n.kind) {
             return Enqueued::Off;
         }
@@ -335,7 +392,7 @@ impl Notifier {
                 .dropped_queue_full
                 .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
-                kind = n.kind.as_str(),
+                notify_type = n.kind.as_str(),
                 "notify: queue full; email not queued"
             );
             self.audit_event(
@@ -350,17 +407,18 @@ impl Notifier {
         // Rendered before any rate limit is used, so a body that can't be
         // sent costs nobody their count.
         let link = n.item.as_ref().map(|i| i.link(&self.settings.base_url));
-        let ctx = EmailContext {
+        let mut ctx = EmailContext {
             kind: n.kind,
             item: n.item.as_ref(),
             link: link.as_deref(),
+            last_of: None,
         };
-        let rendered = match n.data.render(&ctx) {
+        let mut rendered = match n.data.render(&ctx) {
             Ok(r) if r.text.len() + r.html.len() <= MAX_BODY_BYTES => r,
             _ => {
                 self.counts.invalid.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(
-                    kind = n.kind.as_str(),
+                    notify_type = n.kind.as_str(),
                     "notify: email body couldn't be rendered or was too large; not queued"
                 );
                 return Enqueued::Invalid;
@@ -370,6 +428,9 @@ impl Notifier {
         // Was anyone left out only by the rate limit? Then a later try can
         // reach them, whoever else can never be sent to.
         let mut limited = false;
+        // Said once an hour in the audit log, or anyone could keep somebody
+        // from hearing of one thing by sending them plenty of another.
+        let mut newly_limited = Vec::new();
         for a in n.to {
             // One mailbox once, however its address is written.
             let key = a.mailbox_key();
@@ -380,16 +441,37 @@ impl Notifier {
                 self.counts.not_allowed.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            if !self.rate.allow(n.kind, &a) {
-                self.counts.rate_limited.fetch_add(1, Ordering::Relaxed);
-                limited = true;
-                continue;
+            match self.rate.allow(n.kind, &a) {
+                Allowed::Yes => {}
+                Allowed::Last => ctx.last_of = Some(self.rate.most()),
+                Allowed::No { first } => {
+                    self.counts.rate_limited.fetch_add(1, Ordering::Relaxed);
+                    limited = true;
+                    if first {
+                        newly_limited.push(a);
+                    }
+                    continue;
+                }
             }
             to.push(a);
         }
+        if !newly_limited.is_empty() {
+            self.audit_event(
+                n.kind,
+                n.item.as_ref(),
+                &newly_limited,
+                Ending::GaveUp,
+                Some("recipient_rate_limited"),
+            );
+        }
+        if ctx.last_of.is_some()
+            && let Ok(r) = n.data.render(&ctx)
+        {
+            rendered = r;
+        }
         if to.is_empty() {
             tracing::info!(
-                kind = n.kind.as_str(),
+                notify_type = n.kind.as_str(),
                 "notify: no recipient left after the allow-list and rate limit"
             );
             // Someone was over their limit: a later try can reach them.
@@ -439,6 +521,7 @@ impl Notifier {
                 item: n.item,
                 to,
                 body,
+                taken,
             });
         }
         self.wake.notify_one();
@@ -458,10 +541,13 @@ impl Notifier {
     }
 
     /// True once sending has failed for longer than
-    /// [`Tuning::degraded_after`] with no success since.
+    /// [`Tuning::degraded_after`] with no success since, until there has
+    /// been no failure for [`Tuning::degraded_for`].
     pub fn degraded(&self) -> bool {
-        lock(&self.failing_since)
-            .is_some_and(|t| t.elapsed() >= self.settings.tuning.degraded_after)
+        let t = &self.settings.tuning;
+        lock(&self.failing).is_some_and(|f| {
+            f.since.elapsed() >= t.degraded_after && f.last.elapsed() < t.degraded_for
+        })
     }
 
     pub fn health(&self) -> Health {
@@ -501,7 +587,11 @@ impl Notifier {
                 .map(|j| (j.kind, j.item, j.to))
                 .collect();
             if let Some(j) = lock(&self.in_flight).take() {
-                left.push(j);
+                if self.maybe_sent.load(Ordering::Relaxed) {
+                    self.finish(j.0, j.1.as_ref(), &j.2, Ending::GaveUpMaybeSent);
+                } else {
+                    left.push(j);
+                }
             }
             for (kind, item, to) in &left {
                 self.finish(*kind, item.as_ref(), to, Ending::Shutdown);
@@ -524,7 +614,7 @@ impl Notifier {
         loop {
             while checks.try_join_next().is_some() {}
             let job = lock(&self.queue).pop_front();
-            let Some(job) = job else {
+            let Some(mut job) = job else {
                 if *stop.borrow() {
                     while checks.join_next().await.is_some() {}
                     return;
@@ -538,6 +628,16 @@ impl Notifier {
             *lock(&self.in_flight) = Some((job.kind, job.item.clone(), job.to.clone()));
             let sent = self.submit(&job).await;
             lock(&self.in_flight).take();
+            let not_sent = matches!(sent, Err(Ending::Rejected | Ending::GaveUp));
+            if let Some(tell) = job.taken.take() {
+                if not_sent {
+                    // It is asked for again, and that try has its own count.
+                    for a in &job.to {
+                        self.rate.give_back(job.kind, a);
+                    }
+                }
+                let _ = tell.send(sent.is_ok());
+            }
             let (poll_url, wait) = match sent {
                 Err(ending) => {
                     self.finish(job.kind, job.item.as_ref(), &job.to, ending);
@@ -558,8 +658,13 @@ impl Notifier {
             // even while it waits.
             let id = self.next_poll_id.fetch_add(1, Ordering::Relaxed);
             lock(&self.polling).push((id, (job.kind, job.item.clone(), job.to.clone())));
-            while checks.len() >= MAX_POLLING {
-                checks.join_next().await;
+            // Stopping, what is still queued matters more than how many
+            // results are asked for at once.
+            while checks.len() >= MAX_POLLING && !*stop.borrow() {
+                tokio::select! {
+                    _ = checks.join_next() => {}
+                    _ = stop.wait_for(|s| *s) => {}
+                }
             }
             let me = self.clone();
             checks.spawn(async move {
@@ -589,7 +694,7 @@ impl Notifier {
         };
         counter.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
-            kind = kind.as_str(),
+            notify_type = kind.as_str(),
             recipients = to.len(),
             result = e.code().unwrap_or("delivered"),
             "notify: email finished"
@@ -623,19 +728,26 @@ impl Notifier {
 
     fn note_failure(&self) {
         self.counts.failed_attempts.fetch_add(1, Ordering::Relaxed);
-        lock(&self.failing_since).get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        let mut failing = lock(&self.failing);
+        let since = failing
+            .filter(|f| f.last.elapsed() < self.settings.tuning.degraded_for)
+            .map_or(now, |f| f.since);
+        *failing = Some(Failing { since, last: now });
     }
 
     /// Send one email until ACS accepts or refuses it. `Ok` with the poll
     /// URL and first wait when its result can be checked.
     async fn submit(&self, job: &Job) -> Result<Option<(String, Duration)>, Ending> {
         let t = self.settings.tuning;
-        let started = Instant::now();
-        let request_id = crate::audit::new_uuid();
-        let first_sent = imf_fixdate(SystemTime::now());
+        let first = Instant::now();
+        let mut started = first;
+        let new_id = || (crate::audit::new_uuid(), imf_fixdate(SystemTime::now()));
+        let (mut request_id, mut first_sent) = new_id();
         let mut backoff = t.backoff_first;
         // Did a try possibly reach ACS and get processed?
         let mut maybe_sent = false;
+        self.maybe_sent.store(false, Ordering::Relaxed);
         // A refused identity gets one more try with a new token. Refused
         // again, a role is missing: waiting out the five-minute window for
         // every queued email would only hold up the rest.
@@ -645,14 +757,15 @@ impl Notifier {
             if left.is_zero() {
                 return Err(self.gave_up(maybe_sent));
             }
+            let mut limited = false;
             let wait = match self.send(job, &request_id, &first_sent).await {
                 Send::Accepted(op) => {
-                    *lock(&self.failing_since) = None;
+                    *lock(&self.failing) = None;
                     break op;
                 }
                 Send::Rejected => {
                     self.note_failure();
-                    return Err(Ending::Rejected);
+                    return Err(rejected(maybe_sent));
                 }
                 Send::TooOld => {
                     self.note_failure();
@@ -660,7 +773,7 @@ impl Notifier {
                 }
                 Send::Refused if refused => {
                     self.note_failure();
-                    return Err(Ending::Rejected);
+                    return Err(rejected(maybe_sent));
                 }
                 Send::Refused => {
                     self.note_failure();
@@ -669,25 +782,46 @@ impl Notifier {
                     backoff = (backoff * 2).min(t.backoff_max);
                     w
                 }
-                Send::Retry { after, reached } => {
+                Send::Retry {
+                    after,
+                    reached,
+                    at_limit,
+                } => {
                     self.note_failure();
                     maybe_sent |= reached;
+                    limited = at_limit && !maybe_sent;
+                    let most = if limited {
+                        t.limited_for
+                    } else {
+                        t.retry_after_max
+                    };
                     let w = if after.is_zero() {
                         backoff
                     } else {
-                        after.min(t.retry_after_max)
+                        after.min(most)
                     };
                     backoff = (backoff * 2).min(t.backoff_max);
                     w
                 }
             };
+            self.maybe_sent.store(maybe_sent, Ordering::Relaxed);
             // Never wait past the window: the next try would only get 412.
-            let left = t.give_up_after.saturating_sub(started.elapsed());
+            let left = if limited {
+                t.limited_for.saturating_sub(first.elapsed())
+            } else {
+                t.give_up_after.saturating_sub(started.elapsed())
+            };
             if wait >= left {
                 tokio::time::sleep(left).await;
                 return Err(self.gave_up(maybe_sent));
             }
             tokio::time::sleep(wait).await;
+            if !maybe_sent {
+                (request_id, first_sent) = new_id();
+            }
+            if limited {
+                started = Instant::now();
+            }
         };
         Ok(op)
     }
@@ -713,7 +847,7 @@ impl Notifier {
 
     fn gave_up(&self, maybe_sent: bool) -> Ending {
         tracing::warn!(
-            "notify: an email was still not accepted after ACS's five-minute repeat window; given up, not retried under a new ID"
+            "notify: ACS still hadn't accepted an email after as long as Keyring waits; given up, not retried under a new ID"
         );
         if maybe_sent {
             Ending::GaveUpMaybeSent
@@ -730,9 +864,12 @@ impl Notifier {
                 return Send::Retry {
                     after: Duration::ZERO,
                     reached: false,
+                    at_limit: false,
                 };
             }
         };
+        // Until there is an answer, it may have been sent.
+        self.maybe_sent.store(true, Ordering::Relaxed);
         let res = self
             .http
             .post(&self.settings.send_url)
@@ -753,6 +890,7 @@ impl Notifier {
                 return Send::Retry {
                     after: Duration::ZERO,
                     reached: true,
+                    at_limit: false,
                 };
             }
         };
@@ -773,7 +911,7 @@ impl Notifier {
                     status,
                     "notify: ACS refused Keyring's managed identity. Check its role on the Communication Services resource"
                 );
-                self.identity.forget(ACS_RESOURCE).await;
+                self.identity.forget(ACS_RESOURCE);
                 Send::Refused
             }
             409 => {
@@ -781,6 +919,7 @@ impl Notifier {
                 Send::Retry {
                     after: retry_after(res.headers()),
                     reached: true,
+                    at_limit: false,
                 }
             }
             412 => {
@@ -790,10 +929,18 @@ impl Notifier {
                 Send::TooOld
             }
             408 | 429 | 500..=599 => {
-                tracing::warn!(status, "notify: ACS busy or failing; will retry");
+                let at_limit = status == 429;
+                if at_limit {
+                    tracing::warn!(
+                        "notify: ACS's own limit on emails is reached; this one and those behind it wait"
+                    );
+                } else {
+                    tracing::warn!(status, "notify: ACS busy or failing; will retry");
+                }
                 Send::Retry {
                     after: retry_after(res.headers()),
-                    reached: status != 429,
+                    reached: !at_limit,
+                    at_limit,
                 }
             }
             _ => {
@@ -834,7 +981,7 @@ impl Notifier {
         if status != 200 {
             tracing::warn!(status, "notify: ACS result check refused");
             if matches!(status, 401 | 403) {
-                self.identity.forget(ACS_RESOURCE).await;
+                self.identity.forget(ACS_RESOURCE);
             }
             return Poll::Pending(retry_after(res.headers()));
         }
@@ -861,8 +1008,13 @@ enum Send {
     /// 202, with the poll URL and first wait when usable.
     Accepted(Option<(String, Duration)>),
     /// Try again after this long (zero: use the backoff). `reached` when
-    /// the try may have been processed by ACS.
-    Retry { after: Duration, reached: bool },
+    /// the try may have been processed by ACS. `at_limit` when it has had too
+    /// many emails lately.
+    Retry {
+        after: Duration,
+        reached: bool,
+        at_limit: bool,
+    },
     /// 412: ACS no longer matches this request.
     TooOld,
     /// 401 or 403: Keyring's identity was refused. The token is dropped,

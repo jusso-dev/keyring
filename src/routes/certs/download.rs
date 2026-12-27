@@ -23,7 +23,7 @@ use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
 use crate::routes::lifecycle::confirm_page;
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
-use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, vault_path};
+use crate::routes::vault_ctx::{azure_problem, check_csrf, checked_name, read_problem, vault_path};
 use crate::x509;
 
 use super::{api, current_vault};
@@ -75,11 +75,12 @@ pub(crate) async fn cer(
     {
         Ok(b) => b,
         Err(err) => {
-            return Err(azure_problem(
+            return Err(read_problem(
                 shell,
                 &err,
                 Need::ReadCertificates,
                 &vault_path(&vault, &format!("/certificates/{name}")),
+                version.as_deref(),
             ));
         }
     };
@@ -108,19 +109,21 @@ pub(crate) async fn cer(
 fn pfx_view(vault: &str, name: &str, pem: bool) -> ConfirmView {
     let what = if pem { "a PEM file" } else { "a .pfx file" };
     ConfirmView {
+        about: Default::default(),
         heading: format!("Download {name} with its private key?"),
         warning: format!(
-            "You'll get {what} holding the private key from {vault}. Anyone with the file can pretend to be this certificate's owner. Keep it somewhere safe and delete it when you're done."
+            "You'll get {what} holding the private key from {vault}. Only do this if you need the key outside Key Vault. Apps on Azure can usually read the certificate straight from the vault instead."
         ),
         expected: name.to_owned(),
         action: vault_path(vault, &format!("/certificates/{name}/download-key")),
         button: "Download with private key".into(),
         cancel_url: vault_path(vault, &format!("/certificates/{name}")),
         second_warning: Some(
-            "Only use this if you need the key outside Key Vault. Apps on Azure can usually read the certificate straight from the vault instead.".into(),
+            "Anyone with the file can pretend to be this certificate's owner. Keep it somewhere safe and delete it when you're done.".into(),
         ),
         error: None,
         reveals: true,
+        seen: String::new(),
     }
 }
 
@@ -162,7 +165,7 @@ async fn require_exportable(
             Problem::new(
                 StatusCode::FORBIDDEN,
                 "The private key can't be downloaded",
-                "This certificate's policy keeps its private key inside Key Vault. You can still download the public certificate.",
+                "This certificate's policy keeps its private key inside Key Vault, so Keyring doesn't offer it. You can still download the public certificate.",
             ),
         )
         .into())
@@ -183,11 +186,7 @@ pub(crate) async fn pfx_form(
         .policy
         .as_ref()
         .is_some_and(|p| p.content_type() == "application/x-pem-file");
-    Ok(confirm_page(
-        shell,
-        pfx_view(&vault, &name, pem),
-        StatusCode::OK,
-    ))
+    Ok(confirm_page(shell, pfx_view(&vault, &name, pem)))
 }
 
 /// Step-up before a private key download. Comes back to the download's
@@ -209,7 +208,8 @@ fn pfx_step_up(
 }
 
 /// True when `sid` is `{vault}/secrets/{name}/{version}` on this vault:
-/// same origin (host in any case), the exact name, and a hex version.
+/// same origin (host in any case), this name (Key Vault ignores its case,
+/// so an address may differ from what the vault has) and a hex version.
 pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool {
     if !crate::azure::paging::same_vault(vault_url, sid) {
         return false;
@@ -232,7 +232,9 @@ pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool 
         .strip_prefix("/secrets/")
         .map(|r| r.split('/').collect::<Vec<_>>())
     {
-        Some(parts) => matches!(parts.as_slice(), [n, v] if *n == name && is_valid_version(v)),
+        Some(parts) => {
+            matches!(parts.as_slice(), [n, v] if n.eq_ignore_ascii_case(name) && is_valid_version(v))
+        }
         None => false,
     }
 }
@@ -272,11 +274,12 @@ pub(crate) async fn pfx(
         crate::audit::refuse(crate::audit::Refusal::TypedNameMismatch);
         let mut view = pfx_view(&vault, &name, pem);
         view.error = Some(confirm::ConfirmError::mismatch(&name, "downloaded"));
-        return Err(confirm_page(shell, view, StatusCode::UNPROCESSABLE_ENTITY).into());
+        return Ok(confirm_page(shell, view));
     }
     // The backing secret URL comes from Key Vault; only use it if it's
     // exactly this certificate's secret on this vault.
     crate::notify::activity::note_read(bundle.tags.as_ref());
+    crate::audit::note_version(bundle.version());
     let sid = bundle.sid.unwrap_or_default();
     let vault_url = state.config.vault_url(&vault);
     if !is_backing_secret(&vault_url, &name, &sid) {
@@ -298,6 +301,7 @@ pub(crate) async fn pfx(
             ));
         }
     };
+    crate::audit::keep_kv_request();
     // Checked again after the read: the backing secret's own tags, and the
     // certificate's tags read once more, so a limit set in between still
     // stops the download. A refused value is dropped unused.
@@ -326,7 +330,26 @@ pub(crate) async fn pfx(
         }
     }
     let is_pem = secret.content_type.as_deref() == Some("application/x-pem-file");
+    // The policy is about the versions to come. One made while it kept the key
+    // inside Key Vault has a file with no key in it.
+    let keyless = |shell: Shell| -> Halt {
+        crate::audit::end(crate::audit::Outcome::Failed, "no_private_key");
+        let page = vault_path(&vault, &format!("/certificates/{name}"));
+        PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::CONFLICT,
+                "There's no private key in this version's file",
+                format!("Key Vault keeps the private key of the current version of {name} inside: the certificate's policy said so when this version was made. The next version will have a key that can be downloaded. Nothing was downloaded."),
+            )
+            .leading_to(&page, "Back to the certificate"),
+        )
+        .into()
+    };
     if is_pem {
+        if !secret.value.expose().contains("PRIVATE KEY-----") {
+            return Err(keyless(shell));
+        }
         Ok(attachment(
             secret.value.expose().as_bytes().to_vec(),
             "application/x-pem-file",
@@ -334,6 +357,12 @@ pub(crate) async fn pfx(
         ))
     } else {
         match STANDARD.decode(secret.value.expose().trim()) {
+            Ok(bytes)
+                if crate::pkcs12::inspect(&bytes)
+                    .is_some_and(|f| !f.has_key && !f.has_encrypted_part) =>
+            {
+                Err(keyless(shell))
+            }
             Ok(bytes) => Ok(attachment(bytes, "application/x-pkcs12", &format!("{name}.pfx"))),
             Err(_) => Err(PageError::new(
                 shell,
@@ -360,6 +389,11 @@ mod tests {
         assert!(is_backing_secret(
             vault,
             "api",
+            &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
+        ));
+        assert!(is_backing_secret(
+            vault,
+            "API",
             &format!("https://kv-prod.vault.azure.net/secrets/api/{V}")
         ));
         // Key Vault may write the host in another case, or with :443.

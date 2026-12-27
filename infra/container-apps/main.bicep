@@ -94,15 +94,15 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
-@description('Conditional Access authentication context ID (c1 to c99) that a reveal, private key download, rollback or purge needs. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Conditional Access authentication context ID (c1 to c99) that a sensitive action needs: showing, copying or sharing a secret, a private key download, a rollback, turning on a PIM role, loosening a reveal limit or a purge. Leave empty to not ask for one (see docs/deploy.md, "Step-up before sensitive actions").')
 param stepUpAuthContext string = ''
 
-@description('Minutes since the person last signed in for a reveal, private key download, rollback or purge to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
+@description('Minutes since the person last signed in for a sensitive action, as above, to go ahead. 0 turns this off (see docs/deploy.md, "Step-up before sensitive actions").')
 @minValue(0)
 @maxValue(720)
 param stepUpMaxAge int = 0
 
-@description('Ask for a reason before a secret value is shown or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
+@description('Ask for a reason before a secret is shown, copied or shared or a private key downloaded (reveal), or before every change too (all). The reason goes on Keyring\'s audit event. Not a hard control: the CLI needs no reason (see docs/deploy.md, "A reason before a value is shown").')
 @allowed([
   ''
   'off'
@@ -147,7 +147,10 @@ param staleAfterDays int = 0
 @maxValue(365)
 param expiryWarnDays int = 0
 
-@description('Replicas. Sessions live in memory, so keep this at 1 unless you add session affinity (enabled below for more than 1).')
+@description('Custom domains bound to the app, such as [{ name: \'keyring.example.com\', bindingType: \'SniEnabled\', certificateId: \'<resource ID of the certificate in the environment>\' }]. Bind the domain first (portal or az containerapp hostname bind), then list it here: a deployment replaces the whole ingress, so a domain left out of it is taken off.')
+param customDomains array = []
+
+@description('Replicas. Sessions live in memory, so more than 1 turns on sticky sessions, and needs writeLockAccount.')
 @minValue(1)
 @maxValue(10)
 param replicas int = 1
@@ -173,7 +176,12 @@ param auditWorkspaceId string = ''
 @maxValue(730)
 param auditRetentionInDays int = 365
 
-@description('Refuse reveals and private key downloads while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
+@description('Days that KeyringAudit_CL keeps rows in all: past auditRetentionInDays they are in the archive, which costs less and is searched with a search job. Up to 730, or a whole number of years as Azure counts them: 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018 or 4383. Lowering it deletes the rows past it.')
+@minValue(30)
+@maxValue(4383)
+param auditTotalRetentionInDays int = auditRetentionInDays
+
+@description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')
@@ -182,7 +190,10 @@ param notifyDomain string = ''
 @description('Where ACS keeps its data at rest, such as Australia, Europe or United States.')
 param notifyDataLocation string = 'Australia'
 
-@description('Which notices to send, separated by commas: expiry, access-requests, watched-reads, destructive, role-use, health. Empty sends none.')
+@description('Only for your own domain in notifyDomain: false for the first deployment. Azure refuses to link a domain before its DNS records are verified, and the domain is made by that deployment. Verify it, then deploy again with true. See docs/deploy.md, "Email".')
+param notifyDomainVerified bool = true
+
+@description('Which notices to send, separated by commas: access-requests, watched-reads, destructive, role-use, shares, health. Empty sends none. Expiry notices go through infra/alerts instead.')
 param notifyTypes string = ''
 
 @description('Addresses, separated by commas, for health and fallback notices.')
@@ -196,7 +207,7 @@ param notifyAllowedDomains string = ''
 @maxValue(1000)
 param notifyRatePerHour int = 0
 
-@description('With health in notifyTypes: refused requests from one person in 15 minutes that count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
+@description('With health in notifyTypes: more than this many refused or denied requests from one person or address in 15 minutes count as a burst (KEYRING_NOTIFY_BURST_THRESHOLD). 0 leaves it unset (20).')
 @minValue(0)
 @maxValue(1000)
 param notifyBurstThreshold int = 0
@@ -211,10 +222,10 @@ param notifyOwnerOnRead bool = false
 #disable-next-line secure-secrets-in-params // a date, not a secret
 param clientSecretExpires string = ''
 
-@description('With expiry in notifyTypes: the subscription IDs, separated by commas, whose Key Vaults may send expiry events to Keyring (KEYRING_EVENTGRID_SUBSCRIPTIONS). Defaults to this deployment\'s subscription; add the ID of any other subscription a watched vault is in. Empty accepts any subscription, which Keyring warns about at start-up.')
+@description('Has no effect here, as this template refuses expiry in notifyTypes: infra/alerts sends that email. For a Keyring that you host yourself, it is KEYRING_EVENTGRID_SUBSCRIPTIONS: the subscription IDs, separated by commas, whose Key Vaults may send expiry events.')
 param eventGridSubscriptions string = subscription().subscriptionId
 
-@description('With expiry in notifyTypes: the aud Event Grid\'s token must carry (KEYRING_EVENTGRID_AUDIENCE). Leave empty for api://<client ID>. Set it to the client ID when the app registration issues v2 access tokens (requestedAccessTokenVersion 2), since aud is then the bare client ID. Use the same value as entraAudience in infra/alerts.')
+@description('Has no effect here, as this template refuses expiry in notifyTypes: infra/alerts sends that email. For a Keyring that you host yourself, it is KEYRING_EVENTGRID_AUDIENCE: the aud that Event Grid\'s token must carry.')
 param eventGridAudience string = ''
 
 param tags object = {}
@@ -240,6 +251,8 @@ var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 
 // named whenever any of them needs it.
 var useAuditSink = !empty(auditWorkspaceId)
 var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
+var archiveCheck = auditTotalRetentionInDays >= auditRetentionInDays && (auditTotalRetentionInDays <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], auditTotalRetentionInDays)) ? 'ok' : fail('auditTotalRetentionInDays must be at least auditRetentionInDays, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383.')
+var reasonCheck = empty(reasonTicketPattern) || contains(['reveal', 'all'], requireReason) ? 'ok' : fail('reasonTicketPattern needs requireReason to be reveal or all.')
 var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
 var credentialEnv = concat(
   !empty(writeLockAccount)
@@ -271,7 +284,9 @@ module config '../modules/config-vault.bicep' = {
 
 // The audit sink, in the workspace's own resource group and subscription,
 // which may be an existing Sentinel workspace elsewhere.
-var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '/subscriptions/none/resourceGroups/none/providers/Microsoft.OperationalInsights/workspaces/none', '/')
+// Without one, a real place all the same: a scope is worked out even for what
+// isn't deployed.
+var auditWorkspaceParts = split(useAuditSink ? auditWorkspaceId : '${resourceGroup().id}/providers/Microsoft.OperationalInsights/workspaces/none', '/')
 resource auditWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useAuditSink) {
   scope: resourceGroup(auditWorkspaceParts[2], auditWorkspaceParts[4])
   name: auditWorkspaceParts[8]
@@ -286,6 +301,7 @@ module audit '../modules/audit-sink.bicep' = if (useAuditSink) {
     ruleName: '${name}-audit'
     identityPrincipalId: config.outputs.identityPrincipalId
     retentionInDays: auditRetentionInDays
+    totalRetentionInDays: auditTotalRetentionInDays
     tags: tags
   }
 }
@@ -314,6 +330,7 @@ module notify '../modules/notify.bicep' = if (useNotify) {
     name: name
     notifyDomain: notifyDomain
     dataLocation: notifyDataLocation
+    domainVerified: notifyDomainVerified
     identityPrincipalId: config.outputs.identityPrincipalId
     tags: tags
   }
@@ -420,6 +437,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!configOnly) {
           ipAddressRange: range
           action: 'Allow'
         }]
+        customDomains: empty(customDomains) ? null : customDomains
         stickySessions: {
           affinity: replicas > 1 ? 'sticky' : 'none'
         }
@@ -534,7 +552,7 @@ output fqdn string = configOnly ? '' : app!.properties.configuration.ingress.fqd
 output defaultDomain string = configOnly ? '' : env!.properties.defaultDomain
 @description('The environment\'s address: private with internal ingress, public with external.')
 output staticIp string = configOnly ? '' : env!.properties.staticIp
-output checks string = '${privateVaultCheck} ${internalCheck} ${ingressCheck} ${expiryCheck} ${dnsCheck} ${zoneCheck} ${auditCheck} ${notifyCheck}'
+output checks string = '${privateVaultCheck} ${internalCheck} ${ingressCheck} ${expiryCheck} ${dnsCheck} ${zoneCheck} ${auditCheck} ${archiveCheck} ${reasonCheck} ${notifyCheck}'
 output configVaultName string = config.outputs.vaultName
 output identityPrincipalId string = config.outputs.identityPrincipalId
 @description('The audit data collection rule\'s immutable ID, when the audit sink is on.')

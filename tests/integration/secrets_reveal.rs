@@ -90,6 +90,37 @@ async fn reveal_errors_are_explained() {
     assert!(html.contains("Key Vault Secrets User"));
 }
 
+/// HTML turns a Windows line break into LF, and a box of one line leaves a
+/// break out, so the page says that it doesn't show, or copy, quite what is
+/// stored.
+#[tokio::test]
+async fn a_value_a_browser_would_change_says_so() {
+    let login = "application/vnd.keyring.login+json;v=1";
+    let of = |password: &str| {
+        serde_json::json!({"url": "", "username": "sam", "password": password, "notes": "a\nb"})
+            .to_string()
+    };
+    for (content_type, value, said) in [
+        ("text/plain", "one\ntwo\n".to_owned(), false),
+        ("text/plain", "one\r\ntwo".to_owned(), true),
+        (login, of("hunter2"), false),
+        (login, of("hunter2\n"), true),
+    ] {
+        for limit in [None, Some("copy-only")] {
+            let w = support::world().await;
+            w.kv.state.put_with("db", &value, |v| {
+                v.content_type = Some(content_type.into());
+                v.tags
+                    .extend(limit.map(|l| ("keyring-reveal".into(), l.into())));
+            });
+            let html = support::body_text(w.post("/v/kv-test/secrets/db/reveal", &[]).await).await;
+            assert!(html.contains("data-secret-value"), "{html}");
+            let says = html.contains("A browser changes some line breaks in this value");
+            assert_eq!(says, said, "{content_type}, {limit:?}: {value:?}");
+        }
+    }
+}
+
 #[test]
 fn script_is_small_dependency_free_and_same_origin() {
     let js = include_str!("../../static/app.js");
@@ -243,10 +274,36 @@ fn behaviors_script_is_small_dependency_free_and_same_origin() {
     assert!(js.contains("Behaviour after Vercel UI SDK, Apache-2.0"));
 }
 
-/// No other script ships: every file under static/ that ends in .js is one
-/// of the five, and each is served. share.js loads only on the Share form.
+/// static/filter.js filters the rows of a list that are on the page already, and
+/// ticks those that show.
 #[test]
-fn only_four_scripts_ship() {
+fn filter_script_is_small_and_reaches_nothing() {
+    let js = include_str!("../../static/filter.js");
+    assert!(js.lines().count() < 120, "keep filter.js small");
+    for banned in [
+        "import ",
+        "require(",
+        "eval(",
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "http://",
+        "https://",
+        "Storage",
+        "fetch(",
+        "cookie",
+        ".href",
+    ] {
+        assert!(!js.contains(banned), "filter.js must not use {banned}");
+    }
+}
+
+/// No other script ships: every file under static/ that ends in .js is one
+/// of the six, and each is served. filter.js loads only on pages with a list to
+/// filter, and share.js only on the Share form.
+#[test]
+fn only_six_scripts_ship() {
     let mut js: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/static"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -255,6 +312,13 @@ fn only_four_scripts_ship() {
     js.sort();
     assert_eq!(
         js,
-        ["app.js", "behaviors.js", "pins.js", "share.js", "tags.js"]
+        [
+            "app.js",
+            "behaviors.js",
+            "filter.js",
+            "pins.js",
+            "share.js",
+            "tags.js"
+        ]
     );
 }

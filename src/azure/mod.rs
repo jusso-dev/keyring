@@ -15,6 +15,7 @@ pub mod paging;
 pub mod pim;
 pub mod secrets;
 pub mod share;
+pub mod soft_delete;
 pub mod token;
 pub mod used_by;
 pub mod vaults;

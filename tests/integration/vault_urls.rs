@@ -80,7 +80,7 @@ async fn two_tabs_can_hold_two_vaults() {
     assert_eq!(
         res.status(),
         StatusCode::SEE_OTHER,
-        "no \"You switched vaults\""
+        "nothing about another vault"
     );
     assert_eq!(location(&res), "/v/kv-a/secrets/from-a");
     let log = w.kv.state.log.lock().unwrap().clone();
@@ -114,7 +114,7 @@ async fn a_form_for_one_vault_is_refused_at_another() {
             .await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
         let html = body_text(res).await;
-        assert!(html.contains("This page was for kv-a"), "{path}: {html}");
+        assert!(html.contains("It was made for kv-a"), "{path}: {html}");
     }
     // Nothing reached Key Vault for kv-b.
     let log = w.kv.state.log.lock().unwrap().clone();
@@ -210,6 +210,37 @@ async fn fixed_pages_answer_and_reject_bare_hyphen() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// A shortened address, or one with a slash after it, still gets there. It
+/// never leads off the site.
+#[tokio::test]
+async fn an_address_nearly_right_goes_to_the_page() {
+    let w = support::world().await;
+    let to = async |path: &str| {
+        let res = w.get(path).await;
+        let went = (res.status() == StatusCode::SEE_OTHER).then(|| support::location(&res));
+        went.unwrap_or_else(|| res.status().to_string())
+    };
+    let secrets = "/v/kv-test/secrets";
+    for (typed, page) in [
+        ("/v/kv-test", secrets),
+        ("/v/kv-test/", "/v/kv-test"),
+        ("/v/kv-test/secrets/", secrets),
+        ("/v/kv-test/secrets//", secrets),
+        ("/vaults/?q=prod", "/vaults?q=prod"),
+        ("/v/kv_test", "404 Not Found"),
+        ("/v", "404 Not Found"),
+        ("//", "404 Not Found"),
+        ("//evil.example/", "/"),
+        ("//evil.example//x/", "/"),
+        ("/\\evil.example/", "/"),
+    ] {
+        assert_eq!(to(typed).await, page, "{typed}");
+    }
+    // A form sent there isn't, since it would arrive as a visit.
+    let res = w.post("/v/kv-test/secrets/-/new/", &[]).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn expiry_rows_link_straight_to_the_item() {
     let w = support::world().await;
@@ -224,9 +255,9 @@ async fn expiry_rows_link_straight_to_the_item() {
         )
     });
     let (_, html) = w.page("/expiry").await;
-    assert!(
-        html.contains("<a class=\"button button-small\" href=\"/v/kv-test/secrets/db-password\">")
-    );
+    assert!(html.contains(
+        "<a class=\"clip clip-lg\" href=\"/v/kv-test/secrets/db-password\">db-password</a>"
+    ));
     assert!(
         !html.contains("action=\"/vaults/select\""),
         "no form per row"

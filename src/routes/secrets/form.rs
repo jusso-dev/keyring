@@ -25,6 +25,9 @@ pub(crate) const MAX_TAGS: usize = crate::description::MAX_TAGS;
 /// Longest tag name and value Key Vault takes, in UTF-16 code units, as it
 /// counts a value and a browser counts `maxlength`. Measure with [`value_len`].
 pub(crate) const MAX_TAG_NAME: usize = 512;
+/// The same for a key, where Key Vault allows less.
+/// <https://learn.microsoft.com/azure/key-vault/keys/about-keys-details>
+pub(crate) const MAX_KEY_TAG_NAME: usize = 256;
 pub(crate) const MAX_TAG_VALUE: usize = 256;
 pub(crate) use crate::secret_types::{MAX_VALUE_UNITS, value_len};
 pub(crate) const MAX_CONTENT_TYPE: usize = 255;
@@ -39,7 +42,7 @@ pub(crate) struct SecretForm {
     pub name: String,
     /// Only on create and "new value" forms.
     #[serde(default)]
-    pub value: Option<String>,
+    pub value: Option<Secret>,
     #[serde(default)]
     pub content_type: String,
     /// `YYYY-MM-DD` or empty.
@@ -201,20 +204,20 @@ pub(crate) fn one_tag(name: &str, value: &str) -> Result<(String, String), Strin
     }
     if description::is_reserved(k) {
         return Err(
-            "The description tag has its own changes in the list: Set the description, or Remove the description."
+            "The description tag has its own changes, Set the description and Remove the description."
                 .into(),
         );
     }
     if owner::is_reserved(k) {
         return Err(
-            "The owner and notify tags have their own changes in the list: Set the owner, Remove the owner, Set notify, or Remove notify."
+            "The owner and notify tags have their own changes, such as Set the owner and Remove the notify list."
                 .into(),
         );
     }
     if crate::reveal_limit::is_tag(k) {
         crate::audit::refuse(crate::audit::Refusal::RevealLimited);
         return Err(
-            "The keyring-reveal tag can't be changed in bulk. Set the reveal limit on each item's Edit details, where loosening it is checked and recorded."
+            "The keyring-reveal tag can't be changed in bulk. Set the reveal limit on each secret's or certificate's Edit details, where loosening it is checked and recorded. A key has none."
                 .into(),
         );
     }
@@ -282,11 +285,16 @@ impl Properties {
     /// After [`Self::over`]: would the version start on or after its expiry?
     /// A pair the secret already has is left alone.
     pub(crate) fn dates_clash(&self, versions: &[SecretItem]) -> bool {
-        let dates = |a: &Attributes| (a.not_before, a.expires);
-        let new = dates(&self.attributes);
-        matches!(new, (Some(start), Some(end)) if start >= end)
-            && versions.first().map(|v| dates(&v.attributes)) != Some(new)
+        dates_clash(&self.attributes, versions)
     }
+}
+
+/// See [`Properties::dates_clash`].
+pub(crate) fn dates_clash(new: &Attributes, versions: &[SecretItem]) -> bool {
+    let dates = |a: &Attributes| (a.not_before, a.expires);
+    let new = dates(new);
+    matches!(new, (Some(start), Some(end)) if start >= end)
+        && versions.first().map(|v| dates(&v.attributes)) != Some(new)
 }
 
 /// Said when a date that was given and one that was kept don't fit.
@@ -334,8 +342,12 @@ fn properties(
             "The expiry date has already passed. Pick a later date, or leave it blank.",
         );
     }
+    // An odd pair the secret already has, set elsewhere, is left alone, so it
+    // doesn't stop an edit to something else.
+    let dates_changed = current.is_none_or(|c| (c.expires, c.not_before) != (expires, not_before));
     if let (Some(exp), Some(nbf)) = (expires, not_before)
         && nbf >= exp
+        && dates_changed
     {
         errors.push(
             "not_before",
@@ -365,6 +377,15 @@ fn properties(
     }
 }
 
+/// The content type to save: `posted`, or `current` to the byte when that is
+/// what was posted but for the spaces around it.
+fn same_type(posted: Option<String>, current: Option<&str>) -> Option<String> {
+    match (&posted, current) {
+        (Some(p), Some(c)) if p == c.trim() => Some(c.to_owned()),
+        _ => posted,
+    }
+}
+
 impl SecretForm {
     pub(crate) fn owners(&self) -> owner::Posted<'_> {
         owner::Posted {
@@ -389,11 +410,15 @@ pub(crate) fn with_fields(
     let tags = owner::with_owners(tags, current, owners, rules, errors);
     // A note posted back as it was is kept to the byte, whatever is in it, so
     // one set in the portal never blocks, or is changed by, another edit.
-    // An empty field always removes it, even one that was only spaces.
-    let untouched =
-        description::of(current).filter(|s| !note.is_empty() && description::same(s, note));
+    // Emptying the field removes it, even one that was only spaces. One that
+    // is empty already makes way for a tag that needs its place.
+    let room = tags.len() < MAX_TAGS;
+    let untouched = current
+        .get(description::TAG)
+        .filter(|s| s.is_empty() == note.is_empty() && description::same(s, note))
+        .filter(|s| !s.is_empty() || room);
     let note = match untouched {
-        Some(stored) => Ok(Some(stored.to_owned())),
+        Some(stored) => Ok(Some(stored.clone())),
         None => description::clean(note),
     };
     match note.and_then(|n| description::merge(&tags, n.as_deref())) {
@@ -413,23 +438,19 @@ fn checked_value(
     // Keep the value as typed, spaces included, except line breaks.
     // Browsers send a textarea's line breaks as CRLF whatever was pasted,
     // so store LF, which is what PEM files and .env blocks expect.
-    let value = form.value.as_deref().map(normalise_newlines);
-    match value {
+    let value = form.value.as_ref();
+    let value = value.map(|v| Secret::new(normalise_newlines(v.expose())));
+    match value.filter(|v| !v.expose().is_empty()) {
         None => {
             errors.push("value", "Enter a value.");
             None
         }
-        Some(v) if v.is_empty() => {
-            errors.push("value", "Enter a value.");
-            None
-        }
-        Some(v) if value_len(&v) > MAX_VALUE_UNITS => {
+        Some(v) if value_len(v.expose()) > MAX_VALUE_UNITS => {
             errors.push("value", "Values can be up to 25,600 characters.");
             None
         }
         Some(v) => {
             // A plain value is a Password, so the policy applies.
-            let v = Secret::new(v);
             match policy.check("Value", &v) {
                 Some(problem) => {
                     crate::audit::refuse(crate::audit::Refusal::PasswordPolicy);
@@ -542,14 +563,11 @@ pub(crate) fn for_new_value(
         ContentKind::Typed(kind) => checked_typed(kind, form, policy, &mut errors),
         _ => checked_value(form, policy, &mut errors),
     };
-    let mut props = properties(
-        form,
-        now,
-        Some(&current.attributes),
-        current.tags(),
-        rules,
-        &mut errors,
-    );
+    // An expiry that passed earlier today isn't one to keep: whoever asks for
+    // today with a new value means the rest of it.
+    let mut dates = current.attributes.clone();
+    dates.expires = dates.expires.filter(|e| *e > now);
+    let mut props = properties(form, now, Some(&dates), current.tags(), rules, &mut errors);
     if let ContentKind::Typed(_) = classify(current_ct) {
         // A typed secret stays typed, with its content type as it is.
         errors.retain(|e| e.field != "content_type");
@@ -615,7 +633,9 @@ pub(crate) fn for_update(
         (Some(expires), Some(not_before)) if errors.is_empty() => Ok(UpdateSecret {
             // Send an empty string to clear a content type that was
             // removed. A typed secret's is never sent, so it stays typed.
-            content_type: (!typed).then(|| props.content_type.unwrap_or_default()),
+            content_type: (!typed).then(|| {
+                same_type(props.content_type, item.content_type.as_deref()).unwrap_or_default()
+            }),
             attributes: UpdateAttributes {
                 enabled: props.attributes.enabled,
                 not_before,
@@ -662,7 +682,7 @@ mod tests {
         SecretForm {
             csrf: "t".into(),
             name: "db-password".into(),
-            value: Some("hunter2".into()),
+            value: Some(Secret::new("hunter2")),
             enabled: Some("on".into()),
             ..SecretForm::default()
         }
@@ -689,7 +709,7 @@ mod tests {
     #[test]
     fn value_is_kept_exactly() {
         let mut f = form();
-        f.value = Some("  spaced value \n".into());
+        f.value = Some(Secret::new("  spaced value \n"));
         let (_, body) = for_create(&f, NOW, &OFF, R).unwrap();
         assert_eq!(body.value.expose(), "  spaced value \n");
     }
@@ -698,7 +718,7 @@ mod tests {
     fn create_collects_every_problem() {
         let mut f = form();
         f.name = "bad name".into();
-        f.value = Some(String::new());
+        f.value = Some(Secret::new(String::new()));
         f.expires = "2020-01-01".into();
         f.tag_rows = TagPost::rows(&[("", "oops")]);
         let errors = for_create(&f, NOW, &OFF, R).err().unwrap();
@@ -715,6 +735,12 @@ mod tests {
         f.not_before = "2027-03-02".into();
         let e = for_create(&f, NOW, &OFF, R).err().unwrap();
         assert_eq!(e[0].field, "not_before");
+        // As pasted.
+        f.not_before = " 2027-02-28 ".into();
+        assert!(for_create(&f, NOW, &OFF, R).is_ok());
+        // The same day for both is a day it works.
+        f.not_before = "2027-03-01".into();
+        assert!(for_create(&f, NOW, &OFF, R).is_ok());
     }
 
     #[test]
@@ -751,7 +777,7 @@ mod tests {
             "can't remove"
         );
         // A new value without the date drops it.
-        f.value = Some("new".into());
+        f.value = Some(Secret::new("new"));
         let body = for_new_value(&f, &current, NOW, &OFF, R).unwrap();
         assert_eq!(body.attributes.expires, None);
         // An expiry that passed earlier today, left alone, doesn't block other edits.
@@ -764,10 +790,101 @@ mod tests {
         assert!(for_update(&f, &item(past, &[]), NOW, R).is_ok());
     }
 
+    /// Import and Set across environments write over secrets their form or
+    /// file never showed: what was left blank stays as it is.
+    #[test]
+    fn writing_over_a_secret_keeps_what_was_not_given() {
+        let blank = || Properties {
+            content_type: None,
+            attributes: Attributes::default(),
+            tags: BTreeMap::new(),
+        };
+        let has = |a: Attributes, tags: &[(&str, &str)]| {
+            let mut v = item(a, tags);
+            v.content_type = Some("text/plain".into());
+            vec![v]
+        };
+        // Nothing there yet: exactly what was given.
+        assert_eq!(blank().over(&[], NOW).attributes.enabled, None);
+
+        let old = has(
+            Attributes {
+                enabled: Some(true),
+                not_before: Some(NOW - 10),
+                expires: Some(NOW + 10),
+                ..Attributes::default()
+            },
+            &[("env", "prod"), ("owner", "ann@example.com")],
+        );
+        let p = blank().over(&old, NOW);
+        assert_eq!(p.attributes.enabled, Some(true), "still on");
+        assert_eq!(p.attributes.not_before, Some(NOW - 10));
+        assert_eq!(p.attributes.expires, Some(NOW + 10));
+        assert_eq!(p.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(&p.tags, old[0].tags());
+
+        // What was given wins, tag by tag, but never turns a secret on.
+        let mut given = blank();
+        given.attributes.enabled = Some(true);
+        given.attributes.expires = Some(NOW + 99);
+        given.content_type = Some("application/json".into());
+        given.tags.insert("env".into(), "dev".into());
+        let off = has(
+            Attributes {
+                enabled: Some(false),
+                expires: Some(NOW),
+                ..Attributes::default()
+            },
+            &[("env", "prod"), ("team", "pay")],
+        );
+        let p = given.over(&off, NOW);
+        assert_eq!(
+            p.attributes.enabled,
+            Some(false),
+            "a disabled one stays off"
+        );
+        assert_eq!(p.attributes.expires, Some(NOW + 99));
+        assert_eq!(p.content_type.as_deref(), Some("application/json"));
+        assert_eq!(p.tags["env"], "dev");
+        assert_eq!(p.tags["team"], "pay");
+        assert_eq!(
+            blank().over(&off, NOW).attributes.expires,
+            None,
+            "an expiry that has passed isn't kept"
+        );
+        // A new value is plain, whatever type the old one was.
+        let mut typed = has(Attributes::default(), &[]);
+        typed[0].content_type = Some(SecretType::Login.content_type());
+        assert_eq!(blank().over(&typed, NOW).content_type, None);
+
+        // A limit given replaces the old one in any spelling, beside the
+        // other tags given, and is never a way to loosen it.
+        let limited = has(Attributes::default(), &[("Keyring-Reveal", "copy-only")]);
+        let mut given = blank();
+        given.tags.insert("env".into(), "dev".into());
+        given.tags.insert("keyring-reveal".into(), "none".into());
+        let p = given.over(&limited, NOW);
+        assert_eq!(
+            p.tags,
+            [("env", "dev"), ("keyring-reveal", "none")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into()
+        );
+        let mut looser = blank();
+        looser
+            .tags
+            .insert("keyring-reveal".into(), "copy-only".into());
+        let strict = has(Attributes::default(), &[("keyring-reveal", "none")]);
+        assert_eq!(
+            crate::reveal_limit::of(&looser.over(&strict, NOW).tags),
+            crate::reveal_limit::Limit::NoReveal
+        );
+    }
+
     #[test]
     fn update_never_has_a_value() {
         let mut f = form();
-        f.value = Some("should be ignored".into());
+        f.value = Some(Secret::new("should be ignored"));
         let body = for_update(&f, &item(Attributes::default(), &[]), NOW, R).unwrap();
         let json = serde_json::to_value(&body).unwrap();
         assert!(json.get("value").is_none());
@@ -777,12 +894,12 @@ mod tests {
     #[test]
     fn line_breaks_become_lf() {
         let mut f = form();
-        f.value = Some("\na\r\nb\r\n".into());
+        f.value = Some(Secret::new("\na\r\nb\r\n"));
         let (_, body) = for_create(&f, NOW, &OFF, R).unwrap();
         assert_eq!(body.value.expose(), "\na\nb\n");
         // A value right at the limit once CRLF is LF isn't refused for its CRs.
         let line = "x".repeat(1023);
-        f.value = Some(vec![line.as_str(); 25].join("\r\n") + "\r\n");
+        f.value = Some(Secret::new(vec![line.as_str(); 25].join("\r\n") + "\r\n"));
         assert!(for_create(&f, NOW, &OFF, R).is_ok());
     }
 
@@ -840,6 +957,15 @@ mod tests {
             body.attributes.not_before,
             Some(midnight - 30 * day + 9 * 3600)
         );
+        // One that passed earlier today doesn't stop a new value that expires
+        // today: that is at the end of it.
+        let mut passed = current.clone();
+        passed.attributes.expires = Some(midnight);
+        let body = for_new_value(&f, &passed, midnight + 3600, &OFF, R).unwrap();
+        assert_eq!(body.attributes.expires, Some(midnight + day - 1));
+        // Left alone on Edit details, it stays as it is, and no error.
+        let update = for_update(&f, &passed, midnight + 3600, R).unwrap();
+        assert_eq!(update.attributes.expires, DateChange::Keep);
         // A different day is taken as chosen: end of day for expiry.
         f.expires = crate::dates::iso_date(midnight + day);
         let body = for_new_value(&f, &current, NOW, &OFF, R).unwrap();
@@ -920,7 +1046,7 @@ mod tests {
         assert!(body.value.expose().contains("new-key"));
         // A plain value box doesn't count for a typed secret.
         let mut f = form();
-        f.value = Some("plain".into());
+        f.value = Some(Secret::new("plain"));
         let e = for_new_value(&f, &current, NOW, &OFF, R).unwrap_err();
         assert_eq!(e[0].field, "key");
         // Edit details never sends the content type.
@@ -952,7 +1078,7 @@ mod tests {
                 .error_for("owner")
                 .is_some()
         );
-        f.value = Some("v".into());
+        f.value = Some(Secret::new("v"));
         assert!(
             for_new_value(&f, &bare, NOW, &OFF, on)
                 .unwrap_err()
@@ -992,5 +1118,28 @@ mod tests {
         };
         assert!(!run(MAX_TAGS - 1));
         assert!(run(MAX_TAGS));
+    }
+    /// An empty description tag, set outside Keyring, is kept as it is, but
+    /// not at the cost of a tag someone adds: "leave Description empty" is no
+    /// help when it already is.
+    #[test]
+    fn an_empty_note_makes_way_for_a_tag() {
+        let mut current: BTreeMap<String, String> = (1..MAX_TAGS)
+            .map(|i| (format!("t{i}"), "v".to_owned()))
+            .collect();
+        let rows = current.clone();
+        current.insert(description::TAG.into(), String::new());
+        assert_eq!(current.len(), MAX_TAGS);
+        let save = |rows: &BTreeMap<String, String>| {
+            let mut errors = FieldErrors::new();
+            let (owners, rules) = (owner::Posted::default(), owner::Rules::default());
+            let tags = with_fields(rows, &current, "", owners, rules, &mut errors);
+            assert!(errors.is_empty(), "{errors:?}");
+            tags
+        };
+        assert_eq!(save(&rows), current, "nothing was changed");
+        let mut added = rows;
+        added.insert("one-more".into(), "v".into());
+        assert_eq!(save(&added), added);
     }
 }

@@ -78,6 +78,7 @@
     hidden.className = "visually-hidden";
     button.appendChild(hidden);
     button.addEventListener("click", function () {
+      button.focus(); // Safari leaves focus where it was on a click.
       var gone = function () {
         row.parentNode.removeChild(row);
         add.hidden = false;
@@ -107,16 +108,16 @@
       removable(row, add);
     });
     add.addEventListener("click", function () {
-      // The lowest free number, so a row removed at the limit can be
-      // added back.
+      // The number after the last or, at the limit, the lowest that is free.
       var used = {};
       var count = 0;
+      var n = 1;
       rowsOf(box).forEach(function (r) {
         used[number(r)] = true;
+        n = Math.max(n, number(r) + 1);
         count++;
       });
-      var n = 1;
-      while (used[n]) n++;
+      if (n > max) for (n = 1; used[n];) n++;
       if (n > max) {
         add.hidden = true;
         return;

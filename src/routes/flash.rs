@@ -12,7 +12,9 @@ use crate::AppState;
 use crate::auth::cookies;
 
 pub const FLASH_COOKIE: &str = "keyring_flash";
-const MAX_LEN: usize = 300;
+/// Room for the longest there is, with two names of 127 characters in it. In a
+/// cookie even 600 of four bytes each fit.
+const MAX_LEN: usize = 600;
 /// How long a flash message lives, in the cookie and on the server.
 const FLASH_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -108,7 +110,8 @@ pub async fn layer(State(state): State<AppState>, mut req: Request, next: Next) 
         v.to_str()
             .is_ok_and(|s| s.strip_prefix(&name).is_some_and(|r| r.starts_with('=')))
     });
-    if present.is_some() && !set_new {
+    // On to another page: that one shows it.
+    if present.is_some() && !set_new && !res.status().is_redirection() {
         state.cookies.append_clear(res.headers_mut(), &name);
     }
     res
@@ -122,6 +125,9 @@ mod tests {
     fn round_trip_and_truncate() {
         let f = Flash::success("Secret saved");
         assert_eq!(Flash::decode(&f.encode()), Some(f));
+        // Two of the longest names and all that is said of a plain share.
+        let names = Flash::success("n".repeat(2 * 127 + 220));
+        assert_eq!(Flash::decode(&names.encode()), Some(names));
         let long = Flash::error("x".repeat(1000));
         assert_eq!(
             Flash::decode(&long.encode()).unwrap().message.len(),

@@ -70,7 +70,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # This workflow repeats only CI's image checks. A tag must therefore
-      # point at a commit on main whose four required CI checks passed, so
+      # point at a commit on main where every CI job passed, so
       # a tagged image never skips the Rust and supply-chain checks.
       - name: Tagged commit is on main and passed CI
         if: github.event_name == 'push'
@@ -87,7 +87,7 @@ jobs:
           runs=$(gh api --paginate "repos/${REPO}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
             --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.name)\t\(.conclusion)"')
           missing=0
-          for check in "fmt, clippy, test, build" "cargo-deny, cargo-audit" "bicep build" "container build"; do
+          for check in "fmt, clippy, test, build" "oracle tests" "cargo-deny, cargo-audit" "bicep build" "terraform validate" "sentinel packaging" "container build"; do
             if ! printf '%s\n' "$runs" | grep -qxF "${check}	success"; then
               echo "::error::CI check '${check}' hasn't passed on ${COMMIT_SHA::7}. Wait for CI on main, or tag a commit where it passed."
               missing=1
@@ -230,7 +230,7 @@ jobs:
             if [ "$PUBLISH" = "true" ]; then
               echo "Published \`ghcr.io/jusso-dev/keyring@${DIGEST}\`"
               echo
-              echo "Verify with: \`gh attestation verify oci://ghcr.io/jusso-dev/keyring@${DIGEST} --repo ${GITHUB_REPOSITORY}\`"
+              echo "Verify with: \`gh attestation verify oci://ghcr.io/jusso-dev/keyring@${DIGEST} --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml --source-ref ${GITHUB_REF}\`"
             else
               echo "Not published (publishing is off, or this is a dry run). The image archive is in the \`keyring-image\` artifact."
               echo

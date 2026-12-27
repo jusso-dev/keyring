@@ -81,9 +81,21 @@ pub enum Reject {
     Role,
     /// A delegated (person's) token, not an app-only one.
     NotAppOnly,
+    /// The tenant's signing keys couldn't be fetched, so the signature
+    /// wasn't checked. Not the token's fault: worth sending again.
+    KeysUnavailable,
+    /// Signed with a key that isn't among those fetched a moment ago, which
+    /// is too soon to fetch them again. It may be a new one of Entra's, so
+    /// this is worth sending again too.
+    KeyUnknown,
 }
 
 impl Reject {
+    /// The signature wasn't checked, so the token may be a good one.
+    pub fn is_worth_another_try(self) -> bool {
+        matches!(self, Self::KeysUnavailable | Self::KeyUnknown)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Missing => "token_missing",
@@ -97,6 +109,8 @@ impl Reject {
             Self::Caller => "token_caller",
             Self::Role => "token_role",
             Self::NotAppOnly => "token_not_app_only",
+            Self::KeysUnavailable => "keys_unavailable",
+            Self::KeyUnknown => "key_unknown",
         }
     }
 }
@@ -220,13 +234,15 @@ pub async fn verify(
 ) -> Result<(), Reject> {
     let p = parts(token)?;
     check_claims(&p.claims, expect, now)?;
-    let key = match oidc.signing_key(&p.kid, false).await {
-        Some(k) => k,
-        None if may_refetch() => oidc
-            .signing_key(&p.kid, true)
+    let find = async |refetch| {
+        oidc.signing_key(&p.kid, refetch)
             .await
-            .ok_or(Reject::Signature)?,
-        None => return Err(Reject::Signature),
+            .map_err(|_| Reject::KeysUnavailable)
+    };
+    let key = match find(false).await? {
+        Some(key) => key,
+        None if may_refetch() => find(true).await?.ok_or(Reject::Signature)?,
+        None => return Err(Reject::KeyUnknown),
     };
     if key.verify_rs256(p.signing_input.as_bytes(), &p.signature) {
         Ok(())
@@ -279,6 +295,13 @@ mod tests {
 
     #[test]
     fn claims_are_checked() {
+        // Other roles beside ours are Entra's business.
+        assert_eq!(
+            with(|c| {
+                c.insert("roles".into(), json!(["Other", EVENT_GRID_APP_ROLE]));
+            }),
+            Ok(())
+        );
         assert_eq!(with(|_| {}), Ok(()));
         assert_eq!(
             with(|c| {

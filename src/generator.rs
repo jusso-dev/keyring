@@ -267,6 +267,7 @@ mod tests {
         assert_eq!(api_key(8, KeyFormat::Hex, "").err(), Some(GenError::Length));
         assert!(is_valid_prefix("sk_live-1"));
         assert!(!is_valid_prefix("bad prefix"));
+        assert!(is_valid_prefix(&"a".repeat(16)));
         assert!(!is_valid_prefix(&"a".repeat(17)));
     }
 
@@ -278,6 +279,40 @@ mod tests {
             counts[below(6)] += 1;
         }
         assert!(counts.iter().all(|c| (800..1200).contains(c)), "{counts:?}");
+    }
+
+    /// A byte has 256 values, which 200 doesn't divide: without starting
+    /// again on the last 56, the first 56 choices would come up twice as
+    /// often as the rest.
+    #[test]
+    fn no_choice_is_favoured() {
+        let mut rng = RandBuf::new();
+        let low = (0..40_000).filter(|_| rng.below(200) < 56).count();
+        assert!((10_500..11_900).contains(&low), "{low} of 40000, not 11200");
+    }
+
+    /// The characters that are there to meet a rule can be anywhere, so no
+    /// place in a password tells what kind of character it has.
+    #[test]
+    fn every_place_can_have_every_kind_of_character() {
+        let mut firsts = [0usize; 4];
+        let mut lasts = [0usize; 4];
+        let kind = |c: char| match c {
+            c if c.is_ascii_lowercase() => 0,
+            c if c.is_ascii_uppercase() => 1,
+            c if c.is_ascii_digit() => 2,
+            _ => 3,
+        };
+        for _ in 0..2000 {
+            let p = password(&PasswordOptions::default()).unwrap();
+            let mut chars = p.expose().chars();
+            firsts[kind(chars.next().unwrap())] += 1;
+            lasts[kind(chars.next_back().unwrap())] += 1;
+        }
+        for (first, last) in firsts.into_iter().zip(lasts) {
+            assert!((100..1000).contains(&first), "{firsts:?}");
+            assert!((100..1000).contains(&last), "{lasts:?}");
+        }
     }
 
     #[test]

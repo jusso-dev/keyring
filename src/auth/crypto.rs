@@ -31,6 +31,13 @@ pub fn random_token(n: usize) -> String {
     URL_SAFE_NO_PAD.encode(buf)
 }
 
+/// A short name for some text, to know the same text again by. Not a secret,
+/// and not a way to hide one: anybody who can guess the text can make it.
+pub fn short_tag(text: &str) -> String {
+    let hash = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    URL_SAFE_NO_PAD.encode(&hash.as_ref()[..12])
+}
+
 /// Compare two byte strings without stopping at the first difference.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {

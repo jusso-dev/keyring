@@ -36,7 +36,7 @@ use crate::description;
 use crate::owner;
 use crate::routes::forms::FieldErrors;
 use crate::routes::secrets::form::{
-    DESCRIPTION_IS_A_FIELD, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, value_len,
+    DESCRIPTION_IS_A_FIELD, MAX_KEY_TAG_NAME, MAX_TAG_NAME, MAX_TAG_VALUE, MAX_TAGS, value_len,
 };
 
 /// Said when `owner` or `notify` is typed as an ordinary tag name.
@@ -127,6 +127,22 @@ pub(crate) fn is_tag_field(key: &str) -> bool {
 }
 
 impl TagPost {
+    /// Every row that has something in it, in order, or `None` when the form
+    /// had no rows.
+    pub(crate) fn typed(&self) -> Option<Vec<(&str, &str)>> {
+        self.shown.then(|| {
+            (self.rows.values())
+                .map(|(k, v)| {
+                    (
+                        k.as_deref().unwrap_or_default(),
+                        v.as_deref().unwrap_or_default(),
+                    )
+                })
+                .filter(|(k, v)| !k.trim().is_empty() || !v.is_empty())
+                .collect()
+        })
+    }
+
     /// Read one posted field. True when it was a tag field.
     pub(crate) fn take(&mut self, key: &str, value: String) -> bool {
         match key {
@@ -214,6 +230,19 @@ impl<'de> serde::Deserialize<'de> for TagPost {
             }
         }
         d.deserialize_map(Fields)
+    }
+}
+
+/// A key's tag names are shorter than [`check`] allows for the rest.
+pub(crate) fn check_key_names(post: &TagPost, errors: &mut FieldErrors) {
+    for (&n, (name, _)) in &post.rows {
+        let long = value_len(name.as_deref().unwrap_or_default());
+        if (MAX_KEY_TAG_NAME + 1..=MAX_TAG_NAME).contains(&long) {
+            errors.push(
+                ids(n).0,
+                format!("Tag names on a key can be up to {MAX_KEY_TAG_NAME} characters."),
+            );
+        }
     }
 }
 
@@ -367,9 +396,17 @@ impl TagField {
     }
 
     /// Filled back from a post that had a problem, row numbers kept so
-    /// each error stays beside its row.
+    /// each error stays beside its row. Blank rows at the end are dropped,
+    /// so a form that comes back twice doesn't grow each time.
     pub(crate) fn posted(post: &TagPost, current: &BTreeMap<String, String>) -> Self {
-        let last = post.rows.keys().next_back().copied().unwrap_or(0);
+        // As `check` has it: a value of only spaces is one, so its row stays
+        // for the error to be beside.
+        let blank = |(k, v): &(Option<String>, Option<String>)| {
+            k.as_deref().is_none_or(|k| k.trim().is_empty())
+                && v.as_deref().is_none_or(str::is_empty)
+        };
+        let last = post.rows.iter().rfind(|(_, row)| !blank(row));
+        let last = last.map_or(0, |(n, _)| *n);
         let mut rows: Vec<TagRow> = (1..=last)
             .map(|n| match post.rows.get(&n) {
                 Some((k, v)) => TagRow::new(
@@ -588,21 +625,32 @@ pub(crate) fn filter_tags(tags: &BTreeMap<String, String>) -> Vec<(String, Strin
     description::without(tags).into_iter().collect()
 }
 
-/// The text a list's search box and live filter match: the name, each tag
-/// in `tags` as `name=value` and the description, lower case, line breaks
-/// as spaces. It goes in a `data-filter-text` attribute (escaped) on a row
-/// shown to people who can read the tags. Never logged.
-pub(crate) fn filter_text(name: &str, tags: &[(String, String)], description: &str) -> String {
-    let mut out = name.to_lowercase();
+/// The text that Search, a list's search box and its live filter match: the
+/// name, each tag as `name=value`, the description by its own words, and a
+/// secret's content type by both of its names. Lower case, one to a line,
+/// so nothing typed in a box matches from one into the next; line breaks
+/// within one are spaces. It goes in a `data-filter-text` attribute
+/// (escaped) on a row shown to people who can read the tags. Never logged.
+pub(crate) fn filter_text<'a>(
+    name: &'a str,
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+    content_type: &'a str,
+) -> String {
+    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
+    let mut out = vec![one_line(name)];
+    let mut note = "";
     for (k, v) in tags {
-        out.push(' ');
-        out.push_str(&format!("{k}={v}").to_lowercase());
+        if k == description::TAG {
+            note = v;
+        } else {
+            out.push(one_line(&format!("{k}={v}")));
+        }
     }
-    if !description.is_empty() {
-        out.push(' ');
-        out.push_str(&description.to_lowercase());
-    }
-    out.replace(['\r', '\n'], " ")
+    let shown = crate::secret_types::shown(content_type);
+    let other = if shown == content_type { "" } else { shown };
+    out.extend([note, content_type, other].map(one_line));
+    out.retain(|line| !line.is_empty());
+    out.join("\n").to_lowercase()
 }
 
 #[cfg(test)]
@@ -623,6 +671,31 @@ mod tests {
         let mut e = FieldErrors::new();
         let t = check(post, current, &mut e);
         (t, e)
+    }
+
+    /// The form comes back with three empty rows however often it does,
+    /// and each row that was filled in keeps its number.
+    #[test]
+    fn a_form_shown_again_and_again_does_not_grow() {
+        let none = BTreeMap::new();
+        let mut rows = TagField::of(&none).rows;
+        rows[1].name = "team".into();
+        for _ in 0..4 {
+            let mut fields = Vec::new();
+            for r in &rows {
+                fields.push((format!("tag-name-{}", r.n), r.name.clone()));
+                fields.push((format!("tag-value-{}", r.n), String::new()));
+            }
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (&**k, &**v)).collect();
+            rows = TagField::posted(&TagPost::of(&fields), &none).rows;
+            assert_eq!(rows.len(), 2 + EMPTY_ROWS);
+            assert_eq!((rows[1].n, &*rows[1].name), (2, "team"));
+        }
+        // A row with an error is among them, though it looks empty.
+        let post = TagPost::of(&[("tag-name-7", ""), ("tag-value-7", " ")]);
+        let (_, errors) = checked(&post, &none);
+        assert!(!errors.is_empty());
+        assert!(TagField::posted(&post, &none).rows.iter().any(|r| r.n == 7));
     }
 
     #[test]
@@ -906,10 +979,12 @@ mod tests {
         // Only `notify` is split: another tag's commas are part of its value.
         let other = filter_tags(&tags(&[("team", "a, b")]));
         assert!(!matches_filter("team=a", &other));
-        let text = filter_text("DB", &t, "Line\nTwo");
+        let all = t.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let all = all.chain([("description", "Line\nTwo")]);
+        let text = filter_text("DB", all, "application/vnd.keyring.login+json;v=1");
         assert_eq!(
             text,
-            "db env=prod notify=sam@example.com, backup@example.com owner=ops@example.com line two"
+            "db\nenv=prod\nnotify=sam@example.com, backup@example.com\nowner=ops@example.com\nline two\napplication/vnd.keyring.login+json;v=1\nlogin"
         );
     }
 

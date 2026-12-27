@@ -33,37 +33,39 @@ Everyone who uses Keyring.
 
 ### Find your way around
 
-3. Look at the home page, headed **Keyring**.
+3. Look at **Home**.
 
-   It says "Everything you do here happens as you. If you can't do it in the Azure portal, you can't do it here." If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring." Below that is one link per section.
+   It sums up every vault you can see: when things expire, open Defender alerts, how the vaults are set up, and **Vaults to check first**. Each part links to the page with the rest. If your Keyring allows permanent deletes, it also says "Permanent deletes are turned on for this Keyring."
+
+   Everything you do in Keyring happens as you: if you can't do something in the Azure portal, you can't do it here.
 
    ![The home page.](../images/screenshots/home.png)
 
-4. Use the menu on the left. It has the same sections: **Vaults**, **Environments**, **Secrets**, **Certificates**, **Keys**, **Expiry**, **Vault health**, **Generator**, **Audit**, **Access** and **My access**.
+4. Use the menu on the left. It has four groups. **Vault**: **Secrets**, **Certificates** and **Keys**. **Across vaults**: **Vaults**, **Environments**, **Expiry**, **Vault health**, **Defender alerts** and **Search**. **Governance**: **Audit**, **Access**, **My access** and **Executive reports**. **Tools**: **Generator**.
 
-   Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Environments, Expiry, Vault health and search cover every vault you can see.
+   Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Expiry, Vault health, Defender alerts and search cover every vault you can see, and Environments compares up to 8 of them at a time. Audit opens reports across your vaults until you choose one.
 
 ### Choose a vault
 
 5. Select **Vaults**.
 
-   You see every vault your account can see in Azure, with its subscription, resource group, location, owners, access model, soft delete, purge protection and whether its audit logs are on. "Seeing a vault here doesn't always mean you can open its secrets": that needs a Key Vault role as well.
+   You see every vault your account can see in Azure, with its subscription, resource group, location, owners, access model, soft delete, purge protection and whether its audit logs are on. A narrower window leaves out some of the columns. "Seeing a vault here doesn't always mean you can open its secrets": that needs a Key Vault role as well.
 
    ![The vault list.](../images/screenshots/vaults.png)
 
 6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
 
-7. Select **Open** on the vault you want.
+7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
 
-   Keyring says "Now working in kv-payments-prod." and shows that vault's secrets. The top bar now shows **Vault:** and the vault's name, with **Change vault** to pick another.
+   Keyring shows that vault's secrets. After **Open** it also says "Now working in kv-payments-prod." The top bar now shows **Vault** and the vault's name, with **Change vault** to pick another.
 
-   If you open a page such as **Secrets** before choosing a vault, Keyring shows "Choose a vault first." with a **Choose a vault** button.
+   Until you choose one, **Secrets**, **Certificates** and **Keys** in the menu open the list of vaults.
 
 ### Search every vault
 
 8. Type part of a name in the search box at the top of every page and select **Search**.
 
-   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. "Only names and properties are read, never values." Narrow it with **Vault**, **Type** and **Status**. Results are grouped by vault, and each name opens the item.
+   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. Only names and properties are read, never values. Narrow it with **Vault**, **Type** and **Status**. Results are grouped by vault, and each name opens the item.
 
    ![Search results across vaults.](../images/guides/01-search.png)
 
@@ -71,33 +73,33 @@ Everyone who uses Keyring.
 
 ### Pin and come back
 
-9. Open a vault's list or an item, and select **Pin** under its heading.
+9. Open a vault's list or an item, and select **Pin** beside its heading.
 
    The vault or item is added to **Pinned** on the home page and the vault list. **Recently opened** there lists the last 10 items you opened. **Clear** empties them.
 
-   Pins live in your browser only (names and addresses, never values). They are cleared when you sign out. In a private window, or with site data blocked, there is no **Pin** button and Keyring works the same without it.
+   Pins live in your browser only (names and addresses, never values). They are cleared when you sign out, or are signed out. If your browser blocks site data, there is no **Pin** button and Keyring works the same without it.
 
 ### Stay signed in, and sign out
 
-10. Leave Keyring open if you like. A few minutes before the 60 minutes without activity run out, a notice offers **Stay signed in**. Select it to carry on.
+10. Leave Keyring open if you like. A few minutes before the 60 minutes without activity run out, a notice offers **Stay signed in**. Select it to carry on. Using Keyring in one tab keeps the others signed in. If the time does run out, the page says "You have been signed out because nothing happened for a while."
 
 11. Select **Sign out** at the top right when you are done.
 
-    You see **You're signed out**, with "Close this tab if you're on a shared computer." and **Sign in again**.
+    You see **You're signed out**, with "Close this tab if you're on a shared computer." and **Sign in again**. Keyring's other tabs go there too, a few seconds later. One that shows a secret's value hides it and stays open, as only that page can clear what you copied from it.
 
 ## What Keyring checks
 
 | Check | What you see |
 | --- | --- |
-| You've been inactive for 60 minutes, or signed in 12 hours ago | **Sign in to Keyring** with "You were signed out after a while without activity. Sign in again to carry on." |
+| You've been inactive for 60 minutes, or signed in 12 hours ago | **Sign in to Keyring** with "Your session has ended. Sign in again to carry on." |
 | You were signed out while saving a form | "You were signed out before that was saved, so nothing changed. Sign in again, then enter it again." |
 | You can't see any vaults | "You can't see any vaults yet." with what to ask for: the Reader role where your team's vaults live, plus a Key Vault role |
-| A form came from somewhere other than Keyring, or an out-of-date tab | "This request didn't come from Keyring, so it was refused. Go back to Keyring and try again." or **That didn't go through** |
-| You switched vault in another tab | **You switched vaults**: "Nothing was changed. Go back, refresh the page and try again." |
+| A form came from somewhere other than Keyring, or from a tab opened before you last signed in | "This request didn't come from Keyring, so it was refused. Go back to Keyring and try again." or **That didn't go through** |
+| You have two vaults open in two tabs | Each tab stays on its own vault. A form saves to the vault that its page names |
 
 ## What is recorded
 
-Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you sign out and `session.expired` when a session runs out. Browsing, choosing a vault and searching write nothing.
+Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you sign out and `session.expired` when a session runs out, or makes way for a newer one. Browsing, choosing a vault and searching write nothing.
 
 ## Troubleshooting
 
@@ -107,7 +109,8 @@ Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when
 | **Please sign in again** | Your organisation wants a fresh sign-in, for example to check a second factor. Sign in again |
 | **Microsoft sign-in said no** | Entra ID wouldn't let Keyring act for you. Ask whoever runs Keyring, with the code shown |
 | A vault you expect isn't listed | You need Reader on it. Role changes can take a few minutes to apply |
-| **Can't reach this vault** | The vault only accepts private network connections and Keyring isn't on that network. Ask whoever runs Keyring |
+| **Can't reach this vault** | Nothing answered at that name. Check the name first. If it's right, the vault is on a private network that Keyring can't reach: ask whoever runs Keyring |
+| **This vault is blocked from here** | The vault only takes calls from certain networks, and Keyring isn't on one. Ask whoever runs Keyring |
 
 ## Related walkthroughs
 

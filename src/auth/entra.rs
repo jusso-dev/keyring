@@ -19,6 +19,9 @@ pub enum EntraAdvice {
     /// [`EntraAdvice::Configuration`]. The numbers come from Microsoft's
     /// error reference and are not yet confirmed on a real tenant.
     PolicyNotMet { code: String },
+    /// Entra couldn't answer just now, which says nothing of the person or of
+    /// Keyring's settings.
+    TryLater,
     /// Most likely a setting in Keyring or its app registration. `code` is
     /// the OAuth error with the first Entra error number, for the admin.
     Configuration { code: String },
@@ -66,12 +69,17 @@ pub fn mfa_code(codes: &[u64]) -> Option<u64> {
 /// Entra error numbers for a Conditional Access policy the sign-in didn't
 /// meet. From Microsoft's AADSTS reference; which of these Entra sends back
 /// to Keyring, rather than showing on its own page, needs a real tenant.
-const POLICY_CODES: [u64; 5] = [
-    53000, // device not compliant
-    53001, // device not domain joined
-    53002, // app not approved for the policy
-    53003, // blocked by Conditional Access
-    53004, // the person must register a sign-in method first
+const POLICY_CODES: [u64; 10] = [
+    50131,  // blocked by policy, or as suspicious
+    53000,  // device not compliant
+    53001,  // device not domain joined
+    53002,  // app not approved for the policy
+    53003,  // blocked by Conditional Access
+    53004,  // the person must register a sign-in method first
+    53010,  // a sign-in method can't be registered from here
+    53011,  // blocked for risk in the person's own tenant
+    530032, // blocked by a security policy of the tenant
+    530035, // blocked by security defaults
 ];
 
 /// Classify an OAuth error code and Entra's error numbers.
@@ -86,6 +94,7 @@ pub fn classify(error: &str, codes: &[u64]) -> EntraAdvice {
     }
     match error {
         "access_denied" => EntraAdvice::Cancelled,
+        "temporarily_unavailable" | "server_error" => EntraAdvice::TryLater,
         // MFA, conditional access, or a sign-in Entra wants redone.
         "interaction_required" | "login_required" => EntraAdvice::SignInAgain,
         "invalid_grant" if codes.iter().any(|c| SIGN_IN_AGAIN_CODES.contains(c)) => {
@@ -94,6 +103,16 @@ pub fn classify(error: &str, codes: &[u64]) -> EntraAdvice {
         other => EntraAdvice::Configuration {
             code: describe_code(other, codes),
         },
+    }
+}
+
+/// The OAuth error to go by for an answer with this HTTP status. Entra says why
+/// it is busy with the status alone, or in a body made for something else.
+pub fn error_of(status: reqwest::StatusCode, error: &str) -> &str {
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        "temporarily_unavailable"
+    } else {
+        error
     }
 }
 
@@ -135,6 +154,22 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_entra_is_not_a_refusal() {
+        for error in ["temporarily_unavailable", "server_error"] {
+            assert_eq!(classify(error, &[90033]), EntraAdvice::TryLater);
+        }
+        for (status, error, want) in [
+            (400, "invalid_grant", "invalid_grant"),
+            (401, "invalid_client", "invalid_client"),
+            (429, "invalid_request", "temporarily_unavailable"),
+            (503, "invalid_grant", "temporarily_unavailable"),
+        ] {
+            let status = reqwest::StatusCode::from_u16(status).unwrap();
+            assert_eq!(error_of(status, error), want, "{status}");
+        }
+    }
+
+    #[test]
     fn only_known_invalid_grant_codes_mean_sign_in_again() {
         for n in [70008, 50173, 700082, 70043] {
             assert_eq!(
@@ -164,6 +199,8 @@ mod tests {
             ("access_denied", 53003),
             ("interaction_required", 53000),
             ("invalid_grant", 53004),
+            ("invalid_grant", 50131),
+            ("access_denied", 530032),
         ] {
             assert_eq!(
                 classify(error, &[n]),

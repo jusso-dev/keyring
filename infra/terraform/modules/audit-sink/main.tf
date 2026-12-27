@@ -6,7 +6,8 @@
 # infra/modules/audit-sink.bicep (checked by tests/audit_events.rs).
 
 locals {
-  stream_name = "Custom-KeyringAudit_CL"
+  total_retention = coalesce(var.total_retention_in_days, var.retention_in_days)
+  stream_name     = "Custom-KeyringAudit_CL"
   stream_columns = [
     { name = "time", type = "datetime" },
     { name = "EventId", type = "string" },
@@ -44,13 +45,26 @@ locals {
     { name = "KeyringInstance", type = "string" },
     { name = "KeyringVersion", type = "string" },
   ]
+  # /subscriptions/<id>/resourceGroups/<name>, from the workspace's own ID.
+  resource_group_id = var.workspace_resource_group_id != "" ? var.workspace_resource_group_id : join("/", slice(split("/", var.workspace_id), 0, 5))
+  location          = var.location != "" ? var.location : data.azapi_resource.workspace[0].location
   table_columns = concat(
     [{ name = "TimeGenerated", type = "datetime" }],
     [for c in local.stream_columns : c if c.name != "time"]
   )
 }
 
+# The rule must be in the workspace's region.
+data "azapi_resource" "workspace" {
+  count = var.location == "" ? 1 : 0
+
+  type        = "Microsoft.OperationalInsights/workspaces@2022-10-01"
+  resource_id = var.workspace_id
+}
+
 resource "azapi_resource" "audit_table" {
+  count = var.create_table ? 1 : 0
+
   type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
   name      = "KeyringAudit_CL"
   parent_id = var.workspace_id
@@ -59,7 +73,7 @@ resource "azapi_resource" "audit_table" {
     properties = {
       plan                 = "Analytics"
       retentionInDays      = var.retention_in_days
-      totalRetentionInDays = var.retention_in_days
+      totalRetentionInDays = local.total_retention
       schema = {
         name        = "KeyringAudit_CL"
         description = "Keyring's own audit events, written by Keyring's managed identity. Actor columns name the person who acted."
@@ -67,13 +81,21 @@ resource "azapi_resource" "audit_table" {
       }
     }
   }
+
+  # Not a validation: one that reads another variable needs Terraform 1.9.
+  lifecycle {
+    precondition {
+      condition     = local.total_retention >= var.retention_in_days && (local.total_retention <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], local.total_retention))
+      error_message = "total_retention_in_days must be at least retention_in_days, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383."
+    }
+  }
 }
 
 resource "azapi_resource" "dcr" {
   type      = "Microsoft.Insights/dataCollectionRules@2023-03-11"
   name      = var.rule_name
-  location  = var.location
-  parent_id = var.workspace_resource_group_id
+  location  = local.location
+  parent_id = local.resource_group_id
   tags      = var.tags
 
   body = {

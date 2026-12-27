@@ -39,3 +39,9 @@ variable "tags" {
   default     = {}
   description = "Tags applied to the ACS resources."
 }
+
+variable "domain_verified" {
+  type        = bool
+  default     = true
+  description = "For your own domain: its DNS records are verified. Azure refuses to link one before that, so the first apply, which makes the domain, leaves it unlinked. An Azure-managed domain is always linked."
+}

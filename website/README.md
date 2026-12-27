@@ -2,7 +2,7 @@
 
 The Docusaurus site published at <https://jusso-dev.github.io/keyring/>. It renders the Markdown in `../docs` in place: edit the pages there, not here. This folder holds only the site's configuration, sidebar and styles.
 
-This is not part of Keyring. The product has no npm: the Docker image, `Cargo.toml` and the Rust CI never read this folder, and `.dockerignore` keeps it out of the image. `.github/workflows/docs.yml` builds it on pull requests and publishes it from `main`.
+This is not part of Keyring. The product has no npm: the Docker image and `Cargo.toml` never read this folder (one Rust test reads its stylesheet, to check the colours), and `.dockerignore` keeps it out of the image. `.github/workflows/docs.yml` builds it on pull requests and publishes it from `main`.
 
 ## Build and preview
 

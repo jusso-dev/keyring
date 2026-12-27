@@ -98,10 +98,16 @@ pub fn merge(
         }
         Some(n) => {
             if !out.contains_key(TAG) && out.len() >= MAX_TAGS {
-                return Err(format!(
-                    "This already has {} tags, the most Key Vault allows, and a description would be one more. Remove a tag first, or leave Description empty.",
-                    out.len()
-                ));
+                return Err(if out.len() == MAX_TAGS {
+                    format!(
+                        "This already has {MAX_TAGS} tags, the most Key Vault allows, and a description would be one more. Remove a tag first, or leave Description empty."
+                    )
+                } else {
+                    format!(
+                        "With a description this would have {} tags, and Key Vault allows {MAX_TAGS}. Remove some first.",
+                        out.len() + 1
+                    )
+                });
             }
             out.insert(TAG.to_owned(), n.to_owned());
         }

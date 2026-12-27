@@ -16,7 +16,7 @@ use crate::azure::defender as azure_defender;
 use crate::azure::vaults::{self, Vault};
 use crate::defender::{
     ALERT_DAYS, Alert, Defender, MAX_ALERTS, PlanState, Severity, SeverityCounts, not_read_row,
-    to_csv,
+    note_row, to_csv,
 };
 use crate::routes::assets::render;
 use crate::routes::error::{Need, PageError, PageResult, Problem};
@@ -36,13 +36,27 @@ pub(super) struct DefenderFilter {
 }
 
 impl DefenderFilter {
+    fn known(mut self) -> Self {
+        super::expiry::only_known(&mut self.severity, &Severity::ALL.map(Severity::slug));
+        self
+    }
+
+    /// Fewer alerts are listed than the count above them is of.
+    fn narrows(&self) -> bool {
+        !self.vault.is_empty() || !self.severity.is_empty()
+    }
+
     fn all_statuses(&self) -> bool {
         self.status == "all"
     }
 
     fn matches(&self, a: &Alert) -> bool {
         (self.all_statuses() || a.status.is_open())
-            && (self.severity.is_empty() || a.severity.slug() == self.severity)
+            && (self.severity.is_empty()
+                || a.severity.slug() == self.severity
+                // Counted as informational, so found with those.
+                || (a.severity == Severity::Unknown
+                    && self.severity == Severity::Informational.slug()))
             && (self.vault.is_empty()
                 || a.vault
                     .as_deref()
@@ -143,6 +157,15 @@ struct DefenderPage {
     alert_days: u32,
     max_alerts: usize,
     capped: bool,
+    unknown_vault: bool,
+}
+
+impl DefenderPage {
+    /// No alert came back, and no subscription's plan could be read: a count
+    /// of none would say too much.
+    fn nothing_read(&self) -> bool {
+        self.open.total() == 0 && !self.plans.is_empty() && self.plans_unknown == self.plans.len()
+    }
 }
 
 pub(super) async fn page(
@@ -151,6 +174,7 @@ pub(super) async fn page(
     shell: Shell,
     Query(filter): Query<DefenderFilter>,
 ) -> PageResult {
+    let filter = filter.known();
     let shell = shell.at(Section::Defender);
     let loaded = match load(&state, &session).await {
         Ok(l) => l,
@@ -170,6 +194,9 @@ pub(super) async fn page(
         .collect();
     let mut vault_names: Vec<String> = visible.values().cloned().collect();
     vault_names.sort();
+    // A vault that was deleted since may still have alerts to show.
+    let unknown_vault =
+        !filter.vault.is_empty() && !visible.contains_key(&filter.vault.to_ascii_lowercase());
     let (rows, capped) = match &loaded.defender.alerts {
         Ok(list) => (
             list.iter()
@@ -207,6 +234,7 @@ pub(super) async fn page(
         alert_days: ALERT_DAYS,
         max_alerts: MAX_ALERTS,
         capped,
+        unknown_vault,
     })
     .into_response())
 }
@@ -217,6 +245,7 @@ pub(super) async fn csv(
     shell: Shell,
     Query(filter): Query<DefenderFilter>,
 ) -> PageResult {
+    let filter = filter.known();
     let loaded = match load(&state, &session).await {
         Ok(l) => l,
         Err(e) => {
@@ -242,11 +271,16 @@ pub(super) async fn csv(
         Err(why) => to_csv(&[], &loaded.sub_names) + &not_read_row(why),
     };
     for p in plan_rows(&loaded) {
-        if let PlanState::Unknown(why) = &p.plan {
-            body.push_str(&not_read_row(&format!(
+        match &p.plan {
+            PlanState::On => {}
+            PlanState::Off => body.push_str(&note_row(
+                "DEFENDER OFF",
+                &format!("No alerts are raised for the vaults in {}", p.subscription),
+            )),
+            PlanState::Unknown(why) => body.push_str(&not_read_row(&format!(
                 "Defender plan for {}: {why}",
                 p.subscription
-            )));
+            ))),
         }
     }
     Ok(crate::routes::forms::csv_response(

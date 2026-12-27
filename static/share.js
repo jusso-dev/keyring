@@ -22,13 +22,13 @@
 
   // Anything but the five fields the server sends, in their shapes, is dropped.
   function row(r) {
-    if (!r || typeof r !== "object" || typeof r.id !== "string" || !GUID_RE.test(r.id)) {
+    if (!r || typeof r !== "object" || typeof r.id !== "string" || !GUID_RE.test(r.id) || !TYPES.hasOwnProperty(r.type)) {
       return null;
     }
-    if (!TYPES.hasOwnProperty(r.type)) {
-      return null;
-    }
-    return { id: r.id, name: text(r.name, 120), mail: text(r.mail, 254), upn: text(r.upn, 254), type: r.type };
+    var it = { id: r.id, name: text(r.name, 120), mail: text(r.mail, 254), upn: text(r.upn, 254), type: r.type };
+    // What tells two of one name apart: a group has nothing but its ID.
+    it.detail = it.mail || it.upn || (it.name && it.id);
+    return it;
   }
 
   function start() {
@@ -39,6 +39,9 @@
     var url = form.getAttribute("data-share-picker");
     var input = form.querySelector("input[data-share-query]");
     var hidden = form.querySelector("input[data-share-principal]");
+    // Only for a form with no script to drop an earlier pick, as this one does.
+    var pickedAs = form.querySelector("input[data-share-picked-as]");
+    if (pickedAs) pickedAs.value = "";
     var list = form.querySelector("ul[data-share-results]");
     var status = form.querySelector("p[data-share-status]");
     if (!URL_RE.test(url || "") || !input || !hidden || !list || !status || !window.fetch) {
@@ -47,7 +50,14 @@
     var timer = null;
     var asked = 0;
     var B = window.KeyringBehaviors;
-    var combo = B ? B.combobox(input, list, { choose: function (b) { b.click(); }, clear: function () { hidden.value = ""; clear(); status.textContent = ""; } }) : null;
+    var combo = B ? B.combobox(input, list, { choose: function (b) { b.click(); }, clear: function () { hidden.value = ""; stop(); clear(); status.textContent = ""; } }) : null;
+
+    // Drop a search still waiting, or still on its way: it would reopen the
+    // list.
+    function stop() {
+      clearTimeout(timer);
+      asked++;
+    }
 
     function clear() {
       while (list.firstChild) {
@@ -58,16 +68,11 @@
     }
 
     function choose(r) {
-      // A search still waiting, or still on its way, would reopen the list.
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      asked++;
+      stop();
       hidden.value = r.id;
       input.value = r.name || r.mail || r.upn || r.id;
       clear();
-      status.textContent = "Picked " + (r.name || r.id) + " (" + r.type + ").";
+      status.textContent = "Picked " + (r.name || r.id) + " (" + r.type + (r.detail && ", " + r.detail) + ").";
       input.focus();
     }
 
@@ -88,7 +93,7 @@
         b.textContent = (r.name || r.id) + " (" + r.type + ")";
         var detail = document.createElement("span");
         detail.className = "muted small";
-        detail.textContent = " " + (r.mail || r.upn);
+        detail.textContent = " " + r.detail;
         b.appendChild(detail);
         b.addEventListener("click", function () {
           choose(r);
@@ -129,22 +134,20 @@
     }
 
     input.addEventListener("input", function () {
-      // Typing again drops the earlier pick, so a stale ID is never sent.
+      // Typing again drops the earlier pick and results: they are of other
+      // text, and a stale ID is never sent.
       hidden.value = "";
-      if (timer) {
-        clearTimeout(timer);
+      stop();
+      clear();
+      status.textContent = "";
+      // By character: half of one can't be sent.
+      var q = Array.from(input.value.trim()).slice(0, MAX).join("");
+      if (q.length >= MIN && !GUID_RE.test(q.toLowerCase()) && q.indexOf("@") <= 0) {
+        timer = setTimeout(function () { search(q); }, WAIT_MS);
       }
-      var q = input.value.trim().slice(0, MAX);
-      if (q.length < MIN || GUID_RE.test(q.toLowerCase()) || q.indexOf("@") > 0) {
-        asked++;
-        clear();
-        status.textContent = "";
-        return;
-      }
-      timer = setTimeout(function () {
-        search(q);
-      }, WAIT_MS);
     });
+    // Whoever closes the list doesn't want it back.
+    input.addEventListener("keydown", function (e) { if (e.key === "Escape" || e.key === "Tab") stop(); });
   }
 
   try {

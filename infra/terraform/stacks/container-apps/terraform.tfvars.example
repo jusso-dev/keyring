@@ -27,12 +27,11 @@ zone_redundant           = false
 # stale_after_days      = 365
 
 # Audit sink & Sentinel (optional)
-# audit_workspace_id                = "/subscriptions/.../workspaces/law-sentinel"
-# audit_workspace_resource_group_id = "/subscriptions/.../resourceGroups/rg-sentinel"
-# audit_required                    = true
+# audit_workspace_id = "/subscriptions/.../workspaces/law-sentinel"
+# audit_required     = true
 
 # Email notifications via ACS (optional)
 # notify_domain          = "AzureManaged"
-# notify_types           = "expiry,access-requests,watched-reads,destructive,role-use,health"
+# notify_types           = "access-requests,watched-reads,destructive,role-use,health"
 # notify_admins          = "ops@example.com"
 # notify_allowed_domains = "example.com"
