@@ -87,7 +87,7 @@ const sidebars = {
       type: 'category',
       label: 'Troubleshooting',
       link: {type: 'doc', id: 'troubleshooting'},
-      items: ['real-vault-checklist', 'real-vault-automation'],
+      items: ['real-vault-checklist', 'real-vault-automation', 'verification-evidence'],
     },
     {
       type: 'category',

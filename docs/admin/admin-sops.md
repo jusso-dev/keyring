@@ -17,11 +17,12 @@ Settings and template parameters are described once, in the README (Configuratio
 
 | Item | Value |
 | --- | --- |
-| Version | 1.2 |
-| Date | 21-11-2026 |
+| Version | 1.3 |
+| Date | 29-12-2026 |
 | Owner | Keyring maintainer |
 | Review | After any release that changes deployment, settings or email |
-| Status | Draft |
+| Status | Current |
+| Evidence | [verification-evidence.md](../verification-evidence.md) |
 
 ## Contents
 
@@ -36,11 +37,12 @@ Settings and template parameters are described once, in the README (Configuratio
 9. [Turn on step-up and the reason gate](#9-turn-on-step-up-and-the-reason-gate)
 10. [Turn on permanent deletes, and turn them back off](#10-turn-on-permanent-deletes-and-turn-them-back-off)
 11. [Daily and weekly health checks](#11-daily-and-weekly-health-checks)
-12. [Upgrade Keyring](#12-upgrade-keyring)
+12. [Upgrade and roll back Keyring](#12-upgrade-and-roll-back-keyring)
 13. [Remove Keyring](#13-remove-keyring)
 14. [Run the real-tenant checklist](#14-run-the-real-tenant-checklist)
 15. [Turn on sharing](#15-turn-on-sharing)
 16. [Organise vaults into environment groups](#16-organise-vaults-into-environment-groups)
+17. [Back up and restore Keyring and user vaults](#17-back-up-and-restore-keyring-and-user-vaults)
 
 ---
 
@@ -202,7 +204,7 @@ Settings and template parameters are described once, in the README (Configuratio
 - With a secret: the config vault's `entra-client-secret` shows its new expiry on Keyring's **Expiry** page.
 - With the managed identity: the app registration has no client secrets, and `ENTRA_CLIENT_SECRET` isn't set.
 
-Not yet confirmed on a real tenant: sign-in with the federated credential. See "Sign-in" and "On-behalf-of" in the checklist's "Sign-in and tokens" section.
+Confirmed on a real tenant (29-12-2026): sign-in with a new deployment using `useFederatedCredential = true` on Container Apps. Not yet confirmed on a real tenant: moving an existing client-secret deployment to the managed identity (`keepClientSecretEntry` two-step cutover). See "Sign-in" and "On-behalf-of" in the checklist's "Sign-in and tokens" section.
 
 ---
 
@@ -267,7 +269,7 @@ Not yet confirmed on a real tenant: sign-in with the federated credential. See "
   shows your reveal, naming you, with `WriterIdentityClientId` naming Keyring's managed identity.
 - The vault's audit page in Keyring has **Keyring activity**, showing the reveal.
 
-Not yet confirmed on a real tenant: rows arriving, the `Direct` rule, and degraded on a lost role. See "Audit sink rows arrive", "Audit sink with no data collection endpoint" and "Audit sink degraded on a lost role" in the checklist's "Deployment" section, and "Keyring activity view" in "Expiry and audit".
+Confirmed on a real tenant (29-12-2026): rows arriving in `KeyringAudit_CL`, the `Direct` data collection rule with no separate data collection endpoint, and the **Keyring activity** UI view. Not yet confirmed on a real tenant: degraded state on a lost role and `KEYRING_AUDIT_REQUIRED=true` blocking while degraded (see the checklist's "Deployment" section).
 
 ---
 
@@ -502,22 +504,24 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 
 ---
 
-## 12. Upgrade Keyring
+## 12. Upgrade and roll back Keyring
 
-**Purpose.** Run a new Keyring version.
+**Purpose.** Run a new Keyring version, and roll back cleanly to the previous pinned version if an issue appears after deployment.
 
-**When to run.** For a security fix as soon as possible; otherwise on your change schedule.
+**When to run.** For a security fix as soon as possible; otherwise on your change schedule. Run the rollback steps immediately if `/healthz`, `/healthz/audit`, `/healthz/notify`, or sign-in fails after an upgrade.
 
 **Who.** Owner, or User Access Administrator plus Contributor, on Keyring's resource group (every deployment sets a role assignment), and push rights on your registry if you build the image.
 
 **Before you start.**
 
-- Read CHANGELOG.md for new settings, changed settings and anything that needs a template rerun (such as new audit table columns).
-- Pick a quiet time: the restart signs everyone out.
+- Read [CHANGELOG.md](../../CHANGELOG.md) (especially **Upgrading from 1.0.0** if upgrading from `v1.0.0`) for breaking template guards (such as mandatory `allowedIpRanges` or private ingress), changed settings, and anything that needs a Sentinel or template rerun.
+- Record the currently deployed image digest (or VM Compute Gallery image version) and keep a copy of the working parameter file so rollback is one command.
+- Pick a quiet time: the restart signs everyone out, and anyone with an edit form open from before the upgrade must reload it before saving.
+- If `writeLockAccount` is configured for multiple replicas, drain old revisions/replicas before enabling the new version so overlapping writers do not share different build versions.
 
-**Steps.**
+**Upgrade steps.**
 
-1. Build and push the image by digest, or take a published release's digest and check its attestation:
+1. Build and push the image by digest (or take a published release's digest and verify its attestation):
 
    ```sh
    gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \
@@ -535,11 +539,24 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
    az deployment group create -g <resource group> -f infra/<app-service or container-apps>/main.bicep -p <your parameters file>
    ```
 
+4. If `CHANGELOG.md` notes Sentinel rule or parser changes, redeploy `infra/sentinel/main.bicep` after upgrading Keyring.
+
+**Rollback steps.**
+
+Keyring is stateless and writes no schema migrations to user vaults, so rolling back the application never loses vault data:
+
+1. Restore `image` (or `galleryImageId` on an Azure VM) and any parameters changed in the upgrade to the previous known-good values.
+2. Redeploy:
+   - **App Service / Container Apps:** run `az deployment group create` with the previous parameter file (or in Terraform, revert the commit and run `terraform apply`).
+   - **Azure VM:** replace the VM with the previous Compute Gallery image version (`galleryImageId`), keeping the existing config vault and managed identity intact.
+3. If `KeyringAudit_CL` gained new columns during the upgrade, leave the table schema as-is; older Keyring builds simply omit the newer columns and Log Analytics accepts the rows. Do not lower `auditTotalRetentionInDays` during a rollback, or Azure deletes archived rows beyond the lower retention window.
+4. Check `/healthz`, `/healthz/audit`, and `/healthz/notify`, sign in, and verify a vault list and secret detail page load cleanly.
+
 **Verification.**
 
 - `/healthz` says `ok`; sign in and open a vault.
 - The running image's `org.opencontainers.image.revision` label is the commit you expected.
-- `/healthz/audit` and `/healthz/notify` are as before.
+- `/healthz/audit` and `/healthz/notify` are `status=ok` (or `status=off` where unused), with `failed_attempts=0`.
 
 ---
 
@@ -691,3 +708,64 @@ Not yet confirmed on a real tenant: every sharing step, including the PIM end da
 - **Environments** displays the workload tab with vaults ordered `dev` -> `test` -> `prod`.
 - Opening any secret in `kv-payments-dev` shows the **Across environments** panel with `kv-payments-test` and `kv-payments-prod`.
 - A developer without `prod` Secrets Officer who uses **Set across environments** sees `dev` and `test` succeed and `prod` cleanly reported as **Refused** with a link to **My access**.
+
+---
+
+## 17. Back up and restore Keyring and user vaults
+
+**Purpose.** Protect Keyring's configuration and audit history, and recover user vault items or rebuild Keyring after accidental deletion or regional failure.
+
+**When to run.** Back up configuration on every deployment change; test a restore drill at least once before go-live and annually thereafter.
+
+**Who.** Keyring operator (Contributor + User Access Administrator on Keyring's resource group) for Keyring infrastructure; vault owner (**Key Vault Administrator**, or the item-specific **Key Vault Secrets Officer**, **Key Vault Crypto Officer**, or **Key Vault Certificates Officer** roles) for user vault backups.
+
+**What does and does not need backing up.**
+
+| Asset | Stored where | Backup approach |
+| --- | --- | --- |
+| Active Keyring sessions | Process RAM only | None; users sign in again after a restart or rebuild |
+| Keyring IaC templates, Bicep `.bicepparam` or Terraform `.tfvars` | Private ops Git repo (no secrets) | Version control; commit every setting change |
+| Entra app registration (redirect URIs, delegated permissions, optional `auth_time` claim, federated credential subjects) | Entra ID | Export non-secret manifest (`az ad app show --id <clientId>`) or manage in Terraform (`infra/terraform/modules/entra-app`) |
+| Keyring config vault secrets (`session-secret`, optional `entra-client-secret`) | Config Key Vault (soft delete 90 days + purge protection) | Re-generatable at restore (`openssl rand -base64 48` for `session-secret`; new client secret or federated credential in Entra); never export plaintext values to disk |
+| Keyring audit trail (`KeyringAudit_CL`) | Log Analytics workspace | Configure `auditRetentionInDays` + `auditTotalRetentionInDays` (up to 12 years archive) or Azure Monitor continuous export to immutable storage |
+| User secrets, certificates and keys | User Azure Key Vaults | Soft delete + purge protection (90 days), plus `az keyvault secret/key/certificate backup` encrypted blobs (restorable only within the same Azure subscription and geography) |
+
+**Backup steps.**
+
+1. Commit your Bicep parameters or Terraform `.tfvars` (with no secrets) and record the running image digest in your private operations repository.
+2. Export a non-secret snapshot of the Entra app registration:
+
+   ```sh
+   az ad app show --id <clientId> --query '{displayName:displayName,identifierUris:identifierUris,web:web,api:api,optionalClaims:optionalClaims,requiredResourceAccess:requiredResourceAccess}' > entra-app-snapshot.json
+   ```
+
+3. For user vaults that require offline point-in-time recovery beyond soft delete, back up items as Azure-encrypted blobs (never decrypted locally):
+
+   ```sh
+   az keyvault secret backup --vault-name <vault> --name <secret> --file <secret>.blob
+   az keyvault key backup --vault-name <vault> --name <key> --file <key>.blob
+   az keyvault certificate backup --vault-name <vault> --name <cert> --file <cert>.blob
+   ```
+
+   Store `.blob` files in an access-controlled storage account in the same Azure geography.
+
+**Restore steps.**
+
+1. **Rebuilding Keyring itself** (resource group lost or new region):
+   - Choose a fresh `configVaultName` (a deleted purge-protected config vault reserves its old name for 90 days).
+   - **Container Apps:** run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then set a fresh random `session-secret` (`openssl rand -base64 48`) in the new config vault, grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`.
+   - **App Service:** deploy `infra/app-service/main.bicep`, set `session-secret` in the new config vault, grant `AcrPull` (if private ACR) and configure the federated credential (or `entra-client-secret`), then refresh Key Vault references and restart the app ([Making Keyring read a changed secret](../deploy.md#making-keyring-read-a-changed-secret)).
+   - **Azure VM:** deploy `infra/vm/main.bicep` with the gallery image, set `session-secret` in the new config vault, configure the federated credential (or `entra-client-secret`), and confirm `keyring.service` starts cleanly via IMDS.
+   - Remove the old managed identity's federated credential from the Entra app registration, update custom domain DNS / reverse proxy backend if the host address changed, and verify `/healthz`, `/healthz/audit`, and sign-in.
+2. **Restoring a deleted user vault item:**
+   - Within the vault's soft-delete window (7 to 90 days): recover directly in Keyring under **Deleted secrets / certificates / keys**, or via `az keyvault secret recover --vault-name <vault> --name <secret>`.
+   - From an encrypted backup blob (if the item was purged or moved to a new vault in the same subscription and geography):
+
+     ```sh
+     az keyvault secret restore --vault-name <target-vault> --file <secret>.blob
+     ```
+
+**Verification.**
+
+- Run a restore drill against a throwaway vault: back up a test secret, delete and purge it, restore from the `.blob` file, and confirm Keyring displays its versions, tags, and value unchanged.
+- Confirm Keyring's rebuilt instance passes `/healthz`, `/healthz/audit`, and a full sign-in + vault read without any manual portal edits.

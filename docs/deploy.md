@@ -34,6 +34,23 @@ docker buildx imagetools inspect <registry>/keyring:<version>   # note the sha25
 
 Use the image by digest (`<registry>/keyring@sha256:...`) in the templates, so a deployment always runs exactly what you tested.
 
+**Building in Azure Container Registry (`az acr run`).** `Dockerfile` uses BuildKit features (`--mount=type=cache` and `COPY --chmod=0555`), which plain `az acr build` does not enable by default. To build on ACR's `linux/amd64` agents instead of locally, pass a task YAML with `DOCKER_BUILDKIT=1` and the `VERSION` / `VCS_REF` build args:
+
+```yaml
+# acr-task.yaml (keep outside git or remove after running)
+version: v1.1.0
+steps:
+  - build: -t {{.Run.Registry}}/keyring:<version> --build-arg VERSION=<version> --build-arg VCS_REF=<commit> -f Dockerfile .
+    env:
+      - DOCKER_BUILDKIT=1
+  - push:
+      - {{.Run.Registry}}/keyring:<version>
+```
+
+```sh
+az acr run -g <rg> -r <registry name> -f acr-task.yaml .
+```
+
 ### Or use a published image
 
 This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed every job of CI (Rust, oracle tests, supply chain, Bicep, Terraform, Sentinel packaging and container), repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
@@ -747,6 +764,8 @@ The restart signs everyone out, and anyone partway through signing in has to sta
 ## Updating
 
 Build and push a new image, change `image` to its digest, and run the same `az deployment group create`. An Azure VM is replaced instead: see [infra/vm/README.md](../infra/vm/README.md#changing-a-setting-or-the-image). Sessions are in memory, so people are signed out on each restart. To check what's running, read the image's `org.opencontainers.image.revision` label (see the README, "Which version am I running?").
+
+**Rolling back.** Redeploy the previous pinned image digest (`<registry>/keyring@sha256:<previous>`) with the matching template parameters, or swap back to the previous VM image version. See [SOP 12 (Upgrade and roll back Keyring)](admin/admin-sops.md#12-upgrade-and-roll-back-keyring) for the full rollback and post-upgrade verification steps, and [SOP 17 (Back up and restore)](admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults) for backup and recovery.
 
 ## Removing
 
