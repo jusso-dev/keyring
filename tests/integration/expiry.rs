@@ -252,7 +252,7 @@ async fn open_is_a_plain_link_to_the_item_in_its_vault() {
     w.kv.state
         .put_with("db-password", "x", |v| v.exp = Some(now() + DAY));
     let (_, html) = w.page("/expiry").await;
-    assert!(html.contains("href=\"/v/kv-other/secrets/db-password\""));
+    assert!(html.contains("href=\"/v/kv-other/secrets/db-password?from=%2Fexpiry\""));
     assert!(
         !html.contains("name=\"return_to\""),
         "no form to switch vault"
@@ -384,4 +384,170 @@ async fn one_group_keeps_the_other_counts() {
     assert!(html.contains(">month<") && !html.contains(">week<"));
     assert!(html.contains("href=\"#group-30\""), "{html}");
     assert!(html.contains("group=7\""), "{html}");
+}
+
+/// Opening an item from `/expiry` or `/expiry/age` carries the dashboard URL
+/// through the item page and save forms so saving returns straight to that
+/// filtered view, while non-expiry `from` values are ignored.
+#[tokio::test]
+async fn saving_an_item_opened_from_expiry_returns_to_expiry_with_filters() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let n = now();
+    w.kv.state
+        .put_with("soon-secret", "old-val", |v| v.exp = Some(n + 5 * DAY));
+    w.kv.state.add_cert_version(
+        "soon-cert",
+        support::pem_first_cert(support::TEST_CERT_PEM),
+        support::certs::default_policy(false, false),
+        |v| v.exp = Some(n + 5 * DAY),
+    );
+    w.kv.state
+        .add_key_with("soon-key", "RSA", |v| v.exp = Some(n + 5 * DAY));
+
+    let filtered = "/expiry?vault=kv-test&type=secret&tag=&group=7";
+    let (_, html) = w.page(filtered).await;
+    let encoded_from = keyring::auth::return_to::encode(filtered);
+    let item_link = format!("/v/kv-test/secrets/soon-secret?from={encoded_from}");
+    assert!(html.contains(&item_link), "{html}");
+
+    // Detail page offers Back to expiry and threads `from` into Set a new value and Edit details.
+    let (_, detail) = w.page(&item_link).await;
+    assert!(detail.contains(">Back to expiry</a>"), "{detail}");
+    let value_link = format!("/v/kv-test/secrets/soon-secret/value?from={encoded_from}");
+    let edit_link = format!("/v/kv-test/secrets/soon-secret/edit?from={encoded_from}");
+    assert!(detail.contains(&value_link), "{detail}");
+    assert!(detail.contains(&edit_link), "{detail}");
+
+    // Set a new value returns straight to the filtered expiry view.
+    let (_, form_html) = w.page(&value_link).await;
+    assert_eq!(
+        support::hidden_value(&form_html, "from").as_deref(),
+        Some(filtered.replace('&', "&#38;").as_str())
+    );
+    let ver = support::hidden_value(&form_html, "version").unwrap();
+    let upd = support::hidden_value(&form_html, "updated").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/secrets/soon-secret/value",
+            &[
+                ("value", "rotated-val"),
+                ("expires", "2099-01-01"),
+                ("enabled", "on"),
+                ("version", &ver),
+                ("updated", &upd),
+                ("from", filtered),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(support::location(&res), filtered);
+
+    // Certificate upload from `/expiry/age` returns to `/expiry/age`.
+    let age_url = "/expiry/age?vault=kv-test&type=certificate&tag=&band=";
+    let age_enc = keyring::auth::return_to::encode(age_url);
+    let (_, cert_detail) = w
+        .page(&format!("/v/kv-test/certificates/soon-cert?from={age_enc}"))
+        .await;
+    assert!(cert_detail.contains(">Back to expiry</a>"), "{cert_detail}");
+    let upload_url = format!("/v/kv-test/certificates/-/upload?name=soon-cert&from={age_enc}");
+    assert!(
+        cert_detail.contains(&upload_url.replace('&', "&#38;")),
+        "{cert_detail}"
+    );
+    let (_, up_form) = w.page(&upload_url).await;
+    assert_eq!(
+        support::hidden_value(&up_form, "from").as_deref(),
+        Some(age_url.replace('&', "&#38;").as_str())
+    );
+    let preview = w
+        .post_multipart(
+            "/v/kv-test/certificates/-/upload",
+            &[
+                support::Part::Text("name", "soon-cert"),
+                support::Part::Text("from", age_url),
+                support::Part::File(
+                    "file",
+                    "cert.pfx",
+                    include_bytes!("../fixtures/test-plain.pfx"),
+                ),
+                support::Part::Text("enabled", "on"),
+                support::Part::Text("exportable", "on"),
+            ],
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview_html = body_text(preview).await;
+    let upload_id = support::hidden_value(&preview_html, "upload_id").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &upload_id)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(support::location(&res), age_url);
+
+    // Key rotate from `/expiry` returns to `/expiry`.
+    let (_, rot_html) = w
+        .page("/v/kv-test/keys/soon-key/rotate?from=%2Fexpiry")
+        .await;
+    let seen = support::hidden_value(&rot_html, "seen").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/keys/soon-key/rotate",
+            &[("seen", &seen), ("from", "/expiry")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(support::location(&res), "/expiry");
+
+    // Disable flow from `/expiry` threads `from` through the confirm page and returns to `/expiry`.
+    let (_, dis_html) = w
+        .page("/v/kv-test/secrets/soon-secret/disable?from=%2Fexpiry")
+        .await;
+    assert_eq!(
+        support::hidden_value(&dis_html, "from").as_deref(),
+        Some("/expiry")
+    );
+    let dis_ver = support::hidden_value(&dis_html, "version").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/secrets/soon-secret/enabled",
+            &[("state", "off"), ("version", &dis_ver), ("from", "/expiry")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(support::location(&res), "/expiry");
+
+    // Hostile or non-expiry `from` values are ignored and fall back to the item page.
+    for bad in [
+        "https://evil.example/expiry",
+        "//evil.example/expiry",
+        "/vaults",
+        "/expiry/../auth/sign-out",
+    ] {
+        let (_, form_html) = w.page("/v/kv-test/secrets/soon-secret/edit").await;
+        let ver = support::hidden_value(&form_html, "version").unwrap();
+        let upd = support::hidden_value(&form_html, "updated").unwrap();
+        let res = w
+            .post(
+                "/v/kv-test/secrets/soon-secret/edit",
+                &[
+                    ("description", "updated"),
+                    ("expires", "2099-01-01"),
+                    ("enabled", "on"),
+                    ("version", &ver),
+                    ("updated", &upd),
+                    ("from", bad),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            support::location(&res),
+            "/v/kv-test/secrets/soon-secret",
+            "rejected hostile from={bad}"
+        );
+    }
 }

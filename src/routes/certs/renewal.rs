@@ -9,7 +9,7 @@
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -47,6 +47,9 @@ pub(crate) struct RenewalForm {
     /// [`stamp`] of the actions the form was filled in from.
     #[serde(default)]
     pub seen: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    #[serde(default)]
+    pub from: String,
 }
 
 /// What the policy says now, as far as this form is concerned.
@@ -108,6 +111,7 @@ impl Current {
                 renewal: renewal.into(),
                 renew_days: days,
                 seen: stamp(&p.lifetime_actions),
+                from: String::new(),
             },
             months,
             imported,
@@ -135,6 +139,16 @@ struct RenewalPage {
     azure_message: Option<String>,
     /// Set when somebody else changed the setting meanwhile.
     unsaved: Option<Unsaved>,
+    from: Option<String>,
+}
+
+impl RenewalPage {
+    fn cancel_url(&self) -> String {
+        crate::auth::return_to::append_from(
+            &vault_path(&self.vault, &format!("/certificates/{}", self.name)),
+            self.from.as_deref(),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -148,6 +162,7 @@ fn renewal_page(
     azure_message: Option<String>,
     unsaved: Option<Unsaved>,
 ) -> axum::response::Response {
+    let from = crate::auth::return_to::expiry_return(Some(&form.from));
     let status = if let Some(u) = &unsaved {
         u.status()
     } else if errors.is_empty() && azure_message.is_none() {
@@ -171,6 +186,7 @@ fn renewal_page(
             unsupported: current.unsupported,
             azure_message,
             unsaved,
+            from,
         }),
     )
         .into_response()
@@ -181,6 +197,7 @@ pub(crate) async fn form(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -190,7 +207,10 @@ pub(crate) async fn form(
         Err(e) => return Err(azure_problem(shell, &e, Need::ReadCertificates, &path)),
     };
     let current = Current::from_policy(&bundle.policy.unwrap_or_default());
-    let form = current.form.clone();
+    let mut form = current.form.clone();
+    if let Some(f) = q.expiry() {
+        form.from = f;
+    }
     Ok(renewal_page(
         shell,
         vault,
@@ -253,7 +273,8 @@ pub(crate) async fn save(
     let current = Current::from_policy(&was);
     if f.seen != current.form.seen {
         crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-        let now = current.form.clone();
+        let mut now = current.form.clone();
+        now.from = f.from.clone();
         let choice = |f: &RenewalForm| match f.renewal.as_str() {
             "auto" => "Renew automatically",
             "email" => "Email the vault's certificate contacts",
@@ -330,11 +351,15 @@ pub(crate) async fn save(
                 shell, vault, name, f, current, errors, None, None,
             ))
         }
-        Ok(_) => Ok(redirect_with(
-            &state,
-            &vault_path(&vault, &format!("/certificates/{name}")),
-            format!("Saved what happens near expiry for {name}."),
-        )),
+        Ok(_) => {
+            let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+                .unwrap_or_else(|| vault_path(&vault, &format!("/certificates/{name}")));
+            Ok(redirect_with(
+                &state,
+                &dest,
+                format!("Saved what happens near expiry for {name}."),
+            ))
+        }
         Err(e) => match rejection_message(&e) {
             Some(m) => Ok(renewal_page(
                 shell,

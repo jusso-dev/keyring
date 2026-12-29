@@ -67,9 +67,16 @@ pub(crate) struct FormView {
     /// Empty otherwise: they are never filled in from an earlier post.
     pub reason: String,
     pub ticket: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    pub from: Option<String>,
 }
 
 impl FormView {
+    fn with_from(mut self, from: Option<String>) -> Self {
+        self.from = from;
+        self
+    }
+
     fn asked(mut self, asked: &ReasonAsked) -> Self {
         self.reason.clone_from(&asked.reason);
         self.ticket.clone_from(&asked.ticket);
@@ -95,6 +102,7 @@ impl FormView {
             secret_type: f.chosen_type().ok().flatten(),
             reason: String::new(),
             ticket: String::new(),
+            from: crate::auth::return_to::expiry_return(Some(&f.from)),
         }
     }
 
@@ -132,6 +140,7 @@ impl FormView {
             secret_type: None,
             reason: String::new(),
             ticket: String::new(),
+            from: None,
         }
         .typed_as(item)
     }
@@ -340,7 +349,10 @@ impl FormPage {
     fn cancel_url(&self) -> String {
         match self.mode {
             Mode::Create => vault_path(&self.vault, "/secrets"),
-            _ => vault_path(&self.vault, &format!("/secrets/{}", self.form.name)),
+            _ => crate::auth::return_to::append_from(
+                &vault_path(&self.vault, &format!("/secrets/{}", self.form.name)),
+                self.form.from.as_deref(),
+            ),
         }
     }
 }
@@ -619,16 +631,15 @@ pub(crate) async fn create(
     crate::routes::reveal_limit::note_change(&none, body.tags.as_ref().unwrap_or(&none));
     let edge_ws = form::value_has_edge_whitespace(body.content_type.as_deref(), &body.value);
     match guard.write(api.set(&name, &body)).await {
-        Ok(_) => {
+        Ok(new) => {
+            crate::audit::note_version(new.version());
             let mut msg = format!("Created {name}.");
             if edge_ws {
                 msg.push_str(" Note: this value starts or ends with a space or line break.");
             }
-            Ok(saved(
-                &state,
-                &vault_path(&vault, &format!("/secrets/{name}")),
-                msg,
-            ))
+            let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+                .unwrap_or_else(|| vault_path(&vault, &format!("/secrets/{name}")));
+            Ok(saved(&state, &dest, msg))
         }
         // Not a new secret, and not an error page either: that would lose
         // what was typed.
@@ -723,6 +734,7 @@ pub(crate) async fn value_form(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -740,6 +752,7 @@ pub(crate) async fn value_form(
         Mode::NewValue,
         FormView::from_item(&item)
             .for_a_new_value()
+            .with_from(q.expiry())
             .suggesting(suggest),
         FieldErrors::new(),
         None,
@@ -795,7 +808,10 @@ pub(crate) async fn set_value(
             ));
         }
     };
-    let form_url = vault_path(&vault, &format!("/secrets/{name}/value"));
+    let form_url = crate::auth::return_to::append_from(
+        &vault_path(&vault, &format!("/secrets/{name}/value")),
+        Some(&f.from),
+    );
     let empty = BTreeMap::new();
     // Older forms carry no edit token. They may save a value while
     // preserving or strengthening the current policy.
@@ -835,7 +851,8 @@ pub(crate) async fn set_value(
         .write(api(&state, &session, &vault).set(&name, &body))
         .await
     {
-        Ok(_) => {
+        Ok(new) => {
+            crate::audit::note_version(new.version());
             let mut msg =
                 format!("Saved a new version of {name}. The old value is still in its versions.");
             if let Some(at) = soon {
@@ -845,11 +862,9 @@ pub(crate) async fn set_value(
             if edge_ws {
                 msg.push_str(" Note: this value starts or ends with a space or line break.");
             }
-            Ok(saved(
-                &state,
-                &vault_path(&vault, &format!("/secrets/{name}")),
-                msg,
-            ))
+            let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+                .unwrap_or_else(|| vault_path(&vault, &format!("/secrets/{name}")));
+            Ok(saved(&state, &dest, msg))
         }
         Err(err) => Err(write_problem(
             shell,
@@ -866,6 +881,7 @@ pub(crate) async fn edit_form(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -879,7 +895,9 @@ pub(crate) async fn edit_form(
         shell,
         vault,
         Mode::Properties,
-        FormView::from_item(&item).suggesting(suggest),
+        FormView::from_item(&item)
+            .with_from(q.expiry())
+            .suggesting(suggest),
         FieldErrors::new(),
         None,
     ))
@@ -939,7 +957,10 @@ pub(crate) async fn update(
             ));
         }
     };
-    let form_url = vault_path(&vault, &format!("/secrets/{}/edit", item.name()));
+    let form_url = crate::auth::return_to::append_from(
+        &vault_path(&vault, &format!("/secrets/{}/edit", item.name())),
+        Some(&f.from),
+    );
     let (shell, errors) = crate::routes::reveal_limit::loosening(
         &state,
         &session,
@@ -966,11 +987,9 @@ pub(crate) async fn update(
     }
     update_current(guard, &state, &session, shell, &vault, &item, &body).await?;
     let name = item.name();
-    Ok(saved(
-        &state,
-        &vault_path(&vault, &format!("/secrets/{name}")),
-        format!("Saved changes to {name}."),
-    ))
+    let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+        .unwrap_or_else(|| vault_path(&vault, &format!("/secrets/{name}")));
+    Ok(saved(&state, &dest, format!("Saved changes to {name}.")))
 }
 
 /// The form again when the secret isn't as it was when `f` was opened: with
@@ -984,9 +1003,10 @@ async fn out_of_date(
     f: &SecretForm,
     item: &SecretItem,
 ) -> Response {
+    let from = crate::auth::return_to::expiry_return(Some(&f.from));
     let now = match mode {
-        Mode::NewValue => FormView::from_item(item).for_a_new_value(),
-        _ => FormView::from_item(item),
+        Mode::NewValue => FormView::from_item(item).for_a_new_value().with_from(from),
+        _ => FormView::from_item(item).with_from(from),
     };
     let had = FormView::from_form(f, item.tags()).typed_as(item);
     let on = |enabled: bool| if enabled { "Yes" } else { "No" };

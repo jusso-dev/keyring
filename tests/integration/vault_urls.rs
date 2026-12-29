@@ -256,7 +256,7 @@ async fn expiry_rows_link_straight_to_the_item() {
     });
     let (_, html) = w.page("/expiry").await;
     assert!(html.contains(
-        "<a class=\"clip clip-lg\" href=\"/v/kv-test/secrets/db-password\">db-password</a>"
+        "<a class=\"clip clip-lg\" href=\"/v/kv-test/secrets/db-password?from=%2Fexpiry\">db-password</a>"
     ));
     assert!(
         !html.contains("action=\"/vaults/select\""),

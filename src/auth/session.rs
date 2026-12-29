@@ -85,6 +85,8 @@ pub struct PendingUpload {
     /// check page was drawn. `Some(None)`: there was none. `None`: Keyring
     /// couldn't look.
     pub seen: Option<Option<String>>,
+    /// Expiry dashboard URL to return to after uploading, when opened from there.
+    pub from: Option<String>,
     pub created: Instant,
 }
 
@@ -1638,6 +1640,7 @@ pub(crate) mod tests {
             enabled: true,
             exportable: false,
             seen: None,
+            from: None,
             created,
         }
     }

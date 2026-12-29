@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -71,6 +71,9 @@ pub(crate) struct DetailsForm {
     pub version: String,
     #[serde(default)]
     pub updated: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    #[serde(default)]
+    pub from: String,
 }
 
 impl std::fmt::Debug for DetailsForm {
@@ -154,6 +157,17 @@ struct DetailsPage {
     errors: FieldErrors,
     /// Set when somebody else is at the same item.
     unsaved: Option<Unsaved>,
+    /// Optional expiry dashboard URL to return to after saving.
+    from: Option<String>,
+}
+
+impl DetailsPage {
+    fn cancel_url(&self) -> String {
+        crate::auth::return_to::append_from(
+            &self.kind.item_url(&self.vault, &self.name),
+            self.from.as_deref(),
+        )
+    }
 }
 
 /// The form, filled from `current`, or from `posted` after an error. A form
@@ -170,6 +184,7 @@ fn page(
     errors: FieldErrors,
     not_sent: Option<Box<Problem>>,
     suggest: tag_rows::Suggestions,
+    from: Option<String>,
 ) -> Response {
     let fields = |posted: Option<&DetailsForm>| match posted {
         Some(f) => (
@@ -233,6 +248,7 @@ fn page(
                 updated,
                 errors,
                 unsaved: (outdated.map(Unsaved::Outdated)).or(not_sent.map(Unsaved::NotSent)),
+                from,
             }),
         )
             .into_response(),
@@ -448,6 +464,7 @@ pub(crate) async fn disable_form<E: Editable>(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let (current, used_by) = tokio::join!(
@@ -463,6 +480,7 @@ pub(crate) async fn disable_form<E: Editable>(
         current.version,
         super::lifecycle::About::of(&current.tags),
         used_by,
+        q.expiry(),
     ))
 }
 
@@ -505,10 +523,11 @@ pub(crate) async fn set_enabled<E: Editable>(
     let body = UpdateProperties::enabled(enable);
     let write = E::write(&state, &session, &vault, &name, &current.version, &body);
     let item = E::KIND.item_url(&vault, &name);
+    let dest = crate::auth::return_to::expiry_return(Some(&f.from)).unwrap_or_else(|| item.clone());
     match guard.write(write).await {
         Ok(()) => {
             let done = if enable { "Enabled" } else { "Disabled" };
-            Ok(redirect_with(&state, &item, format!("{done} {name}.")))
+            Ok(redirect_with(&state, &dest, format!("{done} {name}.")))
         }
         Err(e) => Err(write_problem(shell, &e, E::WRITE, &item, &item)),
     }
@@ -519,6 +538,7 @@ pub(crate) async fn form<E: Editable>(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     // The tag suggestions load beside the item, within their own limit.
@@ -537,6 +557,7 @@ pub(crate) async fn form<E: Editable>(
         FieldErrors::new(),
         None,
         suggest,
+        q.expiry(),
     ))
 }
 
@@ -549,6 +570,7 @@ pub(crate) async fn save<E: Editable>(
 ) -> PageResult {
     let (vault, name, shell) = place::<E>(&session, shell, &vault, &name)?;
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
+    let from = crate::auth::return_to::expiry_return(Some(&f.from));
     let check = E::KIND.item_url(&vault, &name);
     let claimed = vault_ctx::try_guard(&state, &session, E::KIND, &vault, &name, &check).await;
     let read = E::current(&state, &session, &vault, &name, shell.clone());
@@ -572,6 +594,7 @@ pub(crate) async fn save<E: Editable>(
             FieldErrors::new(),
             not_sent,
             suggest,
+            from,
         ));
     };
     crate::audit::note_version(&current.version);
@@ -591,9 +614,10 @@ pub(crate) async fn save<E: Editable>(
         Ok(Some(t)) => t,
         Ok(None) => {
             crate::audit::end(crate::audit::Outcome::Success, crate::audit::NO_CHANGE);
+            let dest = from.as_deref().unwrap_or(&item);
             return Ok(redirect_with(
                 &state,
-                &item,
+                dest,
                 format!("No changes to {name}."),
             ));
         }
@@ -610,11 +634,15 @@ pub(crate) async fn save<E: Editable>(
                 errors,
                 None,
                 suggest,
+                from,
             ));
         }
     };
     // Loosening the reveal limit: step-up and a reason, as for a reveal.
-    let form_url = vault_path(&vault, &format!("{}/{name}/details", E::KIND.base()));
+    let form_url = crate::auth::return_to::append_from(
+        &vault_path(&vault, &format!("{}/{name}/details", E::KIND.base())),
+        from.as_deref(),
+    );
     let (shell, errors) = crate::routes::reveal_limit::loosening(
         &state,
         &session,
@@ -638,6 +666,7 @@ pub(crate) async fn save<E: Editable>(
             errors,
             None,
             suggest,
+            from,
         ));
     }
     let body = UpdateProperties {
@@ -645,10 +674,11 @@ pub(crate) async fn save<E: Editable>(
         ..UpdateProperties::default()
     };
     let write = E::write(&state, &session, &vault, &name, &current.version, &body);
+    let dest = from.as_deref().unwrap_or(&item);
     match guard.write(write).await {
         Ok(()) => Ok(redirect_with(
             &state,
-            &item,
+            dest,
             format!("Saved changes to {name}."),
         )),
         Err(e) => Err(write_problem(

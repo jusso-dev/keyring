@@ -27,6 +27,7 @@
 <form method="post" action="{{ shell.vault_prefix() }}/keys/{{ name }}/rotation" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="seen" value="{{ form.seen }}">
+  {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
   <fieldset aria-describedby="rotate_when-help">
     <legend>Rotate</legend>
     <div class="checkbox"><input id="rotate_when-create" name="rotate_when" type="radio" value="create"{% if !rotate_before_expiry() %} checked{% endif %}><label for="rotate_when-create">A number of days after each version is made</label></div>
@@ -57,6 +58,6 @@
   {% include "_field_error.html" %}
   {% endif %}
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty() || azure_message.is_some() || unsaved.is_some()) %}{% endcall %}{% endif %}
-  <div class="actions"><button type="submit">Save policy</button><a href="{{ shell.vault_prefix() }}/keys/{{ name }}">Cancel</a></div>
+  <div class="actions"><button type="submit">Save policy</button><a href="{{ self.cancel_url() }}">Cancel</a></div>
 </form>
 {% endblock %}

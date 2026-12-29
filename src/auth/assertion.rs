@@ -313,7 +313,19 @@ impl ManagedIdentityTokens {
                 passes,
             ));
         }
-        let body = res.bytes().await.map_err(unreachable)?;
+        let body = crate::http::read_capped_secret(res, crate::http::MAX_METADATA_BYTES)
+            .await
+            .map_err(unreachable)?
+            .ok_or_else(|| {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "managed identity token response exceeded size limit"
+                );
+                (
+                    TokenError::OwnIdentity("identity token response is too large".into()),
+                    false,
+                )
+            })?;
         let parsed: IdentityToken = serde_json::from_slice(&body).map_err(|_| {
             tracing::warn!(
                 status = status.as_u16(),

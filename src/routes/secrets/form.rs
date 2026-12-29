@@ -86,6 +86,9 @@ pub(crate) struct SecretForm {
     /// secret instead.
     #[serde(default)]
     pub secret_type: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    #[serde(default)]
+    pub from: String,
     /// The fields of a typed secret. Every one is part of the value, so
     /// each is read straight into a `Secret`.
     #[serde(flatten)]

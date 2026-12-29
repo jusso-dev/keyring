@@ -4,6 +4,79 @@ use std::fmt;
 use std::sync::Once;
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
+/// Longest OIDC discovery document, JWKS, token response, or ACS status reply
+/// Keyring reads, in bytes.
+pub const MAX_METADATA_BYTES: usize = 1024 * 1024;
+
+/// Longest Key Vault data-plane response body Keyring reads, in bytes.
+/// Key Vault secret values cap at 25 KiB and list pages at 25 items.
+pub const MAX_KEY_VAULT_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Longest Azure ARM, Resource Graph, Log Analytics or Microsoft Graph
+/// response body Keyring reads, in bytes.
+pub const MAX_AZURE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Longest non-2xx Azure error response body parsed for an error code, in bytes.
+pub const MAX_AZURE_ERROR_BYTES: usize = 64 * 1024;
+
+/// Read a response body chunk-by-chunk up to `max` bytes, giving up as soon
+/// as `Content-Length` or streamed chunks exceed `max`. Returns `Ok(None)`
+/// when the body is too large. Overwritten when dropped.
+pub(crate) async fn read_capped(
+    mut res: reqwest::Response,
+    max: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, reqwest::Error> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return Ok(None);
+    }
+    let initial = res
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
+        .min(64 * 1024)
+        .min(max);
+    let mut body = Zeroizing::new(Vec::with_capacity(initial));
+    while let Some(chunk) = res.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > max {
+            return Ok(None);
+        }
+        if body.capacity() < body.len() + chunk.len() {
+            // Grow by hand so any previous heap buffer holding secret bytes is
+            // zeroised before being freed.
+            let next_cap = (body.len() + chunk.len())
+                .max(body.capacity().saturating_mul(2))
+                .min(max);
+            let mut bigger = Zeroizing::new(Vec::with_capacity(next_cap));
+            bigger.extend_from_slice(&body);
+            body = bigger;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
+/// Like [`read_capped`], pre-allocating `max` bytes upfront so secret-bearing
+/// responses (such as OIDC/OBO/managed-identity tokens) never reallocate and
+/// leave copies on the heap before being zeroised.
+pub(crate) async fn read_capped_secret(
+    mut res: reqwest::Response,
+    max: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, reqwest::Error> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return Ok(None);
+    }
+    let mut body = Zeroizing::new(Vec::with_capacity(max));
+    while let Some(chunk) = res.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > max {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
 static INSTALL_PROVIDER: Once = Once::new();
 
 /// Build the shared client. `https_only` is off only for local test servers.
@@ -165,5 +238,81 @@ mod tests {
         assert!(msg.len() > "error sending request".len(), "{msg}");
         assert!(!msg.contains("hunter2"), "{msg}");
         assert!(!msg.contains("127.0.0.1:9/secrets"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn read_capped_rejects_oversized_content_length_and_chunked_bodies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve_once(raw: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let _ = sock.write_all(raw).await;
+                let _ = sock.shutdown().await;
+            });
+            (format!("http://{addr}/"), handle)
+        }
+
+        let http = client(false).unwrap();
+        let exact = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678";
+        let (url, h) = serve_once(exact).await;
+        let ok = read_capped(http.get(&url).send().await.unwrap(), 8)
+            .await
+            .unwrap();
+        assert_eq!(ok.as_deref().map(Vec::as_slice), Some(&b"12345678"[..]));
+        h.abort();
+
+        let (url, h) = serve_once(exact).await;
+        let ok_secret = read_capped_secret(http.get(&url).send().await.unwrap(), 8)
+            .await
+            .unwrap();
+        assert_eq!(
+            ok_secret.as_deref().map(Vec::as_slice),
+            Some(&b"12345678"[..])
+        );
+        h.abort();
+
+        let chunked_ok =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n4\r\n5678\r\n0\r\n\r\n";
+        let (url, h) = serve_once(chunked_ok).await;
+        let ok = read_capped(http.get(&url).send().await.unwrap(), 8)
+            .await
+            .unwrap();
+        assert_eq!(ok.as_deref().map(Vec::as_slice), Some(&b"12345678"[..]));
+        h.abort();
+
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "too-big-cl",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789",
+            ),
+            (
+                "too-big-chunked",
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n4\r\n5678\r\n1\r\n9\r\n0\r\n\r\n",
+            ),
+            (
+                "claimed-huge",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n",
+            ),
+        ];
+        for (name, raw) in cases {
+            let (url, h) = serve_once(raw).await;
+            let got = read_capped(http.get(&url).send().await.unwrap(), 8)
+                .await
+                .unwrap();
+            assert!(got.is_none(), "read_capped should reject {name}");
+            h.abort();
+
+            let (url, h) = serve_once(raw).await;
+            let got = read_capped_secret(http.get(&url).send().await.unwrap(), 8)
+                .await
+                .unwrap();
+            assert!(got.is_none(), "read_capped_secret should reject {name}");
+            h.abort();
+        }
     }
 }

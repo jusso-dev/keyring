@@ -453,7 +453,7 @@ async fn on_expiry(w: &World, both: &[Model; 2], said: &str) {
     let (_, html) = w.page("/expiry").await;
     for (vault, m) in VAULTS.iter().zip(both) {
         for name in NAMES {
-            let link = format!("href=\"/v/{vault}/secrets/{}\"", m.own(name));
+            let link = format!("href=\"/v/{vault}/secrets/{}?", m.own(name));
             let row = html.split("<tr").find(|r| r.contains(&link));
             let now = m.live.get(name).and_then(|v| v.last());
             assert_eq!(row.is_some(), now.is_some(), "{said}: {vault} {name}");

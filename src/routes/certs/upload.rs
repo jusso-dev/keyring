@@ -61,6 +61,7 @@ pub(crate) struct UploadView {
     pub owners: crate::owner::Fields,
     pub enabled: bool,
     pub exportable: bool,
+    pub from: Option<String>,
 }
 
 impl Default for UploadView {
@@ -73,6 +74,7 @@ impl Default for UploadView {
             owners: crate::owner::Fields::default(),
             enabled: true,
             exportable: true,
+            from: None,
         }
     }
 }
@@ -87,6 +89,19 @@ struct UploadPage {
     max_kb: usize,
     /// Key Vault's own reason, after it refused the import.
     azure_message: Option<String>,
+}
+
+impl UploadPage {
+    fn cancel_url(&self) -> String {
+        if is_valid_object_name(&self.form.name) {
+            crate::auth::return_to::append_from(
+                &vault_path(&self.vault, &format!("/certificates/{}", self.form.name)),
+                self.form.from.as_deref(),
+            )
+        } else {
+            vault_path(&self.vault, "/certificates")
+        }
+    }
 }
 
 pub(crate) struct PreviewCert {
@@ -215,6 +230,7 @@ struct PreviewPage {
     notify: crate::owner::Display,
     enabled: bool,
     exportable: bool,
+    from: Option<String>,
 }
 
 /// The form, with tag suggestions from the vault's lists when `reader` is
@@ -263,6 +279,8 @@ fn too_big_message() -> String {
 pub(crate) struct UploadQuery {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    from: String,
 }
 
 pub(crate) async fn form(
@@ -275,7 +293,10 @@ pub(crate) async fn form(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // A fresh form means any file waiting from before isn't wanted.
     session.0.forget_pending_upload();
-    let mut view = UploadView::default();
+    let mut view = UploadView {
+        from: crate::auth::return_to::expiry_return(Some(&q.from)),
+        ..UploadView::default()
+    };
     if is_valid_object_name(&q.name) {
         view.name = q.name;
         as_it_is(&state, &session, &vault, &mut view).await;
@@ -310,6 +331,8 @@ pub(crate) struct StartAgain {
     /// The name the preview was for, to fill it in again.
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    from: String,
 }
 
 /// "Start again" on the preview: drop the waiting file and go back.
@@ -334,6 +357,7 @@ pub(crate) async fn cancel(
     if is_valid_object_name(&f.name) {
         form = format!("{form}?name={}", f.name);
     }
+    form = crate::auth::return_to::append_from(&form, Some(&f.from));
     Ok(flash::redirect_success(&state, &form, said))
 }
 
@@ -343,6 +367,7 @@ pub(crate) async fn cancel(
 struct Posted {
     csrf: String,
     name: String,
+    from: String,
     tag_rows: TagPost,
     description: String,
     owner: Option<String>,
@@ -401,6 +426,7 @@ async fn read_multipart(mut mp: Multipart, p: &mut Posted) -> Result<(), ReadErr
             }
             "csrf" => p.csrf = field.text().await?,
             "name" => p.name = field.text().await?.trim().to_owned(),
+            "from" => p.from = field.text().await?,
             "description" => p.description = field.text().await?,
             "owner" => p.owner = Some(field.text().await?),
             "notify" => p.notify = Some(field.text().await?),
@@ -564,6 +590,7 @@ pub(crate) async fn preview(
         owner: p.owner.as_deref(),
         notify: p.notify.as_deref(),
     };
+    let from = crate::auth::return_to::expiry_return(Some(&p.from));
     let view = UploadView {
         name: p.name.clone(),
         tags: TagField::posted(&p.tag_rows, &BTreeMap::new()),
@@ -571,6 +598,7 @@ pub(crate) async fn preview(
         owners: crate::owner::Fields::posted(owners, &BTreeMap::new()),
         enabled: p.enabled,
         exportable: p.exportable,
+        from: from.clone(),
     };
     match read {
         Ok(()) => {}
@@ -582,6 +610,7 @@ pub(crate) async fn preview(
                 owners: view.owners,
                 name: p.name,
                 description: p.description,
+                from,
                 ..UploadView::default()
             };
             if is_valid_object_name(&view.name) {
@@ -794,6 +823,7 @@ pub(crate) async fn preview(
         enabled: p.enabled,
         exportable: p.exportable,
         seen,
+        from: from.clone(),
         created: Instant::now(),
     };
     if !session.0.set_pending_upload(number, waiting) {
@@ -825,6 +855,7 @@ pub(crate) async fn preview(
             tags: crate::owner::without_fields(&tags).into_iter().collect(),
             enabled: p.enabled,
             exportable: p.exportable,
+            from,
         })
         .into_response(),
     ))
@@ -917,6 +948,7 @@ pub(crate) async fn confirm(
         .ok_or_else(expired)?;
     session.0.take_form(&f.upload_id);
     let is_pfx = up.content_type == PFX;
+    let up_from = up.from;
     let view = UploadView {
         name: up.name.clone(),
         tags: TagField::of(&up.tags),
@@ -926,6 +958,7 @@ pub(crate) async fn confirm(
         owners: crate::owner::Fields::of(&up.tags),
         enabled: up.enabled,
         exportable: up.exportable,
+        from: up_from.clone(),
     };
     let body = ImportCert {
         value: up.value,
@@ -1016,9 +1049,11 @@ pub(crate) async fn confirm(
         .write(api(&state, &session, &vault).import(&name, &body))
         .await
     {
-        Ok(_) => {
-            let mut res =
-                Redirect::to(&vault_path(&vault, &format!("/certificates/{name}"))).into_response();
+        Ok(b) => {
+            crate::audit::note_version(b.version());
+            let dest =
+                up_from.unwrap_or_else(|| vault_path(&vault, &format!("/certificates/{name}")));
+            let mut res = Redirect::to(&dest).into_response();
             flash::set(
                 &state,
                 &mut res,

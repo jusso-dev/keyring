@@ -736,3 +736,413 @@ async fn the_page_after_a_change_says_what_was_done() {
     let told: Vec<_> = told.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
     assert_eq!(told, TOLD, "{told:#?}");
 }
+
+/// Oversized 2xx responses from Key Vault are rejected as unreadable while
+/// oversized 403 error bodies still report the 403 refusal without buffering
+/// unbounded memory.
+#[tokio::test]
+async fn oversized_azure_responses_are_capped() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_LENGTH;
+    use axum::response::Response;
+    use axum::routing::get;
+
+    let kv_over = keyring::http::MAX_KEY_VAULT_RESPONSE_BYTES + 1;
+    let err_over = keyring::http::MAX_AZURE_ERROR_BYTES + 4096;
+    let app = Router::new()
+        .route(
+            "/kv-test/secrets",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_LENGTH, kv_over.to_string())
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/kv-test/keys",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(Body::from(vec![b'x'; err_over]))
+                    .unwrap()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let kv_url = format!("http://{addr}");
+    let w = support::world_configured(Vec::new(), |cfg| {
+        cfg.keyvault_test_base = Some(kv_url);
+    })
+    .await;
+
+    // 2xx over the 2 MiB Key Vault cap -> 502 unreadable response page.
+    let (status, html) = w.page("/v/kv-test/secrets").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{html}");
+    assert!(
+        html.contains("Azure sent an answer Keyring didn&#39;t understand"),
+        "{html}"
+    );
+
+    // 403 with a >64 KiB error body still reports 403 permission denied.
+    let (status, html) = w.page("/v/kv-test/keys").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{html}");
+    assert!(html.contains("Key Vault"), "{html}");
+
+    server.abort();
+}
+
+/// Two operators opening the same secret concurrently and saving at the same
+/// time cannot silently overwrite each other: one succeeds and the second sees
+/// a conflict or busy refusal while the winning change remains intact.
+#[tokio::test]
+async fn two_operators_cannot_silently_overwrite_each_other() {
+    use keyring::auth::session::{User, UserId, UserTokens};
+    use keyring::secret::Secret;
+
+    let w = support::world().await;
+    w.kv.state.put_with("shared-secret", "v1", |v| {
+        v.tags.insert("description".into(), "initial".into());
+    });
+
+    // Sign in a second distinct operator on the same AppState.
+    let bob_id = w.state.sessions.create(
+        User {
+            name: "Bob".into(),
+            username: Some("bob@example.com".into()),
+            subject: UserId {
+                sub: "sub-bob".into(),
+                oid: Some("00000000-0000-0000-0000-000000000002".into()),
+                tid: Some("00000000-0000-0000-0000-000000000001".into()),
+            },
+        },
+        UserTokens {
+            access_token: Secret::new("bob-token"),
+            expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            refresh_token: Some(Secret::new("bob-refresh")),
+        },
+    );
+    let bob_session = w.state.sessions.get(&bob_id).unwrap();
+    let bob_csrf = bob_session.csrf_for(Some("kv-test"));
+    let bob_cookie = format!("keyring_session={bob_id}");
+
+    // Both Alice (w) and Bob open the Edit details form on the same version.
+    let (_, alice_form) = w.page("/v/kv-test/secrets/shared-secret/edit").await;
+    let alice_ver = support::hidden_value(&alice_form, "version").unwrap();
+    let alice_upd = support::hidden_value(&alice_form, "updated").unwrap();
+
+    let bob_get = axum::http::Request::get("/v/kv-test/secrets/shared-secret/edit")
+        .header("cookie", &bob_cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let bob_form = support::body_text(
+        tower::ServiceExt::oneshot(w.app.clone(), bob_get)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let bob_ver = support::hidden_value(&bob_form, "version").unwrap();
+    let bob_upd = support::hidden_value(&bob_form, "updated").unwrap();
+    assert_eq!(alice_ver, bob_ver);
+    assert_eq!(alice_upd, bob_upd);
+
+    // Slow down Key Vault slightly so both POSTs genuinely overlap in flight.
+    *w.kv.state.delay.lock().unwrap() = std::time::Duration::from_millis(80);
+
+    let alice_fields = [
+        ("description", "alice-edit"),
+        ("enabled", "on"),
+        ("version", alice_ver.as_str()),
+        ("updated", alice_upd.as_str()),
+    ];
+    let alice_post = w.post("/v/kv-test/secrets/shared-secret/edit", &alice_fields);
+    let form_encode = |pairs: &[(&str, &str)]| -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish()
+    };
+    let bob_body = form_encode(&[
+        ("csrf", bob_csrf.as_str()),
+        ("description", "bob-edit"),
+        ("enabled", "on"),
+        ("version", bob_ver.as_str()),
+        ("updated", bob_upd.as_str()),
+    ]);
+    let bob_req = axum::http::Request::post("/v/kv-test/secrets/shared-secret/edit")
+        .header("cookie", &bob_cookie)
+        .header("origin", "http://localhost:3000")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(bob_body))
+        .unwrap();
+    let bob_post = async {
+        tower::ServiceExt::oneshot(w.app.clone(), bob_req)
+            .await
+            .unwrap()
+    };
+
+    let (alice_res, bob_res) = tokio::join!(alice_post, bob_post);
+    let (s_a, s_b) = (alice_res.status(), bob_res.status());
+
+    // Exactly one wins (303); the other is blocked with 409 Conflict or 503 Busy.
+    assert!(
+        (s_a == StatusCode::SEE_OTHER
+            && matches!(s_b, StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE))
+            || (s_b == StatusCode::SEE_OTHER
+                && matches!(s_a, StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE)),
+        "expected one 303 winner and one 409/503 refusal, got alice={s_a} bob={s_b}"
+    );
+    let saved_desc =
+        w.kv.state
+            .current("shared-secret")
+            .unwrap()
+            .tags
+            .get("description")
+            .cloned()
+            .unwrap_or_default();
+    if s_a == StatusCode::SEE_OTHER {
+        assert_eq!(saved_desc, "alice-edit");
+    } else {
+        assert_eq!(saved_desc, "bob-edit");
+    }
+
+    // Sequential follow-up with the stale form also gets 409 Conflict.
+    *w.kv.state.delay.lock().unwrap() = std::time::Duration::ZERO;
+    let stale_body = form_encode(&[
+        ("csrf", bob_csrf.as_str()),
+        ("description", "bob-stale-overwrite"),
+        ("enabled", "on"),
+        ("version", bob_ver.as_str()),
+        ("updated", bob_upd.as_str()),
+    ]);
+    let stale_req = axum::http::Request::post("/v/kv-test/secrets/shared-secret/edit")
+        .header("cookie", &bob_cookie)
+        .header("origin", "http://localhost:3000")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(stale_body))
+        .unwrap();
+    let stale_res = tower::ServiceExt::oneshot(w.app.clone(), stale_req)
+        .await
+        .unwrap();
+    assert_eq!(stale_res.status(), StatusCode::CONFLICT);
+    let stale_html = support::body_text(stale_res).await;
+    assert!(
+        stale_html.contains("changed since you opened it"),
+        "{stale_html}"
+    );
+
+    // Also race two concurrent "Set a new value" saves on the same version.
+    let (_, alice_val_form) = w.page("/v/kv-test/secrets/shared-secret/value").await;
+    let v_ver = support::hidden_value(&alice_val_form, "version").unwrap();
+    let v_upd = support::hidden_value(&alice_val_form, "updated").unwrap();
+    *w.kv.state.delay.lock().unwrap() = std::time::Duration::from_millis(80);
+    let alice_val_fields = [
+        ("value", "alice-new-val"),
+        ("enabled", "on"),
+        ("version", v_ver.as_str()),
+        ("updated", v_upd.as_str()),
+    ];
+    let alice_val_post = w.post("/v/kv-test/secrets/shared-secret/value", &alice_val_fields);
+    let bob_val_body = form_encode(&[
+        ("csrf", bob_csrf.as_str()),
+        ("value", "bob-new-val"),
+        ("enabled", "on"),
+        ("version", v_ver.as_str()),
+        ("updated", v_upd.as_str()),
+    ]);
+    let bob_val_req = axum::http::Request::post("/v/kv-test/secrets/shared-secret/value")
+        .header("cookie", &bob_cookie)
+        .header("origin", "http://localhost:3000")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(bob_val_body))
+        .unwrap();
+    let bob_val_post = async {
+        tower::ServiceExt::oneshot(w.app.clone(), bob_val_req)
+            .await
+            .unwrap()
+    };
+    let (va, vb) = tokio::join!(alice_val_post, bob_val_post);
+    let (sva, svb) = (va.status(), vb.status());
+    assert!(
+        (sva == StatusCode::SEE_OTHER
+            && matches!(svb, StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE))
+            || (svb == StatusCode::SEE_OTHER
+                && matches!(sva, StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE)),
+        "expected one 303 winner and one 409/503 refusal on /value, got alice={sva} bob={svb}"
+    );
+}
+
+/// Two distinct signed-in sessions on the same AppState cannot read each
+/// other's cached vault lists, pending uploads, pending imports, or CSRF tokens.
+#[tokio::test]
+async fn data_does_not_cross_between_sessions() {
+    use keyring::auth::session::{User, UserId, UserTokens};
+    use keyring::secret::Secret;
+
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    w.kv.state.put("alice-only-secret", "secret-a");
+
+    // Alice stages both a pending certificate upload and a pending secret import,
+    // then populates her session's vault list cache (POSTs to a vault clear that
+    // session's cache for that vault).
+    let preview = w
+        .post_multipart(
+            "/v/kv-test/certificates/-/upload",
+            &[
+                support::Part::Text("name", "alice-cert"),
+                support::Part::File(
+                    "file",
+                    "cert.pfx",
+                    include_bytes!("../fixtures/test-plain.pfx"),
+                ),
+                support::Part::Text("enabled", "on"),
+                support::Part::Text("exportable", "on"),
+            ],
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview_html = support::body_text(preview).await;
+    let alice_upload_id = support::hidden_value(&preview_html, "upload_id").unwrap();
+    let alice_csrf = support::hidden_value(&preview_html, "csrf").unwrap();
+
+    let imp_preview = w
+        .post_multipart(
+            "/v/kv-test/secrets/-/import",
+            &[support::Part::File(
+                "file",
+                "alice.env",
+                b"alice-imported=AliceImportVal\n",
+            )],
+        )
+        .await;
+    assert_eq!(imp_preview.status(), StatusCode::OK);
+    let imp_html = support::body_text(imp_preview).await;
+    let alice_import_id = support::hidden_value(&imp_html, "import_id").unwrap();
+
+    let (status, alice_expiry) = w.page("/expiry").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(alice_expiry.contains("alice-only-secret"));
+
+    // Keep kv-test listed in ARM so Bob genuinely queries kv-test (exercising
+    // session cached_list isolation), while Key Vault refuses Bob's calls with 403.
+    *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
+
+    let bob_id = w.state.sessions.create(
+        User {
+            name: "Bob".into(),
+            username: Some("bob@example.com".into()),
+            subject: UserId {
+                sub: "sub-bob".into(),
+                oid: Some("00000000-0000-0000-0000-000000000002".into()),
+                tid: Some("00000000-0000-0000-0000-000000000001".into()),
+            },
+        },
+        UserTokens {
+            access_token: Secret::new("bob-token"),
+            expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            refresh_token: Some(Secret::new("bob-refresh")),
+        },
+    );
+    let bob_session = w.state.sessions.get(&bob_id).unwrap();
+    let bob_csrf = bob_session.csrf_for(Some("kv-test"));
+    let bob_cookie = format!("keyring_session={bob_id}");
+    assert_ne!(alice_csrf, bob_csrf);
+
+    let form_encode = |pairs: &[(&str, &str)]| -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish()
+    };
+
+    // 1. Run Alice (reading from her session's cached list) and Bob (hitting
+    //    /expiry, /search, and /v/kv-test/secrets directly) concurrently on the
+    //    same AppState. Bob must never see Alice's cached secret.
+    let bob_get = |path: &'static str| {
+        let app = w.app.clone();
+        let cookie = bob_cookie.clone();
+        async move {
+            let req = axum::http::Request::get(path)
+                .header("cookie", &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let res = tower::ServiceExt::oneshot(app, req).await.unwrap();
+            (path, res.status(), support::body_text(res).await)
+        }
+    };
+    let ((_, alice_cached), bob_expiry, bob_search, bob_list) = tokio::join!(
+        w.page("/expiry"),
+        bob_get("/expiry"),
+        bob_get("/search?q=alice-only"),
+        bob_get("/v/kv-test/secrets"),
+    );
+    assert!(alice_cached.contains("alice-only-secret"));
+    for (path, _, html) in [&bob_expiry, &bob_search, &bob_list] {
+        assert!(
+            !html.contains("alice-only-secret"),
+            "Bob saw Alice's cached secret on {path}: {html}"
+        );
+    }
+    assert_eq!(bob_list.1, StatusCode::FORBIDDEN);
+
+    // 2. Bob cannot confirm Alice's pending certificate upload or pending import
+    //    (even with Bob's own valid CSRF).
+    let steal_upload = form_encode(&[
+        ("csrf", bob_csrf.as_str()),
+        ("upload_id", alice_upload_id.as_str()),
+    ]);
+    let steal_import = form_encode(&[
+        ("csrf", bob_csrf.as_str()),
+        ("import_id", alice_import_id.as_str()),
+    ]);
+    let bob_post = |path: &'static str, body: String| {
+        let app = w.app.clone();
+        let cookie = bob_cookie.clone();
+        async move {
+            let req = axum::http::Request::post(path)
+                .header("cookie", &cookie)
+                .header("origin", "http://localhost:3000")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            tower::ServiceExt::oneshot(app, req).await.unwrap()
+        }
+    };
+    let (up_res, imp_res) = tokio::join!(
+        bob_post("/v/kv-test/certificates/-/upload/confirm", steal_upload),
+        bob_post("/v/kv-test/secrets/-/import/confirm", steal_import),
+    );
+    assert_eq!(up_res.status(), StatusCode::GONE);
+    assert_eq!(imp_res.status(), StatusCode::GONE);
+
+    // 3. Bob cannot use Alice's CSRF token on a POST.
+    let bad_csrf = form_encode(&[
+        ("csrf", alice_csrf.as_str()),
+        ("upload_id", alice_upload_id.as_str()),
+    ]);
+    let req = axum::http::Request::post("/v/kv-test/certificates/-/upload/confirm")
+        .header("cookie", &bob_cookie)
+        .header("origin", "http://localhost:3000")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(bad_csrf))
+        .unwrap();
+    let res = tower::ServiceExt::oneshot(w.app.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 4. Alice's pending upload is still intact for Alice once Key Vault is reachable again.
+    *w.kv.state.fail.lock().unwrap() = None;
+    let alice_confirm = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &alice_upload_id)],
+        )
+        .await;
+    assert_eq!(alice_confirm.status(), StatusCode::SEE_OTHER);
+}

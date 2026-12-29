@@ -68,6 +68,7 @@
   <form id="start-again" method="post" action="{{ shell.vault_prefix() }}/certificates/-/upload/cancel">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
     <input type="hidden" name="name" value="{{ name }}">
+    {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
   </form>
 </div>
 {% endblock %}

@@ -422,6 +422,17 @@ struct DetailPage {
     older_limited: bool,
     /// Sibling environments when this vault belongs to an environment group.
     siblings: Option<crate::routes::environments::SiblingsView>,
+    /// Optional expiry dashboard URL to return to.
+    from: Option<String>,
+}
+
+impl DetailPage {
+    fn action_href(&self, suffix: impl std::fmt::Display) -> String {
+        crate::auth::return_to::append_from(
+            &format!("{}{suffix}", self.shell.vault_prefix()),
+            self.from.as_deref(),
+        )
+    }
 }
 
 pub(super) async fn detail(
@@ -429,6 +440,7 @@ pub(super) async fn detail(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -482,6 +494,7 @@ pub(super) async fn detail(
         shared_with,
         older_limited,
         siblings,
+        from: q.expiry(),
     })
     .into_response())
 }

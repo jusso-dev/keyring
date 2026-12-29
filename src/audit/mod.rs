@@ -729,9 +729,17 @@ pub fn note_reveal_limit(from: &'static str, to: &'static str) {
     });
 }
 
-/// The item version read or restored. Must already be checked.
+/// The item version read, written or restored. Ignored if empty or malformed
+/// so an unexpected Azure response can't inject whitespace or control bytes.
 pub fn note_version(version: &str) {
-    note(|d| d.item_version = Some(version.to_owned()));
+    if !version.is_empty()
+        && version.len() <= 64
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        note(|d| d.item_version = Some(version.to_owned()));
+    }
 }
 
 /// Reserve space for the current request before releasing protected material.

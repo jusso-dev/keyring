@@ -18,7 +18,7 @@ All suites below run against local stand-ins (`tests/support/`) and static check
 | --- | --- | --- |
 | Docs source-file check | Every backticked path under `src/` in `README.md`, `SECURITY.md`, and `docs/` exists on disk | Pass |
 | `cargo fmt --all --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets (`RUSTFLAGS=-D warnings`) | Pass |
-| `cargo test --locked -- --test-threads=6` (2,073 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
+| `cargo test --locked -- --test-threads=6` (2,080 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
 | Browser script tests (`tests/js/`) | 91 JS unit/DOM checks across reveal, copy, clipboard clear, filter, select-all, pins, tags, idle notice | Pass (91/91) |
 | Reveal & clipboard oracle (`@tanstack/oracles`) | `npm run lint:oracles` and mutation gap check across `static/app.js` | Pass (0 gaps across 451 mutants) |
 | Bicep builds & evaluation (`tools/bicep/check.py`) | All `.bicep` / `.bicepparam` templates, feature combinations (`audit-ci`, `notify-ci`, `cvm-ci`, `keyring-ci`, `sentinel/all-ci`), and 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |
@@ -96,10 +96,20 @@ Walked in a browser as three people: an operator with 40 items about to expire w
   - A vault list with names that aren't vault names, and with an address of its own: those names lead to "Not found", and the browser asked no other host for anything.
   - Read in the code, not run again: what Keyring remembers is per session (lists for 60 seconds, and permissions for 5 minutes only to grey out buttons), a share can only be revoked at its own secret's scope, and each form that overwrites something carries what the person was shown.
 - **Not fixed:**
-  - After saving from the expiry dashboard, only the browser's Back button returns to it.
-  - The CSV of Key Vault's log has no version column: what a real vault's log holds for a read of the current version isn't confirmed. Keyring's events for a new value, create, rotate and upload record no version.
-  - Keyring takes an answer from Azure of any size. Real Azure bounds them.
+  - The CSV of Key Vault's log has no version column: what a real vault's log holds for a read of the current version isn't confirmed.
   - The demo's audit rows are fixed, so the Key Vault log's item filter wasn't walked. It has its own tests.
+
+## Round 4 hardening and live concurrency/isolation checks (29-12-2026, local stand-ins)
+
+Closed three open items from Round 3 and executed the two checks that Round 3 had only verified by code reading:
+
+- **Implemented and verified:**
+  1. **Write event versions:** `secret.create`, `secret.set`, `secret.import`, `*.bulk_update`, `key.create`, `key.rotate`, and `certificate.upload` now record `item_version` (`writes_create_set_import_rotate_and_upload_log_the_version`).
+  2. **Bounded Azure responses:** streaming chunk-by-chunk response caps in `src/http.rs` and `src/azure/client.rs` (2 MB Key Vault, 8 MB ARM/Resource Graph/Log Analytics/Graph, 64 KB Azure errors keeping the HTTP status, 1 MB OIDC/OBO/IMDS/ACS) (`read_capped_rejects_oversized_content_length_and_chunked_bodies`, `oversized_azure_responses_are_capped`).
+  3. **Return to expiry dashboard after saving:** opening an item from `/expiry` or `/expiry/age` offers **Back to expiry** and redirects back to that filtered view after saving (new value, details, enable/disable, certificate upload, renewal, key rotation, and rotation policy), while refusing non-expiry `from` values (`expiry_return_allows_only_expiry_dashboard_paths`, `saving_an_item_opened_from_expiry_returns_to_expiry_with_filters`).
+- **Held under live execution:**
+  - **Two operators overwriting each other:** two distinct signed-in sessions opened the same secret's edit form and new-value form and submitted concurrently against a delayed stand-in Key Vault; one succeeded (`303`), the second was refused (`409 Conflict` / `503` write lock busy) without clobbering the winner, and a sequential stale retry returned `409 Conflict` (`two_operators_cannot_silently_overwrite_each_other`).
+  - **Data crossing between sessions:** two distinct signed-in sessions ran overlapping `/expiry`, `/search`, `/v/kv-test/secrets`, pending certificate upload, pending secret import, and CSRF-protected POST requests against the same `AppState`; the second session never read the first session's cached vault list (even with the same vault listed in ARM while Key Vault refused it), could not confirm the first session's pending upload or import (`410 Gone`), and could not use the first session's CSRF token (`403 Forbidden`), while the first session's staged upload remained intact (`data_does_not_cross_between_sessions`).
 
 ## Unproven / untested
 

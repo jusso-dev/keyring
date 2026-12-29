@@ -54,11 +54,15 @@ async fn pressed_twice(path: &str) {
     assert_eq!(first.status(), StatusCode::SEE_OTHER, "{path}");
 
     let w = seeded().await;
+    // Load the form once before turning on Key Vault delay, matching a user
+    // pressing the button twice on the same page.
+    let form = form_that_works(&w, path, false).await;
+    let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     *w.kv.state.delay.lock().unwrap() = Duration::from_millis(400);
-    let (first, second) = tokio::join!(
-        press(&w, path, Duration::ZERO),
-        press(&w, path, Duration::from_millis(100)),
-    );
+    let (first, second) = tokio::join!(w.post(path, &fields), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.post(path, &fields).await
+    });
     *w.kv.state.delay.lock().unwrap() = Duration::ZERO;
     assert_eq!(first.status(), StatusCode::SEE_OTHER, "{path}");
     assert_eq!(second.status(), StatusCode::CONFLICT, "{path}");

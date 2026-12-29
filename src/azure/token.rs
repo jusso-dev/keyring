@@ -488,7 +488,16 @@ impl TokenBroker {
             .await
             .map_err(unreachable)?;
         let status = res.status();
-        let body = res.bytes().await.map_err(unreachable)?;
+        let body = crate::http::read_capped_secret(res, crate::http::MAX_METADATA_BYTES)
+            .await
+            .map_err(unreachable)?
+            .ok_or_else(|| {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "token response exceeded size limit"
+                );
+                TokenError::Unreachable("token response is too large".into())
+            })?;
         if status.is_success() {
             return serde_json::from_slice(&body).map_err(|_| {
                 tracing::warn!(status = status.as_u16(), "unreadable token response");

@@ -1171,6 +1171,7 @@ pub(crate) async fn apply<K: Which>(
                         Ok(Worked::Blocked(CHANGED_SINCE.into()))
                     }
                     Plan::Change(words, body) => {
+                        audit::note_version(&cur.version);
                         crate::lock(&keep).insert(name.clone(), before(&op, &cur));
                         guard
                             .write(api.write(kind, &cur, body))

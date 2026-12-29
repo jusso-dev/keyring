@@ -133,6 +133,20 @@ pub(crate) struct CsrfForm {
     pub csrf: String,
 }
 
+/// Optional `from` query parameter carrying an expiry dashboard URL back
+/// through an item page and its save forms.
+#[derive(Deserialize, Default)]
+pub(crate) struct FromQuery {
+    #[serde(default)]
+    pub from: String,
+}
+
+impl FromQuery {
+    pub(crate) fn expiry(&self) -> Option<String> {
+        crate::auth::return_to::expiry_return(Some(&self.from))
+    }
+}
+
 /// The enable and disable buttons.
 #[derive(Deserialize)]
 pub(crate) struct ToggleForm {
@@ -144,6 +158,9 @@ pub(crate) struct ToggleForm {
     /// The version on the page the button was on. Empty isn't checked.
     #[serde(default)]
     pub version: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    #[serde(default)]
+    pub from: String,
 }
 
 impl ToggleForm {
@@ -322,6 +339,7 @@ mod tests {
             csrf: String::new(),
             state: s.into(),
             version: String::new(),
+            from: String::new(),
         };
         assert_eq!(t("on").enable(), Some(true));
         assert_eq!(t("off").enable(), Some(false));

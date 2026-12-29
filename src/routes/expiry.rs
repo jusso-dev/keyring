@@ -82,6 +82,23 @@ impl ExpiryFilter {
             enc(&self.group)
         )
     }
+
+    /// This view's own URL, so an item opened from here can return to it
+    /// after saving.
+    fn self_url(&self) -> String {
+        if self.vault.is_empty()
+            && self.kind.is_empty()
+            && self.tag.is_empty()
+            && self.group.is_empty()
+        {
+            return "/expiry".into();
+        }
+        let mut url = format!("/expiry?{}", self.query());
+        if let Some(p) = self.page.filter(|p| *p > 1 && !self.group.is_empty()) {
+            url.push_str(&format!("&page={p}"));
+        }
+        url
+    }
 }
 
 pub(super) struct Loaded {
@@ -172,6 +189,8 @@ struct ExpiryPage {
     max_vaults: usize,
     /// Suggestions for the tag filter, from the items read.
     tag_options: Vec<String>,
+    /// Current expiry view URL, appended as `from` to item links.
+    back_url: String,
 }
 
 impl ExpiryPage {
@@ -183,6 +202,13 @@ impl ExpiryPage {
         } else {
             "\u{2265}"
         }
+    }
+
+    fn item_href(&self, vault: &str, kind_path: &str, name: &str) -> String {
+        crate::auth::return_to::append_from(
+            &format!("/v/{vault}{kind_path}/{name}"),
+            Some(&self.back_url),
+        )
     }
 }
 
@@ -274,6 +300,7 @@ pub(super) async fn page(
             }
         })
         .collect();
+    let back_url = filter.self_url();
     Ok(render(&ExpiryPage {
         csv_url: format!("/expiry.csv?{}", filter.query()),
         all_url: (!filter.group.is_empty()).then(|| format!("/expiry?{}", any_group.query())),
@@ -288,6 +315,7 @@ pub(super) async fn page(
         filter,
         max_vaults: MAX_VAULTS,
         tag_options,
+        back_url,
     })
     .into_response())
 }

@@ -29,6 +29,7 @@
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/{{ name }}/renewal" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
   <input type="hidden" name="seen" value="{{ form.seen }}">
+  {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
   {% let field_name = "renewal" %}
   <fieldset id="renewal"{% if errors.error_for("renewal").is_some() %} aria-describedby="renewal-error"{% endif %}>
     <legend>Near expiry</legend>
@@ -43,6 +44,6 @@
   <input id="renew_days" name="renew_days" type="number" min="1" max="{{ max_days }}" value="{{ form.renew_days }}"{% call ui::aria("renew_days", "renew_days-help") %}{% endcall %}>
   {% include "_field_error.html" %}
   {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("", again = !errors.is_empty() || azure_message.is_some() || unsaved.is_some()) %}{% endcall %}{% endif %}
-  <div class="actions"><button type="submit">Save</button><a href="{{ shell.vault_prefix() }}/certificates/{{ name }}">Cancel</a></div>
+  <div class="actions"><button type="submit">Save</button><a href="{{ self.cancel_url() }}">Cancel</a></div>
 </form>
 {% endblock %}

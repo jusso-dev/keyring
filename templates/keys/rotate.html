@@ -14,8 +14,9 @@
   <form method="post" action="{{ shell.vault_prefix() }}/keys/{{ name }}/rotate">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
     <input type="hidden" name="seen" value="{{ seen }}">
+    {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
     {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
-    <div class="actions"><button type="submit">Make a new version</button><a href="{{ shell.vault_prefix() }}/keys/{{ name }}">Cancel</a></div>
+    <div class="actions"><button type="submit">Make a new version</button><a href="{{ self.cancel_url() }}">Cancel</a></div>
   </form>
 </div>
 {% let changing = true %}{% include "_used_by.html" %}

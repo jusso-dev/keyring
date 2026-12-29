@@ -21,6 +21,7 @@
 
 <form method="post" action="{{ shell.vault_prefix() }}/certificates/-/upload" enctype="multipart/form-data" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
+  {% if let Some(f) = form.from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
 
   <h2 class="form-heading">Basics</h2>
   {% call ui::name_field(form.name, "certificate") %}{% endcall %}
@@ -57,7 +58,7 @@
 
   <div class="actions">
     <button type="submit">Check the file</button>
-    <a href="{{ shell.vault_prefix() }}/certificates">Cancel</a>
+    <a href="{{ self.cancel_url() }}">Cancel</a>
   </div>
 </form>
 {% endblock %}

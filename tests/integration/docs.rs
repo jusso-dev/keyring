@@ -73,6 +73,17 @@ fn body_limits_match_the_architecture_doc() {
             vaults * MAX_VALUE_FORM_BYTES / 1024
         ),
     );
+    has(
+        ARCHITECTURE,
+        "architecture.md",
+        &format!(
+            "{} MB from Key Vault, {} MB from ARM/Resource Graph/Log Analytics/Graph, {} KB for Azure error bodies, and {} MB for OIDC/token/ACS replies",
+            keyring::http::MAX_KEY_VAULT_RESPONSE_BYTES / (1024 * 1024),
+            keyring::http::MAX_AZURE_RESPONSE_BYTES / (1024 * 1024),
+            keyring::http::MAX_AZURE_ERROR_BYTES / 1024,
+            keyring::http::MAX_METADATA_BYTES / (1024 * 1024),
+        ),
+    );
 }
 
 #[test]

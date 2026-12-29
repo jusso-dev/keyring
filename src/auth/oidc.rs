@@ -24,7 +24,7 @@ use crate::auth::session::{User, UserId, UserTokens};
 use crate::auth::step_up::{SignInFacts, auth_context_id};
 use crate::azure::token::expiry_from;
 use crate::config::Config;
-use crate::http::HttpError;
+use crate::http::{HttpError, MAX_METADATA_BYTES, read_capped_secret};
 use crate::secret::Secret;
 
 /// Re-fetch the tenant's discovery document and signing keys this often.
@@ -171,32 +171,6 @@ struct TokenErrorResponse {
     /// at the start of `error_description`.
     #[serde(default)]
     error_codes: Vec<u64>,
-}
-
-/// Longest discovery document or key set read, in bytes.
-const MAX_METADATA_BYTES: usize = 1024 * 1024;
-
-/// A response body, read a chunk at a time and given up on as soon as it
-/// passes `max` bytes, so a misbehaving endpoint can't make Keyring hold a
-/// huge body in memory. `None` when it was too large. Overwritten when it is
-/// dropped.
-async fn read_capped(
-    mut res: reqwest::Response,
-    max: usize,
-) -> Result<Option<Zeroizing<Vec<u8>>>, reqwest::Error> {
-    if res.content_length().is_some_and(|n| n > max as u64) {
-        return Ok(None);
-    }
-    // Room for all of it at once: a copy left behind as it grew wouldn't be
-    // overwritten, and it may hold tokens.
-    let mut body = Zeroizing::new(Vec::with_capacity(max));
-    while let Some(chunk) = res.chunk().await? {
-        if body.len() + chunk.len() > max {
-            return Ok(None);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(Some(body))
 }
 
 /// Why discovery failed. Holds no response bodies.
@@ -361,7 +335,7 @@ impl Oidc {
         if status != reqwest::StatusCode::OK {
             return Err(DiscoveryError(format!("{what} returned HTTP {status}")));
         }
-        read_capped(res, MAX_METADATA_BYTES)
+        read_capped_secret(res, MAX_METADATA_BYTES)
             .await?
             .ok_or_else(|| DiscoveryError(format!("{what} is too large")))
     }
@@ -640,7 +614,7 @@ impl Oidc {
             .await
             .map_err(unreachable)?;
         let status = res.status();
-        let body = read_capped(res, MAX_METADATA_BYTES)
+        let body = read_capped_secret(res, MAX_METADATA_BYTES)
             .await
             .map_err(unreachable)?
             .ok_or_else(|| SignInError::Unreachable("token response is too large".into()))?;

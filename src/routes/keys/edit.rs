@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde::Deserialize;
@@ -358,11 +358,14 @@ pub(crate) async fn create(
         }
     }
     match guard.write(keys.create(&name, &body)).await {
-        Ok(_) => Ok(redirect_with(
-            &state,
-            &vault_path(&vault, &format!("/keys/{name}")),
-            format!("Created {name}."),
-        )),
+        Ok(b) => {
+            crate::audit::note_version(b.version());
+            Ok(redirect_with(
+                &state,
+                &vault_path(&vault, &format!("/keys/{name}")),
+                format!("Created {name}."),
+            ))
+        }
         Err(e @ AzureError::Status { status: 409, .. }) => {
             let errors = FieldErrors::one("name", NotFree::of(&e).says(Kind::Key, &name));
             let suggest = tag_rows::for_vault(&state, &session, &vault).await;
@@ -411,6 +414,16 @@ struct RotatePage {
     /// When that version expires, if it does.
     expires: Option<String>,
     used_by: crate::routes::used_by::UsedBy,
+    from: Option<String>,
+}
+
+impl RotatePage {
+    fn cancel_url(&self) -> String {
+        crate::auth::return_to::append_from(
+            &vault_path(&self.vault, &format!("/keys/{}", self.name)),
+            self.from.as_deref(),
+        )
+    }
 }
 
 pub(crate) async fn rotate_form(
@@ -418,6 +431,7 @@ pub(crate) async fn rotate_form(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -440,6 +454,7 @@ pub(crate) async fn rotate_form(
         enabled: key.attributes.is_enabled(),
         expires: key.attributes.expires.map(dates::format_date),
         used_by,
+        from: q.expiry(),
     })
     .into_response())
 }
@@ -453,6 +468,9 @@ pub(crate) struct RotateForm {
     /// rotated the key, doesn't rotate it again.
     #[serde(default)]
     seen: String,
+    /// Optional expiry dashboard URL to return to after rotating.
+    #[serde(default)]
+    from: String,
 }
 
 pub(crate) async fn rotate(
@@ -487,6 +505,7 @@ pub(crate) async fn rotate(
         .await
     {
         Ok(b) => {
+            crate::audit::note_version(b.version());
             let short: String = b.version().chars().take(8).collect();
             let old = if key.attributes.is_enabled() {
                 "Older versions still work for decrypting and verifying."
@@ -505,9 +524,11 @@ pub(crate) async fn rotate(
                 }
                 _ => "",
             };
+            let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+                .unwrap_or_else(|| vault_path(&vault, &format!("/keys/{name}")));
             Ok(redirect_with(
                 &state,
-                &vault_path(&vault, &format!("/keys/{name}")),
+                &dest,
                 format!("Rotated {name}. Version {short} {new}. {old}{dates}"),
             ))
         }
@@ -533,6 +554,16 @@ struct RotationPage {
     azure_message: Option<String>,
     /// Set when somebody else changed the policy meanwhile.
     unsaved: Option<Unsaved>,
+    from: Option<String>,
+}
+
+impl RotationPage {
+    fn cancel_url(&self) -> String {
+        crate::auth::return_to::append_from(
+            &vault_path(&self.vault, &format!("/keys/{}", self.name)),
+            self.from.as_deref(),
+        )
+    }
 }
 
 /// What the policy has in months or years, and about how many days that is:
@@ -582,6 +613,9 @@ pub(crate) struct RotationForm {
     /// [`stamp`] of the policy the form was filled in from.
     #[serde(default)]
     pub seen: String,
+    /// Optional expiry dashboard URL to return to after saving.
+    #[serde(default)]
+    pub from: String,
 }
 
 impl RotationForm {
@@ -608,6 +642,7 @@ impl RotationForm {
             expiry: show(p.expiry_days()),
             replace: None,
             seen: stamp(p),
+            from: String::new(),
         }
     }
 }
@@ -765,6 +800,7 @@ fn rotation_page(
     azure_message: Option<String>,
     unsaved: Option<Unsaved>,
 ) -> axum::response::Response {
+    let from = crate::auth::return_to::expiry_return(Some(&form.from));
     let status = if let Some(u) = &unsaved {
         u.status()
     } else if errors.is_empty() && azure_message.is_none() {
@@ -784,6 +820,7 @@ fn rotation_page(
             now: InMonths::of(current),
             azure_message,
             unsaved,
+            from,
         }),
     )
         .into_response()
@@ -794,6 +831,7 @@ pub(crate) async fn rotation_form(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -814,7 +852,10 @@ pub(crate) async fn rotation_form(
             ));
         }
     };
-    let form = RotationForm::from_policy(&p);
+    let mut form = RotationForm::from_policy(&p);
+    if let Some(f) = q.expiry() {
+        form.from = f;
+    }
     Ok(rotation_page(
         shell,
         vault,
@@ -871,7 +912,8 @@ pub(crate) async fn save_rotation(
     };
     if f.seen != stamp(&current) {
         crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-        let now = RotationForm::from_policy(&current);
+        let mut now = RotationForm::from_policy(&current);
+        now.from = f.from.clone();
         let counts = |f: &RotationForm| match f.rotate_when.as_str() {
             "expiry" => "days before each version expires",
             _ => "days after each version is made",
@@ -908,11 +950,15 @@ pub(crate) async fn save_rotation(
         }
     };
     match guard.write(keys.set_rotation_policy(&name, &policy)).await {
-        Ok(_) => Ok(redirect_with(
-            &state,
-            &vault_path(&vault, &format!("/keys/{name}")),
-            format!("Saved the rotation policy for {name}."),
-        )),
+        Ok(_) => {
+            let dest = crate::auth::return_to::expiry_return(Some(&f.from))
+                .unwrap_or_else(|| vault_path(&vault, &format!("/keys/{name}")));
+            Ok(redirect_with(
+                &state,
+                &dest,
+                format!("Saved the rotation policy for {name}."),
+            ))
+        }
         Err(e) => match rejection_message(&e) {
             Some(m) => Ok(rotation_page(
                 shell,
@@ -998,6 +1044,7 @@ mod tests {
             expiry: e.into(),
             replace: None,
             seen: String::new(),
+            from: String::new(),
         }
     }
 

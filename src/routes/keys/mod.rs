@@ -360,6 +360,17 @@ struct DetailPage {
     used_by: crate::routes::used_by::UsedBy,
     access: crate::routes::access::Access,
     hints: crate::routes::hints::Hints,
+    /// Optional expiry dashboard URL to return to.
+    from: Option<String>,
+}
+
+impl DetailPage {
+    fn action_href(&self, suffix: impl std::fmt::Display) -> String {
+        crate::auth::return_to::append_from(
+            &format!("{}{suffix}", self.shell.vault_prefix()),
+            self.from.as_deref(),
+        )
+    }
 }
 
 /// Plain names for permitted operations.
@@ -394,6 +405,7 @@ pub(super) async fn detail(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(q): Query<crate::routes::forms::FromQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
@@ -471,6 +483,7 @@ pub(super) async fn detail(
         vault,
         access,
         hints,
+        from: q.expiry(),
     })
     .into_response())
 }

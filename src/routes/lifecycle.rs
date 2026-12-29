@@ -202,11 +202,22 @@ struct DisablePage<'a> {
     used_by: crate::routes::used_by::UsedBy,
     /// The one the page is about, for the form to say.
     version: String,
+    from: Option<String>,
+}
+
+impl DisablePage<'_> {
+    fn cancel_url(&self) -> String {
+        crate::auth::return_to::append_from(
+            &self.kind.item_url(self.vault, self.name),
+            self.from.as_deref(),
+        )
+    }
 }
 
 /// The confirmation before a disable. Disabling can break apps as fast as
 /// a delete, so it is never one click. The form posts to the existing
 /// `enabled` route.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn disable_page(
     shell: Shell,
     vault: &str,
@@ -215,6 +226,7 @@ pub(crate) fn disable_page(
     version: String,
     about: About,
     used_by: crate::routes::used_by::UsedBy,
+    from: Option<String>,
 ) -> Response {
     render(&DisablePage {
         shell,
@@ -225,6 +237,7 @@ pub(crate) fn disable_page(
         about,
         used_by,
         version,
+        from,
     })
     .into_response()
 }

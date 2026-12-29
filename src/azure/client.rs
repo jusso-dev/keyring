@@ -177,8 +177,16 @@ pub fn error_code(body: &[u8]) -> (Option<String>, Option<String>) {
 
 /// Azure's answer, read as JSON. It may hold a value, so this copy of it is
 /// overwritten once it has been read.
-fn parsed<T: DeserializeOwned>(reply: Vec<u8>) -> Option<T> {
-    serde_json::from_slice(&Zeroizing::new(reply)).ok()
+fn parsed<T: DeserializeOwned>(reply: Zeroizing<Vec<u8>>) -> Option<T> {
+    serde_json::from_slice(&reply).ok()
+}
+
+/// Largest 2xx response body accepted from each Azure service.
+fn max_response_bytes(resource: Resource) -> usize {
+    match resource {
+        Resource::KeyVault => crate::http::MAX_KEY_VAULT_RESPONSE_BYTES,
+        _ => crate::http::MAX_AZURE_RESPONSE_BYTES,
+    }
 }
 
 #[derive(Clone)]
@@ -242,7 +250,7 @@ impl AzureClient {
         let body = serde_json::to_vec(body).map_err(|_| AzureError::Unreadable)?;
         let what = method_path(&method, url);
         let reply = self
-            .send(session, resource, method, url, Some(body))
+            .send_zeroizing(session, resource, method, url, Some(body))
             .await?;
         parsed(reply).ok_or_else(|| unreadable(resource, &what))
     }
@@ -258,6 +266,19 @@ impl AzureClient {
         url: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, AzureError> {
+        self.send_zeroizing(session, resource, method, url, body)
+            .await
+            .map(|mut b| std::mem::take(&mut *b))
+    }
+
+    async fn send_zeroizing(
+        &self,
+        session: &Session,
+        resource: Resource,
+        method: Method,
+        url: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Zeroizing<Vec<u8>>, AzureError> {
         let res = self
             .send_inner(session, resource, method, url, body, &[])
             .await;
@@ -282,7 +303,7 @@ impl AzureClient {
         url: &str,
         body: Option<Vec<u8>>,
         headers: &[(&'static str, &'static str)],
-    ) -> Result<Vec<u8>, AzureError> {
+    ) -> Result<Zeroizing<Vec<u8>>, AzureError> {
         let mut retried = false;
         let mut throttled = 0;
         loop {
@@ -359,20 +380,42 @@ impl AzureClient {
             let challenge = matches!(status.as_u16(), 401 | 403)
                 .then(|| claims_challenge(res.headers()))
                 .flatten();
-            let bytes = res
-                .bytes()
-                .await
-                .map_err(|e| network(resource, &method, url, e))?
-                .to_vec();
             // A workspace with no data in it has nothing to answer with.
             // <https://learn.microsoft.com/azure/azure-monitor/logs/api/timeouts>
             if status == reqwest::StatusCode::NO_CONTENT && resource == Resource::LogAnalytics {
-                return Ok(br#"{"tables":[]}"#.to_vec());
+                return Ok(Zeroizing::new(br#"{"tables":[]}"#.to_vec()));
             }
             if status.is_success() {
-                return Ok(bytes);
+                let limit = max_response_bytes(resource);
+                return crate::http::read_capped(res, limit)
+                    .await
+                    .map_err(|e| network(resource, &method, url, e))?
+                    .ok_or_else(|| {
+                        tracing::warn!(
+                            resource = ?resource,
+                            request = %method_path(&method, url),
+                            limit,
+                            "Azure response exceeded size limit"
+                        );
+                        AzureError::Unreadable
+                    });
             }
-            let (code, message) = error_code(&bytes);
+            let bytes = crate::http::read_capped(res, crate::http::MAX_AZURE_ERROR_BYTES)
+                .await
+                .map_err(|e| network(resource, &method, url, e))?;
+            let (code, message) = match &bytes {
+                Some(b) => error_code(b),
+                None => {
+                    tracing::warn!(
+                        status = status.as_u16(),
+                        resource = ?resource,
+                        request = %method_path(&method, url),
+                        limit = crate::http::MAX_AZURE_ERROR_BYTES,
+                        "Azure error response exceeded size limit"
+                    );
+                    (None, None)
+                }
+            };
             // Log the status and code only. Messages can name items.
             tracing::info!(status = status.as_u16(), code = ?code, resource = ?resource, claims_challenge = challenge.is_some(), "Azure call failed");
             if let Some(claims) = challenge {

@@ -4,6 +4,7 @@
 {% block content %}
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumbs_vault(vault, "Keys", "/keys") }}{{ ui::crumb_here(row.name) }}</ol></nav>
+{% if let Some(f) = from %}<p class="muted"><a href="{{ f }}">Back to expiry</a></p>{% endif %}
 <div class="title-row">
 <h1 class="item-name" data-pin="key" data-pin-vault="{{ vault }}" data-pin-name="{{ row.name }}">{{ row.name }}</h1>
 <div class="badges">{{ ui::status(row.enabled, row.is_expired(), row.is_expiring(), false, row.starts.is_some(), row.managed) }}{% if !row.stale.is_empty() %} <span class="badge badge-warn">{{ row.stale }}</span>{% endif %}</div>
@@ -14,19 +15,20 @@
 <p class="notice">This key belongs to the certificate <a href="{{ shell.vault_prefix() }}/certificates/{{ row.name }}">{{ row.name }}</a>. Manage it there.</p>
 {% else %}
 <div class="commandbar">
-  {{ ui::link_button(hints.needs(Action::RotateKey), "rotate", "{}/keys/{}/rotate"|format(shell.vault_prefix(), row.name), "button", "Rotate now") }}
-  {{ ui::cmd(hints.needs(Action::UpdateKey), "edit", "{}/keys/{}/details"|format(shell.vault_prefix(), row.name), "edit", "Edit details") }}
-  <span class="cmd-item">{{ ui::icon("policy") }}<a class="button cmd" href="{{ shell.vault_prefix() }}/keys/{{ row.name }}/rotation">Rotation policy</a></span>
+  {{ ui::link_button(hints.needs(Action::RotateKey), "rotate", self.action_href("/keys/{}/rotate"|format(row.name)), "button", "Rotate now") }}
+  {{ ui::cmd(hints.needs(Action::UpdateKey), "edit", self.action_href("/keys/{}/details"|format(row.name)), "edit", "Edit details") }}
+  <span class="cmd-item">{{ ui::icon("policy") }}<a class="button cmd" href="{{ self.action_href("/keys/{}/rotation"|format(row.name)) }}">Rotation policy</a></span>
   <details class="menu" data-behavior="menu">
     <summary class="cmd">More<span class="visually-hidden"> actions for {{ row.name }}</span></summary>
     <ul class="menu-list">
       {% if row.enabled %}
-      {{ ui::menu_link(hints.needs(Action::UpdateKey), "disable", "{}/keys/{}/disable"|format(shell.vault_prefix(), row.name), "Disable") }}
+      {{ ui::menu_link(hints.needs(Action::UpdateKey), "disable", self.action_href("/keys/{}/disable"|format(row.name)), "Disable") }}
       {% else %}
       <li><form method="post" action="{{ shell.vault_prefix() }}/keys/{{ row.name }}/enabled">
         <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
         <input type="hidden" name="state" value="on">
         <input type="hidden" name="version" value="{{ row.version }}">
+        {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
         <span class="needs"><button type="submit" class="menu-item"{{ ui::needs_attrs(hints.needs(Action::UpdateKey), "enable") }}>Enable</button>{{ ui::needs_note(hints.needs(Action::UpdateKey), "enable") }}</span>
       </form></li>
       {% endif %}

@@ -1021,8 +1021,16 @@ impl Notifier {
             return Poll::Pending(retry_after(res.headers()));
         }
         let after = retry_after(res.headers());
-        let Ok(body) = res.bytes().await else {
-            return Poll::Pending(after);
+        let body = match crate::http::read_capped(res, crate::http::MAX_METADATA_BYTES).await {
+            Ok(Some(body)) => body,
+            Ok(None) => {
+                tracing::warn!(
+                    limit = crate::http::MAX_METADATA_BYTES,
+                    "notify: ACS result check response exceeded size limit"
+                );
+                return Poll::Pending(after);
+            }
+            Err(_) => return Poll::Pending(after),
         };
         // Only `status` is read. `error`, which holds Azure's message, is
         // never parsed into a string.

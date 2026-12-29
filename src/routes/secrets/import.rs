@@ -817,7 +817,9 @@ pub(crate) async fn confirm(
                 guard
                     .write(api.set(&row.name, &body))
                     .await
-                    .map(|_| ())
+                    .map(|new| {
+                        crate::audit::note_version(new.version());
+                    })
                     .map_err(Failure::of_write)
             }
         },

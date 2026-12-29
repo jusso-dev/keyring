@@ -14,10 +14,11 @@
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
     <input type="hidden" name="state" value="off">
     <input type="hidden" name="version" value="{{ version }}">
+    {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}
     {% if shell.asks_reason_to_change() %}{% call ui::reason_fields("") %}{% endcall %}{% endif %}
     <div class="actions">
       <button type="submit" class="button-danger">Disable {{ kind.noun() }}</button>
-      <a href="{{ shell.vault_prefix() }}{{ kind.base() }}/{{ name }}">Cancel</a>
+      <a href="{{ self.cancel_url() }}">Cancel</a>
     </div>
   </form>
 </div>
