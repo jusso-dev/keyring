@@ -206,6 +206,17 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 ## 7. Continuous integration and release provenance
 
 - `.github/workflows/ci.yml` runs seven jobs on every pull request, every push to `main`, and weekly: `rust` (doc path check, `fmt`, `clippy`, `test`, Node JS tests), `oracles` (`npm run lint:oracles` and `npm run test:oracles` gap check on `static/app.js`), `supply-chain` (`cargo deny`, `cargo audit`, CycloneDX crate SBOM), `bicep` (all templates and feature combinations, and `tools/bicep/check.py`), `terraform` (formatting, validation and the plan tests), `sentinel` (Sentinel analytics rule validation), and `docker` (toolchain match check, distroless image build and hardening check).
+- `scripts/ci-local.sh` runs every step of `.github/workflows/ci.yml` that can run locally (plus a `gitleaks` secret scan configured by `.gitleaks.toml`) against a clean detached checkout of `HEAD` (or a specified commit), using an isolated temporary `CARGO_TARGET_DIR` and cleaning up temporary images and directories on exit. Run it before pushing to `main` whenever GitHub Actions is not gating the remote:
+
+  ```sh
+  scripts/ci-local.sh
+  ```
+
+  Steps from `.github/workflows/ci.yml` that are CI-only, optional locally, or differ on macOS:
+  - CI-only: GitHub Actions `actions/upload-artifact` uploads and the weekly `schedule` trigger.
+  - Optional local tools (run when installed, otherwise reported as skipped): `cargo-cyclonedx` (`supply-chain` crate SBOM) and `syft` (`docker` image SBOM).
+  - Platform and tool versions: runs on the local host (`darwin/arm64` and the local container engine's native architecture) rather than GitHub's pinned `ubuntu-24.04` (`linux/amd64`), Node `22.23.4`, `cargo-deny 0.20.2`, `cargo-audit 0.22.2`, `bicep v0.49.2`, and `terraform 1.11.4`.
+
 - `.github/workflows/docs.yml` builds and publishes the Docusaurus site in `website/` to GitHub Pages.
 - `.github/workflows/release.yml` builds signed `linux/amd64` container images on `vX.Y.Z` tags, generates SBOMs and attaches GitHub build provenance attestations (`gh attestation verify`).
 

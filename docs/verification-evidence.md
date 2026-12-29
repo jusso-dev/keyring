@@ -7,23 +7,30 @@ Summary of what has been tested, on which commit, what passed, and what remains 
 | Item | Value |
 | --- | --- |
 | Date | 29-12-2026 |
-| Application commit tested | Live Azure E2E on `5ea2c82`; local stand-in rounds 1 and 2 and their fixes on top |
-| Toolchain | Rust `1.100.1`, Bicep, Terraform `1.11+`, Azure CLI, headless Chromium (`linux/amd64` container built in ACR) |
+| Application commit tested | Live Azure E2E on `5ea2c82`; full local CI gate verified on `883572a9` and each batch thereafter |
+| Toolchain | Rust `1.100.1`, Bicep `0.49.2`, Terraform `1.17.2`, Azure CLI, Node, `gitleaks`, `syft`, local Docker (`colima`) / ACR `linux/amd64` |
 
 ## Automated and stand-in verification
 
-All suites below run against local stand-ins (`tests/support/`) and static checks with no cloud dependencies:
+All suites below run against local stand-ins (`tests/support/`) and static checks with no cloud dependencies, executed on a clean detached checkout via `scripts/ci-local.sh` before each push to `main`:
 
 | Suite / check | Scope | Result |
 | --- | --- | --- |
-| `cargo fmt --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets | Pass |
+| Docs source-file check | Every backticked path under `src/` in `README.md`, `SECURITY.md`, and `docs/` exists on disk | Pass |
+| `cargo fmt --all --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets (`RUSTFLAGS=-D warnings`) | Pass |
 | `cargo test --locked -- --test-threads=6` (2,073 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
 | Browser script tests (`tests/js/`) | 91 JS unit/DOM checks across reveal, copy, clipboard clear, filter, select-all, pins, tags, idle notice | Pass (91/91) |
-| Reveal & clipboard oracle (`@tanstack/oracles`) | Mutation gap check across `static/app.js` | Pass (0 gaps across 447 mutants) |
-| Bicep evaluation (`python3 tools/bicep/check.py`) | 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |
-| Terraform checks (`infra/terraform/`) | `terraform fmt -check`, `terraform validate`, `terraform test` across 4 modules and 3 stacks (including `config_only = true` preconditions and read-only Log Analytics SP lookup) | Pass |
+| Reveal & clipboard oracle (`@tanstack/oracles`) | `npm run lint:oracles` and mutation gap check across `static/app.js` | Pass (0 gaps across 451 mutants) |
+| Bicep builds & evaluation (`tools/bicep/check.py`) | All `.bicep` / `.bicepparam` templates, feature combinations (`audit-ci`, `notify-ci`, `cvm-ci`, `keyring-ci`, `sentinel/all-ci`), and 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |
+| Terraform checks (`infra/terraform/`) | `terraform fmt -check`, `terraform init -backend=false -lockfile=readonly`, `terraform validate`, `terraform test` across 4 modules and 3 stacks | Pass |
 | Sentinel packaging (`tools/sentinel/package.py --check && tools/sentinel/validate.py`) | Parser, hunting queries, workbook, and rules packaging and schema validation | Pass |
-| Supply chain & secret scans | `cargo audit` (185 crates against 1,698 advisories), `cargo deny check` (advisories, bans, licenses, sources), example-secret grep across `docs/` and `infra/` | Pass (0 vulnerabilities, 0 live example secrets) |
+| Supply chain & secret scans | `cargo deny --locked check`, `cargo audit --deny warnings`, `gitleaks dir --config .gitleaks.toml .` | Pass (0 vulnerabilities, 0 real secrets) |
+| Container build, hardening & smoke test | Toolchain match, BuildKit distroless build (6 MB), non-root `65532:65532`, OCI labels, no `/bin/sh`, `--read-only --cap-drop ALL --security-opt no-new-privileges` smoke test (`/healthz` = `ok`, `/` = `303`), `syft` CycloneDX SBOM | Pass |
+
+Steps in `.github/workflows/ci.yml` that are CI-only, optional locally, or differ on macOS:
+- CI-only: GitHub Actions `actions/upload-artifact` uploads and the weekly `schedule` trigger.
+- Optional local tools (run by `scripts/ci-local.sh` when installed, skipped otherwise): `cargo-cyclonedx` (`supply-chain` crate SBOM, not installed on this Mac) and `syft` (`docker` image SBOM, installed and verified here).
+- Host architecture and tool versions (`darwin/arm64` / native container architecture, Node `26.13.1`, `cargo-deny 0.22.0`, `terraform 1.17.2`) vs pinned GitHub Actions `ubuntu-24.04` (`linux/amd64`), Node `22.23.4`, `cargo-deny 0.20.2`, `cargo-audit 0.22.2`, `bicep v0.49.2`, `terraform 1.11.4`.
 
 ## Live Azure end-to-end verification (29-12-2026)
 

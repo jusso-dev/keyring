@@ -1,0 +1,41 @@
+title = "Keyring gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic PKCS#12 and PEM test fixtures generated for certificate upload tests"
+paths = [
+  '''^tests/fixtures/test-.*\.(pfx|pem)$''',
+]
+
+[[allowlists]]
+description = "Microsoft Azure built-in RBAC role definition and well-known Graph/ARM scope GUIDs"
+regexes = [
+  '''^4633458b-17de-408a-b874-0445c86b69e6$''',
+  '''^b86a8fe4-44ce-4948-aee5-eccb2c155cd7$''',
+  '''^21090545-7ca7-4776-b22c-e363652d74d2$''',
+  '''^db79e9a7-68ee-4b58-9aeb-b90e7c24fcba$''',
+  '''^a4417e6f-fecd-4de8-b567-7b0420556985$''',
+  '''^14b46e9e-c2b7-41b4-b07b-48a6ebf60603$''',
+  '''^41094075-9dad-400e-a0bd-54e686782033$''',
+  '''^ca7f3f0b-7d91-482c-8e09-c5d840d0eac5$''',
+  '''^37f7f235-527c-4136-accd-4a02d197296e$''',
+  '''^14dad69e-099b-42c9-810b-d002981feec1$''',
+  '''^7427e0e9-2fba-42fe-b0c0-848c9e6a8182$''',
+  '''^b340eb25-3456-403f-be2f-af7a0d370277$''',
+  '''^bc024368-1153-4739-b217-4326f2e966d0$''',
+]
+
+[[allowlists]]
+description = "Deterministic placeholder values and stub PEM blocks used in automated tests (no path skip so tests/ and src/ are still scanned)"
+regexTarget = "line"
+regexes = [
+  '''0123456789abcdef0123456789abcdef''',
+  '''"N0t-The-Passw0rd"''',
+  '''db-password=Corr3ct-Horse-Battery-2''',
+  '''"APIKEY-0123456789"''',
+  '''-----BEGIN OPENSSH PRIVATE KEY-----(?:\\n|\n)SSHKEYBODY(?:\\n|\n)-----END OPENSSH PRIVATE KEY-----''',
+  '''-----BEGIN PRIVATE KEY----- MIIEabc -----END PRIVATE KEY-----''',
+  '''-----BEGIN (?:RSA |ENCRYPTED )?PRIVATE KEY-----(?:\\n|\n)(?:Proc-Type: 4,ENCRYPTED(?:\\n|\n)DEK-Info: AES-128-CBC,00(?:\\n|\n)(?:\\n|\n))?AA==(?:\\n|\n)-----END (?:RSA |ENCRYPTED )?PRIVATE KEY-----''',
+]
