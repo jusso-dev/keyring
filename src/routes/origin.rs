@@ -14,10 +14,21 @@ use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 
-/// The `scheme://host[:port]` slice of `url`, without allocating.
+/// The `scheme://host[:port]` slice of `url`, without allocating, stripping a
+/// default port (`:443` on `https`, `:80` on `http`) to match `config.base_url`.
 fn origin_slice(url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let host = if scheme.eq_ignore_ascii_case("https") {
+        authority.strip_suffix(":443").unwrap_or(authority)
+    } else if scheme.eq_ignore_ascii_case("http") {
+        authority.strip_suffix(":80").unwrap_or(authority)
+    } else {
+        authority
+    };
     if host.is_empty() {
         return None;
     }
@@ -135,6 +146,23 @@ mod tests {
         ));
         assert!(!same_origin(&h(None, None), base));
         assert!(!same_origin(&h(Some("null"), None), base));
+        assert!(same_origin(
+            &h(Some("https://keyring.example.com:443"), None),
+            base
+        ));
+        assert!(same_origin(
+            &h(None, Some("https://keyring.example.com:443/secrets")),
+            base
+        ));
+        assert!(same_origin(
+            &h(Some("http://localhost:80"), None),
+            "http://localhost"
+        ));
+        assert!(!same_origin(&h(Some("https://:443"), None), base));
+        assert!(!same_origin(
+            &h(Some("https://keyring.example.com:80"), None),
+            base
+        ));
         assert!(same_origin(
             &h(Some("http://localhost:3000"), None),
             "http://localhost:3000"

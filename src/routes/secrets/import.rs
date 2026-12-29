@@ -695,11 +695,7 @@ pub(crate) async fn confirm(
     // The token is checked before the import is taken, so a forged post
     // can't throw away someone's waiting file.
     let shell = check_csrf(&session, &vault, &f.csrf, shell)?;
-    let Some(import) = session
-        .0
-        .take_pending_import(&f.import_id)
-        .filter(|u| u.vault == vault)
-    else {
+    let Some(import) = session.0.take_pending_import(&vault, &f.import_id) else {
         // The results reloaded, or gone back to. "Choose the file again" would
         // have it imported twice.
         if session.0.form_is_spent(&f.import_id) {

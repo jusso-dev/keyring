@@ -108,6 +108,26 @@ pub(super) async fn start(
     headers: HeaderMap,
     Query(q): Query<AuthQuery>,
 ) -> Response {
+    // Subresource loads (<img>, fetch, <iframe>) must not overwrite an
+    // in-progress login cookie and cancel the user's sign-in.
+    let non_navigation = headers
+        .get("sec-fetch-mode")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|m| m != "navigate")
+        || headers
+            .get("sec-fetch-dest")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|d| d != "document");
+    if non_navigation {
+        return (
+            StatusCode::FORBIDDEN,
+            crate::routes::assets::plain_page(
+                "That request was refused",
+                "Sign-in must be opened as a page, not loaded inside another one.",
+            ),
+        )
+            .into_response();
+    }
     let return_to = return_to::sanitise(q.return_to.as_deref());
     // From this browser's current session, if any: a claims challenge from
     // Entra, and whether an exchange was refused for want of MFA. Both are

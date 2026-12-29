@@ -403,6 +403,11 @@ fn keys() -> (TestKey, TestKey) {
     )
 }
 
+pub(crate) fn test_jwks() -> (serde_json::Value, serde_json::Value) {
+    let (k1, k2) = keys();
+    (k1.jwk(), k2.jwk())
+}
+
 pub(crate) async fn start_idp() -> MockIdp {
     start_idp_as("127.0.0.1").await
 }

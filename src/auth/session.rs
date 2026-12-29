@@ -578,18 +578,20 @@ impl Session {
         lock(&self.pending_import).keep(number, import)
     }
 
-    /// Take the pending import if it's for this ID and not too old. A
-    /// matching one is removed, so a file is only ever imported once. A
-    /// different ID, from an older preview, leaves a newer import waiting.
-    /// An expired one is removed whatever the ID.
-    pub fn take_pending_import(&self, id: &str) -> Option<PendingImport> {
+    /// Take the pending import if it's for this vault and ID and not too old.
+    /// A matching one is removed, so a file is only ever imported once. A
+    /// different vault or ID leaves a waiting import untouched. An expired one
+    /// is removed whatever the vault or ID.
+    pub fn take_pending_import(&self, vault: &str, id: &str) -> Option<PendingImport> {
         let mut slot = lock(&self.pending_import);
         let import = slot.waiting.as_ref()?;
         if import.created.elapsed() >= PENDING_UPLOAD_TTL {
             slot.waiting = None;
             return None;
         }
-        if !crate::auth::crypto::constant_time_eq(import.id.as_bytes(), id.as_bytes()) {
+        if import.vault != vault
+            || !crate::auth::crypto::constant_time_eq(import.id.as_bytes(), id.as_bytes())
+        {
             return None;
         }
         slot.waiting.take()
@@ -1692,8 +1694,9 @@ pub(crate) mod tests {
             created,
         };
         assert!(s.set_pending_import(s.start_import(), import(Instant::now())));
-        assert!(s.take_pending_import("im-1").is_some());
-        assert!(s.take_pending_import("im-1").is_none(), "only once");
+        assert!(s.take_pending_import("kv-other", "im-1").is_none());
+        assert!(s.take_pending_import("kv-a", "im-1").is_some());
+        assert!(s.take_pending_import("kv-a", "im-1").is_none(), "only once");
         assert!(s.set_pending_import(s.start_import(), import(t0)));
         store.sweep_at(t0 + PENDING_UPLOAD_TTL / 2);
         assert!(lock(&s.pending_import).waiting.is_some());
@@ -1719,16 +1722,23 @@ pub(crate) mod tests {
         let s = store.get(&id).unwrap();
         assert!(s.set_pending_import(s.start_import(), pending("im-a", Instant::now())));
         assert!(s.set_pending_import(s.start_import(), pending("im-b", Instant::now())));
-        assert!(s.take_pending_import("im-a").is_none(), "replaced by B");
-        assert!(s.take_pending_import("wrong").is_none());
-        assert!(s.take_pending_import("im-b").is_some(), "B still waits");
-        assert!(s.take_pending_import("im-b").is_none(), "only once");
+        assert!(
+            s.take_pending_import("kv-a", "im-a").is_none(),
+            "replaced by B"
+        );
+        assert!(s.take_pending_import("kv-a", "wrong").is_none());
+        assert!(s.take_pending_import("kv-other", "im-b").is_none());
+        assert!(
+            s.take_pending_import("kv-a", "im-b").is_some(),
+            "B still waits"
+        );
+        assert!(s.take_pending_import("kv-a", "im-b").is_none(), "only once");
         // An expired import goes whatever the ID.
         let old = Instant::now()
             .checked_sub(PENDING_UPLOAD_TTL + Duration::from_secs(1))
             .unwrap();
         assert!(s.set_pending_import(s.start_import(), pending("im-c", old)));
-        assert!(s.take_pending_import("wrong").is_none());
+        assert!(s.take_pending_import("kv-a", "wrong").is_none());
         assert!(lock(&s.pending_import).waiting.is_none());
     }
 

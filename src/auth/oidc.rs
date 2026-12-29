@@ -223,6 +223,10 @@ struct MetadataCache {
     failed_at: Option<Instant>,
     /// Set when the signing keys are known to be out of date.
     stale: bool,
+    /// Bumped on every `forget_metadata`, so an in-flight `discover` that
+    /// started before an invalidation never clears `stale` for callers that
+    /// asked for fresh keys afterwards.
+    generation: u64,
 }
 
 pub struct Oidc {
@@ -266,17 +270,28 @@ impl Oidc {
     }
 
     /// The cached document if it's fresh enough, or if a fetch failed a
-    /// moment ago (then the old one is better than none).
-    async fn cached(&self) -> Option<Arc<Metadata>> {
+    /// moment ago (then the old one is better than none). The boolean is true
+    /// when the copy is only being returned because a refresh failed and we
+    /// are backing off.
+    async fn cached(&self) -> Option<(Arc<Metadata>, bool)> {
         let c = self.metadata.read().await;
         let (fetched, doc) = c.good.as_ref()?;
+        if fetched.elapsed() < self.ttl && !c.stale {
+            return Some((doc.clone(), false));
+        }
         let backing_off = c.failed_at.is_some_and(|t| t.elapsed() < self.retry_after);
-        ((fetched.elapsed() < self.ttl && !c.stale) || backing_off).then(|| doc.clone())
+        backing_off.then(|| (doc.clone(), true))
     }
 
     async fn metadata(&self) -> Result<Arc<Metadata>, SignInError> {
-        if let Some(doc) = self.cached().await {
-            return Ok(doc);
+        self.metadata_checked().await.map(|(doc, _)| doc)
+    }
+
+    /// Return the discovery metadata and whether a refresh failed so we fell
+    /// back to the last good copy.
+    async fn metadata_checked(&self) -> Result<(Arc<Metadata>, bool), SignInError> {
+        if let Some(hit) = self.cached().await {
+            return Ok(hit);
         }
         // One fetch at a time. Whoever waited checks again, since the one
         // before may have just fetched it. A copy that is only old will do
@@ -286,14 +301,14 @@ impl Oidc {
             Err(_) => {
                 let c = self.metadata.read().await;
                 if let Some((_, doc)) = c.good.as_ref().filter(|_| !c.stale) {
-                    return Ok(doc.clone());
+                    return Ok((doc.clone(), false));
                 }
                 drop(c);
                 self.fetching.lock().await
             }
         };
-        if let Some(doc) = self.cached().await {
-            return Ok(doc);
+        if let Some(hit) = self.cached().await {
+            return Ok(hit);
         }
         if let Some(t) = self.metadata.read().await.failed_at
             && t.elapsed() < self.retry_after
@@ -302,23 +317,27 @@ impl Oidc {
                 "discovery failed a moment ago".into(),
             ));
         }
+        let started_gen = self.metadata.read().await.generation;
         match self.discover().await {
             Ok(doc) => {
                 let doc = Arc::new(doc);
-                *self.metadata.write().await = MetadataCache {
-                    good: Some((Instant::now(), doc.clone())),
-                    failed_at: None,
-                    stale: false,
-                };
-                Ok(doc)
+                let mut c = self.metadata.write().await;
+                let invalidated = c.generation != started_gen;
+                c.good = Some((Instant::now(), doc.clone()));
+                c.failed_at = None;
+                c.stale = invalidated;
+                Ok((doc, false))
             }
             Err(DiscoveryError(detail)) => {
                 let mut c = self.metadata.write().await;
-                c.failed_at = Some(Instant::now());
+                let invalidated = c.generation != started_gen;
+                if !invalidated {
+                    c.failed_at = Some(Instant::now());
+                }
                 match &c.good {
                     Some((_, doc)) => {
                         tracing::warn!(error = %detail, "could not refresh Entra discovery; using the last good copy");
-                        Ok(doc.clone())
+                        Ok((doc.clone(), true))
                     }
                     None => {
                         tracing::warn!(error = %detail, "could not fetch Entra discovery");
@@ -365,19 +384,22 @@ impl Oidc {
         let parse = |raw: &str, what: &str| {
             Url::parse(raw).map_err(|_| DiscoveryError(format!("discovery {what} unreadable")))
         };
-        let authorization_endpoint = parse(&doc.authorization_endpoint, "authorization_endpoint")?;
-        // The browser is sent here, outside the HTTPS-only client, so check
-        // it: HTTPS, or plain HTTP only when the configured authority is
-        // itself plain HTTP (the loopback test authority config allows).
-        if authorization_endpoint.scheme() != "https"
-            && !(authorization_endpoint.scheme() == "http" && self.issuer.starts_with("http://"))
-        {
-            return Err(DiscoveryError(
-                "discovery authorization_endpoint is not HTTPS".into(),
-            ));
-        }
-        let token_endpoint = parse(&doc.token_endpoint, "token_endpoint")?;
-        let jwks_uri = parse(&doc.jwks_uri, "jwks_uri")?;
+        // Every Entra endpoint (browser redirect, code exchange with the
+        // client credential, and signing keys) lives on the configured
+        // authority host with the same scheme and no userinfo.
+        let parse_on_authority = |raw: &str, what: &str| -> Result<Url, DiscoveryError> {
+            let u = parse(raw, what)?;
+            if !same_origin_as(&u, &self.issuer) {
+                return Err(DiscoveryError(format!(
+                    "discovery {what} is not on the authority's address"
+                )));
+            }
+            Ok(u)
+        };
+        let authorization_endpoint =
+            parse_on_authority(&doc.authorization_endpoint, "authorization_endpoint")?;
+        let token_endpoint = parse_on_authority(&doc.token_endpoint, "token_endpoint")?;
+        let jwks_uri = parse_on_authority(&doc.jwks_uri, "jwks_uri")?;
         // The browser is sent here at sign-out too, and the page's CSP only
         // lets a form post redirect to the authority. Anywhere else, or not
         // HTTPS, and sign-out ends at Keyring's own signed-out page instead.
@@ -414,6 +436,7 @@ impl Oidc {
         let mut c = self.metadata.write().await;
         c.stale = true;
         c.failed_at = None;
+        c.generation = c.generation.wrapping_add(1);
     }
 
     /// Build the Entra sign-in URL and the state to keep until the callback.
@@ -521,7 +544,16 @@ impl Oidc {
                 // so this sign-in works and not just the next one.
                 tracing::info!("ID token signed with an unknown key; refetching signing keys");
                 self.forget_metadata().await;
-                verify(&*self.metadata().await?).map_err(rejected)?
+                let (refreshed, refresh_failed) = self.metadata_checked().await?;
+                match verify(&refreshed) {
+                    Ok(c) => c,
+                    Err(e) if e.is_key_miss() && refresh_failed => {
+                        return Err(SignInError::Unreachable(
+                            "the signing keys couldn't be refreshed".into(),
+                        ));
+                    }
+                    Err(e) => return Err(rejected(e)),
+                }
             }
             Err(e) => return Err(rejected(e)),
         };
@@ -652,12 +684,12 @@ impl Oidc {
             tracing::info!("webhook token signed with an unknown key; refetching signing keys");
             self.forget_metadata().await;
         }
-        let doc = self.metadata().await?;
+        let (doc, refresh_failed) = self.metadata_checked().await?;
         if let Some(k) = doc.jwks.find(kid) {
             return Ok(Some(k.clone()));
         }
         // An old copy, kept because fetching a new one failed.
-        if self.metadata.read().await.failed_at.is_some() {
+        if refresh_failed {
             return Err(SignInError::Unreachable(
                 "the signing keys couldn't be refreshed".into(),
             ));
@@ -676,13 +708,15 @@ impl Oidc {
     }
 }
 
-/// True when `url` has the same scheme, host and port as `base`.
+/// True when `url` has the same scheme, host and port as `base`, with no userinfo.
 fn same_origin_as(url: &Url, base: &str) -> bool {
-    Url::parse(base).is_ok_and(|b| {
-        url.scheme() == b.scheme()
-            && url.host_str() == b.host_str()
-            && url.port_or_known_default() == b.port_or_known_default()
-    })
+    url.username().is_empty()
+        && url.password().is_none()
+        && Url::parse(base).is_ok_and(|b| {
+            url.scheme() == b.scheme()
+                && url.host_str() == b.host_str()
+                && url.port_or_known_default() == b.port_or_known_default()
+        })
 }
 
 /// The PKCE S256 challenge for a verifier: base64url of its SHA-256.
@@ -751,6 +785,8 @@ mod tests {
             "https://evil.example/logout",
             "https://login.microsoftonline.com.evil.example/logout",
             "https://login.microsoftonline.com:8443/logout",
+            "https://user@login.microsoftonline.com/tid/oauth2/v2.0/logout",
+            "https://user:pass@login.microsoftonline.com/tid/oauth2/v2.0/logout",
             "javascript:alert(1)",
         ] {
             assert!(!ok(bad), "{bad}");

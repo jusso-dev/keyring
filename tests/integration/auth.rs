@@ -476,6 +476,164 @@ async fn signing_key_rollover_is_retried_in_the_same_sign_in() {
 }
 
 #[tokio::test]
+async fn signing_key_rollover_when_refresh_fails_is_unreachable_not_rejected() {
+    let h = Harness::new().await;
+    // Cache discovery and keys with k1.
+    let (url, login) = h.start("%2F").await;
+    // Entra rolls to k2, and its discovery endpoint fails transiently when
+    // Keyring tries to fetch the new keys.
+    *h.idp.state.rolled_over.lock().unwrap() = true;
+    *h.idp.state.discovery_down.lock().unwrap() = true;
+    *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
+    let state = query(&url, "state").unwrap();
+    let res = h
+        .get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let html = body(res).await;
+    assert!(html.contains("Entra ID didn&#39;t answer"), "{html}");
+    assert!(!html.contains("couldn&#39;t check"), "{html}");
+}
+
+#[tokio::test]
+async fn subresource_request_to_auth_start_is_refused_without_setting_login_cookie() {
+    let h = Harness::new().await;
+    for (mode, dest) in [
+        ("no-cors", "image"),
+        ("cors", "empty"),
+        ("navigate", "iframe"),
+    ] {
+        let req = Request::builder()
+            .uri("/auth/start?return_to=/vaults")
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", dest)
+            .body(Body::empty())
+            .unwrap();
+        let res = h.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{mode}/{dest}");
+        assert!(set_cookies(&res).is_empty(), "{mode}/{dest}");
+    }
+    let req = Request::builder()
+        .uri("/auth/start?return_to=/vaults")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document")
+        .body(Body::empty())
+        .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    assert!(res.status().is_redirection());
+    assert!(
+        set_cookies(&res)
+            .iter()
+            .any(|c| c.starts_with("keyring_login="))
+    );
+}
+
+#[tokio::test]
+async fn forget_metadata_during_in_flight_discovery_is_not_lost() {
+    use axum::routing::get;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    let entered_first = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let key_hits = Arc::new(AtomicUsize::new(0));
+    let (k1, k2) = support::test_jwks();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tenant = support::TENANT;
+    let base = format!("http://{addr}/{tenant}");
+    let issuer = format!("{base}/v2.0");
+
+    let e1 = entered_first.clone();
+    let r1 = release_first.clone();
+    let hits = key_hits.clone();
+    let base_for_disc = base.clone();
+    let iss_for_disc = issuer.clone();
+    let app = axum::Router::new()
+        .route(
+            &format!("/{tenant}/v2.0/.well-known/openid-configuration"),
+            get(move || {
+                let base = base_for_disc.clone();
+                let issuer = iss_for_disc.clone();
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        serde_json::json!({
+                            "issuer": issuer,
+                            "authorization_endpoint": format!("{base}/authorize"),
+                            "token_endpoint": format!("{base}/token"),
+                            "jwks_uri": format!("{base}/keys"),
+                        })
+                        .to_string(),
+                    )
+                }
+            }),
+        )
+        .route(
+            &format!("/{tenant}/keys"),
+            get(move || {
+                let e1 = e1.clone();
+                let r1 = r1.clone();
+                let hits = hits.clone();
+                let k1 = k1.clone();
+                let k2 = k2.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    let body = if n == 0 {
+                        e1.notify_one();
+                        r1.notified().await;
+                        serde_json::json!({ "keys": [k1] }).to_string()
+                    } else {
+                        serde_json::json!({ "keys": [k2] }).to_string()
+                    };
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }
+            }),
+        );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let cfg = support::config_with(&format!("http://{addr}"), "http://localhost:3000");
+    let oidc = Arc::new(keyring::auth::oidc::Oidc::new(
+        &cfg,
+        keyring::http::client(false).unwrap(),
+        keyring::auth::assertion::Credential::with_identity(&cfg, None),
+    ));
+
+    // Task A starts discovery (will pause inside /keys before returning k1).
+    let a = {
+        let oidc = oidc.clone();
+        tokio::spawn(async move { oidc.signing_key("k1", false).await })
+    };
+    entered_first.notified().await;
+
+    // While Task A is in flight, Task B sees a rolled-over k2 token and calls
+    // signing_key("k2", true), which runs forget_metadata() and waits on A.
+    let b = {
+        let oidc = oidc.clone();
+        tokio::spawn(async move { oidc.signing_key("k2", true).await })
+    };
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    // Release Task A (returns k1). Task B must still see stale=true and fetch k2.
+    release_first.notify_one();
+    assert!(a.await.unwrap().unwrap().is_some());
+    assert!(
+        b.await.unwrap().unwrap().is_some(),
+        "invalidation during in-flight discovery must not be wiped out"
+    );
+    assert_eq!(key_hits.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
 async fn old_login_cookies_are_refused_on_the_server() {
     // A login cookie sealed eleven minutes ago, as if the browser kept it
     // past its Max-Age.
@@ -1344,8 +1502,26 @@ async fn one_wrong_field_from_entra_signs_nobody_in() {
             json!("/authorize"),
             None,
         ),
+        (
+            "discovery",
+            "authorization_endpoint",
+            json!("https://evil.example/authorize"),
+            None,
+        ),
         ("discovery", "token_endpoint", Value::Null, None),
+        (
+            "discovery",
+            "token_endpoint",
+            json!("https://evil.example/token"),
+            None,
+        ),
         ("discovery", "jwks_uri", json!("keys"), None),
+        (
+            "discovery",
+            "jwks_uri",
+            json!("https://evil.example/keys"),
+            None,
+        ),
         ("token", "token_type", json!("mac"), Some(slow)),
         ("token", "access_token", Value::Null, Some(slow)),
         ("token", "id_token", Value::Null, Some(rejected)),
