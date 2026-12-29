@@ -15,5 +15,11 @@ terraform {
 }
 
 provider "azurerm" {
+  subscription_id = var.subscription_id != "" ? var.subscription_id : null
   features {}
+}
+
+provider "azapi" {
+  subscription_id            = var.subscription_id != "" ? var.subscription_id : null
+  skip_provider_registration = true
 }

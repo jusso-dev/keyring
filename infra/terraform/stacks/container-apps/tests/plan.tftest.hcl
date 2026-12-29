@@ -53,7 +53,7 @@ run "audit_required_needs_a_workspace" {
   variables {
     audit_required = true
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "notify_settings_need_a_domain" {
@@ -61,7 +61,7 @@ run "notify_settings_need_a_domain" {
   variables {
     notify_types = "health"
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "secret_expiry_needs_a_client_secret" {
@@ -70,7 +70,7 @@ run "secret_expiry_needs_a_client_secret" {
     client_secret_expires    = "2027-05-17"
     use_federated_credential = true
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "two_replicas_are_sticky" {
@@ -114,7 +114,7 @@ run "private_config_vault_needs_a_way_in" {
   variables {
     config_vault_private_endpoint_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v/subnets/pe"
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "private_dns_is_for_internal_ingress" {
@@ -122,7 +122,7 @@ run "private_dns_is_for_internal_ingress" {
   variables {
     private_dns_vnet_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/v"
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "client_secret_entry_goes_in_two_steps" {
@@ -162,7 +162,24 @@ run "never_open_to_the_whole_internet" {
   variables {
     allowed_ip_ranges = []
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
+}
+
+run "config_only_still_checks_settings" {
+  command = plan
+  variables {
+    config_only       = true
+    allowed_ip_ranges = []
+  }
+  expect_failures = [terraform_data.validate]
+}
+
+run "subscription_id_must_be_a_guid" {
+  command = plan
+  variables {
+    subscription_id = "not-a-guid"
+  }
+  expect_failures = [var.subscription_id]
 }
 
 run "only_the_ranges_get_in" {
@@ -186,7 +203,7 @@ run "internal_ingress_needs_a_subnet" {
     ingress           = "internal"
     allowed_ip_ranges = []
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "zone_redundancy_needs_a_subnet" {
@@ -194,7 +211,7 @@ run "zone_redundancy_needs_a_subnet" {
   variables {
     zone_redundant = true
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "ingress_is_one_of_two_words" {
@@ -258,7 +275,7 @@ run "two_replicas_need_a_shared_lock" {
   variables {
     replicas = 2
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "no_replicas_is_refused" {
@@ -292,7 +309,7 @@ run "expiry_email_is_not_sent_from_here" {
     notify_domain = "AzureManaged"
     notify_types  = "health, Expiry"
   }
-  expect_failures = [azurerm_container_app_environment.this]
+  expect_failures = [terraform_data.validate]
 }
 
 run "a_number_outside_its_limits_is_refused" {

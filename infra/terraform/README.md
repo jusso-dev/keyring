@@ -20,7 +20,7 @@ Modular Terraform (`>= 1.11` for the stacks, `>= 1.6` for the modules alone, `az
 
 ## Quick start (Container Apps)
 
-AzureRM 5 leaves Azure resource provider registration to the subscription administrator by default. If an existing deployment relies on AzureRM 4 automatically registering providers, set `ARM_RESOURCE_PROVIDER_REGISTRATIONS=legacy` before running Terraform. On a new subscription, register what the stack needs (`az provider register -n <name>`): `Microsoft.KeyVault`, `Microsoft.ManagedIdentity`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, then `Microsoft.App`, `Microsoft.Web` or `Microsoft.Compute` and `Microsoft.Network` for the host, and `Microsoft.Communication` for email.
+AzureRM 5 requires the target subscription ID explicitly (`ARM_SUBSCRIPTION_ID` or the stack's `subscription_id` variable) and leaves Azure resource provider registration to the subscription administrator by default. If an existing deployment relies on AzureRM 4 automatically registering providers, set `ARM_RESOURCE_PROVIDER_REGISTRATIONS=legacy` before running Terraform. On a new subscription, register what the stack needs (`az provider register -n <name>`): `Microsoft.KeyVault`, `Microsoft.ManagedIdentity`, `Microsoft.OperationalInsights`, `Microsoft.Insights`, then `Microsoft.App`, `Microsoft.Web` or `Microsoft.Compute` and `Microsoft.Network` for the host, and `Microsoft.Communication` for email.
 
 ```sh
 cd infra/terraform/stacks/container-apps
@@ -28,6 +28,7 @@ cp terraform.tfvars.example terraform.tfvars
 # Edit terraform.tfvars (never committed; .gitignore skips *.tfvars).
 # Its allowed_ip_ranges is only an example: with it as it is, nobody can reach Keyring.
 
+export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 terraform init
 # First pass: create the config vault and managed identity
 terraform apply -var="config_only=true"

@@ -18,7 +18,6 @@ locals {
   arm_impersonation_id = "41094075-9dad-400e-a0bd-54e686782033"
 
   log_analytics_app_id = "ca7f3f0b-7d91-482c-8e09-c5d840d0eac5"
-  log_analytics_read   = "e8dac03d-d467-4a7e-9293-9cca7df08b31"
 
   ms_graph_app_id       = "00000003-0000-0000-c000-000000000000"
   graph_openid          = "37f7f235-527c-4136-accd-4a02d197296e"
@@ -41,6 +40,14 @@ locals {
 }
 
 resource "random_uuid" "access_as_user_scope" {}
+
+# Read the tenant's first-party Log Analytics API service principal (read-only)
+# so its Data.Read delegated scope ID comes from Entra rather than a hardcoded
+# GUID. On a brand-new tenant that has never used Log Analytics, run once:
+#   az ad sp create --id ca7f3f0b-7d91-482c-8e09-c5d840d0eac5
+data "azuread_service_principal" "log_analytics" {
+  client_id = local.log_analytics_app_id
+}
 
 resource "azuread_application" "this" {
   display_name     = var.display_name
@@ -103,7 +110,7 @@ resource "azuread_application" "this" {
   required_resource_access {
     resource_app_id = local.log_analytics_app_id
     resource_access {
-      id   = local.log_analytics_read
+      id   = data.azuread_service_principal.log_analytics.oauth2_permission_scope_ids["Data.Read"]
       type = "Scope"
     }
   }

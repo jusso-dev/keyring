@@ -2,7 +2,15 @@
 #
 #   terraform init -backend=false && terraform test
 
-mock_provider "azuread" {}
+mock_provider "azuread" {
+  mock_data "azuread_service_principal" {
+    defaults = {
+      oauth2_permission_scope_ids = {
+        "Data.Read" = "00000000-0000-0000-0000-0000000000ee"
+      }
+    }
+  }
+}
 mock_provider "random" {
   mock_resource "random_uuid" {
     defaults = { result = "00000000-0000-0000-0000-0000000000bb" }

@@ -64,6 +64,54 @@ locals {
   )
 }
 
+# Check stack-wide settings unconditionally so pass 1 (config_only = true)
+# stops before creating the purge-protected config vault when a setting is
+# invalid.
+resource "terraform_data" "validate" {
+  lifecycle {
+    precondition {
+      condition     = local.use_audit_sink || !var.audit_required
+      error_message = "audit_required needs audit_workspace_id."
+    }
+    precondition {
+      condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)
+      error_message = "The other notify_ settings need notify_domain."
+    }
+    precondition {
+      condition     = var.client_secret_expires == "" || !var.use_federated_credential
+      error_message = "client_secret_expires is only for a client secret. With use_federated_credential there is none to expire."
+    }
+    precondition {
+      condition     = var.replicas == 1 || var.write_lock_account != ""
+      error_message = "Multiple replicas require write_lock_account."
+    }
+    precondition {
+      condition     = var.ingress == "external" || var.infrastructure_subnet_id != ""
+      error_message = "Internal ingress requires infrastructure_subnet_id."
+    }
+    precondition {
+      condition     = !var.zone_redundant || var.infrastructure_subnet_id != ""
+      error_message = "zone_redundant requires infrastructure_subnet_id."
+    }
+    precondition {
+      condition     = var.config_vault_private_endpoint_subnet_id == "" || (var.infrastructure_subnet_id != "" && var.vault_private_dns_zone_id != "")
+      error_message = "A private config vault requires infrastructure_subnet_id and vault_private_dns_zone_id, or the app can't reach its own secrets."
+    }
+    precondition {
+      condition     = var.private_dns_vnet_id == "" || var.ingress == "internal"
+      error_message = "private_dns_vnet_id is only used with internal ingress."
+    }
+    precondition {
+      condition     = var.ingress == "internal" || length(var.allowed_ip_ranges) > 0
+      error_message = "Keyring must not be reachable from the whole internet. Use ingress = \"internal\", or set allowed_ip_ranges to the trusted ranges."
+    }
+    precondition {
+      condition     = !local.has_expiry
+      error_message = "expiry in notify_types needs Event Grid to reach Keyring from the internet, which this stack never allows. Send expiry email with infra/alerts and notifyVia = 'actionGroup' instead (docs/alerts.md)."
+    }
+  }
+}
+
 module "config_vault" {
   source = "../../modules/config-vault"
 
@@ -141,49 +189,6 @@ resource "azurerm_container_app_environment" "this" {
     content {
       name                  = "Consumption"
       workload_profile_type = "Consumption"
-    }
-  }
-
-  lifecycle {
-    precondition {
-      condition     = local.use_audit_sink || !var.audit_required
-      error_message = "audit_required needs audit_workspace_id."
-    }
-    precondition {
-      condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)
-      error_message = "The other notify_ settings need notify_domain."
-    }
-    precondition {
-      condition     = var.client_secret_expires == "" || !var.use_federated_credential
-      error_message = "client_secret_expires is only for a client secret. With use_federated_credential there is none to expire."
-    }
-    precondition {
-      condition     = var.replicas == 1 || var.write_lock_account != ""
-      error_message = "Multiple replicas require write_lock_account."
-    }
-    precondition {
-      condition     = var.ingress == "external" || var.infrastructure_subnet_id != ""
-      error_message = "Internal ingress requires infrastructure_subnet_id."
-    }
-    precondition {
-      condition     = !var.zone_redundant || var.infrastructure_subnet_id != ""
-      error_message = "zone_redundant requires infrastructure_subnet_id."
-    }
-    precondition {
-      condition     = var.config_vault_private_endpoint_subnet_id == "" || (var.infrastructure_subnet_id != "" && var.vault_private_dns_zone_id != "")
-      error_message = "A private config vault requires infrastructure_subnet_id and vault_private_dns_zone_id, or the app can't reach its own secrets."
-    }
-    precondition {
-      condition     = var.private_dns_vnet_id == "" || var.ingress == "internal"
-      error_message = "private_dns_vnet_id is only used with internal ingress."
-    }
-    precondition {
-      condition     = var.ingress == "internal" || length(var.allowed_ip_ranges) > 0
-      error_message = "Keyring must not be reachable from the whole internet. Use ingress = \"internal\", or set allowed_ip_ranges to the trusted ranges."
-    }
-    precondition {
-      condition     = !local.has_expiry
-      error_message = "expiry in notify_types needs Event Grid to reach Keyring from the internet, which this stack never allows. Send expiry email with infra/alerts and notifyVia = 'actionGroup' instead (docs/alerts.md)."
     }
   }
 }

@@ -1,3 +1,14 @@
+variable "subscription_id" {
+  type        = string
+  default     = ""
+  description = "Azure subscription ID to deploy into. Leave empty to read ARM_SUBSCRIPTION_ID from the environment (required by azurerm 4+)."
+
+  validation {
+    condition     = var.subscription_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.subscription_id))
+    error_message = "subscription_id must be a GUID or empty."
+  }
+}
+
 variable "resource_group_name" {
   type        = string
   description = "Existing resource group where the Keyring VM will be deployed."
