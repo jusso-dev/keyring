@@ -17,7 +17,7 @@ All suites below run against local stand-ins (`tests/support/`) and static check
 | Suite / check | Scope | Result |
 | --- | --- | --- |
 | `cargo fmt --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets | Pass |
-| `cargo test --locked -- --test-threads=6` (2,068 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
+| `cargo test --locked -- --test-threads=6` (2,073 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
 | Browser script tests (`tests/js/`) | 91 JS unit/DOM checks across reveal, copy, clipboard clear, filter, select-all, pins, tags, idle notice | Pass (91/91) |
 | Reveal & clipboard oracle (`@tanstack/oracles`) | Mutation gap check across `static/app.js` | Pass (0 gaps across 447 mutants) |
 | Bicep evaluation (`python3 tools/bicep/check.py`) | 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |
@@ -68,8 +68,31 @@ Run in headless Chromium against the running product and stand-in Azure, with th
   - The only `POST` routes without an audit event are previews, their cancel buttons and the vault picker, none of which changes anything in Azure.
   - A slow bulk disable with one unclear answer and one refusal: the second press did nothing, the results put the unknown and refused rows first with what to do, and reloading the results was refused.
 - **Not fixed:**
-  - A bulk change of the owner, notify list or description says that it replaces it, not what was there. Key Vault keeps no earlier tags, so a mistake can't be read back. The list shows owners before anything is ticked. Changing this would reverse a choice made with the owner tags (#277).
+  - A bulk change of the owner, notify list or description says that it replaces it, not what was there. Key Vault keeps no earlier tags, so a mistake can't be read back. The list shows owners before anything is ticked. Changing this would reverse a choice made with the owner tags (#277). Fixed in round 3, which keeps that choice.
   - The **Used by** panel couldn't be walked: the demo stand-in holds no events for it. Its queries have their own tests.
+
+## Real-user and adversarial round 3 (29-12-2026, local stand-ins)
+
+Walked in a browser as three people: an operator with 40 items about to expire who is signed out part-way, an owner who only has the email, and an auditor asking who saw a value. Then the stand-in Azure was made to answer with wrong things.
+
+- **Found and fixed:**
+  1. A bulk change of owner, notify list or description didn't say what it replaced, and nothing could read it back. The review names each value and both pages offer them as a CSV (`what_a_bulk_change_replaces_is_named_and_kept`, `each_kind_of_change_keeps_what_was_there`). Downloaded in Chromium, WebKit and Firefox from the review page.
+  2. **Set a new value** filled in the old expiry date, even when it was tomorrow, and said nothing, so a rotated secret still ran out. The form and the message after saving now say when the date is near (`a_new_value_that_takes_a_near_expiry_says_so`).
+  3. Expiry emails gave a date and two links, not what to do. Each kind now says (`eventgrid_webhook`).
+  4. Keyring recorded which version a person saw but showed it nowhere, so after a change of secret nobody could tell who had the old value. Keyring activity and its CSV have it (`a_reveal_says_which_version_was_seen`).
+  5. A rollback keeps the current expiry date, so undoing a mistake left a mistaken date behind without naming it (`the_rollback_page_names_the_expiry_that_it_keeps`).
+- **Held:**
+  - A session that ran out under a filled form said that nothing was saved, and signing in again came back to the same form.
+  - A link to an item that is gone, or that the person may not read, said which, and a refusal offered **Request access**.
+  - Secret lists with impossible or wrong-typed times, nulls, broken or deeply nested JSON, IDs from another host, repeats and very long names and tags: an error or an escaped page, never a crash. The expiry page named each vault that it couldn't read.
+  - A save answered with something that wasn't a secret, and a delete answered with nothing, were both reported as unclear, and the item was held against a second press.
+  - A vault list with names that aren't vault names, and with an address of its own: those names lead to "Not found", and the browser asked no other host for anything.
+  - Read in the code, not run again: what Keyring remembers is per session (lists for 60 seconds, and permissions for 5 minutes only to grey out buttons), a share can only be revoked at its own secret's scope, and each form that overwrites something carries what the person was shown.
+- **Not fixed:**
+  - After saving from the expiry dashboard, only the browser's Back button returns to it.
+  - The CSV of Key Vault's log has no version column: what a real vault's log holds for a read of the current version isn't confirmed. Keyring's events for a new value, create, rotate and upload record no version.
+  - Keyring takes an answer from Azure of any size. Real Azure bounds them.
+  - The demo's audit rows are fixed, so the Key Vault log's item filter wasn't walked. It has its own tests.
 
 ## Unproven / untested
 
