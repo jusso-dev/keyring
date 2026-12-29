@@ -42,7 +42,7 @@ A restart loses all of it. That signs everyone out, may send one repeat of an ex
 - Tokens of any kind, cookies, the session ID itself, `IDENTITY_HEADER`, the client secret and `SESSION_SECRET`.
 - Request and response bodies, headers (but for the browser's user agent on audit events) and query strings (so search text and filters are never logged). That is Keyring's own log: a proxy or platform in front has its own, which can hold query strings. The App Service templates leave App Service's off.
 - Azure's error messages (only the status and error code are kept).
-- The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events.
+- The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events. Aside from `mailto:` links on pages that already show an address, the one place Keyring puts replaced or removed owner or notify addresses in a URL it builds is the bulk-change old-values CSV, embedded as a client-side `data:` download link so the server stores nothing and the download still works if the session expires; the browser sends it nowhere, though it may keep the `data:` link in its download history alongside the saved CSV file.
 - The reason a person typed, except in their own audit event's `reason` field. An access request email quotes it only when no mail client could turn it into a link.
 - Display names and addresses from Microsoft Graph (sharing): shown on the page and, cleaned and in their own field, in a share email; never logged or put in an audit event, which holds the object ID only.
 - The share picker's search text.

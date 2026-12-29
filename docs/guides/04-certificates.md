@@ -107,7 +107,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | Not issued yet | **No certificate yet**: "Check the pending request on its page." |
 | A request for the name hasn't finished | "A request for" the name "hasn't finished, and Key Vault takes nothing else for that name until it has." Wait for it, or cancel it on the certificate's page |
 | A deleted certificate has the name | "A deleted certificate called" the name "is still being kept. Recover it from deleted certificates, or pick another name." |
-| Your Keyring asks for a reason or a fresh sign-in before a private key download | As for a secret's value, see [02 Secrets](02-secrets.md) |
+| Your Keyring asks for a reason, fresh sign-in or healthy audit sink before a private key download, reveal-limit loosening or permanent delete | As for a secret, see [02 Secrets](02-secrets.md) |
 
 ## What is recorded
 
@@ -120,7 +120,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | Edit details | `certificate.update` |
 | Disable or enable, delete, recover, permanently delete | `certificate.enabled.set`, `certificate.delete`, `certificate.recover`, `certificate.purge` |
 
-Downloading the public certificate writes no event. A private key download shows in Key Vault's log as a read of the certificate's backing secret.
+Downloading the public certificate writes no event. `certificate.upload`, `certificate.download_private_key`, `certificate.update`, `certificate.enabled.set` and per-item `certificate.bulk_update` record the version (`certificate.create` has no version at request time because Key Vault issues certificates asynchronously). A private key download shows in Key Vault's log as a read of the certificate's backing secret.
 
 ## Troubleshooting
 

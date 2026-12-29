@@ -96,15 +96,15 @@ if (guides) {
     "06-copy-review",
     900,
   );
-  // Tick two secrets, then Review changes: the check before a bulk change.
+  // Tick two secrets, then Review changes: the check before a bulk change,
+  // showing a replaced owner and the old-values CSV download link.
   await page.goto(`${base}${vault}/secrets`);
   await page.check("#pick-redis-access-key");
   await page.check("#pick-smtp-relay-password");
   // "With selected" is closed until it is needed.
   await page.click("details.bulk > summary");
-  await page.selectOption("#bulk-op", "tag_set");
-  await page.fill("#bulk-tag-name", "env");
-  await page.fill("#bulk-tag-value", "prod");
+  await page.selectOption("#bulk-op", "owner_set");
+  await page.fill("#bulk-owner", "platform-ops@demo-enterprise.example");
   await page.getByRole("button", { name: "Review changes" }).click();
   await page.waitForLoadState("networkidle");
   await shot(page, "07-bulk-review", 900);

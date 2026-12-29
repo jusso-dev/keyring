@@ -12,7 +12,7 @@ Anyone who might receive Keyring's emails: vault owners, item owners, people on 
 
 ## Before you start
 
-Nothing. Emails come from a `DoNotReply` address in your organisation's domain (or an Azure-managed one), with a subject starting `[Keyring]`, so mail rules can sort them.
+Nothing. Emails come from a `DoNotReply` address in your organisation's domain (or an Azure-managed one), with a subject starting `[Keyring]`, so mail rules can sort them. They set a mobile viewport so they fit a phone screen without shrinking.
 
 ## What an email never contains
 
@@ -26,7 +26,7 @@ An email never holds a secret value, a token, a private key, Azure's error messa
 
 Subject: `[Keyring] Expiry:`, the kind, the name and the vault.
 
-Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, its version, and has links to open it in Keyring and to the Expiry page.
+Sent when Key Vault says a secret, certificate or key is about to expire or has expired, and whoever runs Keyring has pointed that vault's events at Keyring. It says when the item expires, what to do to replace it (set a new value for a secret, upload a new version for a certificate, or rotate a key), its version, and has links to open it in Keyring and to the Expiry page. If the recipient doesn't hold the role to change it when they open the link, Keyring says which role to ask for and offers **Request access** when access requests are on.
 
 Who gets it: the addresses whoever runs Keyring set for that vault's event subscription (only when Keyring limits email to allowed domains), otherwise the Keyring admins. Not the item's **Owner** or **Notify** tags: reading them needs vault access, which Keyring's own identity doesn't have.
 
@@ -54,11 +54,11 @@ Sent when someone selects **Send request** on the **Request access** page (walkt
 
 Who gets it: the addresses in the vault's `keyring-owners` tag, read as the person asking. When the tag names nobody, or can't be read as that person, the Keyring admins, and the email says which: a tag that couldn't be read may name an owner to ask first. The person asking gets their own separate copy, headed "Your access request was sent", with no links, so it never shows who the owners or admins are.
 
-What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"), **Reason**, **Ticket** if given, and **When**, with a link to the Azure portal (the vault's secrets, certificates or keys for one item, or its Access control page for the whole vault) and one to see who has access in Keyring.
+What it holds: **Asked by** (their sign-in name), **Role**, **Vault**, **Scope** (one item, or "The whole vault"; for Key Vault Certificate User on a certificate, it notes that the private key lives in the secret of the same name so the role may be needed there too), **Reason**, **Ticket** if given, and **When**, with a link to the Azure portal (the vault's secrets, certificates or keys for one item, or its Access control page for the whole vault) and one to see who has access in Keyring. When sharing is on (`KEYRING_SHARING=true`) and the request is for **Key Vault Secrets User** on one secret, the owner's email links first to **Share** that secret in Keyring (`Share this secret in Keyring`, ahead of the Azure portal and Access links).
 
 The reason and ticket are quoted only when they hold nothing a mail client could turn into a link: no `@`, no full stop with a letter or digit straight after it (so `example.com`, and even `v1.2`, are held back), no colon followed by anything but a space, no two slashes in a row, and no seven digits together as in a phone number (a date is fine, and a ticket may be a long number). If your Keyring has no ticket pattern, a ticket is quoted only when it is up to 32 letters, digits, `-`, `_`, `#` or `/`. Otherwise the field says it was "Given, but not shown here because it holds something a mail client could turn into a link", and points to the `access.request` event in Keyring's audit log.
 
-What to do: Keyring grants nothing and keeps no request. If the request is right, grant the role in the Azure portal. For one item, open that item and use its own Access control (IAM) page: a role given on the vault's page reaches everything in the vault. If the request isn't right, there is nothing to do.
+What to do: Keyring keeps no request. When sharing is on and the request is for **Key Vault Secrets User** on one secret, you can use the **Share** link to grant that role on that secret alone with an end date (without PIM, Azure doesn't end it on that date: Keyring marks it **Overdue** and somebody has to revoke it by hand; see [16 Share a secret](16-share-secret.md)), or grant the role in the Azure portal on that secret's own Access control (IAM) page. For any other role or scope, Keyring can't grant access itself: if the request is right, grant the role in the Azure portal (for one item, open that item and use its own Access control (IAM) page, because a role given on the vault's page reaches everything in the vault). If the request isn't right, there is nothing to do. The requester's copy says whether an owner may share the secret from Keyring or grant the role in Azure.
 
 Repeats: one request per person, vault and role an hour, and at most 10 live requests for one person.
 

@@ -62,7 +62,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 10. Select **Create secret**.
 
-    Keyring says "Created" and the name, and opens the secret. If something needs fixing, a box at the top says "Please fix" and lists each problem beside its field. For safety, the value box is empty again, and so are **Reason** and **Ticket** if your Keyring asks for them: type them again.
+    Keyring says "Created" and the name, and opens the secret. If the saved value (or a single-line field of a typed secret) starts or ends with a space, tab or stray line break, Keyring keeps it without stripping and notes it in the confirmation message so a paste mistake is easy to spot (on a plain secret, a single trailing newline on a multi-line value such as a PEM block or formatted JSON is not flagged; multi-line typed fields such as **Private key** and **Notes** are not checked). If something needs fixing, a box at the top says "Please fix" and lists each problem beside its field. For safety, the value box is empty again, and so are **Reason** and **Ticket** if your Keyring asks for them: type them again.
 
     ![A form with an error.](../images/screenshots/secret-form-error.png)
 
@@ -80,7 +80,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 14. On the secret's page, in **Value**, fill in **Reason** (and **Ticket**) if your Keyring asks for them, then select **Show value**.
 
-    The value page says the read is recorded. A typed secret shows each field with its own copy button, and a Database secret also offers **Connection strings** built from its fields.
+    The value page says the read is recorded. If the stored value starts or ends with a space, tab or stray line break, a warning says "This value starts or ends with a space or line break. If an app rejects it, check whether one was pasted by mistake." (omitted on **Copy only** secrets so nothing about the value's shape is shown on screen). A typed secret shows each field with its own copy button, and a Database secret also offers **Connection strings** built from its fields.
 
     ![A shown value with the copy countdown.](../images/screenshots/secret-reveal.png)
 
@@ -106,7 +106,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 19. Type the new value (or generate one) and select **Save new version**. For a typed secret, such as a Login, type every field again, not only the one that changed: Keyring doesn't read the old ones, and a field left blank is saved blank. When the value it has now has expired, **Expires** is empty and the form says when that was: pick a date for the new one, or leave it empty for none. Otherwise **Expires** holds the date it has now, and the new value gets that date unless you change it. When the date is within 30 days, the form says so, and so does the message after you save.
 
-    Keyring says "Saved a new version of" the name, and "The old value is still in its versions."
+    Keyring says "Saved a new version of" the name, and "The old value is still in its versions." If the new value starts or ends with a space, tab or stray line break, the message notes that too without stripping it.
 
 ### Roll back to an older version
 
@@ -174,7 +174,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 | You tried to roll back to the current or a disabled version | **That's already the current version**, or **That version is disabled** |
 | Your Keyring asks for a reason | **Reason** (5 to 200 characters) and maybe **Ticket** beside the button. Without one: "Give a reason of 5 to 200 characters." |
 | Your Keyring asks you to confirm it's you | **Confirm it's you**: "Your organisation asks you to confirm it's you before showing values." Sign in again and you come back to the same step |
-| Your Keyring needs its audit records before a reveal | **Auditing is unavailable**: "Nothing was read or changed. Try again in a few minutes" |
+| Your Keyring needs its audit records before a reveal, copy, share, revoke, reveal-limit loosening or permanent delete | **Auditing is unavailable**: "Nothing was read or changed. Try again in a few minutes" |
 | Your Keyring has a password policy | See [13 Password policy and reveal limits](13-password-policy-and-reveal-limits.md) |
 | Your Keyring needs an owner | See [03 Tags, notes and owners](03-tags-notes-owners.md) |
 | Azure says no | **You don't have access**, with "What to ask for:" and the role, such as Key Vault Secrets Officer |
@@ -191,7 +191,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 | Roll back | `secret.rollback` |
 | Delete, recover, permanently delete | `secret.delete`, `secret.recover`, `secret.purge` |
 
-Each event names you, the vault, the secret and, for a reveal or rollback, the version. Never the value. A refusal (a name that didn't match, purge turned off, no reason, step-up) is an event too, with `outcome` `refused` and a reason code such as `typed_name_mismatch`, `purge_disabled`, `reason_required` or `step_up_required`. Key Vault's own log shows the reveal as `SecretGet`, which **Who used it** reads.
+Each event names you, the vault, the secret and—for `secret.create`, `secret.set`, `secret.update`, `secret.enabled.set`, `secret.reveal`, `secret.rollback`, per-item `secret.import`, per-item `secret.bulk_update`, `secret.copy.read` and `secret.copy.write`—the version. Never the value. A refusal (a name that didn't match, purge turned off, no reason, step-up) is an event too, with `outcome` `refused` and a reason code such as `typed_name_mismatch`, `purge_disabled`, `reason_required` or `step_up_required`. Key Vault's own log shows the reveal as `SecretGet`, which **Who used it** reads.
 
 ## Troubleshooting
 

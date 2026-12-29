@@ -69,7 +69,7 @@ Keyring stores nothing of its own, so all of this lives in the item's Key Vault 
 
 11. Search for an owner from the search box (for example `owner=payments-team@example.com`), or type it into a **Tag** filter. For the ones that nobody looks after, pick **No owner** under **Status** on a list.
 
-    This works, but the address then goes in the page's address, which your browser keeps in its history. **Owned by me** avoids that.
+    This works, but the address then goes in the page's address, which your browser keeps in its history. **Owned by me** avoids that. Likewise, when a bulk change replaces or removes **Owner**, **Notify** or **Description**, the review and results pages offer the old values in a client-side `data:` CSV download (see [07 Bulk changes and secrets import](07-bulk-and-import.md)); any replaced email addresses in that CSV can stay in your browser's download history and in the saved file on disk.
 
 ### Set a vault's owners
 

@@ -98,6 +98,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 | Somebody changed the policy after you opened the form | Nothing was saved, and the page says so. The form comes back as the policy is now, with a list of what yours had instead |
 | Key Vault refused the policy | "Key Vault didn't save the policy. Nothing was changed." with "Key Vault said:" and its message |
 | Permanently deleting a key | The confirmation adds "Anything encrypted with this key can never be decrypted again. Only do this if you're sure." |
+| Your Keyring needs its audit records before a permanent delete | **Auditing is unavailable**: "Nothing was read or changed. Try again in a few minutes" |
 
 ## What is recorded
 
@@ -109,7 +110,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 | Edit details | `key.update` |
 | Disable or enable, delete, recover, permanently delete | `key.enabled.set`, `key.delete`, `key.recover`, `key.purge` |
 
-Copying the public key writes nothing.
+Copying the public key writes nothing. `key.create`, `key.rotate`, `key.update`, `key.enabled.set` and per-item `key.bulk_update` record the key version.
 
 ## Troubleshooting
 

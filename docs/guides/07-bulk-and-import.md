@@ -36,17 +36,17 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
    The review page lists each ticked item with **Will change**, **No change**, **Can't change** or **Not found**, and why. "Nothing has been changed yet."
 
-   Where a value is replaced or removed, the row names the one that goes. Key Vault keeps no earlier tags, so **Download what is there now (CSV)** if you may want them back.
+   Where a value is replaced or removed, the row names the one that goes. Key Vault keeps no earlier tags, so **Download what is there now (CSV)** if you may want them back. That download (like **Download what was there (CSV)** on the results page) is a client-side `data:` link embedded in the page, so Keyring keeps nothing on the server and it still works if your session expires; any replaced or removed **Owner** or **Notify** email addresses in that CSV can stay in your browser's download history as well as in the saved file on disk.
 
    ![Reviewing a bulk change.](../images/guides/07-bulk-review.png)
 
-4. For **Disable**, type the number of items to disable in the box, as the page asks. Fill in **Reason** if your Keyring asks for one.
+4. For **Disable**, type the number of items to disable in the box, as the page asks. Only the current versions are disabled: an app that asks for an older one by its version still gets it, unless that one is disabled too. Fill in **Reason** if your Keyring asks for one.
 
-5. Select the button that names the change, such as "Set the tag env=prod on 2 secrets".
+5. Select the button that names the change, such as "Set the owner on 2 secrets".
 
-   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again.
+   The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again. If somebody else changed an item after the review page showed its old value, Keyring leaves that item alone and marks it **Refused by Keyring**.
 
-   **Download what was there (CSV)** has each item that changed, or may have, with what it had before (`name`, `field`, `was`). Keyring keeps nothing, so download it before you open an item or leave the page. To put a mistake right, tick the items that had the same value and set it again. An empty `was` means there was none. A value that a spreadsheet could read as a formula has an apostrophe in front, which you take off. An expiry date can be set again only while it is still ahead, then to the end of that day, and it can't be removed.
+   **Download what was there (CSV)** has each item that changed, or may have, with what it had before (`name`, `field`, `was`). Keyring keeps nothing on the server, so download it before you open an item or leave the page: the link is a `data:` link embedded in the page, which your browser reads directly (nothing is sent over the network, and it still works if your session expires while the page is open). Because it is a `data:` link, any email addresses from replaced or removed **Owner** or **Notify** tags can stay in your browser's download history as well as in the CSV file you save on disk; clear your download history and delete the file once you no longer need it. Aside from `mailto:` links on pages that already show an address, this is the one exception to Keyring's rule of never putting email addresses in a URL it builds. To put a mistake right, tick the items that had the same value and set it again. An empty `was` means there was none. A value that a spreadsheet could read as a formula has an apostrophe in front, which you take off. An expiry date can be set again only while it is still ahead, then to the end of that day, and it can't be removed.
 
 ### Import secrets from a file
 
@@ -90,8 +90,8 @@ Importing a name that's already in the vault makes the file's value its new curr
 
 ## What is recorded
 
-- A bulk change writes `secret.bulk_update`, `certificate.bulk_update` or `key.bulk_update` once for the request, and once more for each item Keyring reached Key Vault for, with its own outcome. The review page writes nothing.
-- An import writes `secret.import` once for the import, and once more for each secret, including each row refused for the password policy or a missing owner. The preview writes nothing.
+- A bulk change writes `secret.bulk_update`, `certificate.bulk_update` or `key.bulk_update` once for the request, and once more for each item Keyring reached Key Vault for, with its own outcome and the version changed. The review page writes nothing.
+- An import writes `secret.import` once for the import, and once more for each secret (with the new version written when it succeeds), including each row refused for the password policy or a missing owner. The preview writes nothing.
 
 ## Troubleshooting
 

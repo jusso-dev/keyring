@@ -65,7 +65,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 9. On a vault's audit page, select **Keyring activity** (shown only when your Keyring is set up with its own audit table).
 
-   "What people did in this vault through Keyring, and what Keyring refused." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring**, **Failed**, **Unknown** when Azure gave no clear answer, so it may have been done, or **Needs approval** when PIM is waiting for someone; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result. **Download CSV** gives the reason code, the reason and the ticket a column each.
+   "What people did in this vault through Keyring, and what Keyring refused." The **Result** column says **Done**, **Denied by Azure**, **Refused by Keyring**, **Failed**, **Unknown** when Azure gave no clear answer, so it may have been done, or **Needs approval** when PIM is waiting for someone; **Why** starts with the reason code, if there is one, then the reason a person gave (select a long one to read it all) and **Ticket** the ticket. **What** names the action, such as "Share secret", whatever the result. Events that read, change or write a specific item version show that version under the item name and in the **Version** column of **Download CSV** (see [15 For auditors](15-auditors.md) for the exact list of actions that record a version). **Download CSV** also gives the reason code, the reason and the ticket a column each.
 
 ### Read an audit row and check it against Key Vault's log
 

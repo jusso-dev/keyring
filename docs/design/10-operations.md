@@ -34,7 +34,7 @@ Without a workspace, App Service's file log is the only record of who revealed w
 
 ## SOC logging, correlation and detection guidance
 
-To give a Security Operations Centre (SOC) high-value, low-noise telemetry without risking credential exposure, deploy Keyring with structured JSON stdout (`KEYRING_LOG_FORMAT=json`), the Azure Monitor Logs Ingestion audit sink (`KeyringAudit_CL`), fail-closed reveal gating (`KEYRING_AUDIT_REQUIRED=true`), and Microsoft Sentinel (`infra/sentinel/main.bicep`).
+To give a Security Operations Centre (SOC) high-value, low-noise telemetry without risking credential exposure, deploy Keyring with structured JSON stdout (`KEYRING_LOG_FORMAT=json`), the Azure Monitor Logs Ingestion audit sink (`KeyringAudit_CL`), fail-closed audit gating (`KEYRING_AUDIT_REQUIRED=true`), and Microsoft Sentinel (`infra/sentinel/main.bicep`).
 
 ::: wide
 ![SOC logging, correlation and Sentinel telemetry pipeline. Four correlated telemetry streams converge in Log Analytics and Microsoft Sentinel with strict TRACE-tested redaction and three deterministic join keys (KvRequestId, ActorObjectId and SessionRef).](../diagrams/drawio/export/07-soc-logging-telemetry.png)

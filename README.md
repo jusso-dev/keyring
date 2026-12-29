@@ -133,7 +133,7 @@ Keyring is for people. Apps, services and pipelines should read Key Vault direct
 
 ## Screenshots
 
-These show the current Keyring app running against the mock Azure services from the test suite. Screenshots refreshed on 27 December 2026; every vault, name and value is made up. The interface uses native system fonts, so text follows the operating system you use.
+These show the current Keyring app running against the mock Azure services from the test suite. Screenshots refreshed on 29 December 2026; every vault, name and value is made up. The interface uses native system fonts, so text follows the operating system you use.
 
 ### Home
 
@@ -179,7 +179,7 @@ Certificates in a vault, with who owns each one and when it expires.
 
 A certificate's subject, other names, issuer, dates and policy, with downloads for the public part and, when the policy allows it, the private key.
 
-<img src="docs/images/screenshots/certificate-detail.png" alt="Details of the self-signed certificate payments-api-tls: download buttons, subject and other names, validity dates, thumbprint, the policy saying it renews automatically 30 days before it expires, and its versions" width="800">
+<img src="docs/images/screenshots/certificate-detail.png" alt="Details of the self-signed certificate payments-api-tls: Upload a new version and download buttons, subject and other names, validity dates, thumbprint, the policy saying it renews automatically 30 days before it expires, and its versions" width="800">
 
 <details>
 <summary>Changing what happens near expiry</summary>

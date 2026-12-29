@@ -90,9 +90,9 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 15. Select **Send request**.
 
-    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." You see the same page whatever happened to the email.
+    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. For most requests it says "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." You see the same page whatever happened to the email.
 
-    If your Keyring has sharing on and you asked for **Key Vault Secrets User** on one secret, the owner's email also links to **Share**, so they can give you that secret with an end date ([Share a secret](16-share-secret.md)). Without PIM, Azure doesn't end it on that date, and somebody has to revoke it. The page you see says that an owner may share it with you.
+    If your Keyring has sharing on and you asked for **Key Vault Secrets User** on one secret, the page instead says "Keyring keeps no request: an owner shares the secret with you from Keyring, or grants the role in the Azure portal, and Key Vault can take a few minutes to see it." The owner's email links straight to **Share**, so they can give you that secret with an end date ([Share a secret](16-share-secret.md)); without PIM, Azure doesn't end it on that date, Keyring marks it **Overdue**, and somebody has to revoke it.
 
 16. Wait for an owner to grant the role in Azure. Keyring doesn't tell you when they do, unless they share the secret from a Keyring that sends share notices: try again later, or check **My access**. Once the role is listed there, the buttons it allows work.
 
@@ -128,7 +128,8 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 | A button stays disabled after the role is on | Keyring remembers what you may do for five minutes. Open **My access**, which makes it ask Azure again, then go back to the page |
 | Object IDs instead of names | Keyring doesn't look up names. Select the ID to open it in the Azure portal |
 | No **Request access** on the page | Requests are off in your Keyring, or the page offered **Activate** instead. Ask whoever looks after the vault for the role |
-| You sent a request and nothing happened | Keyring keeps no request and grants nothing. Ask the vault's owners directly, and check **My access** once they say it is done |
+| You sent a request and nothing happened | Keyring keeps no request and grants nothing on its own. Ask the vault's owners directly, and check **My access** once they say it is done |
+| The **Share** link in an access request email refuses to share | Sharing still checks your own Azure roles (Owner or User Access Administrator, or Key Vault Data Access Administrator without PIM) and refuses secrets with a reveal limit or vaults using access policies (see [16 Share a secret](16-share-secret.md)) |
 
 ## Related walkthroughs
 

@@ -70,13 +70,13 @@ Know what it does and doesn't do before you rely on it:
 
 7. Select **Save changes**, **Save new version** or **Create secret**.
 
-   Making the limit stricter needs nothing extra. Loosening it (from **No reveal** to **Copy only** or **No limit**, or from **Copy only** to **No limit**) asks for the same checks as a reveal, when your Keyring has them: **Confirm it's you**, and a reason and ticket.
+   Making the limit stricter needs nothing extra. Loosening it (from **No reveal** to **Copy only** or **No limit**, or from **Copy only** to **No limit**) asks for the same checks as a reveal, when your Keyring has them: **Confirm it's you**, a reason and ticket, and a healthy audit sink when `KEYRING_AUDIT_REQUIRED=true` (while the audit sink is degraded, loosening is refused with **Auditing is unavailable** before anything is written).
 
 ### What people see on a limited item
 
 8. Open a **Copy only** secret. The page says "Copy only: Keyring won't show this value on screen, but Copy puts it on your clipboard." The button is **Copy value**, not **Show value**.
 
-9. Select **Copy value**. The page says the value "isn't shown on screen" and has **Copy** buttons. Keyring tries to clear the clipboard after a set time.
+9. Select **Copy value**. The page says the value "isn't shown on screen" and has **Copy** buttons. Keyring tries to clear the clipboard after a set time, and omits leading/trailing whitespace notices so nothing about the value's shape is shown on screen.
 
 10. Open a **No reveal** secret. The page says it "is set not to be shown or copied in Keyring", with no **Show value** and no **Copy to another vault**. Apps should read it with their own identity; if you need it yourself, use the Azure CLI with your own access.
 
