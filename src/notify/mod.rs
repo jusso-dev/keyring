@@ -549,6 +549,9 @@ pub enum Enqueued {
     /// The queue is full: nothing was queued. A caller that can ask to be
     /// retried later (an Event Grid webhook) can answer 503.
     QueueFull,
+    /// Keyring is shutting down and no longer accepting new emails. A caller
+    /// that can ask to be retried later (an Event Grid webhook) can answer 503.
+    ShuttingDown,
     /// Email is off, or this type isn't in `KEYRING_NOTIFY_TYPES`.
     Off,
     /// Nobody to send to, and the rate limit isn't why: no recipient was
@@ -574,7 +577,7 @@ impl Enqueued {
     pub fn may_go_later(self) -> bool {
         matches!(
             self,
-            Self::Queued { .. } | Self::QueueFull | Self::RateLimited
+            Self::Queued { .. } | Self::QueueFull | Self::ShuttingDown | Self::RateLimited
         )
     }
 

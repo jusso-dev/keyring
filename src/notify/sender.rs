@@ -253,6 +253,13 @@ impl Ending {
     }
 }
 
+/// Queued notifications and whether the sender has stopped taking new ones.
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
+
 /// The running notifier. Shared by the app state.
 pub struct Notifier {
     settings: Settings,
@@ -262,7 +269,7 @@ pub struct Notifier {
     rate: RateLimit,
     /// Scheme, host and port of the send URL. Poll URLs must match it.
     origin: (String, String, Option<u16>),
-    queue: Mutex<VecDeque<Job>>,
+    queue: Mutex<Queue>,
     wake: Notify,
     counts: Counts,
     failing: Mutex<Option<Failing>>,
@@ -323,7 +330,7 @@ impl Notifier {
             http,
             audit,
             origin,
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(Queue::default()),
             wake: Notify::new(),
             counts: Counts::default(),
             failing: Mutex::new(None),
@@ -387,23 +394,6 @@ impl Notifier {
         if !self.is_on(n.kind) {
             return Enqueued::Off;
         }
-        if lock(&self.queue).len() >= self.settings.tuning.queue_capacity {
-            self.counts
-                .dropped_queue_full
-                .fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(
-                notify_type = n.kind.as_str(),
-                "notify: queue full; email not queued"
-            );
-            self.audit_event(
-                n.kind,
-                n.item.as_ref(),
-                &n.to,
-                Ending::GaveUp,
-                Some("queue_full"),
-            );
-            return Enqueued::QueueFull;
-        }
         // Rendered before any rate limit is used, so a body that can't be
         // sent costs nobody their count.
         let link = n.item.as_ref().map(|i| i.link(&self.settings.base_url));
@@ -424,6 +414,30 @@ impl Notifier {
                 return Enqueued::Invalid;
             }
         };
+        let mut allowed: Vec<Address> = Vec::new();
+        for a in n.to {
+            // One mailbox once, however its address is written.
+            let key = a.mailbox_key();
+            if allowed.iter().any(|t| t.mailbox_key() == key) {
+                continue;
+            }
+            if !self.allowed(&a) || allowed.len() >= MAX_RECIPIENTS {
+                self.counts.not_allowed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            allowed.push(a);
+        }
+        if allowed.is_empty() {
+            tracing::info!(
+                notify_type = n.kind.as_str(),
+                "notify: no recipient left after the allow-list"
+            );
+            return Enqueued::NoRecipients;
+        }
+        if lock(&self.queue).closed {
+            self.finish(n.kind, n.item.as_ref(), &allowed, Ending::Shutdown);
+            return Enqueued::ShuttingDown;
+        }
         let mut to: Vec<Address> = Vec::new();
         // Was anyone left out only by the rate limit? Then a later try can
         // reach them, whoever else can never be sent to.
@@ -431,16 +445,7 @@ impl Notifier {
         // Said once an hour in the audit log, or anyone could keep somebody
         // from hearing of one thing by sending them plenty of another.
         let mut newly_limited = Vec::new();
-        for a in n.to {
-            // One mailbox once, however its address is written.
-            let key = a.mailbox_key();
-            if to.iter().any(|t| t.mailbox_key() == key) {
-                continue;
-            }
-            if !self.allowed(&a) || to.len() >= MAX_RECIPIENTS {
-                self.counts.not_allowed.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
+        for a in allowed {
             match self.rate.allow(n.kind, &a) {
                 Allowed::Yes => {}
                 Allowed::Last => ctx.last_of = Some(self.rate.most()),
@@ -498,7 +503,15 @@ impl Notifier {
         let recipients = to.len();
         {
             let mut q = lock(&self.queue);
-            if q.len() >= self.settings.tuning.queue_capacity {
+            if q.closed {
+                drop(q);
+                for a in &to {
+                    self.rate.give_back(n.kind, a);
+                }
+                self.finish(n.kind, n.item.as_ref(), &to, Ending::Shutdown);
+                return Enqueued::ShuttingDown;
+            }
+            if q.jobs.len() >= self.settings.tuning.queue_capacity {
                 drop(q);
                 // Never sent, so it costs nobody their count.
                 for a in &to {
@@ -507,6 +520,10 @@ impl Notifier {
                 self.counts
                     .dropped_queue_full
                     .fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    notify_type = n.kind.as_str(),
+                    "notify: queue full; email not queued"
+                );
                 self.audit_event(
                     n.kind,
                     n.item.as_ref(),
@@ -516,7 +533,7 @@ impl Notifier {
                 );
                 return Enqueued::QueueFull;
             }
-            q.push_back(Job {
+            q.jobs.push_back(Job {
                 kind: n.kind,
                 item: n.item,
                 to,
@@ -555,7 +572,7 @@ impl Notifier {
         let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
         Health {
             degraded: self.degraded(),
-            queued: lock(&self.queue).len(),
+            queued: lock(&self.queue).jobs.len(),
             delivered: l(&c.delivered),
             failed: l(&c.failed),
             unknown: l(&c.unknown),
@@ -574,18 +591,24 @@ impl Notifier {
         let _ = self.stop.send(true);
         let task = lock(&self.task).take();
         let Some(mut task) = task else { return };
-        if tokio::time::timeout(self.settings.tuning.shutdown_grace, &mut task)
+        let timed_out = tokio::time::timeout(self.settings.tuning.shutdown_grace, &mut task)
             .await
-            .is_err()
-        {
+            .is_err();
+        if timed_out {
             task.abort();
             // Wait until it has stopped, so nothing is registered after the
             // lists below are taken.
             let _ = task.await;
-            let mut left: Vec<JobRef> = std::mem::take(&mut *lock(&self.queue))
+        }
+        let mut left: Vec<JobRef> = {
+            let mut q = lock(&self.queue);
+            q.closed = true;
+            std::mem::take(&mut q.jobs)
                 .into_iter()
                 .map(|j| (j.kind, j.item, j.to))
-                .collect();
+                .collect()
+        };
+        if timed_out {
             if let Some(j) = lock(&self.in_flight).take() {
                 if self.maybe_sent.load(Ordering::Relaxed) {
                     self.finish(j.0, j.1.as_ref(), &j.2, Ending::GaveUpMaybeSent);
@@ -593,13 +616,15 @@ impl Notifier {
                     left.push(j);
                 }
             }
-            for (kind, item, to) in &left {
-                self.finish(*kind, item.as_ref(), to, Ending::Shutdown);
-            }
             // Accepted by ACS, so probably sent; only the result is unknown.
             let checking = std::mem::take(&mut *lock(&self.polling));
             for (_, (kind, item, to)) in &checking {
                 self.finish(*kind, item.as_ref(), to, Ending::AcceptedUnknown);
+            }
+        }
+        if !left.is_empty() {
+            for (kind, item, to) in &left {
+                self.finish(*kind, item.as_ref(), to, Ending::Shutdown);
             }
             tracing::warn!(
                 dropped = left.len(),
@@ -613,7 +638,17 @@ impl Notifier {
         let mut checks = tokio::task::JoinSet::new();
         loop {
             while checks.try_join_next().is_some() {}
-            let job = lock(&self.queue).pop_front();
+            let job = {
+                let mut q = lock(&self.queue);
+                match q.jobs.pop_front() {
+                    Some(j) => Some(j),
+                    None if *stop.borrow() => {
+                        q.closed = true;
+                        None
+                    }
+                    None => None,
+                }
+            };
             let Some(mut job) = job else {
                 if *stop.borrow() {
                     while checks.join_next().await.is_some() {}

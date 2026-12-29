@@ -496,7 +496,12 @@ pub(crate) struct Patience {
 impl Patience {
     /// Wait, unless there is no time for it: then the last answer stands.
     async fn wait(&self, wait: std::time::Duration) -> bool {
-        if tokio::time::Instant::now() + wait >= self.until || self.stopping.has_begun() {
+        if self
+            .until
+            .saturating_duration_since(tokio::time::Instant::now())
+            <= wait
+            || self.stopping.has_begun()
+        {
             return false;
         }
         tokio::select! {
@@ -574,6 +579,10 @@ mod tests {
         assert!(p.wait(ms(20)).await);
         let before = now();
         assert!(!p.wait(ms(30_000)).await, "past the end");
+        assert!(
+            !p.wait(std::time::Duration::MAX).await,
+            "oversized Retry-After must not overflow Instant"
+        );
         let p = Patience {
             until: now() + ms(60_000),
             ..p

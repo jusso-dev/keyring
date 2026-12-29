@@ -271,13 +271,21 @@ async fn batches_refused_one_after_another_mean_degraded() {
     *r.ingest.state.always.lock().unwrap() = Some(400);
     r.sink.enqueue(&event(0));
     until("the drop", || r.sink.health().dropped_rejected == 1).await;
-    // Nothing has been accepted since, so once the limit passes the sink is
-    // degraded even though it isn't retrying anything.
-    until("degraded", || r.sink.degraded()).await;
-    *r.ingest.state.always.lock().unwrap() = None;
+    // A single isolated rejection while the sink sits idle must not lock out
+    // KEYRING_AUDIT_REQUIRED or raise a false outage alert.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        !r.sink.degraded(),
+        "one isolated 400 must not degrade idle sink"
+    );
+    // A second refusal past degraded_after means batches are repeatedly failing.
     r.sink.enqueue(&event(1));
+    until("the second drop", || r.sink.health().dropped_rejected == 2).await;
+    assert!(r.sink.degraded());
+    *r.ingest.state.always.lock().unwrap() = None;
+    r.sink.enqueue(&event(2));
     until("recovered", || !r.sink.degraded()).await;
-    assert_eq!(r.sink.health().dropped_rejected, 1);
+    assert_eq!(r.sink.health().dropped_rejected, 2);
 }
 
 #[tokio::test]

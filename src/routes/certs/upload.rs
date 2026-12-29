@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Redirect};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::auth::CurrentSession;
@@ -388,7 +389,7 @@ pub(crate) enum Parsed {
     Pem {
         certs: Vec<Vec<u8>>,
         /// The unencrypted PKCS #8 key, DER, for matching the certificate.
-        key: Option<Vec<u8>>,
+        key: Option<Zeroizing<Vec<u8>>>,
     },
 }
 
@@ -427,8 +428,14 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
                 ));
             }
         }
-        let key = x509::pem_blocks(text, "PRIVATE KEY").into_iter().next();
-        let Some(key) = key else {
+        let mut keys = x509::pem_blocks(text, "PRIVATE KEY");
+        if keys.len() > 1 {
+            return Err(
+                "This PEM file has more than one private key. Put only one private key in the file."
+                    .into(),
+            );
+        }
+        let Some(key) = keys.pop() else {
             return Err("This PEM file has a certificate but no private key. Add the key to the same file, or upload a .pfx.".into());
         };
         // When Keyring can tell, the key must belong to one of the
@@ -443,7 +450,7 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         }
         return Ok(Parsed::Pem {
             certs,
-            key: Some(key),
+            key: Some(Zeroizing::new(key)),
         });
     }
     match pkcs12::inspect(bytes) {
@@ -683,13 +690,14 @@ pub(crate) async fn preview(
     }
     let bytes = p.file.unwrap_or_default();
     let now = now_ts();
-    let (kind, content_type, value, described, unreadable) = match parsed {
+    let (kind, content_type, value, described, unreadable, password) = match parsed {
         Parsed::Pfx { certs } => (
             ".pfx",
             PFX,
             STANDARD.encode(&bytes),
             describe(&certs, None, now),
             false,
+            p.password,
         ),
         Parsed::PfxUnreadable => (
             ".pfx",
@@ -697,20 +705,41 @@ pub(crate) async fn preview(
             STANDARD.encode(&bytes),
             (None, true, Vec::new()),
             true,
+            p.password,
         ),
-        Parsed::Pem { certs, key } => (
-            ".pem",
-            PEM,
-            std::mem::take(&mut *x509::only_blocks(
-                std::str::from_utf8(&bytes).unwrap_or_default(),
-                &["CERTIFICATE", "PRIVATE KEY"],
-            )),
-            describe(&certs, key.as_deref(), now),
-            false,
-        ),
+        Parsed::Pem { certs, key } => {
+            // Re-encode only the validated certificate blocks and the single
+            // validated private key into a pre-sized Zeroizing buffer (never
+            // reallocated mid-key) so damaged certificate blocks or comments
+            // never reach Key Vault. PEM uploads are unencrypted, so any
+            // password typed or autofilled in the shared form is dropped.
+            let total_cap = certs
+                .iter()
+                .map(|d| pem_block_len("CERTIFICATE", d.len()))
+                .sum::<usize>()
+                + key
+                    .as_ref()
+                    .map_or(0, |k| pem_block_len("PRIVATE KEY", k.len()));
+            let mut out = Zeroizing::new(String::with_capacity(total_cap));
+            for der in &certs {
+                append_pem_block(&mut out, "CERTIFICATE", der);
+            }
+            if let Some(k) = &key {
+                append_pem_block(&mut out, "PRIVATE KEY", k);
+            }
+            let described = describe(&certs, key.as_deref().map(Vec::as_slice), now);
+            (
+                ".pem",
+                PEM,
+                std::mem::take(&mut *out),
+                described,
+                false,
+                None,
+            )
+        }
     };
     let (cert, leaf_sure, chain) = described;
-    let has_password = p.password.is_some();
+    let has_password = password.is_some();
     let upload_id = random_token(16);
     let waiting = PendingUpload {
         id: upload_id.clone(),
@@ -718,7 +747,7 @@ pub(crate) async fn preview(
         name: p.name.clone(),
         content_type,
         value: Secret::new(value),
-        password: p.password,
+        password,
         tags: tags.clone(),
         enabled: p.enabled,
         exportable: p.exportable,
@@ -757,6 +786,33 @@ pub(crate) async fn preview(
         })
         .into_response(),
     ))
+}
+
+/// Exact byte length written by [`append_pem_block`] so the output buffer
+/// never reallocates while holding private-key base64 bytes.
+fn pem_block_len(label: &str, der_len: usize) -> usize {
+    let b64_len = der_len.div_ceil(3) * 4;
+    let lines = b64_len.div_ceil(64);
+    // "-----BEGIN <label>-----\n" + b64 + "\n" per line + "-----END <label>-----\n"
+    (17 + label.len()) + b64_len + lines + (15 + label.len())
+}
+
+/// Encode one validated DER block as standard 64-column PEM, zeroising the
+/// temporary base64 buffer so private keys aren't left behind on the heap.
+fn append_pem_block(out: &mut Zeroizing<String>, label: &str, der: &[u8]) {
+    let encoded = Zeroizing::new(STANDARD.encode(der));
+    out.push_str("-----BEGIN ");
+    out.push_str(label);
+    out.push_str("-----\n");
+    for chunk in encoded.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("-----END ");
+    out.push_str(label);
+    out.push_str("-----\n");
 }
 
 #[derive(Deserialize)]
@@ -803,6 +859,7 @@ pub(crate) async fn confirm(
         .0
         .pending_upload_name(&vault, &f.upload_id)
         .ok_or_else(expired)?;
+    crate::audit::note_item(&name);
     let guard = crate::routes::vault_ctx::write_guard(
         &state,
         &session,
@@ -1020,6 +1077,10 @@ mod tests {
         // One that can be read is enough.
         let both = format!("{short}{BUNDLE}");
         assert!(parse_file(both.as_bytes(), "a.pem").is_ok());
+        // More than one private key is refused rather than guessing which one.
+        let two_keys = format!("{BUNDLE}\n{key}\n");
+        let e = parse_file(two_keys.as_bytes(), "a.pem").err().unwrap();
+        assert!(e.contains("more than one private key"), "{e}");
     }
 
     #[test]

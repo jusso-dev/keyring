@@ -847,17 +847,33 @@ pub fn note_azure_error(err: &AzureError) {
 }
 
 /// Do `work` without a word of it in the event: a look-up made after the call
-/// that the event is about, only to word the answer better.
+/// that the event is about, only to word the answer better. Restores the
+/// earlier event metadata on drop too, so a timeout or cancellation inside
+/// `work` never leaks the look-up's `kv_request_id` or error.
 pub(crate) async fn aside<T>(work: impl Future<Output = T>) -> T {
+    struct Saved {
+        azure: Option<(Outcome, String)>,
+        id: Option<String>,
+        kept: bool,
+    }
+    struct Restore(Option<Saved>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(s) = self.0.take() {
+                note(|d| (d.azure, d.kv_request_id, d.kv_request_kept) = (s.azure, s.id, s.kept));
+            }
+        }
+    }
     let mut before = None;
     note(|d| {
-        before = Some((d.azure.clone(), d.kv_request_id.clone(), d.kv_request_kept));
+        before = Some(Saved {
+            azure: d.azure.clone(),
+            id: d.kv_request_id.clone(),
+            kept: d.kv_request_kept,
+        });
     });
-    let out = work.await;
-    if let Some((azure, id, kept)) = before {
-        note(|d| (d.azure, d.kv_request_id, d.kv_request_kept) = (azure, id, kept));
-    }
-    out
+    let _restore = Restore(before);
+    work.await
 }
 
 /// How a call that ended so is recorded: `denied` when Azure or Entra said no,

@@ -258,7 +258,7 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
                     taken
                 }
             })),
-            Enqueued::QueueFull => {
+            Enqueued::QueueFull | Enqueued::ShuttingDown => {
                 // Forget it, so Event Grid's retry sends it. Events
                 // already queued stay remembered, so the retry skips them.
                 hook.release(e);

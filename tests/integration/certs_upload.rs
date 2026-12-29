@@ -188,6 +188,35 @@ async fn pem_with_cert_and_key_imports() {
     imports_as_the_bundle(BUNDLE).await;
 }
 
+/// A PEM upload drops any autofilled password and strips damaged certificate
+/// blocks so Key Vault receives only validated PEM blocks.
+#[tokio::test]
+async fn pem_drops_autofilled_password_and_strips_damaged_cert_blocks() {
+    let w = support::world().await;
+    let damaged = format!(
+        "-----BEGIN CERTIFICATE-----\nnot-valid-base64!\n-----END CERTIFICATE-----\n{BUNDLE}"
+    );
+    let (status, html) = preview(
+        &w,
+        damaged.as_bytes(),
+        "web.pem",
+        &[Part::Text("password", "autofilled-password")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &id)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let body = w.kv.state.imports.lock().unwrap()[0].body.clone();
+    assert!(body.get("pwd").is_none(), "PEM upload must not send pwd");
+    assert_eq!(body["value"], BUNDLE);
+}
+
 /// Key Vault refuses Windows line ends, and the lines OpenSSL writes above
 /// each block, so neither is sent.
 #[tokio::test]

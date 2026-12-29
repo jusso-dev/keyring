@@ -554,6 +554,7 @@ impl WriteLocks {
         name: &str,
         cancel: impl Future<Output = Result<Cancelled, AzureError>>,
     ) -> Result<Cancelled, AzureError> {
+        let changed = |c: &Cancelled| matches!(c, Cancelled::Stopped { .. } | Cancelled::Cleared);
         let key = item_key(vault_url, name);
         // Past its hour, a claim is there for anybody to take over.
         let claim = self.pending_claim(&key).await;
@@ -564,8 +565,10 @@ impl WriteLocks {
                     crate::audit::note_outcome_unknown();
                 }
             })?;
-            if cancelled.settled() {
+            if changed(&cancelled) {
                 crate::audit::note_made();
+            }
+            if cancelled.settled() {
                 self.release_pending(&key, claim).await;
             }
             Ok(cancelled)
@@ -574,7 +577,7 @@ impl WriteLocks {
             // prevents cancellation racing a create that is still recording its marker.
             self.acquire(who, vault_url, name)
                 .await?
-                .write(cancel)
+                .write_if(cancel, changed)
                 .await
         }
     }
@@ -811,17 +814,37 @@ impl WriteGuard {
         self,
         op: impl Future<Output = Result<T, AzureError>>,
     ) -> Result<T, AzureError> {
-        self.write_until(op, |_| true).await
+        self.write_checked(op, |_| true, |_| true).await
+    }
+
+    /// Like [`Self::write`], but records the change as made only when
+    /// `applied(&value)` is true (for operations where an `Ok` answer can mean
+    /// Key Vault left the item unchanged).
+    pub(crate) async fn write_if<T>(
+        self,
+        op: impl Future<Output = Result<T, AzureError>>,
+        applied: impl FnOnce(&T) -> bool,
+    ) -> Result<T, AzureError> {
+        self.write_checked(op, |_| true, applied).await
     }
 
     pub(crate) async fn write_until<T>(
-        mut self,
+        self,
         op: impl Future<Output = Result<T, AzureError>>,
         terminal: impl FnOnce(&T) -> bool,
     ) -> Result<T, AzureError> {
+        self.write_checked(op, terminal, |_| true).await
+    }
+
+    async fn write_checked<T>(
+        mut self,
+        op: impl Future<Output = Result<T, AzureError>>,
+        terminal: impl FnOnce(&T) -> bool,
+        applied: impl FnOnce(&T) -> bool,
+    ) -> Result<T, AzureError> {
         self.phase = Phase::InFlight;
         let result = op.await;
-        self.made = result.is_ok();
+        self.made = result.as_ref().is_ok_and(applied);
         if self.made {
             crate::audit::note_made();
         }

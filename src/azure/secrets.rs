@@ -356,8 +356,13 @@ impl SecretsApi<'_> {
     /// page doesn't read its value.
     pub async fn properties(&self, name: &str) -> Result<SecretItem, AzureError> {
         let versions = self.versions(name).await?;
+        let managed = is_managed(&versions);
         // Key Vault's current version is the most recently created one.
-        versions.into_iter().next().ok_or_else(not_there)
+        let mut item = versions.into_iter().next().ok_or_else(not_there)?;
+        if managed {
+            item.managed = Some(true);
+        }
+        Ok(item)
     }
 
     /// Read a secret's value. `version` of `None` means the current one.

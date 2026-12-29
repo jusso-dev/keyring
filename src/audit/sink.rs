@@ -283,6 +283,16 @@ impl Drop for Reservation {
     }
 }
 
+/// When sending started failing and when the last failure happened.
+#[derive(Clone, Copy)]
+struct Failing {
+    since: Instant,
+    last: Instant,
+    /// True while a batch is actively retrying (not idle after an isolated
+    /// rejected batch).
+    retrying: bool,
+}
+
 pub struct AuditSink {
     url: String,
     tuning: Tuning,
@@ -292,8 +302,8 @@ pub struct AuditSink {
     /// Wakes the sender when a batch is full.
     wake: Notify,
     counts: Counts,
-    /// When sending started failing, cleared by the next success.
-    failing_since: Mutex<Option<Instant>>,
+    /// Failure state, cleared by the next accepted batch.
+    failing: Mutex<Option<Failing>>,
     /// Rows in the batch being sent: off the queue, not yet counted.
     in_flight: AtomicU64,
     stop: watch::Sender<bool>,
@@ -335,7 +345,7 @@ impl AuditSink {
             queue: Mutex::new(Queue::default()),
             wake: Notify::new(),
             counts: Counts::default(),
-            failing_since: Mutex::new(None),
+            failing: Mutex::new(None),
             in_flight: AtomicU64::new(0),
             stop,
             task: Mutex::new(None),
@@ -411,8 +421,22 @@ impl AuditSink {
         q.rows.len() + q.reservations >= self.tuning.queue_capacity || self.degraded_sender()
     }
 
+    fn degraded_for(&self) -> Duration {
+        self.tuning
+            .degraded_after
+            .saturating_mul(10)
+            .max(Duration::from_secs(600))
+    }
+
     fn degraded_sender(&self) -> bool {
-        lock(&self.failing_since).is_some_and(|t| t.elapsed() >= self.tuning.degraded_after)
+        let degraded_for = self.degraded_for();
+        lock(&self.failing).is_some_and(|f| {
+            let retrying_too_long = f.retrying && f.since.elapsed() >= self.tuning.degraded_after;
+            let repeated_rejects = f.last.saturating_duration_since(f.since)
+                >= self.tuning.degraded_after
+                && f.last.elapsed() < degraded_for;
+            retrying_too_long || repeated_rejects
+        })
     }
 
     pub fn health(&self) -> Health {
@@ -619,37 +643,37 @@ impl AuditSink {
             };
             match sent {
                 Sent::Ok => {
-                    *lock(&self.failing_since) = None;
+                    *lock(&self.failing) = None;
                     self.counts
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
                     return Ok(());
                 }
                 Sent::Rejected => {
-                    // Starts the degraded clock as a retry does: if every
-                    // batch is refused (a changed table, say), events are
-                    // being lost. The next accepted batch clears it, so one
-                    // bad batch doesn't hold up reveals for good.
-                    self.note_failure();
+                    // Track rejected batches without letting a single isolated
+                    // refusal permanently degrade an idle sink: repeated
+                    // rejections spanning `degraded_after` still degrade it,
+                    // and the next accepted batch clears the state.
+                    self.note_failure(false);
                     self.counts
                         .dropped_rejected
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
                     return Ok(());
                 }
                 Sent::Retry(after) => {
-                    self.note_failure();
+                    self.note_failure(true);
                     let wait = if after.is_zero() { backoff } else { after };
                     backoff = (backoff * 2).min(self.tuning.backoff_max);
                     match deadline {
                         Some(d) => {
-                            if Instant::now() + wait >= d {
+                            if d.saturating_duration_since(Instant::now()) <= wait {
                                 self.count_shutdown_drop(batch.len());
                                 return Err(None);
                             }
                             tokio::time::sleep(wait).await;
                         }
                         None => {
-                            let wait_until = Instant::now() + after;
+                            let wait_until = Instant::now().checked_add(after);
                             tokio::select! {
                                 () = tokio::time::sleep(wait) => {}
                                 _ = stop.wait_for(|s| *s) => {
@@ -661,7 +685,7 @@ impl AuditSink {
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));
                                     }
-                                    return Err(Some(wait_until));
+                                    return Err(wait_until);
                                 }
                             }
                         }
@@ -671,9 +695,27 @@ impl AuditSink {
         }
     }
 
-    fn note_failure(&self) {
+    fn note_failure(&self, retrying: bool) {
         self.counts.failed_attempts.fetch_add(1, Ordering::Relaxed);
-        lock(&self.failing_since).get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        let degraded_for = self.degraded_for();
+        let mut f = lock(&self.failing);
+        match f.as_mut() {
+            Some(state) => {
+                if !state.retrying && now.saturating_duration_since(state.last) >= degraded_for {
+                    state.since = now;
+                }
+                state.last = now;
+                state.retrying = retrying;
+            }
+            None => {
+                *f = Some(Failing {
+                    since: now,
+                    last: now,
+                    retrying,
+                });
+            }
+        }
     }
 
     async fn send(&self, body: &[u8]) -> Sent {

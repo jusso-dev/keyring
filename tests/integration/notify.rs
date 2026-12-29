@@ -805,6 +805,53 @@ async fn a_full_queue_says_so_and_never_blocks() {
 }
 
 #[tokio::test]
+async fn late_enqueue_after_shutdown_is_counted_and_does_not_hang() {
+    let r = rig().await;
+    r.n.shutdown().await;
+    let (res, rx) = r.n.enqueue_and_tell(notice(&["alex@example.com"]));
+    assert!(
+        matches!(res, keyring::notify::Enqueued::ShuttingDown),
+        "{res:?}"
+    );
+    assert!(res.may_go_later());
+    assert!(rx.await.is_err(), "waiter must not hang after shutdown");
+    assert_eq!(r.n.health().dropped_at_shutdown, 1);
+}
+
+#[tokio::test]
+async fn disallowed_recipients_on_full_queue_return_no_recipients() {
+    let r = rig_with(|s| {
+        s.tuning.queue_capacity = 1;
+        s.allowed_domains = Some(vec!["example.com".into()]);
+    })
+    .await;
+    for _ in 0..4 {
+        r.acs
+            .state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Answer::Status(503, Some(1)));
+    }
+    assert!(r.n.enqueue(notice(&["u1@example.com"])).is_queued());
+    until("first email in flight", || {
+        r.acs.state.attempts().len() == 1
+    })
+    .await;
+    assert!(r.n.enqueue(notice(&["u2@example.com"])).is_queued());
+    // Queue is full, so another allowed recipient gets QueueFull, while an
+    // outside-domain recipient must still be classified as NoRecipients
+    // without logging the disallowed address.
+    assert!(r.n.enqueue(notice(&["u3@example.com"])).is_queue_full());
+    let res = r.n.enqueue(notice(&["outsider@evil.example"]));
+    assert!(
+        matches!(res, keyring::notify::Enqueued::NoRecipients),
+        "{res:?}"
+    );
+    r.acs.state.script.lock().unwrap().clear();
+}
+
+#[tokio::test]
 async fn a_refused_identity_is_retried_with_a_new_token() {
     let r = rig().await;
     r.acs

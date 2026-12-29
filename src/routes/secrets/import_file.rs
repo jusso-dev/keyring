@@ -259,6 +259,9 @@ fn parse_tags(raw: &str) -> Result<BTreeMap<String, String>, String> {
                     .into(),
             );
         }
+        if k.contains(['\r', '\n', '\0']) || v.contains(['\r', '\n', '\0']) {
+            return Err("Tag names and values can't contain line breaks.".into());
+        }
         if value_len(k) > MAX_TAG_NAME || value_len(v) > MAX_TAG_VALUE {
             return Err("A tag is too long. Names can be 512 characters and values 256.".into());
         }
@@ -539,7 +542,7 @@ fn columns(header: &[String]) -> Result<HashMap<&'static str, usize>, String> {
 /// that Keyring knows. Excel saves a CSV with semicolons where a comma is the
 /// decimal point, and a table with tabs as a `.txt`.
 fn separator(text: &str) -> Option<char> {
-    let first = text.lines().next().unwrap_or_default();
+    let first = text.lines().find(|l| !l.is_empty()).unwrap_or_default();
     let known = |sep: char| {
         first.split(sep).all(|h| {
             let h = h.trim().trim_matches('"').to_ascii_lowercase();
@@ -1109,6 +1112,45 @@ mod tests {
         let text = file("\t");
         let rows = parse(text.as_bytes(), Format::Env, NOW, crate::owner::Rules::OFF).unwrap();
         assert_eq!(rows.into_iter().map(shape).collect::<Vec<_>>(), want);
+        // Leading blank lines don't hide a ; or \t header.
+        let leading_semi = "\n\nname;value\na;1\n";
+        let rows = parse(
+            leading_semi.as_bytes(),
+            Format::Csv,
+            NOW,
+            crate::owner::Rules::OFF,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].name.as_str(), rows[0].value.expose()), ("a", "1"));
+        let leading_tsv = "\nname\tvalue\na\t1\n";
+        let rows = parse(
+            leading_tsv.as_bytes(),
+            Format::Env,
+            NOW,
+            crate::owner::Rules::OFF,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].name.as_str(), rows[0].value.expose()), ("a", "1"));
+        // Line breaks or NUL inside a CSV tag value are refused so the tag
+        // isn't locked in Keyring's edit UI.
+        let nl_tag = "name,value,tags\ns1,v1,\"env=prod\nline2\"\n";
+        let rows = parse(
+            nl_tag.as_bytes(),
+            Format::Csv,
+            NOW,
+            crate::owner::Rules::OFF,
+        )
+        .unwrap();
+        assert!(
+            rows[0]
+                .problem
+                .as_deref()
+                .is_some_and(|p| p.contains("line breaks")),
+            "{:?}",
+            rows[0].problem
+        );
     }
 
     /// With as many fields as columns, a connection string's password would be

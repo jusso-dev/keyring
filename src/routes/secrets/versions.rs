@@ -355,6 +355,9 @@ pub(crate) async fn rollback(
         .into());
     }
     let tags = rolled_back_tags(&items, target);
+    // Record the restored-from version early so failed or unknown outcomes
+    // carry it too.
+    crate::audit::note_version(target.version());
     // Before the value is read, for nothing.
     let shell = tags_fit(shell, &tags, &vault, &name)?;
     let secrets = api(&state, &session, &vault);
@@ -371,6 +374,10 @@ pub(crate) async fn rollback(
             shell, &vault, &name,
         ));
     }
+    // Note the watched read before the write so a post-write timeout or
+    // disconnect during lock release still sends the watched-reads alert
+    // (ActivityWatch only fires when the final event outcome is Success).
+    crate::notify::activity::note_read(items[0].tags.as_ref());
     // The value isn't shown, so a rollback is allowed whatever the reveal
     // limit, and what was just read may have a stricter one. The new version
     // takes the old value and content type. Enabled, dates and tags come from
@@ -393,10 +400,6 @@ pub(crate) async fn rollback(
     };
     match guard.write(secrets.set(&name, &body)).await {
         Ok(new) => {
-            // The version restored from. The new version is in Key
-            // Vault's own log, joined by kv_request_id.
-            crate::audit::note_version(target.version());
-            crate::notify::activity::note_read(items[0].tags.as_ref());
             let short: String = target.version().chars().take(8).collect();
             let mut res = Redirect::to(&back).into_response();
             let new_short: String = new.version().chars().take(8).collect();

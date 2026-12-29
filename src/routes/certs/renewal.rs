@@ -314,7 +314,7 @@ pub(crate) async fn save(
             Err(AzureError::Unreadable)
         }
     };
-    match guard.write(save).await {
+    match guard.write_if(save, |now| same(&actions, now)).await {
         // Key Vault answered, but its policy doesn't show what was sent. It
         // has kept values it was asked to change before (dates sent as null,
         // #187, and an empty action list), so say nothing changed rather than

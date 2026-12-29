@@ -70,6 +70,13 @@ const OID_SHROUDED_KEY_BAG: &[u8] = &[
 const OID_CERT_BAG: &[u8] = &[
     0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x03,
 ];
+const OID_SAFE_CONTENTS_BAG: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x0a, 0x01, 0x06,
+];
+
+/// Deepest `SafeContentsBag` nesting walked before treating the file as
+/// unreadable so a crafted file can't overflow the stack.
+const MAX_BAG_DEPTH: u8 = 8;
 
 /// What we could tell about a PFX without the password.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -125,12 +132,15 @@ pub(crate) fn inspect(der: &[u8]) -> Option<PfxInfo> {
         return None;
     }
     let inner = content_octets(ci.get(1)?)?;
-    let (seq, _) = read_tlv(inner)?;
-    if seq.tag != SEQUENCE {
+    let (seq, trailing) = read_tlv(inner)?;
+    if seq.tag != SEQUENCE || !trailing.is_empty() {
         return None;
     }
     let mut info = PfxInfo::default();
     for content_info in children(seq.value)? {
+        if content_info.tag != SEQUENCE {
+            return None;
+        }
         let fields = children(content_info.value)?;
         let kind = fields.first().filter(|t| t.tag == OID)?;
         if kind.value == OID_ENCRYPTED_DATA {
@@ -138,31 +148,42 @@ pub(crate) fn inspect(der: &[u8]) -> Option<PfxInfo> {
             continue;
         }
         if kind.value != OID_DATA {
-            continue;
+            // SignedData or another wrapping we don't decode: fall back to
+            // unreadable rather than guessing there is no key inside.
+            return None;
         }
-        let Some(safe_contents) = fields.get(1).and_then(content_octets) else {
-            continue;
-        };
-        let Some((bags, _)) = read_tlv(safe_contents) else {
-            continue;
-        };
-        for bag in children(bags.value).unwrap_or_default() {
-            let Some(bag_fields) = children(bag.value) else {
-                continue;
-            };
-            let Some(bag_id) = bag_fields.first().filter(|t| t.tag == OID) else {
-                continue;
-            };
-            if bag_id.value == OID_KEY_BAG || bag_id.value == OID_SHROUDED_KEY_BAG {
-                info.has_key = true;
-            } else if bag_id.value == OID_CERT_BAG
-                && let Some(der) = bag_fields.get(1).and_then(cert_from_bag)
-            {
-                info.certs.push(der);
-            }
-        }
+        let safe_contents = content_octets(fields.get(1)?)?;
+        walk_safe_contents(safe_contents, &mut info, 0)?;
     }
     Some(info)
+}
+
+fn walk_safe_contents(der: &[u8], info: &mut PfxInfo, depth: u8) -> Option<()> {
+    if depth > MAX_BAG_DEPTH {
+        return None;
+    }
+    let (bags, trailing) = read_tlv(der)?;
+    if bags.tag != SEQUENCE || !trailing.is_empty() {
+        return None;
+    }
+    for bag in children(bags.value)? {
+        if bag.tag != SEQUENCE {
+            return None;
+        }
+        let bag_fields = children(bag.value)?;
+        let bag_id = bag_fields.first().filter(|t| t.tag == OID)?;
+        if bag_id.value == OID_KEY_BAG || bag_id.value == OID_SHROUDED_KEY_BAG {
+            info.has_key = true;
+        } else if bag_id.value == OID_CERT_BAG {
+            if let Some(der) = bag_fields.get(1).and_then(cert_from_bag) {
+                info.certs.push(der);
+            }
+        } else if bag_id.value == OID_SAFE_CONTENTS_BAG {
+            let inner = bag_fields.get(1).filter(|t| t.tag == CONTEXT_0)?;
+            walk_safe_contents(inner.value, info, depth + 1)?;
+        }
+    }
+    Some(())
 }
 
 /// `[0] EXPLICIT OCTET STRING` content.
@@ -170,8 +191,8 @@ fn content_octets<'a>(t: &Tlv<'a>) -> Option<&'a [u8]> {
     if t.tag != CONTEXT_0 {
         return None;
     }
-    let (octets, _) = read_tlv(t.value)?;
-    (octets.tag == OCTET_STRING).then_some(octets.value)
+    let (octets, trailing) = read_tlv(t.value)?;
+    (octets.tag == OCTET_STRING && trailing.is_empty()).then_some(octets.value)
 }
 
 /// `CertBag ::= SEQUENCE { certId OID, certValue [0] EXPLICIT OCTET STRING }`
@@ -246,6 +267,84 @@ pub(crate) mod tests {
         let signed = file(SIGNED_DATA);
         assert_eq!(inspect(&signed), None);
         assert!(looks_like_pfx(&signed), "still worth sending to Key Vault");
+    }
+
+    /// Inner BER structures (constructed OCTET STRING, indefinite-length
+    /// SafeContents) or non-Data ContentInfo inside AuthenticatedSafe must
+    /// return None so callers fall back to `looks_like_pfx` instead of
+    /// falsely reporting "no private key".
+    #[test]
+    fn inner_ber_and_unknown_content_info_return_none_not_keyless() {
+        const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+        let r = &mut Rng(9);
+        let wrap_safe = |r: &mut Rng, infos: Vec<u8>| {
+            let safe = tlv(r, SEQUENCE, &infos);
+            let safe = tlv(r, OCTET_STRING, &safe);
+            let data = typed(r, OID_DATA, &safe);
+            let body = [vec![INTEGER, 1, 3], data].concat();
+            tlv(r, SEQUENCE, &body)
+        };
+        // 1. Inner BER constructed OCTET STRING (tag 0x24).
+        let ber_octets = tlv(r, 0x24, &[]);
+        let ci = typed(r, OID_DATA, &ber_octets);
+        let file = wrap_safe(r, ci);
+        assert_eq!(inspect(&file), None);
+        assert!(looks_like_pfx(&file));
+
+        // 2. Inner indefinite-length SafeContents SEQUENCE (0x30 0x80 0x00 0x00).
+        let indef_bags = tlv(r, OCTET_STRING, &[SEQUENCE, 0x80, 0x00, 0x00]);
+        let ci = typed(r, OID_DATA, &indef_bags);
+        let file = wrap_safe(r, ci);
+        assert_eq!(inspect(&file), None);
+        assert!(looks_like_pfx(&file));
+
+        // 3. Inner SignedData ContentInfo inside AuthenticatedSafe.
+        let ci = typed(r, SIGNED_DATA, &[0x04, 0x00]);
+        let file = wrap_safe(r, ci);
+        assert_eq!(inspect(&file), None);
+        assert!(looks_like_pfx(&file));
+    }
+
+    /// Nested SafeContentsBag (RFC 7292 §4.2.6) is walked for keys and certs,
+    /// and excessive nesting returns None safely.
+    #[test]
+    fn safe_contents_bag_is_walked_with_bounded_depth() {
+        const CERT_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x16, 0x01];
+        let r = &mut Rng(11);
+        let k_octets = tlv(r, OCTET_STRING, b"k");
+        let key_bag = typed(r, OID_SHROUDED_KEY_BAG, &k_octets);
+        let c_octets = tlv(r, OCTET_STRING, b"cert-der");
+        let c_inner = typed(r, CERT_OID, &c_octets);
+        let cert_bag = typed(r, OID_CERT_BAG, &c_inner);
+        let inner_seq = tlv(r, SEQUENCE, &[key_bag, cert_bag].concat());
+        let nested_bag = typed(r, OID_SAFE_CONTENTS_BAG, &inner_seq);
+        let outer_bags = tlv(r, SEQUENCE, &nested_bag);
+        let outer_octets = tlv(r, OCTET_STRING, &outer_bags);
+        let outer_ci = typed(r, OID_DATA, &outer_octets);
+        let safe = tlv(r, SEQUENCE, &outer_ci);
+        let safe_octets = tlv(r, OCTET_STRING, &safe);
+        let auth_safe = typed(r, OID_DATA, &safe_octets);
+        let body = [vec![INTEGER, 1, 3], auth_safe].concat();
+        let file = tlv(r, SEQUENCE, &body);
+        let info = inspect(&file).expect("nested SafeContentsBag parsed");
+        assert!(info.has_key);
+        assert_eq!(info.certs, vec![b"cert-der".to_vec()]);
+
+        // Deeper than MAX_BAG_DEPTH returns None rather than overflowing stack.
+        let mut cur = tlv(r, SEQUENCE, &[]);
+        for _ in 0..=MAX_BAG_DEPTH + 1 {
+            let bag = typed(r, OID_SAFE_CONTENTS_BAG, &cur);
+            cur = tlv(r, SEQUENCE, &bag);
+        }
+        let deep_octets = tlv(r, OCTET_STRING, &cur);
+        let deep_ci = typed(r, OID_DATA, &deep_octets);
+        let safe = tlv(r, SEQUENCE, &deep_ci);
+        let safe_octets = tlv(r, OCTET_STRING, &safe);
+        let auth_safe = typed(r, OID_DATA, &safe_octets);
+        let body = [vec![INTEGER, 1, 3], auth_safe].concat();
+        let deep = tlv(r, SEQUENCE, &body);
+        assert_eq!(inspect(&deep), None);
+        assert!(looks_like_pfx(&deep));
     }
 
     #[test]
