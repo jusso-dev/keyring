@@ -201,6 +201,8 @@ struct SentPage {
     back: String,
     /// Azure lists the vault for them. My access has nothing to say without.
     listed: bool,
+    /// An owner can grant this one from Keyring.
+    shareable: bool,
 }
 
 #[derive(Template)]
@@ -557,6 +559,11 @@ pub(super) async fn send(
     });
     crate::audit::note_access_request(n.role, scope.as_deref(), kind, Some(&given));
     let when = crate::dates::format_datetime(crate::azure::secrets::now_ts());
+    let shareable = access::shareable(
+        state.config.sharing,
+        n.role_name,
+        n.item.as_ref().map(|(k, _)| k.as_str()),
+    );
     let notice = access::notice(&Request {
         requester: if upn.is_empty() {
             "an unnamed person"
@@ -573,13 +580,14 @@ pub(super) async fn send(
         vault_id: vault_id.as_deref(),
         base_url: &state.config.base_url,
         sent_to,
+        sharing: state.config.sharing,
     });
     // The requester's copy is its own email, so it never shows who the
     // owners or admins are.
     let copy = Address::parse(&upn)
         .ok()
         .filter(|me| !to.iter().any(|a| a.mailbox_key() == me.mailbox_key()))
-        .map(|me| (me, access::for_requester(notice.clone())));
+        .map(|me| (me, access::for_requester(notice.clone(), shareable)));
     let queued = notifier.enqueue(Notification {
         kind: NotifyType::AccessRequests,
         to,
@@ -609,6 +617,7 @@ pub(super) async fn send(
     }
     Ok(render(&SentPage {
         shell,
+        shareable,
         role_name: n.role_name,
         back,
         listed: seen.is_some(),

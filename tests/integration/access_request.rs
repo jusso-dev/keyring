@@ -629,3 +629,33 @@ async fn a_request_offered_blind_says_so() {
     assert!(html.contains("/my-access/request?"), "{html}");
     assert!(html.contains(said), "{html}");
 }
+
+/// With sharing on, an owner can give a secret's read role from Keyring, so
+/// their email leads there and the page says so. The requester's copy has no
+/// links.
+#[tokio::test]
+async fn an_owner_is_led_to_share_what_was_asked_for() {
+    let r = rig_with(
+        "access-requests",
+        Some("owner@example.com"),
+        &[("KEYRING_SHARING", "true")],
+    )
+    .await;
+    let res = r.w.post(FORM, &fields(&[])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = body_text(res).await;
+    assert!(
+        html.contains("shares the secret with you from Keyring"),
+        "{html}"
+    );
+    let mail = until_mail(&r, 2).await;
+    let link = "/v/kv-test/secrets/db-password/share";
+    let text = |m: &serde_json::Value| m["content"]["plainText"].as_str().unwrap().to_owned();
+    assert!(text(&mail[0]).contains(link), "{}", text(&mail[0]));
+    assert!(!text(&mail[1]).contains("/share"), "{}", text(&mail[1]));
+    assert!(
+        text(&mail[1]).contains("shares the secret with you"),
+        "{}",
+        text(&mail[1])
+    );
+}

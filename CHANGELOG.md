@@ -72,6 +72,7 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- Keyring's emails were shown shrunk to fit on a phone, as a desktop page is. They fit the screen.
 - **An edit that somebody else got in ahead of lost everything typed.** The form comes back as the item is now, with a list of what yours had instead: details, a new value, a rotation policy and renewal. While another change is still going through, the form comes back as you sent it.
 - **Signing out in one tab left the others open**, with what was typed or shown still on them. They go to the signed-out page too, but for a page with a secret's value, which hides it and stays to clear what was copied.
 - **After an error, "Set across environments" had emptied the values without a word**, and a second try with only one typed again skipped the others, production too. It says to type every one again.
@@ -516,6 +517,8 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - Tag names on a key can be 256 characters, not 512. A vault closed by a network security perimeter passes the network check. The note on a key's expiry date says what still works after it, and the role named for seeing a rotation policy is the least that will do.
 
 ### Added
+- **Upload a new version** on a certificate's page, with its name filled in, and with the certificate's own choice of whether it is enabled and whether its private key can be downloaded. **Start again** and a file that is too big keep them. Before, the only way to replace one was to go to the list, upload, and type the same name.
+- With sharing on, an access request for one secret's read role links the owner to **Share**, which gives just that with an end date (without PIM, somebody revokes it then). The email told them to use the Azure portal, and said that Keyring couldn't grant access.
 - **Select all for a bulk change.** A box in the heading of the lists of secrets, certificates and keys ticks every row that shows, and **With selected** says how many are ticked.
 - **Import secrets** reads a CSV with semicolons or tabs between its columns, as Excel saves one in much of Europe, whatever the file is called, and says so when the file is an Excel workbook. It said that it didn't know the name of column 1, that line 1 had no = sign, or that the file wasn't text.
 - `scripts/browsers.sh` tries what the page scripts do in Chromium, WebKit (Safari's engine) and Firefox, on the demo. The clearing of a copied value is among them: Chromium lets the page do it when the time is up, and WebKit and Firefox only once somebody clicks on the page. The README and the walkthrough said otherwise, or nothing.

@@ -51,7 +51,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 ### Upload a certificate
 
-9. Select **Upload a certificate**.
+9. Select **Upload a certificate**. To replace one that is there, such as one about to expire, open it and select **Upload a new version** instead: the name is filled in, so a slip can't make a second certificate, and **Enabled** and the private key choice start as that certificate has them.
 
 10. Choose the **Certificate file**, type the **Password** if the `.pfx` has one, and fill in **Name** and the optional fields. Untick **Allow the private key to be downloaded later** to keep the key in Key Vault.
 

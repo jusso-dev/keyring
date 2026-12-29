@@ -7,7 +7,7 @@ Summary of what has been tested, on which commit, what passed, and what remains 
 | Item | Value |
 | --- | --- |
 | Date | 29-12-2026 |
-| Application commit tested | Live Azure E2E on `5ea2c82`; local stand-in round 1 and hardening fixes on top |
+| Application commit tested | Live Azure E2E on `5ea2c82`; local stand-in rounds 1 and 2 and their fixes on top |
 | Toolchain | Rust `1.100.1`, Bicep, Terraform `1.11+`, Azure CLI, headless Chromium (`linux/amd64` container built in ACR) |
 
 ## Automated and stand-in verification
@@ -17,7 +17,7 @@ All suites below run against local stand-ins (`tests/support/`) and static check
 | Suite / check | Scope | Result |
 | --- | --- | --- |
 | `cargo fmt --check` & `cargo clippy --locked --all-targets -- -D warnings` | Formatting and lints across all targets | Pass |
-| `cargo test --locked -- --test-threads=6` (2,064 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
+| `cargo test --locked -- --test-threads=6` (2,068 tests) | Unit, integration, property, concurrency, fault-injection (slow/down Azure mid-request, 429 retry, 5xx rollback, write-lock conflicts between two editors), upgrade/restart behavior, access requests, bulk changes, reports, roles, OIDC/OBO, no-secrets-in-logs, audit truth, PKCS#12/PEM, password policy, sharing | Pass (0 failures) |
 | Browser script tests (`tests/js/`) | 91 JS unit/DOM checks across reveal, copy, clipboard clear, filter, select-all, pins, tags, idle notice | Pass (91/91) |
 | Reveal & clipboard oracle (`@tanstack/oracles`) | Mutation gap check across `static/app.js` | Pass (0 gaps across 447 mutants) |
 | Bicep evaluation (`python3 tools/bicep/check.py`) | 88 deployment parameter combinations across App Service, Container Apps, and VM | Pass (88/88) |
@@ -50,6 +50,26 @@ Exercised the running product in headless Chromium and direct HTTP against local
   - Session cookie replay after sign-out redirected (`303`) to `/auth/sign-in?reason=expired`; 3-tab browser sign-out cleared the edit tab to `/auth/signed-out` and wiped the revealed value from the reveal tab DOM.
   - Hostile `<script>` / `<img onerror>`, CSV formula (`=HYPERLINK`, `+cmd`, `@SUM`, semicolon-separated formulas), and fake JSON/ANSI log payloads in secret descriptions, tags, and executive report branding parameters were escaped/guarded across all HTML views, all CSV/JSON exports, and JSON logs.
   - Secret values never leaked into logs, validation-error pages, conflict pages, import previews, search results, or executive reports, and reveal/export/form-error responses carried `Cache-Control: no-store`.
+
+## Real-user and adversarial round 2 (29-12-2026, local stand-ins)
+
+Run in headless Chromium against the running product and stand-in Azure, with the stand-in made slow or made to refuse part-way, and the emails read back and rendered at phone width.
+
+- **Found and fixed:**
+  1. A certificate's page offered no way to upload its replacement: an operator had to go to the list and type the same name, and a slip made a second certificate. The page has **Upload a new version** (`a_certificate_leads_to_the_upload_of_its_next_version`).
+  2. That upload form started with **Enabled** and private key download ticked whatever the certificate had, so replacing one whose key couldn't leave Key Vault would let it out unless the warning on the next page was read. Opened from a certificate, it starts as that certificate is, and keeps the name and settings through **Start again** and a file that is too big (`the_next_version_starts_as_the_certificate_is`).
+  3. With sharing on, the access request email sent the owner to the Azure portal and said that Keyring couldn't grant access, though **Share** gives exactly the role asked for, with an end date. A request for one secret's read role links to it (`a_request_that_keyring_can_grant_leads_to_share`, `an_owner_is_led_to_share_what_was_asked_for`).
+  4. Keyring's emails had no viewport, so a phone showed them shrunk from a 980 px page. They render at the phone's width.
+  5. Nothing said what a second subscription needs ([SOP 1](admin/admin-sops.md)).
+- **Held:**
+  - Every page and download that shows vault data answered `Cache-Control: no-store`.
+  - Sharing with yourself was refused; the reveal-limit tag couldn't be changed by a bulk tag change; copy, rollback, upload and set-across keep the stricter limit; certificate create refuses a name that is there.
+  - Azure's next-page links are followed only on the same host, and redirects aren't followed at all.
+  - The only `POST` routes without an audit event are previews, their cancel buttons and the vault picker, none of which changes anything in Azure.
+  - A slow bulk disable with one unclear answer and one refusal: the second press did nothing, the results put the unknown and refused rows first with what to do, and reloading the results was refused.
+- **Not fixed:**
+  - A bulk change of the owner, notify list or description says that it replaces it, not what was there. Key Vault keeps no earlier tags, so a mistake can't be read back. The list shows owners before anything is ticked. Changing this would reverse a choice made with the owner tags (#277).
+  - The **Used by** panel couldn't be walked: the demo stand-in holds no events for it. Its queries have their own tests.
 
 ## Unproven / untested
 

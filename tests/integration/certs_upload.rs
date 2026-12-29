@@ -1139,3 +1139,92 @@ async fn a_damaged_certificate_beside_a_whole_one_is_called_damaged() {
         "{html}"
     );
 }
+
+/// A certificate's page leads to the upload of its next version with the name
+/// already filled in: typed again, a slip would make another certificate.
+#[tokio::test]
+async fn a_certificate_leads_to_the_upload_of_its_next_version() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "UEZY");
+    let (_, html) = w.page("/v/kv-test/certificates/web-tls").await;
+    let link = "href=\"/v/kv-test/certificates/-/upload?name=web-tls\"";
+    assert!(html.contains(link), "{html}");
+    let name = |html: &str| {
+        let at = html.find("id=\"name\"").expect("the name field");
+        let tag = &html[at..at + html[at..].find('>').unwrap()];
+        tag.split("value=\"")
+            .nth(1)
+            .map(|v| v.split('"').next().unwrap().to_owned())
+    };
+    let form = "/v/kv-test/certificates/-/upload";
+    let (_, html) = w.page(&format!("{form}?name=web-tls")).await;
+    assert_eq!(name(&html).as_deref(), Some("web-tls"), "{html}");
+    for bad in ["%3Cscript%3E", "a%2Fb", "-x", ""] {
+        let (status, html) = w.page(&format!("{form}?name={bad}")).await;
+        assert_eq!(status, StatusCode::OK, "{bad}");
+        assert_eq!(name(&html).as_deref(), Some(""), "{bad}: {html}");
+    }
+}
+
+/// Opened from a certificate, the form starts as that certificate is: replacing
+/// it doesn't let out a private key that can't leave, or turn it on.
+#[tokio::test]
+async fn the_next_version_starts_as_the_certificate_is() {
+    let w = support::world().await;
+    let ticked = |html: &str, id: &str| {
+        let at = html.find(&format!("id=\"{id}\"")).expect("the box");
+        html[at..at + html[at..].find('>').unwrap()].contains("checked")
+    };
+    let form = "/v/kv-test/certificates/-/upload?name=web-tls";
+    for (exportable, enabled) in [(true, true), (false, true), (true, false), (false, false)] {
+        w.kv.state.certs.lock().unwrap().clear();
+        let policy = support::certs::default_policy(exportable, false);
+        let der = support::pem_first_cert(support::TEST_CERT_PEM);
+        w.kv.state
+            .add_cert_version("web-tls", der, policy, |v| v.enabled = enabled);
+        let (_, html) = w.page(form).await;
+        assert_eq!(ticked(&html, "exportable"), exportable, "{html}");
+        assert_eq!(ticked(&html, "enabled"), enabled, "{html}");
+    }
+    // Both ways of starting over keep the name, and the settings with it. A
+    // file that is too big arrives before the boxes do.
+    let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(html.contains("name=\"name\" value=\"web-tls\""), "{html}");
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/cancel",
+            &[("name", "web-tls")],
+        )
+        .await;
+    assert_eq!(support::location(&res), form);
+    // In the order that the form has them, and so a browser sends them.
+    let (_, html) = w.page(form).await;
+    assert!(
+        html.find("id=\"name\"") < html.find("id=\"file\""),
+        "{html}"
+    );
+    let big = vec![0u8; 300 * 1024];
+    let parts = [
+        Part::Text("name", "web-tls"),
+        Part::File("file", "big.pfx", &big),
+        Part::Text("enabled", "on"),
+    ];
+    let res = w
+        .post_multipart_slowly("/v/kv-test/certificates/-/upload", &parts)
+        .await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(res).await;
+    assert!(html.contains("value=\"web-tls\""), "{html}");
+    assert!(
+        !ticked(&html, "exportable") && !ticked(&html, "enabled"),
+        "{html}"
+    );
+    // One that can't be read doesn't stop an upload.
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (status, html) = w.page(form).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        ticked(&html, "exportable") && ticked(&html, "enabled"),
+        "{html}"
+    );
+}

@@ -202,7 +202,19 @@ pub struct Request<'a> {
     pub base_url: &'a str,
     /// Why whoever gets it does.
     pub sent_to: SentTo,
+    /// `KEYRING_SHARING` is on, so an owner can grant some requests from
+    /// Keyring. See [`shareable`].
+    pub sharing: bool,
 }
+
+/// Can Keyring's Share give what was asked for? It gives Key Vault Secrets
+/// User on one secret, until a date, when sharing is on.
+#[must_use]
+pub fn shareable(sharing: bool, role: &str, item: Option<&str>) -> bool {
+    sharing && role == SECRETS_USER && item == Some("secret")
+}
+
+const SECRETS_USER: &str = "Key Vault Secrets User";
 
 /// Who an access request goes to, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +249,11 @@ const WITHHELD: &str = "Given, but not shown here because it holds something a m
 
 /// Build the access request notice for the vault's owners (or admins).
 pub fn notice(r: &Request<'_>) -> super::Notice {
+    let share = (shareable(r.sharing, r.role, r.item.map(|(kind, _)| kind)))
+        .then(|| r.item.map(|(_, name)| name))
+        .flatten();
     let grant = match r.item {
+        _ if share.is_some() => "Keyring keeps no request. If the request is right, share the secret from Keyring, if it lets you: that gives this role on this secret alone, with an end date. Without Privileged Identity Management, Azure doesn't end it then: Keyring shows it as overdue, and you revoke it. Or grant the role in the Azure portal, on the secret's own Access control (IAM) page: the vault's would give the role on everything in the vault. If the request isn't right, there is nothing to do.".to_owned(),
         // The vault's own page can only give the role on everything in it.
         Some((kind, _)) => format!(
             "Keyring can't grant access itself and keeps no request. If the request is right, grant the role on this {kind} alone: in the Azure portal, open the {kind} from its vault, and add the role on the {kind}'s own Access control (IAM) page. The vault's Access control (IAM) page would give the role on everything in the vault. If the request isn't right, there is nothing to do."
@@ -301,8 +317,15 @@ pub fn notice(r: &Request<'_>) -> super::Notice {
             "Open your vaults in the Azure portal",
         ),
     };
-    n.fact("When", clean_line(r.when, 64))
-        .link(portal, open)
+    let n = n.fact("When", clean_line(r.when, 64));
+    let n = match share {
+        Some(name) => n.link(
+            format!("{}/v/{}/secrets/{name}/share", r.base_url, r.vault),
+            "Share this secret in Keyring",
+        ),
+        None => n,
+    };
+    n.link(portal, open)
         .link(
             format!("{}/v/{}/access", r.base_url, r.vault),
             "See who has access in Keyring",
@@ -313,11 +336,14 @@ pub fn notice(r: &Request<'_>) -> super::Notice {
 /// The requester's own copy: the same fields, said to them, with no links.
 /// Sent on its own, so it never shows who else was asked.
 #[must_use]
-pub fn for_requester(mut n: super::Notice) -> super::Notice {
+pub fn for_requester(mut n: super::Notice, shareable: bool) -> super::Notice {
     n.heading = "Your access request was sent".to_owned();
-    n.lines = vec![
-        "This is a copy of the access request you sent from Keyring. Keyring can't grant access itself and keeps no request. If the request is granted, the role is given in Azure, and Keyring won't tell you.".to_owned(),
-    ];
+    n.lines = vec![if shareable {
+        "This is a copy of the access request you sent from Keyring. Keyring keeps no request. If the request is granted, an owner shares the secret with you from Keyring, or gives you the role in Azure. Check the secret, or My access, to see."
+    } else {
+        "This is a copy of the access request you sent from Keyring. Keyring can't grant access itself and keeps no request. If the request is granted, the role is given in Azure, and Keyring won't tell you."
+    }
+    .to_owned()];
     n.links.clear();
     n
 }
@@ -551,6 +577,7 @@ mod tests {
             ),
             base_url: "https://keyring.example.com",
             sent_to: SentTo::Owners,
+            sharing: false,
         }
     }
 
@@ -674,5 +701,57 @@ mod tests {
         let later = t0 + Duration::from_secs(3600);
         assert_eq!(l.take_at("c", later), Taken::Yes);
         assert_eq!(l.tracked(), 1);
+    }
+
+    /// With sharing on, the email for a secret's read role leads to Share, which
+    /// gives just that until a date. It doesn't otherwise, as Keyring can't
+    /// then.
+    #[test]
+    fn a_request_that_keyring_can_grant_leads_to_share() {
+        let link = "https://keyring.example.com/v/kv-test/secrets/db-password/share";
+        let asked =
+            |sharing: bool, role: &'static str, item: Option<(&'static str, &'static str)>| {
+                let r = Request {
+                    sharing,
+                    role,
+                    item,
+                    ..request("because", None)
+                };
+                body(&r)
+            };
+        let secret = Some(("secret", "db-password"));
+        let on = asked(true, "Key Vault Secrets User", secret);
+        assert!(
+            on.text.contains(link) && on.html.contains(link),
+            "{}",
+            on.text
+        );
+        assert!(
+            !on.text.contains("Keyring can't grant access"),
+            "{}",
+            on.text
+        );
+        for (sharing, role, item) in [
+            (false, "Key Vault Secrets User", secret),
+            (true, "Key Vault Secrets Officer", secret),
+            (true, "Key Vault Secrets User", None),
+            (
+                true,
+                "Key Vault Secrets User",
+                Some(("certificate", "web-tls")),
+            ),
+        ] {
+            let off = asked(sharing, role, item);
+            assert!(
+                !off.text.contains("/share"),
+                "{sharing} {role}: {}",
+                off.text
+            );
+            assert!(
+                off.text.contains("Keyring can't grant access"),
+                "{}",
+                off.text
+            );
+        }
     }
 }

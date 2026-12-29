@@ -23,6 +23,8 @@
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
 
   <h2 class="form-heading">Basics</h2>
+  {% call ui::name_field(form.name, "certificate") %}{% endcall %}
+
   {% let field_name = "file" %}
   <label for="file">Certificate file</label>
   <p class="field-help" id="file-help">.pfx, .p12 or .pem, up to {{ max_kb }} KB. A .pem needs the certificate and an unencrypted PKCS #8 key (BEGIN PRIVATE KEY).</p>
@@ -34,8 +36,6 @@
   <label for="password">Password <span class="muted">(optional)</span></label>
   <p class="field-help" id="password-help">Only if the .pfx has one. Keyring passes it to Key Vault and doesn't keep it.</p>
   <input id="password" name="password" type="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="password-help">
-
-  {% call ui::name_field(form.name, "certificate") %}{% endcall %}
 
   <h2 class="form-heading">Ownership and notes</h2>
   {% call ui::description_field(form.description, "certificate") %}{% endcall %}

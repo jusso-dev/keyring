@@ -113,6 +113,15 @@ Settings and template parameters are described once, in the README (Configuratio
 - A member of each group can open the vault in Keyring. Role changes can take a few minutes.
 - Keyring's own managed identity has no role on the vault: `az role assignment list --scope "$VAULT_ID" --assignee <Keyring identity principal id>` prints `[]`.
 
+**A vault in another subscription.** Keyring needs no setting or redeployment for it, as long as the subscription is in the same Entra tenant. It lists each vault that the signed-in person can see, in every subscription (they need Reader on the vault or above it). Follow the steps above there, and check what else is set by subscription:
+
+- Audit pages read the workspace that each vault's diagnostic setting names: give the people who use them Log Analytics Reader on it.
+- Defender for Key Vault is turned on per subscription, and **Defender alerts** shows each one's state.
+- Expiry emails: deploy `infra/alerts` for the vault (alerts.md). If you host Keyring with `expiry` yourself, add the subscription to `KEYRING_EVENTGRID_SUBSCRIPTIONS` (SOP 8).
+- The guardrail policy in `infra/policy` is assigned per subscription.
+
+A vault in another Entra tenant needs its own Keyring: one Keyring signs people in to one tenant.
+
 ---
 
 ## 2. Give people access, and take it away

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
 use base64::Engine;
@@ -36,7 +36,9 @@ use crate::routes::secrets::form::{MAX_TAGS, with_fields};
 use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::tag_rows::{self, TagField, TagPost};
-use crate::routes::vault_ctx::{azure_problem, check_csrf, vault_path, write_problem};
+use crate::routes::vault_ctx::{
+    azure_problem, check_csrf, is_valid_object_name, vault_path, write_problem,
+};
 use crate::secret::Secret;
 use crate::x509;
 
@@ -256,24 +258,58 @@ fn too_big_message() -> String {
     )
 }
 
+/// The certificate that the form was opened from, to fill in its name.
+#[derive(Deserialize)]
+pub(crate) struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
 pub(crate) async fn form(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
+    Query(q): Query<UploadQuery>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // A fresh form means any file waiting from before isn't wanted.
     session.0.forget_pending_upload();
+    let mut view = UploadView::default();
+    if is_valid_object_name(&q.name) {
+        view.name = q.name;
+        as_it_is(&state, &session, &vault, &mut view).await;
+    }
     Ok(upload_page(
         Some((&state, &session)),
         shell,
         vault,
-        UploadView::default(),
+        view,
         FieldErrors::new(),
         None,
     )
     .await)
+}
+
+/// The next version of a certificate starts as it is now, so that replacing it
+/// doesn't turn it on, or let out a private key that can't leave. Unread, the
+/// form starts as for any upload, and the next page says what would change.
+async fn as_it_is(state: &AppState, session: &CurrentSession, vault: &str, view: &mut UploadView) {
+    if let Ok(now) = api(state, session, vault).get_cert(&view.name, None).await {
+        view.enabled = now.cer.is_none() || now.attributes.is_enabled();
+        let key = now.policy.as_ref().and_then(|p| p.key_props.as_ref());
+        view.exportable = key.and_then(|k| k.exportable).unwrap_or(true);
+    }
+}
+
+/// What "Start again" posts.
+#[derive(Deserialize)]
+pub(crate) struct StartAgain {
+    #[serde(default)]
+    csrf: String,
+    /// The name the preview was for, to fill it in again.
+    #[serde(default)]
+    name: String,
 }
 
 /// "Start again" on the preview: drop the waiting file and go back.
@@ -282,7 +318,7 @@ pub(crate) async fn cancel(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(f): Form<crate::routes::forms::CsrfForm>,
+    Form(f): Form<StartAgain>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     // Dropping the waiting file is safe whichever vault the form was for.
@@ -294,7 +330,10 @@ pub(crate) async fn cancel(
     } else {
         "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again."
     };
-    let form = vault_path(&vault, "/certificates/-/upload");
+    let mut form = vault_path(&vault, "/certificates/-/upload");
+    if is_valid_object_name(&f.name) {
+        form = format!("{form}?name={}", f.name);
+    }
     Ok(flash::redirect_success(&state, &form, said))
 }
 
@@ -538,13 +577,16 @@ pub(crate) async fn preview(
         Err(ReadError::TooBig) => {
             // Fields after the file never arrived, so the tick boxes go back
             // to how the form first opened.
-            let view = UploadView {
+            let mut view = UploadView {
                 tags: TagField::posted(&p.tag_rows, &BTreeMap::new()),
                 owners: view.owners,
                 name: p.name,
                 description: p.description,
                 ..UploadView::default()
             };
+            if is_valid_object_name(&view.name) {
+                as_it_is(&state, &session, &vault, &mut view).await;
+            }
             let errors = FieldErrors::one("file", too_big_message());
             return Ok(
                 upload_page(Some((&state, &session)), shell, vault, view, errors, None).await,

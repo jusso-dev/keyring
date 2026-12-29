@@ -2863,12 +2863,33 @@ impl World {
         self.post_multipart_with_csrf(&self.csrf, path, parts).await
     }
 
+    /// The same, with a wait between each piece, as over a network. A body
+    /// that is all there at once is read past the size limit before any field
+    /// of it is seen.
+    pub(crate) async fn post_multipart_slowly(
+        &self,
+        path: &str,
+        parts: &[Part<'_>],
+    ) -> axum::http::Response<axum::body::Body> {
+        self.send_multipart(&self.csrf, path, parts, true).await
+    }
+
     /// POST a multipart form with a given form token.
     pub(crate) async fn post_multipart_with_csrf(
         &self,
         csrf: &str,
         path: &str,
         parts: &[Part<'_>],
+    ) -> axum::http::Response<axum::body::Body> {
+        self.send_multipart(csrf, path, parts, false).await
+    }
+
+    async fn send_multipart(
+        &self,
+        csrf: &str,
+        path: &str,
+        parts: &[Part<'_>],
+        slowly: bool,
     ) -> axum::http::Response<axum::body::Body> {
         use tower::ServiceExt;
         let boundary = "keyringtestboundary7d1f";
@@ -2895,14 +2916,22 @@ impl World {
                 "content-type",
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(axum::body::Body::new(Pieces(body.into())))
+            .body(axum::body::Body::new(Pieces {
+                rest: body.into(),
+                slowly,
+                waited: false,
+            }))
             .unwrap();
         self.app.clone().oneshot(req).await.unwrap()
     }
 }
 
 /// A body that arrives a piece at a time, as an upload does over a network.
-struct Pieces(axum::body::Bytes);
+struct Pieces {
+    rest: axum::body::Bytes,
+    slowly: bool,
+    waited: bool,
+}
 
 impl axum::body::HttpBody for Pieces {
     type Data = axum::body::Bytes;
@@ -2910,10 +2939,16 @@ impl axum::body::HttpBody for Pieces {
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        let n = self.0.len().min(1_000);
-        let piece = self.0.split_to(n);
+        if self.slowly && !self.waited {
+            self.waited = true;
+            cx.waker().wake_by_ref();
+            return std::task::Poll::Pending;
+        }
+        self.waited = false;
+        let n = self.rest.len().min(1_000);
+        let piece = self.rest.split_to(n);
         std::task::Poll::Ready((n > 0).then(|| Ok(hyper::body::Frame::data(piece))))
     }
 }
