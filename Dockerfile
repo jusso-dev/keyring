@@ -20,7 +20,7 @@
 # passes them; for your own builds:
 #   docker build --build-arg VERSION=1.0.0 --build-arg VCS_REF=$(git rev-parse HEAD) .
 
-FROM rust:1.100.1-alpine3.22@sha256:f7a4adc938a20534620b9dc4f109444e28f0f2e23e2ceb913411eeeb94f3e732 AS build
+FROM rust:1.101.0-alpine3.22@sha256:4074df0a8c7346e3efd35c42988f66b27d059558ec86158f9a6d523aa3fd3ce5 AS build
 # Use the toolchain already in the pinned image (its rustup default).
 # rust-toolchain.toml isn't copied: it lists rustfmt and clippy, which would
 # make rustup download them, and the release build needs neither. CI checks
