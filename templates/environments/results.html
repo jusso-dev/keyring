@@ -10,6 +10,9 @@
 <p class="notice {% if failed > 0 || unknown > 0 %}notice-warn{% else %}notice-ok{% endif %}">{{ written }} environment{% if written != 1 %}s{% endif %} written{% if failed > 0 %}, {{ failed }} not written{% endif %}{% if unknown > 0 %}, {{ unknown }} unknown{% endif %}.
 {%- if failed > 0 %} Each row below says why.{% endif %}
 {%- if unknown > 0 %} Open each one marked Unknown to check before you set it again.{% endif %}</p>
+{% if edge_whitespace %}
+<p class="notice notice-warn">Note: one or more saved values start or end with a space or line break. If an app rejects one, check whether it was pasted by mistake.</p>
+{% endif %}
 
 {% call ui::table_wrap("env-results-caption") %}
 <table id="env-results">

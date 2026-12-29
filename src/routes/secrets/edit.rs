@@ -601,12 +601,19 @@ pub(crate) async fn create(
 
     let none = BTreeMap::new();
     crate::routes::reveal_limit::note_change(&none, body.tags.as_ref().unwrap_or(&none));
+    let edge_ws = form::value_has_edge_whitespace(body.content_type.as_deref(), &body.value);
     match guard.write(api.set(&name, &body)).await {
-        Ok(_) => Ok(saved(
-            &state,
-            &vault_path(&vault, &format!("/secrets/{name}")),
-            format!("Created {name}."),
-        )),
+        Ok(_) => {
+            let mut msg = format!("Created {name}.");
+            if edge_ws {
+                msg.push_str(" Note: this value starts or ends with a space or line break.");
+            }
+            Ok(saved(
+                &state,
+                &vault_path(&vault, &format!("/secrets/{name}")),
+                msg,
+            ))
+        }
         // Not a new secret, and not an error page either: that would lose
         // what was typed.
         Err(e @ AzureError::Status { status: 409, .. }) => {
@@ -806,15 +813,23 @@ pub(crate) async fn set_value(
             None,
         ));
     }
+    let edge_ws = form::value_has_edge_whitespace(body.content_type.as_deref(), &body.value);
     match guard
         .write(api(&state, &session, &vault).set(&name, &body))
         .await
     {
-        Ok(_) => Ok(saved(
-            &state,
-            &vault_path(&vault, &format!("/secrets/{name}")),
-            format!("Saved a new version of {name}. The old value is still in its versions."),
-        )),
+        Ok(_) => {
+            let mut msg =
+                format!("Saved a new version of {name}. The old value is still in its versions.");
+            if edge_ws {
+                msg.push_str(" Note: this value starts or ends with a space or line break.");
+            }
+            Ok(saved(
+                &state,
+                &vault_path(&vault, &format!("/secrets/{name}")),
+                msg,
+            ))
+        }
         Err(err) => Err(write_problem(
             shell,
             &err,

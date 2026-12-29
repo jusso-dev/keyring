@@ -1068,3 +1068,232 @@ async fn shutdown_tries_again_at_once_after_its_own_backoff() {
     assert_eq!(r.sink.health().dropped_at_shutdown, 0);
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// With `KEYRING_AUDIT_REQUIRED=true` and the audit sink degraded, loosening a
+/// reveal limit (on a secret or certificate) and permanently purging a deleted
+/// item are refused before Key Vault is called, while tightening a reveal limit
+/// still goes ahead.
+#[tokio::test]
+async fn audit_required_refuses_loosening_and_purge_while_degraded() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut extra = sink_settings(&ingest, &identity);
+    extra.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    extra.push(("KEYRING_ALLOW_PURGE", "true".into()));
+    let w = sink_world_with(extra).await;
+    let sink = w.state.audit_sink.clone().unwrap();
+
+    // Seed a no-reveal secret, a no-reveal certificate, and a deleted secret.
+    w.kv.state.put_with("locked-secret", "SuperSecret-1", |v| {
+        v.tags.insert("keyring-reveal".into(), "none".into());
+    });
+    w.kv.state.put("plain-secret", "OpenSecret-1");
+    w.kv.state.put("doomed-secret", "OldSecret-1");
+    w.kv.state.soft_delete("doomed-secret");
+    w.kv.state.add_cert_version(
+        "locked-cert",
+        support::pem_first_cert(support::TEST_CERT_PEM),
+        support::certs::default_policy(true, false),
+        |c| {
+            c.tags.insert("keyring-reveal".into(), "none".into());
+        },
+    );
+
+    let (_, sec_edit) = w.page("/v/kv-test/secrets/locked-secret/edit").await;
+    let sec_ver = support::hidden_value(&sec_edit, "version").unwrap();
+    let sec_upd = support::hidden_value(&sec_edit, "updated").unwrap();
+    let (_, cert_edit) = w.page("/v/kv-test/certificates/locked-cert/details").await;
+    let cert_ver = support::hidden_value(&cert_edit, "version").unwrap();
+    let cert_upd = support::hidden_value(&cert_edit, "updated").unwrap();
+    let (_, plain_edit) = w.page("/v/kv-test/secrets/plain-secret/edit").await;
+    let plain_ver = support::hidden_value(&plain_edit, "version").unwrap();
+    let plain_upd = support::hidden_value(&plain_edit, "updated").unwrap();
+    let (_, purge_pg) = w
+        .page("/v/kv-test/secrets/-/deleted/doomed-secret/purge")
+        .await;
+    let purge_seen = support::hidden_value(&purge_pg, "seen").unwrap();
+
+    // Degrade the audit sink.
+    *ingest.state.always.lock().unwrap() = Some(503);
+    sink.enqueue(&event(42));
+    until("degraded", || sink.degraded()).await;
+
+    // 1. Loosening reveal limit via secret Edit details -> 503, tag unchanged.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/locked-secret/edit",
+            &[
+                ("version", &sec_ver),
+                ("updated", &sec_upd),
+                ("reveal", ""),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Auditing is unavailable")
+    );
+    assert_eq!(
+        w.kv.state
+            .current("locked-secret")
+            .unwrap()
+            .tags
+            .get("keyring-reveal")
+            .map(String::as_str),
+        Some("none")
+    );
+
+    // 2. Loosening reveal limit via secret Set a new value -> 503, not written.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/locked-secret/value",
+            &[
+                ("version", &sec_ver),
+                ("updated", &sec_upd),
+                ("value", "ShouldNotBeWritten"),
+                ("reveal", ""),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Auditing is unavailable")
+    );
+    assert_eq!(
+        w.kv.state.current("locked-secret").unwrap().value,
+        "SuperSecret-1"
+    );
+
+    // 3. Loosening reveal limit via certificate Edit details -> 503, tag unchanged.
+    let res = w
+        .post(
+            "/v/kv-test/certificates/locked-cert/details",
+            &[
+                ("version", &cert_ver),
+                ("updated", &cert_upd),
+                ("reveal", ""),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Auditing is unavailable")
+    );
+    assert_eq!(
+        w.kv.state
+            .certs
+            .lock()
+            .unwrap()
+            .get("locked-cert")
+            .and_then(|c| c.versions.last())
+            .unwrap()
+            .tags
+            .get("keyring-reveal")
+            .map(String::as_str),
+        Some("none")
+    );
+
+    // 4. Permanent purge of a deleted secret -> 503, deleted secret remains.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/deleted/doomed-secret/purge",
+            &[("confirm_name", "doomed-secret"), ("seen", &purge_seen)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        support::body_text(res)
+            .await
+            .contains("Auditing is unavailable")
+    );
+    assert!(
+        w.kv.state
+            .deleted
+            .lock()
+            .unwrap()
+            .contains_key("doomed-secret")
+    );
+
+    // 5. Tightening a reveal limit (open -> none) still goes ahead while degraded.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/plain-secret/edit",
+            &[
+                ("version", &plain_ver),
+                ("updated", &plain_upd),
+                ("reveal", "none"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        w.kv.state
+            .current("plain-secret")
+            .unwrap()
+            .tags
+            .get("keyring-reveal")
+            .map(String::as_str),
+        Some("none")
+    );
+
+    // 6. Once the audit sink recovers, loosening and purging succeed again.
+    *ingest.state.always.lock().unwrap() = None;
+    until("recovered", || !sink.degraded()).await;
+    let res = w
+        .post(
+            "/v/kv-test/secrets/locked-secret/edit",
+            &[
+                ("version", &sec_ver),
+                ("updated", &sec_upd),
+                ("reveal", ""),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert!(
+        !w.kv
+            .state
+            .current("locked-secret")
+            .unwrap()
+            .tags
+            .contains_key("keyring-reveal")
+    );
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/deleted/doomed-secret/purge",
+            &[("confirm_name", "doomed-secret"), ("seen", &purge_seen)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert!(
+        !w.kv
+            .state
+            .deleted
+            .lock()
+            .unwrap()
+            .contains_key("doomed-secret")
+    );
+
+    sink.shutdown().await;
+    let refused: Vec<Value> = ingest
+        .state
+        .rows()
+        .into_iter()
+        .filter(|r| r["ReasonCode"] == "audit_unavailable")
+        .collect();
+    assert_eq!(
+        refused.len(),
+        4,
+        "all 4 audit-unavailable refusals recorded"
+    );
+}

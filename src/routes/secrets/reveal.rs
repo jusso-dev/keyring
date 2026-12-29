@@ -152,6 +152,17 @@ impl RevealedPage {
         }
     }
 
+    /// True when the revealed value (or a single-line typed field) starts or
+    /// ends with a space, tab, or line break.
+    fn has_edge_whitespace(&self) -> bool {
+        match &self.shown {
+            Shown::Typed { fields, .. } => fields.iter().any(|f| {
+                !f.multiline && crate::routes::secrets::form::has_edge_whitespace(f.value.expose())
+            }),
+            _ => crate::routes::secrets::form::plain_has_edge_whitespace(self.value.expose()),
+        }
+    }
+
     fn type_label(&self) -> &'static str {
         match &self.shown {
             Shown::Typed { kind, .. } => kind.label(),

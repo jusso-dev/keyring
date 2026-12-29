@@ -48,7 +48,7 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 | `KEYRING_LOG_LEVEL` | `info` | Captures every request summary and every audit event without noisy debug chatter; audit events still write at every level |
 | `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count: `1` on App Service or Container Apps, `2` with Front Door or Application Gateway in front of either, `1` for a VM behind one | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
 | `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM` | Configured via `infra/modules/audit-sink.bicep` | Streams all 47 audit actions directly into typed `KeyringAudit_CL` columns via Managed Identity |
-| `KEYRING_AUDIT_REQUIRED` | `true` | Fails closed on secret reveals, copies, shares and private key downloads if the audit sink is degraded for more than 60 seconds |
+| `KEYRING_AUDIT_REQUIRED` | `true` | Fails closed on secret reveals, copies, shares, revokes, private key downloads, reveal-limit loosening and permanent deletes if the audit sink is degraded for more than 60 seconds |
 | `KEYRING_REQUIRE_REASON` | `reveal` (or `all` for strict change control) | Records free-text justification (`Reason`) and validated ticket (`Ticket`) on every sensitive audit row |
 | `KEYRING_REASON_TICKET_PATTERN` | Organisation regex (for example `^(CHG\|INC)[0-9]{6,8}$`) | Enables automated Sentinel correlation against ITSM change/incident records |
 | `KEYRING_NOTIFY_AUDIT_RECIPIENTS` | `false` (default) unless SOC explicitly requires recipient emails | Keeps personal email addresses out of audit logs unless required by policy |

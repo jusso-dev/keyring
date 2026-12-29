@@ -1158,6 +1158,8 @@ struct ResultsPage {
     failed: usize,
     /// Vaults that may or may not have been written.
     unknown: usize,
+    /// True when at least one written value started or ended with whitespace.
+    edge_whitespace: bool,
     compare_url: String,
     /// The form with the vaults that failed and nothing typed, when this one
     /// is spent.
@@ -1798,6 +1800,7 @@ async fn check_and_write(
     let mut written = 0usize;
     let mut tried = 0usize;
     let mut all_denied = true;
+    let mut edge_whitespace = false;
 
     for ev in sel.selected.iter().take(MAX_COMPARE_VAULTS) {
         let vault_name = &ev.vault.name;
@@ -1816,6 +1819,7 @@ async fn check_and_write(
             rows.push(row);
             continue;
         };
+        let value_edge_ws = crate::routes::secrets::form::has_edge_whitespace(value.expose());
         let saw = saw_by_vault
             .remove(&vault_name.to_ascii_lowercase())
             .unwrap_or(Saw::Nothing);
@@ -1854,6 +1858,7 @@ async fn check_and_write(
         (row.status, row.why) = match ran {
             Ok(Ok(Wrote::Version { version, existed })) => {
                 written += 1;
+                edge_whitespace |= value_edge_ws;
                 row.version = version;
                 let status = if existed {
                     EnvWriteStatus::NewVersion
@@ -1925,6 +1930,7 @@ async fn check_and_write(
             written,
             failed,
             unknown,
+            edge_whitespace,
             compare_url,
             again_url,
         })

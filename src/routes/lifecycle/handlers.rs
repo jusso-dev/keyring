@@ -347,6 +347,7 @@ pub(crate) async fn purge<L: Lifecycle>(
         view.error = mistyped;
         return Ok(super::confirm_page(shell, view));
     }
+    let shell = crate::routes::audit_gate::require_audit(&state, shell)?;
     let shell = purge_step_up::<L>(&state, &session, shell, &vault, &name)?;
     let check = L::KIND.deleted_list_url(&vault);
     let guard =

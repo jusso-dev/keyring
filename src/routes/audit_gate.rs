@@ -1,7 +1,7 @@
-//! `KEYRING_AUDIT_REQUIRED`: refuse reveals, copies, shares and private key
-//! downloads while the audit sink is degraded, for organisations where an
-//! unrecorded read isn't acceptable. A rollback goes ahead: it shows the old
-//! value to nobody.
+//! `KEYRING_AUDIT_REQUIRED`: refuse reveals, copies, shares, private key
+//! downloads, reveal-limit loosening and permanent deletes while the audit
+//! sink is degraded, for organisations where an unrecorded sensitive action
+//! isn't acceptable. A rollback goes ahead: it shows the old value to nobody.
 
 use axum::http::StatusCode;
 
@@ -49,7 +49,7 @@ fn unavailable(shell: Shell) -> Halt {
         Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Auditing is unavailable",
-            "Keyring can't send its audit records right now, and this deployment doesn't allow showing, copying or sharing a secret, or downloading a private key, without one. Nothing was read or changed. Try again in a few minutes, and if it keeps happening, let whoever runs Keyring know.",
+            "Keyring can't send its audit records right now, and this deployment doesn't allow showing, copying or sharing a secret, downloading a private key, loosening a reveal limit, or permanently deleting an item without one. Nothing was read or changed. Try again in a few minutes, and if it keeps happening, let whoever runs Keyring know.",
         ),
     )
     .into()

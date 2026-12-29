@@ -211,6 +211,7 @@ pub(crate) fn loosening(
     if reveal_limit::of(new) >= reveal_limit::of(current) {
         return Ok((shell, FieldErrors::new()));
     }
+    let shell = crate::routes::audit_gate::require_audit(state, shell)?;
     let shell = crate::routes::step_up::require(state, &session.0, shell, back, back)?;
     let policy = &state.config.reason;
     let mut errors = FieldErrors::new();

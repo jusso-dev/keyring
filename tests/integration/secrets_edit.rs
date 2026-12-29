@@ -1287,3 +1287,148 @@ async fn a_setting_that_has_to_wait_keeps_what_was_picked() {
         crate::accessibility::page_basics(&html, &path);
     }
 }
+
+/// Pasting a secret with a stray leading/trailing space or trailing newline
+/// saves the exact bytes (never silently altering the secret) and warns the
+/// person both after saving and on the reveal page (unless copy-only).
+#[tokio::test]
+async fn edge_whitespace_is_flagged_on_save_and_reveal_without_stripping() {
+    let w = support::world().await;
+
+    // 1. Clean secret on Create: no whitespace warning.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[
+                ("name", "clean-secret"),
+                ("value", "exact-val"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let detail = w.landed(res).await;
+    assert!(detail.contains("Created clean-secret."));
+    assert!(!detail.contains("starts or ends with a space or line break"));
+
+    // 2. Create with stray trailing space: saved byte-for-byte, warned in flash & reveal.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[
+                ("name", "padded-secret"),
+                ("value", " pasted-val \n"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        w.kv.state.current("padded-secret").unwrap().value,
+        " pasted-val \n"
+    );
+    let detail = w.landed(res).await;
+    assert!(detail.contains("Note: this value starts or ends with a space or line break."));
+    assert!(!detail.contains("pasted-val"));
+
+    let rev = w.post("/v/kv-test/secrets/padded-secret/reveal", &[]).await;
+    assert_eq!(rev.status(), StatusCode::OK);
+    let rev_html = body_text(rev).await;
+    assert!(rev_html.contains("This value starts or ends with a space or line break."));
+
+    // 3. Set a new value with stray trailing newline: warned in flash.
+    let (ver, upd) = edit_stamp(&w, "clean-secret").await;
+    let res = w
+        .post(
+            "/v/kv-test/secrets/clean-secret/value",
+            &[
+                ("version", &ver),
+                ("updated", &upd),
+                ("value", "rotated-val\n"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        w.kv.state.current("clean-secret").unwrap().value,
+        "rotated-val\n"
+    );
+    let detail = w.landed(res).await;
+    assert!(detail.contains("Note: this value starts or ends with a space or line break."));
+
+    // 4. Copy-only secret: never shows the whitespace notice on screen.
+    w.kv.state.put_with("copy-only-ws", " hidden-ws ", |v| {
+        v.tags.insert("keyring-reveal".into(), "copy-only".into());
+    });
+    let rev = w.post("/v/kv-test/secrets/copy-only-ws/reveal", &[]).await;
+    assert_eq!(rev.status(), StatusCode::OK);
+    let rev_html = body_text(rev).await;
+    assert!(!rev_html.contains("This value starts or ends with a space or line break."));
+
+    // 5. SSH private key with normal trailing newline does NOT false-alarm.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[
+                ("name", "deploy-ssh-key"),
+                ("secret_type", "ssh-key"),
+                ("host", "git.example"),
+                ("username", "deploy"),
+                (
+                    "private_key",
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+                ),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let detail = w.landed(res).await;
+    assert!(!detail.contains("starts or ends with a space or line break"));
+
+    // 6. Plain multi-line PEM with a single trailing newline does NOT false-alarm
+    // on save or reveal, while a leading space or trailing blank line DOES warn.
+    let res = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[
+                ("name", "plain-pem"),
+                ("content_type", "application/x-pem-file"),
+                (
+                    "value",
+                    "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n",
+                ),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let detail = w.landed(res).await;
+    assert!(!detail.contains("starts or ends with a space or line break"));
+    let rev = w.post("/v/kv-test/secrets/plain-pem/reveal", &[]).await;
+    assert_eq!(rev.status(), StatusCode::OK);
+    assert!(
+        !body_text(rev)
+            .await
+            .contains("This value starts or ends with a space or line break.")
+    );
+
+    for (name, val) in [
+        ("multiline-leading-space", " line1\nline2\n"),
+        ("multiline-blank-tail", "line1\nline2\n\n"),
+    ] {
+        let res = w
+            .post(
+                "/v/kv-test/secrets/-/new",
+                &[("name", name), ("value", val), ("enabled", "1")],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{name}");
+        let detail = w.landed(res).await;
+        assert!(
+            detail.contains("Note: this value starts or ends with a space or line break."),
+            "{name}: {detail}"
+        );
+    }
+}

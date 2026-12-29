@@ -504,6 +504,44 @@ pub(crate) fn normalise_newlines(v: &str) -> String {
     v.replace("\r\n", "\n")
 }
 
+/// True when `v` starts or ends with a space, tab, or line break — a common
+/// paste mistake that silently breaks applications.
+pub(crate) fn has_edge_whitespace(v: &str) -> bool {
+    v.starts_with([' ', '\t', '\n', '\r']) || v.ends_with([' ', '\t', '\n', '\r'])
+}
+
+/// True when a plain secret value has leading or trailing whitespace worth
+/// flagging. Allows a single trailing line break (`\n` or `\r\n`) on
+/// multi-line values such as PEM files, `.env` blocks, or formatted JSON,
+/// while still flagging any leading whitespace, any trailing space/tab/CR,
+/// a trailing line break on a single-line value, or trailing blank lines.
+pub(crate) fn plain_has_edge_whitespace(v: &str) -> bool {
+    if v.starts_with([' ', '\t', '\n', '\r']) || v.ends_with([' ', '\t', '\r']) {
+        return true;
+    }
+    if let Some(rest) = v.strip_suffix("\r\n").or_else(|| v.strip_suffix('\n')) {
+        return !rest.contains('\n') || rest.ends_with(['\n', '\r']);
+    }
+    false
+}
+
+/// True when a saved secret value has leading or trailing whitespace worth
+/// flagging to the person who saved or revealed it. For structured Keyring
+/// secret types, only single-line fields (such as passwords, usernames, API
+/// keys and hosts) are checked so a PEM private key's normal trailing newline
+/// does not raise a false warning; plain values use [`plain_has_edge_whitespace`].
+pub(crate) fn value_has_edge_whitespace(content_type: Option<&str>, value: &Secret) -> bool {
+    match classify(content_type) {
+        ContentKind::Typed(kind) => match TypedValue::decode(kind, value) {
+            Ok(typed) => typed
+                .fields()
+                .any(|(f, v)| !f.multiline && has_edge_whitespace(v.expose())),
+            Err(_) => plain_has_edge_whitespace(value.expose()),
+        },
+        _ => plain_has_edge_whitespace(value.expose()),
+    }
+}
+
 /// Check a create form. Gives the name and a body that sets a value. The
 /// type is the one posted in `secret_type`, and is what the secret is
 /// saved and shown as, so the password policy follows it.

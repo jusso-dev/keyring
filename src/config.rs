@@ -26,7 +26,8 @@ pub struct Config {
     pub write_lock_account: Option<String>,
     /// Where Keyring's own audit events are also sent, if anywhere.
     pub audit_sink: Option<AuditSinkSettings>,
-    /// `KEYRING_AUDIT_REQUIRED`: refuse reveals and private key downloads
+    /// `KEYRING_AUDIT_REQUIRED`: refuse reveals, private key downloads,
+    /// copies, shares, revokes, reveal-limit loosening and permanent deletes
     /// while the audit sink is degraded.
     pub audit_required: bool,
     /// `KEYRING_AUDIT_WORKSPACE_ID`: the ARM resource ID of the Log

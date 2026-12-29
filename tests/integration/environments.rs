@@ -2218,3 +2218,52 @@ async fn values_lost_to_an_error_are_said_to_be() {
     assert!(html.contains(says), "{html}");
     assert!(!html.contains("for-prod"), "{html}");
 }
+
+/// Pasting a value with stray leading or trailing whitespace into Set across
+/// environments keeps the exact bytes and notes it on the results page without
+/// echoing any value.
+#[tokio::test]
+async fn edge_whitespace_is_noted_on_set_across_environments_results() {
+    let w = multi_world(&[]).await;
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    let notice = "Note: one or more saved values start or end with a space or line break.";
+
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", vaults),
+                ("name", "clean-env-secret"),
+                ("env-vault-1", "kv-payments-dev"),
+                ("env-val-1", "dev-clean"),
+                ("env-vault-2", "kv-payments-prod"),
+                ("env-val-2", "prod-clean"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains(notice), "{html}");
+
+    let (status, html) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", vaults),
+                ("name", "padded-env-secret"),
+                ("env-vault-1", "kv-payments-dev"),
+                ("env-val-1", "dev-clean"),
+                ("env-vault-2", "kv-payments-prod"),
+                ("env-val-2", "prod-padded \n"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains(notice), "{html}");
+    assert!(!html.contains("prod-padded"), "{html}");
+    assert_eq!(
+        w.prod.current("padded-env-secret").unwrap().value,
+        "prod-padded \n"
+    );
+}

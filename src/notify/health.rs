@@ -472,7 +472,7 @@ impl HealthWatch {
                 Notice::plain("Keyring's audit sink is failing")
                     .footer(HEALTH_FOOTER)
                     .line("Keyring hasn't been able to send its audit events to Log Analytics for over five minutes. They are still written to standard output, and are queued to be sent while there is room.")
-                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals, private key downloads, copies to another vault, shares and revokes are refused until it recovers.")
+                    .line("Check that Keyring's managed identity still has Monitoring Metrics Publisher on the data collection rule, and that the ingestion endpoint can be reached. /healthz/audit shows the current state. With KEYRING_AUDIT_REQUIRED on, reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes are refused until it recovers.")
                     .line("You will get one more email when it recovers.")
                     .fact("Dropped so far", dropped.to_string())
                     .fact("Waiting to be sent", h.queued.to_string())

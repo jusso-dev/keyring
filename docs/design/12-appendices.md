@@ -36,7 +36,7 @@ Every environment variable Keyring reads, from `src/config.rs`. A test in `tests
 | `KEYRING_AUDIT_INGESTION_ENDPOINT` | None | Audit sink: `https://<rule>.<region>.ingest.monitor.azure.com`. Needs the managed identity and `KEYRING_AUDIT_DCR_ID` |
 | `KEYRING_AUDIT_DCR_ID` | None | The rule's immutable ID, `dcr-` and 32 hex digits |
 | `KEYRING_AUDIT_STREAM` | `Custom-KeyringAudit_CL` | The rule's stream |
-| `KEYRING_AUDIT_REQUIRED` | Off | `true` refuses reveals, private key downloads, copies to another vault, shares and revokes while the sink is degraded |
+| `KEYRING_AUDIT_REQUIRED` | Off | `true` refuses reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes while the sink is degraded |
 | `KEYRING_AUDIT_WORKSPACE_ID` | None | Workspace ARM ID holding `KeyringAudit_CL`, for the Keyring activity view (read as the person) |
 | `KEYRING_NOTIFY_ACS_ENDPOINT` | None (email off) | `https://<resource>[.<geography>].communication.azure.com`. Needs the managed identity and `KEYRING_NOTIFY_SENDER`. Every other `KEYRING_NOTIFY_*` setting is refused without it |
 | `KEYRING_NOTIFY_SENDER` | None | `DoNotReply@<verified domain>`, one plain address |
