@@ -1432,3 +1432,47 @@ async fn edge_whitespace_is_flagged_on_save_and_reveal_without_stripping() {
         );
     }
 }
+
+/// The form fills in the date there is, so replacing a secret that is about to
+/// run out would leave the new value to run out too, with nothing said.
+#[tokio::test]
+async fn a_new_value_that_takes_a_near_expiry_says_so() {
+    let w = support::world().await;
+    let day = 86_400;
+    let n = keyring::azure::secrets::now_ts();
+    let exp = (n / day + 2) * day + day - 1;
+    w.kv.state
+        .put_with("db-password", "x", |v| v.exp = Some(exp));
+    let shown = keyring::dates::iso_date(exp);
+    let said = format!(
+        "The value it has now expires on {}. The new one gets the same date",
+        keyring::dates::format_datetime(exp)
+    );
+    let (_, html) = w.page("/v/kv-test/secrets/db-password/value").await;
+    assert!(html.contains(&said), "{html}");
+    let (_, html) = w.page("/v/kv-test/secrets/db-password/edit").await;
+    assert!(!html.contains("The new one gets the same date"));
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/value",
+            &[("value", "y"), ("expires", &shown), ("enabled", "on")],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let html = w.landed(res).await;
+    let warned = format!(
+        "It expires in 2 days, on {}.",
+        keyring::dates::format_date(exp)
+    );
+    assert!(html.contains(&warned), "{html}");
+    // Far enough off, neither says anything.
+    let far = keyring::dates::iso_date(n + 200 * day);
+    let res = w
+        .post(
+            "/v/kv-test/secrets/db-password/value",
+            &[("value", "z"), ("expires", &far), ("enabled", "on")],
+        )
+        .await;
+    let html = w.landed(res).await;
+    assert!(!html.contains("It expires in"), "{html}");
+}

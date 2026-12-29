@@ -892,3 +892,122 @@ async fn an_item_of_many_waits_longer_when_key_vault_is_busy() {
     let left = std::mem::take(&mut *w.kv.state.throttle_next.lock().unwrap());
     assert!(left > 80, "{left}");
 }
+
+/// The CSV inside a page's "download" link.
+fn kept(html: &str) -> Option<String> {
+    let at = html.split("href=\"data:text/csv;charset=utf-8,").nth(1)?;
+    let encoded = &at[..at.find('"').unwrap()];
+    let form = format!("v={}", encoded.replace('+', "%2B"));
+    let mut pairs = url::form_urlencoded::parse(form.as_bytes());
+    Some(pairs.next()?.1.into_owned())
+}
+
+/// Key Vault keeps no earlier tags, so what a bulk change replaces is named
+/// before it is confirmed and after, and is there to download: a mistake can
+/// be put right. So it is for one whose answer never came, which may have
+/// been changed.
+#[tokio::test]
+async fn what_a_bulk_change_replaces_is_named_and_kept() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    for (n, owner) in [("one", "alex@example.com"), ("two", "=sam@example.com")] {
+        s.put_with(n, VALUE, |v| {
+            v.tags.insert("owner".into(), owner.into());
+        });
+    }
+    s.put("three", VALUE);
+    let mut f = items(&["one", "two", "three"]);
+    f.push(("op", "owner_set"));
+    f.push(("owner", "kim@example.com"));
+    let (status, review) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+    assert_eq!(status, StatusCode::OK, "{review}");
+    assert!(
+        review.contains("Replaces its owner, alex@example.com."),
+        "{review}"
+    );
+    let file = "name,field,was\r\none,owner,alex@example.com\r\ntwo,owner,'=sam@example.com\r\nthree,owner,\r\n";
+    assert_eq!(kept(&review).as_deref(), Some(file), "{review}");
+
+    s.fail_each.lock().unwrap().push((
+        Method::PATCH,
+        "/secrets/two/".into(),
+        500,
+        "InternalServerError",
+    ));
+    s.fail_each.lock().unwrap().push((
+        Method::PATCH,
+        "/secrets/three/".into(),
+        403,
+        "ForbiddenByRbac",
+    ));
+    let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk/apply", &f).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains("Replaces its owner, alex@example.com."),
+        "{html}"
+    );
+    assert!(html.contains(">Unknown</span>"), "{html}");
+    // The one that Azure refused wasn't changed, so isn't in the file.
+    assert_eq!(
+        kept(&html).as_deref(),
+        Some("name,field,was\r\none,owner,alex@example.com\r\ntwo,owner,'=sam@example.com\r\n"),
+        "{html}"
+    );
+}
+
+/// Every change that takes something away says what, in the words and the file.
+#[tokio::test]
+async fn each_kind_of_change_keeps_what_was_there() {
+    let w = support::world().await;
+    w.kv.state.put_with("one", VALUE, |v| {
+        v.tags
+            .insert("description".into(), "Used by <billing>,\nnightly".into());
+        v.tags
+            .insert("notify".into(), "a@example.com,b@example.com".into());
+        v.tags.insert("team".into(), "pay".into());
+        v.exp = Some(1_900_000_000);
+    });
+    for (op, extra, said, row) in [
+        (
+            "description_set",
+            vec![("description", "new")],
+            "which was “Used by &#60;billing&#62;,\nnightly”.",
+            "one,description,\"Used by <billing>,\nnightly\"\r\n",
+        ),
+        (
+            "description_remove",
+            vec![],
+            "Removes its description, “Used by",
+            "one,description,\"Used by <billing>,\nnightly\"\r\n",
+        ),
+        (
+            "notify_remove",
+            vec![],
+            "Removes its notify list, a@example.com,b@example.com.",
+            "one,notify,\"a@example.com,b@example.com\"\r\n",
+        ),
+        (
+            "tag_set",
+            vec![("tag_name", "team"), ("tag_value", "ops")],
+            "Changes team from pay to ops.",
+            "one,tag team,pay\r\n",
+        ),
+        (
+            "expiry",
+            vec![("expires", "2090-01-01")],
+            "Changes expiry from 17 Mar 2030",
+            "one,expires,\"17 Mar 2030, 17:46 UTC\"\r\n",
+        ),
+        ("disable", vec![], "Disables it.", "one,enabled,yes\r\n"),
+    ] {
+        let mut f = items(&["one"]);
+        f.push(("op", op));
+        f.extend(extra);
+        let (status, html) = post(&w, "/v/kv-test/secrets/-/bulk", &f).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {html}");
+        assert!(html.contains(said), "{op}: {html}");
+        let file = kept(&html).unwrap_or_default();
+        assert_eq!(file, format!("name,field,was\r\n{row}"), "{op}");
+    }
+    assert_eq!(patches(&w), 0);
+}

@@ -20,7 +20,8 @@
 //! [`ItemEvents`], as an import does. Delete and purge are never offered
 //! in bulk: one at a time is a feature there.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use askama::Template;
 use axum::body::Bytes;
@@ -38,6 +39,7 @@ use crate::azure::secrets::{
     Attributes, DateChange, SecretsApi, Timestamp, UpdateAttributes, UpdateProperties, now_ts,
 };
 use crate::azure::write_lock::NoClaim;
+use crate::csv::CsvWriter;
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::batch::{self, Deadlines, Failure, Ran};
@@ -381,6 +383,52 @@ pub(crate) enum Plan {
     Blocked(Blocked, String),
 }
 
+/// What `op` changes on `cur`, and what is there now, empty if nothing is.
+fn before(op: &Op, cur: &Current) -> (String, String) {
+    let tag = |field: &str, name: &str| {
+        let was = cur.tags.get(name).cloned().unwrap_or_default();
+        (field.to_owned(), was)
+    };
+    match op {
+        Op::SetTag(k, _) | Op::RemoveTag(k) => tag(&format!("tag {k}"), k),
+        Op::SetNote(_) | Op::RemoveNote => tag("description", crate::description::TAG),
+        Op::SetOwner(_) | Op::RemoveOwner => tag("owner", crate::owner::OWNER_TAG),
+        Op::SetNotify(_) | Op::RemoveNotify => tag("notify", crate::owner::NOTIFY_TAG),
+        Op::Expiry(_) => (
+            "expires".to_owned(),
+            cur.expires.map(dates::format_datetime).unwrap_or_default(),
+        ),
+        Op::Enable | Op::Disable => (
+            "enabled".to_owned(),
+            if cur.enabled { "yes" } else { "no" }.to_owned(),
+        ),
+    }
+}
+
+/// A CSV of each item's name and what was there, as a link that holds the
+/// file itself: Keyring keeps nothing, and works without the script.
+fn before_csv<'a>(rows: impl Iterator<Item = (&'a str, &'a (String, String))>) -> String {
+    let mut csv = CsvWriter::with_header("name,field,was\r\n", 4096);
+    let mut any = false;
+    for (name, (field, was)) in rows {
+        csv.field(name);
+        csv.field(field);
+        csv.field(was);
+        csv.end_row();
+        any = true;
+    }
+    if !any {
+        return String::new();
+    }
+    let bytes = csv.into_string();
+    let encoded: String = url::form_urlencoded::byte_serialize(bytes.as_bytes()).collect();
+    // A space, which a form sends as `+`, is `%20` in a link to a file.
+    format!(
+        "data:text/csv;charset=utf-8,{}",
+        encoded.replace('+', "%20")
+    )
+}
+
 /// Work out the change for one item. Pure, so the review page and the
 /// apply step agree, and so it is easy to test.
 pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
@@ -427,23 +475,23 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
                 Ok(tags) => body.tags = Some(tags),
                 Err(m) => return Plan::Blocked(Blocked::TooManyTags, m),
             }
-            if old.is_some() {
-                "Replaces its description.".into()
-            } else {
-                "Adds the description.".into()
+            match old {
+                Some(o) => format!("Replaces its description, which was “{o}”."),
+                None => "Adds the description.".into(),
             }
         }
         Op::RemoveNote => {
-            if !cur.tags.contains_key(crate::description::TAG) {
+            let Some(old) = cur.tags.get(crate::description::TAG) else {
                 return Plan::NoChange("Has no description.".into());
-            }
+            };
+            let words = format!("Removes its description, “{old}”.");
             let mut tags = cur.tags.clone();
             tags.remove(crate::description::TAG);
             body.tags = Some(tags);
-            "Removes its description.".into()
+            words
         }
-        // The review never quotes an address: the page heading says the
-        // change, and each row only whether it adds or replaces.
+        // Key Vault keeps no earlier tags, so each row names what goes: it is
+        // the only place to find it again. The new one is in the heading.
         Op::SetOwner(v) | Op::SetNotify(v) => {
             let (tag, noun) = match op {
                 Op::SetOwner(_) => (crate::owner::OWNER_TAG, "owner"),
@@ -457,10 +505,9 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
                 Ok(tags) => body.tags = Some(tags),
                 Err(m) => return Plan::Blocked(Blocked::TooManyTags, m),
             }
-            if old.is_some() {
-                format!("Replaces its {noun}.")
-            } else {
-                format!("Adds the {noun}.")
+            match old {
+                Some(o) => format!("Replaces its {noun}, {o}."),
+                None => format!("Adds the {noun}."),
             }
         }
         Op::RemoveOwner | Op::RemoveNotify => {
@@ -468,13 +515,14 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
                 Op::RemoveOwner => (crate::owner::OWNER_TAG, "owner"),
                 _ => (crate::owner::NOTIFY_TAG, "notify list"),
             };
-            if !cur.tags.contains_key(tag) {
+            let Some(old) = cur.tags.get(tag) else {
                 return Plan::NoChange(format!("Has no {noun}."));
-            }
+            };
+            let words = format!("Removes its {noun}, {old}.");
             let mut tags = cur.tags.clone();
             tags.remove(tag);
             body.tags = Some(tags);
-            format!("Removes its {noun}.")
+            words
         }
         Op::RemoveTag(k) => {
             let Some(old) = cur.tags.get(k) else {
@@ -879,6 +927,8 @@ struct ReviewPage {
     /// hidden fields.
     changing: Vec<(String, String)>,
     disable: bool,
+    /// [`before_csv`] of what will change.
+    before: String,
     op: String,
     tag_name: String,
     tag_value: String,
@@ -939,6 +989,7 @@ pub(crate) async fn review<K: Which>(
         .collect();
     let mut rows = Vec::with_capacity(names.len());
     let mut changing = Vec::new();
+    let mut befores = Vec::new();
     for name in names {
         let found = by_name
             .get(&name.to_ascii_lowercase())
@@ -952,6 +1003,7 @@ pub(crate) async fn review<K: Which>(
             Some(cur) => match plan(kind, &op, cur) {
                 Plan::Change(why, _) => {
                     changing.push((cur.name.clone(), stamp(&op, cur)));
+                    befores.push((cur.name.clone(), before(&op, cur)));
                     ReviewRow {
                         name: cur.name.clone(),
                         kind: RowKind::Change,
@@ -972,6 +1024,7 @@ pub(crate) async fn review<K: Which>(
         };
         rows.push(row);
     }
+    let kept = before_csv(befores.iter().map(|(n, b)| (n.as_str(), b)));
     let page = render(&ReviewPage {
         shell,
         once: once_id(&session, ""),
@@ -981,6 +1034,7 @@ pub(crate) async fn review<K: Which>(
         rows,
         changing,
         disable: op == Op::Disable,
+        before: kept,
         op: p.op,
         tag_name: p.tag_name,
         tag_value: p.tag_value,
@@ -1027,6 +1081,8 @@ struct ResultsPage {
     not_changed: usize,
     /// Items that may or may not have been changed.
     unknown: usize,
+    /// [`before_csv`] of what did change, or may have.
+    before: String,
     back: String,
 }
 
@@ -1077,6 +1133,9 @@ pub(crate) async fn apply<K: Which>(
 
     let api = Vault::new(&state, &session, &vault);
     let work_op = op.clone();
+    // What each item had when it was sent, whatever became of the change.
+    let sent = Arc::new(Mutex::new(HashMap::new()));
+    let keep = sent.clone();
     let items: Vec<(String, (String, Option<String>))> = names
         .iter()
         .map(|n| (n.clone(), (n.clone(), p.seen_of(n).cloned())))
@@ -1089,6 +1148,7 @@ pub(crate) async fn apply<K: Which>(
         move |(name, seen): (String, Option<String>)| {
             let api = api.clone();
             let op = work_op.clone();
+            let keep = keep.clone();
             async move {
                 // A secret with no versions comes back as a 404 that no
                 // call sent, so say so in the item's event.
@@ -1111,6 +1171,7 @@ pub(crate) async fn apply<K: Which>(
                         Ok(Worked::Blocked(CHANGED_SINCE.into()))
                     }
                     Plan::Change(words, body) => {
+                        crate::lock(&keep).insert(name.clone(), before(&op, &cur));
                         guard
                             .write(api.write(kind, &cur, body))
                             .await
@@ -1178,6 +1239,14 @@ pub(crate) async fn apply<K: Which>(
         audit::end(outcome, code);
     }
     let not_changed = rows.len() - changed - unknown;
+    let kept = {
+        let sent = crate::lock(&sent);
+        before_csv(
+            rows.iter()
+                .filter(|r| matches!(r.done, Done::Changed | Done::Unknown))
+                .filter_map(|r| Some((r.name.as_str(), sent.get(&r.name)?))),
+        )
+    };
     Ok(no_store(
         render(&ResultsPage {
             shell,
@@ -1193,6 +1262,7 @@ pub(crate) async fn apply<K: Which>(
             changed,
             not_changed,
             unknown,
+            before: kept,
             back: p.back,
         })
         .into_response(),
@@ -1565,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_plans_merge_and_never_quote_the_address() {
+    fn owner_plans_merge_and_name_the_one_that_goes() {
         let cur = Current {
             name: "db".into(),
             tags: [("env".to_owned(), "prod".to_owned())].into(),
@@ -1587,7 +1657,7 @@ mod tests {
         let Plan::Change(why, _) = plan(Kind::Secret, &other, &owned) else {
             panic!()
         };
-        assert_eq!(why, "Replaces its owner.");
+        assert_eq!(why, "Replaces its owner, alex@example.com.");
         for (op, on, says) in [
             (Op::Enable, false, "Enables it."),
             (Op::Disable, true, "Disables it."),
@@ -1613,7 +1683,8 @@ mod tests {
         else {
             panic!()
         };
-        assert!(!why.contains('@'), "{why}");
+        // The one that goes, and not the new one, which the heading has.
+        assert_eq!(why, "Replaces its owner, alex@example.com.");
         let Plan::Change(_, body) = plan(Kind::Secret, &Op::RemoveOwner, &with) else {
             panic!()
         };

@@ -17,6 +17,9 @@
 <p class="notice notice-warn">Keyring can't tell whether {% if unknown == 1 %}1 {{ kind.noun() }} was{% else %}{{ unknown }} {{ kind.plural() }} were{% endif %} changed. Open each one marked Unknown to check before you try again.</p>
 {% endif %}
 
+{% if !before.is_empty() %}
+<p><a href="{{ before }}" download="{{ vault }}-{{ kind.plural() }}-before.csv">Download what was there (CSV)</a>. Keyring doesn't keep it: download it before you open anything below.</p>
+{% endif %}
 {% call ui::table_wrap("results-table-caption") %}
 <table>
   <caption class="visually-hidden" id="results-table-caption">What happened to each {{ kind.noun() }}</caption>
@@ -36,7 +39,7 @@
         {%- when Done::NotStarted %}<span class="badge badge-error">Not sent</span>
         {%- when Done::Unknown %}<span class="badge badge-warn">Unknown</span>
         {%- endmatch -%}
-        {% if !r.why.is_empty() %}<div class="muted small">{{ r.why }}</div>{% endif %}
+        {% if !r.why.is_empty() %}<div class="muted small note">{{ r.why }}</div>{% endif %}
       </td>
     </tr>
     {% endfor %}

@@ -11,7 +11,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::AppState;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::secrets::{SecretItem, SecretsApi, UpdateSecret, is_managed, now_ts};
+use crate::azure::secrets::{
+    EXPIRING_SOON_DAYS, SecretItem, SecretsApi, UpdateSecret, is_managed, now_ts,
+};
 use crate::dates;
 use crate::routes::assets::render;
 use crate::routes::error::{Halt, Need, PageError, PageResult, Problem};
@@ -153,6 +155,10 @@ fn updated_stamp(item: &SecretItem) -> String {
     crate::azure::secrets::edit_stamp(&item.attributes, item.tags(), item.content_type.as_deref())
 }
 
+fn expires_soon(at: i64) -> bool {
+    dates::within_days(at, now_ts(), EXPIRING_SOON_DAYS)
+}
+
 #[derive(Template)]
 #[template(path = "secrets/form.html")]
 struct FormPage {
@@ -184,14 +190,24 @@ impl FormPage {
     }
 
     /// What the date field can't show of the expiry there is: that a new value
-    /// doesn't take over one that has passed, or the time that is kept when its
-    /// day is left alone, if that isn't the end of it, as of one picked here.
+    /// doesn't take over one that has passed, that it does take one that is
+    /// near, or the time that is kept when its day is left alone, if that
+    /// isn't the end of it, as of one picked here.
     fn expires_note(&self) -> Option<String> {
         let at = self.form.expires_at?;
         let time = dates::format_datetime(at);
         if self.has_value_field() && at <= now_ts() {
             return Some(format!(
                 "The value it has now expired on {time}. Pick a date for the new one, or leave this empty for none."
+            ));
+        }
+        // Filled in, and easy to save without a look.
+        if self.mode == Mode::NewValue
+            && expires_soon(at)
+            && self.form.expires == dates::iso_date(at)
+        {
+            return Some(format!(
+                "The value it has now expires on {time}. The new one gets the same date unless you change it."
             ));
         }
         (at.rem_euclid(86_400) != 86_399)
@@ -814,6 +830,7 @@ pub(crate) async fn set_value(
         ));
     }
     let edge_ws = form::value_has_edge_whitespace(body.content_type.as_deref(), &body.value);
+    let soon = body.attributes.expires.filter(|at| expires_soon(*at));
     match guard
         .write(api(&state, &session, &vault).set(&name, &body))
         .await
@@ -821,6 +838,10 @@ pub(crate) async fn set_value(
         Ok(_) => {
             let mut msg =
                 format!("Saved a new version of {name}. The old value is still in its versions.");
+            if let Some(at) = soon {
+                let (off, day) = (dates::relative_days(at, now_ts()), dates::format_date(at));
+                msg.push_str(&format!(" It expires {off}, on {day}."));
+            }
             if edge_ws {
                 msg.push_str(" Note: this value starts or ends with a space or line break.");
             }

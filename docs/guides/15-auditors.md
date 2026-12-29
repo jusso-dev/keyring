@@ -38,6 +38,8 @@ Know the three records that come up:
 
 4. On a vault, open **Keyring activity** to see what Keyring refused before Key Vault was asked (such as a name that didn't match, purge turned off, a missing reason) and the reasons people gave. **Download CSV** keeps them.
 
+   For who saw one value, such as one that leaked: filter by **Item**, and match the version under the name (the **Version** column of the CSV) with the item's **Versions** tab. A reveal, a download and a copy each say which version they read. A rollback or a copy puts the same value under a new version, or in another item, so follow those too: a roll back names the version that it copied.
+
 ### Check Keyring against Azure
 
 5. In Keyring's own log or the `KeyringAudit_CL` table, pick an event, such as a `secret.reveal`, and note its `kv_request_id`, vault, item and time.

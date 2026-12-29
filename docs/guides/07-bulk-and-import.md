@@ -36,6 +36,8 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
    The review page lists each ticked item with **Will change**, **No change**, **Can't change** or **Not found**, and why. "Nothing has been changed yet."
 
+   Where a value is replaced or removed, the row names the one that goes. Key Vault keeps no earlier tags, so **Download what is there now (CSV)** if you may want them back.
+
    ![Reviewing a bulk change.](../images/guides/07-bulk-review.png)
 
 4. For **Disable**, type the number of items to disable in the box, as the page asks. Fill in **Reason** if your Keyring asks for one.
@@ -43,6 +45,8 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 5. Select the button that names the change, such as "Set the tag env=prod on 2 secrets".
 
    The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again.
+
+   **Download what was there (CSV)** has each item that changed, or may have, with what it had before (`name`, `field`, `was`). Keyring keeps nothing, so download it before you open an item or leave the page. To put a mistake right, tick the items that had the same value and set it again. An empty `was` means there was none. A value that a spreadsheet could read as a formula has an apostrophe in front, which you take off. An expiry date can be set again only while it is still ahead, then to the end of that day, and it can't be removed.
 
 ### Import secrets from a file
 

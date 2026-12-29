@@ -23,7 +23,7 @@ pub const TABLE: &str = "KeyringAudit_CL";
 
 /// The columns the query reads, all from `crate::audit::sink::COLUMNS`
 /// (`tests/integration/audit_keyring.rs` checks).
-pub const COLUMNS_READ: [&str; 11] = [
+pub const COLUMNS_READ: [&str; 12] = [
     "TimeGenerated",
     "Action",
     "Outcome",
@@ -35,6 +35,7 @@ pub const COLUMNS_READ: [&str; 11] = [
     "ClientIp",
     "Reason",
     "Ticket",
+    "ItemVersion",
 ];
 
 /// Filters, already checked. Build with [`KeyringQuery::new`].
@@ -139,6 +140,8 @@ pub struct KeyringEvent {
     pub client_ip: String,
     pub reason: String,
     pub ticket: String,
+    /// The version that was read or written, when the event has one.
+    pub item_version: String,
 }
 
 use super::audit::{QueryResult, QueryRows, row_text};
@@ -192,6 +195,7 @@ fn parse(result: QueryResult) -> Read {
             client_ip: get(r, 8),
             reason: get(r, 9),
             ticket: get(r, 10),
+            item_version: get(r, 11),
         })
         .collect();
     // A union gives its rows in no order.

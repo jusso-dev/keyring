@@ -90,6 +90,26 @@ async fn shows_keyring_events_read_as_the_person() {
     assert!(q.contains("\nlet events = KeyringAudit_CL\n") && q.contains("| take 500;\n"));
 }
 
+/// Who saw a value is a question about one value: after a change of secret,
+/// the version is what tells those who saw the old one from those who didn't.
+#[tokio::test]
+async fn a_reveal_says_which_version_was_seen() {
+    let w = world().await;
+    let version = "0123456789abcdef0123456789abcdef";
+    let mut seen = event("kv-test", "secret.reveal", "success");
+    seen.push(("ItemVersion", json!(version)));
+    *w.arm.state.keyring_rows.lock().unwrap() = vec![seen];
+    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    assert!(
+        rows_of(&html).contains(&format!("title=\"{version}\">version 01234567")),
+        "{html}"
+    );
+    let csv = support::body_text(w.get("/v/kv-test/audit/keyring.csv").await).await;
+    let lines: Vec<&str> = csv.lines().collect();
+    assert!(lines[0].ends_with(",Client IP,Version"), "{csv}");
+    assert!(lines[1].ends_with(&format!(",{version}")), "{csv}");
+}
+
 /// The file has what the page shows, with the reason and the ticket in columns
 /// of their own, and says what it covers.
 #[tokio::test]
@@ -120,7 +140,7 @@ async fn the_csv_has_each_event_and_says_what_it_covers() {
     assert_eq!(
         lines[1],
         format!(
-            "{start},Purge secret,secret.purge,db-password,Refused by Keyring,purge_disabled,,,203.0.113.5"
+            "{start},Purge secret,secret.purge,db-password,Refused by Keyring,purge_disabled,,,203.0.113.5,"
         )
     );
     // What a person typed can't be a formula.
@@ -132,10 +152,10 @@ async fn the_csv_has_each_event_and_says_what_it_covers() {
         lines[2].contains(",Needs approval,PendingApproval,\"'=HYPERLINK("),
         "{csv}"
     );
-    assert!(lines[2].ends_with(",INC-4,203.0.113.5"), "{csv}");
+    assert!(lines[2].ends_with(",INC-4,203.0.113.5,"), "{csv}");
     assert_eq!(
         lines[3],
-        "PERIOD,\"Keyring's own log of kv-test from 24 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, person alex\",,,,,,,,,"
+        "PERIOD,\"Keyring's own log of kv-test from 24 Nov 2026, 00:00 UTC to 1 Dec 2026, 00:00 UTC, person alex\",,,,,,,,,,"
     );
     // Each row has as many cells as the header.
     let cells = |l: &str| {

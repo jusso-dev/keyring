@@ -104,7 +104,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
     The page is headed "New value for" and the name, and says "Saving makes a new version. The current value stays in the secret's versions, so you can roll back." **Used by in the last 30 days** below the form lists what read the secret lately, which may break when the value changes.
 
-19. Type the new value (or generate one) and select **Save new version**. For a typed secret, such as a Login, type every field again, not only the one that changed: Keyring doesn't read the old ones, and a field left blank is saved blank. When the value it has now has expired, **Expires** is empty and the form says when that was: pick a date for the new one, or leave it empty for none.
+19. Type the new value (or generate one) and select **Save new version**. For a typed secret, such as a Login, type every field again, not only the one that changed: Keyring doesn't read the old ones, and a field left blank is saved blank. When the value it has now has expired, **Expires** is empty and the form says when that was: pick a date for the new one, or leave it empty for none. Otherwise **Expires** holds the date it has now, and the new value gets that date unless you change it. When the date is within 30 days, the form says so, and so does the message after you save.
 
     Keyring says "Saved a new version of" the name, and "The old value is still in its versions."
 
@@ -116,7 +116,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 21. Select **Roll back to this** on the version you want.
 
-    The page explains that Keyring copies that version's value into a new version, which becomes current, and that nothing is deleted. Only the value and content type come from the old version. The tags and dates stay as the current version has them, except an expiry date that has passed. If the secret is disabled now, the new version is too: enable it afterwards.
+    The page explains that Keyring copies that version's value into a new version, which becomes current, and that nothing is deleted. Only the value and content type come from the old version. The tags and dates stay as the current version has them, except an expiry date that has passed. The page gives the expiry date that stays, so check it when you are undoing a mistake: **Edit details** changes it afterwards. If the secret is disabled now, the new version is too: enable it afterwards.
 
 22. Select **Make a new version from** and the version.
 

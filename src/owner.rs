@@ -15,8 +15,10 @@
 //! read them, so the pages show them, escaped, and a parsed address as a
 //! `mailto:` link ([`Shown::mailto`]). They are never logged, never put in
 //! an audit event or a flash message, and never put in a URL Keyring
-//! builds: a query string, a redirect, or a filter, suggestion or pager
-//! link. A person can type `owner=<address>` into a tag filter, which puts
+//! builds that goes anywhere: a query string, a redirect, or a filter,
+//! suggestion or pager link. The one URL with them in it is the `data:`
+//! link to the CSV of what a bulk change replaces, which the browser reads
+//! by itself. A person can type `owner=<address>` into a tag filter, which puts
 //! it in their own address bar; Keyring never logs query strings. Error
 //! messages name an entry by its place ("the second address"), never by
 //! quoting it.

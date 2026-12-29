@@ -409,3 +409,36 @@ async fn an_expired_version_says_so() {
         }
     }
 }
+
+/// Undoing a mistake with a rollback keeps the dates that the mistake set, so
+/// the page names the expiry that stays and the one that doesn't come back.
+#[tokio::test]
+async fn the_rollback_page_names_the_expiry_that_it_keeps() {
+    let w = support::world().await;
+    let day = 86_400;
+    let n = keyring::azure::secrets::now_ts();
+    let (near, far) = (n + 3 * day, n + 400 * day);
+    let v1 =
+        w.kv.state
+            .put_with("db-password", "one", |v| v.exp = Some(near));
+    w.kv.state
+        .put_with("db-password", "two", |v| v.exp = Some(far));
+    let page = format!("/v/kv-test/secrets/db-password/rollback?version={v1}");
+    let (_, html) = w.page(&page).await;
+    let kept = format!(
+        "which is <strong>{}</strong>.",
+        keyring::dates::format_date(far)
+    );
+    assert!(html.contains(&kept), "{html}");
+    let left = format!(
+        ", {}, doesn&#39;t come with it.",
+        keyring::dates::format_date(near)
+    );
+    let left = left.replace("&#39;", "'");
+    assert!(html.contains(&left), "{html}");
+    // And when the mistake was to take the date off.
+    w.kv.state.put("db-password", "three");
+    let (_, html) = w.page(&page).await;
+    assert!(html.contains("expiry date (none)."), "{html}");
+    assert!(html.contains(&left), "{html}");
+}

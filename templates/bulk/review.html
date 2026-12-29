@@ -33,13 +33,17 @@
         {%- when RowKind::Blocked %}<span class="badge badge-error">Can't change</span>
         {%- when RowKind::NotFound %}<span class="badge badge-error">Not found</span>
         {%- endmatch -%}
-        <div class="muted small">{{ r.why }}</div>
+        <div class="muted small note">{{ r.why }}</div>
       </td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 {% endcall %}
+
+{% if !before.is_empty() %}
+<p><a href="{{ before }}" download="{{ vault }}-{{ kind.plural() }}-before.csv">Download what is there now (CSV)</a></p>
+{% endif %}
 
 {% if changing.is_empty() %}
 <div class="actions"><a class="button" href="{{ back }}">Back to the {{ kind.plural() }}</a></div>

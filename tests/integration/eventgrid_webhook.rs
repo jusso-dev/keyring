@@ -368,6 +368,13 @@ async fn each_of_the_six_events_is_emailed_with_no_value() {
         };
         for b in [text, html] {
             assert!(b.contains(&line), "{b}");
+            // Each kind says what to do about it, to somebody new here.
+            let step = match subject.split_once("Expiry: ").unwrap().1.split(' ').next() {
+                Some("secret") => "choose Set a new value.",
+                Some("certificate") => "choose Upload a new version.",
+                _ => "and rotate it.",
+            };
+            assert!(b.contains(step), "{b}");
             assert!(b.contains("http://localhost:3000/expiry"), "{b}");
             assert!(b.contains("http://localhost:3000/v/kv-test/"), "{b}");
             assert!(b.contains(eg::VERSION));

@@ -70,6 +70,8 @@ pub(super) struct Row {
     pub who: String,
     pub action: String,
     pub item: String,
+    /// Which value of the item it was about, or empty.
+    pub version: String,
     /// `success`, `denied`, `refused`, `failed` or empty.
     pub outcome: String,
     /// Recorded as failed, but Azure gave no clear answer, or the request
@@ -110,6 +112,7 @@ impl Row {
                 .unwrap_or_else(|| "Keyring".into()),
             action: e.action.clone(),
             item: e.item_name.clone(),
+            version: e.item_version.clone(),
             outcome: e.outcome.clone(),
             unknown: [crate::audit::OUTCOME_UNKNOWN, crate::audit::CANCELLED]
                 .contains(&e.reason_code.as_str()),
@@ -292,7 +295,7 @@ pub(super) async fn csv(
     Path(vault): Path<String>,
     Query(filter): Query<KeyringFilter>,
 ) -> PageResult {
-    const COLUMNS: usize = 11;
+    const COLUMNS: usize = 12;
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Audit, &vault)?;
     let Some(workspace) = state.config.audit_workspace_id.clone() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
@@ -319,7 +322,7 @@ pub(super) async fn csv(
         Err(e) => return Err(load_problem(shell, &e, &vault, &filter)),
     };
     let mut w = CsvWriter::with_header(
-        "Time (UTC),Who,Object ID,Action,Code,Item,Result,Reason code,Reason,Ticket,Client IP\r\n",
+        "Time (UTC),Who,Object ID,Action,Code,Item,Result,Reason code,Reason,Ticket,Client IP,Version\r\n",
         read.rows.events.len() * 160 + 256,
     );
     for e in &read.rows.events {
@@ -335,6 +338,7 @@ pub(super) async fn csv(
         w.field(&e.reason);
         w.field(&r.ticket);
         w.field(&r.client_ip);
+        w.field(&r.version);
         w.end_row();
     }
     // As in the CSV of Key Vault's log: the first column says what a row is.

@@ -1258,7 +1258,7 @@ td :is(button, .button) { white-space: nowrap; overflow-wrap: normal; }
   /* With fewer columns, a name is worth more of the room. */
   .item-list th.cell-fluid { width: 34%; }
 }
-dd.note { white-space: pre-line; }
+dd.note, .small.note { white-space: pre-line; }
 
 .tag {
   display: inline-block;
@@ -1826,3 +1826,6 @@ form:has(#kind-api:checked) .gen-password { display: none; }
   .clip[aria-hidden]:has(+ span) { display: none !important; }
   .clip[aria-hidden] + span { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; white-space: normal; overflow-wrap: anywhere; }
 }
+
+/* Which value an event was about, on its own line under the name. */
+td > .version-of { display: block; }

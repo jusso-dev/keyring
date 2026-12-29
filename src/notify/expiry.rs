@@ -361,6 +361,19 @@ pub fn parse_delivery(body: &[u8], allowed: Option<&[String]>) -> Result<Deliver
 
 const EXPIRY_FOOTER: &str = "Sent by Keyring (expiry notices), from a Key Vault event. Keyring never puts a secret value in an email.";
 
+/// What to do about it, for an owner who only has the email.
+fn what_to_do(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Secret => {
+            "To replace it, open it below with your work account and choose Set a new value."
+        }
+        ItemKind::Certificate => {
+            "To replace it, open it below with your work account and choose Upload a new version."
+        }
+        ItemKind::Key => "To replace it, open it below with your work account and rotate it.",
+    }
+}
+
 /// Build an expiry email from checked parts and Keyring's own text.
 pub fn notice(e: &ExpiryEvent, now: i64, base_url: &str) -> super::Notice {
     let date = crate::dates::format_date(e.expires);
@@ -373,6 +386,7 @@ pub fn notice(e: &ExpiryEvent, now: i64, base_url: &str) -> super::Notice {
             e.item.name(),
             e.item.vault()
         ))
+        .line(what_to_do(e.item.kind()))
         .fact("Version", &e.version)
         .fact("Expires", crate::dates::format_datetime(e.expires))
         .link(format!("{base_url}/expiry"), "Expiry dashboard")
