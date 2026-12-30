@@ -30,6 +30,7 @@ Do these as you deploy the new image. Each is explained under the headings below
 - **If you gave `KeyringAudit_CL` an archive by hand, set `auditTotalRetentionInDays`** (Terraform: `audit_total_retention_in_days`) to the same number of days before you deploy. The templates write the table's retention, and without it Azure deletes the archive.
 - **`infra/alerts` needs `emails` or `webhookUrl`**, or the template stops: without either it made alerts that nobody heard.
 - **Read the warnings in the log at the first start.** Keyring now names settings that it doesn't know, which used to do nothing without a word.
+- **`SESSION_SECRET` must be random (at least 32 characters and at least 8 distinct characters)**, or Keyring refuses to start. If an existing deployment used a repeated or low-entropy placeholder, replace it with `openssl rand -base64 48` before upgrading (`docs/deploy.md`, "SESSION_SECRET"). Restarting Keyring to read a new secret signs everyone out and cancels sign-ins in progress.
 
 If you deployed a template from `main` before a release, read `terraform plan` or `az deployment group what-if` before you apply, as some of these replace things:
 
@@ -81,6 +82,10 @@ If you deployed a template from `main` before a release, read `terraform plan` o
 - VM: the token for Keyring's own config vault was an argument to `curl` while Keyring started, where any user of the VM could read it. A secret with a quote, a dollar or a backslash in it now reaches Keyring as it is.
 
 ### Fixed
+- **Set across environments** now flags existing secrets that are disabled, expired, or expiring within 30 days on the form note for each vault, and warns on the results page when an updated secret stayed disabled or kept an expiry date within 30 days because **Expires** was left blank (`src/routes/environments.rs`, `templates/environments/results.html`).
+- **Access** and **Access review** (and their CSVs) now label orphaned Azure role assignments whose `principalType` is `Unknown` as `Unknown (may be deleted)` instead of `Other`, helping reviewers spot deleted Entra accounts (`src/routes/access.rs`).
+- Uploading a `.pem` certificate bundle with a cross-signed intermediate now prefers the intermediate whose issuer is present in the file (`src/x509.rs`), removes byte-identical duplicate certificate blocks before preview and upload, and flags any extra certificates on the preview page that are not part of the certificate's issuer chain (`src/routes/certs/upload.rs`, `templates/certs/upload_preview.html`).
+- When a form submission (`POST`) hits the per-user limit of 16 concurrent requests, the HTTP 429 page now states "Nothing was changed." so users know no partial write occurred (`src/auth/mod.rs`).
 - Keyring's emails were shown shrunk to fit on a phone, as a desktop page is. They fit the screen.
 - **An edit that somebody else got in ahead of lost everything typed.** The form comes back as the item is now, with a list of what yours had instead: details, a new value, a rotation policy and renewal. While another change is still going through, the form comes back as you sent it.
 - **Signing out in one tab left the others open**, with what was typed or shown still on them. They go to the signed-out page too, but for a page with a secret's value, which hides it and stays to clear what was copied.

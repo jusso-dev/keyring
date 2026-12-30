@@ -216,6 +216,10 @@ struct PreviewPage {
     /// False when Keyring couldn't tell which certificate is the main one.
     leaf_sure: bool,
     chain: Vec<ChainCert>,
+    /// Certificates in the file that are not part of the leaf's issuer chain.
+    extra_certs: Vec<ChainCert>,
+    /// Byte-identical duplicate certificate blocks dropped from a PEM upload.
+    duplicates_dropped: usize,
     /// Keyring couldn't read inside the file at all (BER encoding).
     unreadable: bool,
     has_password: bool,
@@ -455,6 +459,8 @@ pub(crate) enum Parsed {
         certs: Vec<Vec<u8>>,
         /// The unencrypted PKCS #8 key, DER, for matching the certificate.
         key: Option<Zeroizing<Vec<u8>>>,
+        /// Byte-identical duplicate certificate blocks removed before preview/upload.
+        duplicates_dropped: usize,
     },
 }
 
@@ -477,12 +483,25 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         };
         let begun = text.matches("-----BEGIN CERTIFICATE-----").count();
         certs.retain(|c| x509::summarise(c).is_some());
+        let valid_count = certs.len();
         if certs.is_empty() && begun > 0 {
             return Err(damaged());
         }
         if certs.is_empty() {
             return Err("This PEM file has no certificate in it. It needs a -----BEGIN CERTIFICATE----- block.".into());
         }
+        // Drop byte-identical duplicate certificate blocks (for example,
+        // concatenating cert + chain + fullchain) while keeping first-seen order.
+        let mut unique: Vec<Vec<u8>> = Vec::with_capacity(certs.len());
+        let mut duplicates_dropped = 0usize;
+        for cert in certs {
+            if unique.iter().any(|seen| seen == &cert) {
+                duplicates_dropped += 1;
+            } else {
+                unique.push(cert);
+            }
+        }
+        let certs = unique;
         // Key Vault's PEM import wants an unencrypted PKCS #8 key. PKCS #1
         // (`RSA PRIVATE KEY`) and SEC1 (`EC PRIVATE KEY`) pass a quick look
         // but fail at import.
@@ -508,7 +527,7 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         let results: Vec<Option<bool>> = certs.iter().map(|c| x509::key_matches(c, &key)).collect();
         if results.iter().all(|r| *r == Some(false)) {
             // The one that it belongs to may be the one that can't be read.
-            if begun > certs.len() {
+            if begun > valid_count {
                 return Err(damaged());
             }
             return Err("The private key in this PEM file doesn't belong to its certificate. Check you've put the right key with it.".into());
@@ -516,6 +535,7 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
         return Ok(Parsed::Pem {
             certs,
             key: Some(Zeroizing::new(key)),
+            duplicates_dropped,
         });
     }
     match pkcs12::inspect(bytes) {
@@ -529,22 +549,24 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
     }
 }
 
-/// The certificate being uploaded, the rest of its chain, and the indices
-/// ordered leaf-first (`[leaf, issuer, ..., root, remaining...]`). For PEM
-/// the certificate matching the private key wins; otherwise the one that
-/// didn't issue any of the others.
-fn describe(
-    certs: &[Vec<u8>],
-    key: Option<&[u8]>,
-    now: i64,
-) -> ((Option<PreviewCert>, bool, Vec<ChainCert>), Vec<usize>) {
+/// Preview description of a parsed certificate bundle: main certificate,
+/// whether the leaf choice is unambiguous, the issuer chain, and any extra
+/// certificates in the file that did not chain from the leaf.
+type Described = (Option<PreviewCert>, bool, Vec<ChainCert>, Vec<ChainCert>);
+
+/// The certificate being uploaded, the rest of its chain, any extra
+/// certificates outside its issuer chain, and the indices ordered leaf-first
+/// (`[leaf, issuer, ..., root, remaining...]`). For PEM the certificate
+/// matching the private key wins; otherwise the one that didn't issue any of
+/// the others.
+fn describe(certs: &[Vec<u8>], key: Option<&[u8]>, now: i64) -> (Described, Vec<usize>) {
     let mut indexed: Vec<(usize, x509::Summary)> = certs
         .iter()
         .enumerate()
         .filter_map(|(i, c)| x509::summarise(c).map(|s| (i, s)))
         .collect();
     if indexed.is_empty() {
-        return ((None, true, Vec::new()), Vec::new());
+        return ((None, true, Vec::new(), Vec::new()), Vec::new());
     }
     let summaries: Vec<x509::Summary> = indexed.iter().map(|(_, s)| s.clone()).collect();
     let by_key = key.and_then(|k| {
@@ -556,23 +578,27 @@ fn describe(
         Some(i) => (i, true),
         None => x509::pick_leaf(&summaries),
     };
-    let summary_order = x509::order_chain(&summaries, leaf);
-    let cert_order: Vec<usize> = summary_order.iter().map(|&i| indexed[i].0).collect();
-    let chain = summary_order[1..]
-        .iter()
-        .map(|&i| {
-            let s = &indexed[i].1;
-            ChainCert {
-                subject: s.subject.clone(),
-                valid_to: dates::format_date(s.not_after),
-            }
-        })
-        .collect();
+    let ordered = x509::order_chain_parts(&summaries, leaf);
+    let cert_order: Vec<usize> = ordered.order.iter().map(|&i| indexed[i].0).collect();
+    let to_chain = |indices: &[usize]| -> Vec<ChainCert> {
+        indices
+            .iter()
+            .map(|&i| {
+                let s = &indexed[i].1;
+                ChainCert {
+                    subject: s.subject.clone(),
+                    valid_to: dates::format_date(s.not_after),
+                }
+            })
+            .collect()
+    };
+    let chain = to_chain(&ordered.order[1..ordered.chain_len]);
+    let extra_certs = to_chain(&ordered.order[ordered.chain_len..]);
     let main = Some(PreviewCert::from_summary(
-        indexed.swap_remove(summary_order[0]).1,
+        indexed.swap_remove(ordered.order[0]).1,
         now,
     ));
-    ((main, sure, chain), cert_order)
+    ((main, sure, chain, extra_certs), cert_order)
 }
 
 pub(crate) async fn preview(
@@ -770,57 +796,65 @@ pub(crate) async fn preview(
     }
     let bytes = p.file.unwrap_or_default();
     let now = now_ts();
-    let (kind, content_type, value, described, unreadable, password) = match parsed {
-        Parsed::Pfx { certs } => (
-            ".pfx",
-            PFX,
-            STANDARD.encode(&bytes),
-            describe(&certs, None, now).0,
-            false,
-            p.password,
-        ),
-        Parsed::PfxUnreadable => (
-            ".pfx",
-            PFX,
-            STANDARD.encode(&bytes),
-            (None, true, Vec::new()),
-            true,
-            p.password,
-        ),
-        Parsed::Pem { certs, key } => {
-            // Order the chain leaf-first (leaf -> issuer -> ... -> root) and
-            // re-encode only the validated certificate blocks and the single
-            // validated private key into a pre-sized Zeroizing buffer (never
-            // reallocated mid-key) so damaged blocks, comments, or reversed
-            // chain order never break Key Vault's PEM import. PEM uploads are
-            // unencrypted, so any password typed or autofilled in the shared
-            // form is dropped.
-            let (described, order) = describe(&certs, key.as_deref().map(Vec::as_slice), now);
-            let total_cap = order
-                .iter()
-                .map(|&i| pem_block_len("CERTIFICATE", certs[i].len()))
-                .sum::<usize>()
-                + key
-                    .as_ref()
-                    .map_or(0, |k| pem_block_len("PRIVATE KEY", k.len()));
-            let mut out = Zeroizing::new(String::with_capacity(total_cap));
-            for i in order {
-                append_pem_block(&mut out, "CERTIFICATE", &certs[i]);
-            }
-            if let Some(k) = &key {
-                append_pem_block(&mut out, "PRIVATE KEY", k);
-            }
-            (
-                ".pem",
-                PEM,
-                std::mem::take(&mut *out),
-                described,
+    let (kind, content_type, value, described, unreadable, password, duplicates_dropped) =
+        match parsed {
+            Parsed::Pfx { certs } => (
+                ".pfx",
+                PFX,
+                STANDARD.encode(&bytes),
+                describe(&certs, None, now).0,
                 false,
-                None,
-            )
-        }
-    };
-    let (cert, leaf_sure, chain) = described;
+                p.password,
+                0,
+            ),
+            Parsed::PfxUnreadable => (
+                ".pfx",
+                PFX,
+                STANDARD.encode(&bytes),
+                (None, true, Vec::new(), Vec::new()),
+                true,
+                p.password,
+                0,
+            ),
+            Parsed::Pem {
+                certs,
+                key,
+                duplicates_dropped,
+            } => {
+                // Order the chain leaf-first (leaf -> issuer -> ... -> root) and
+                // re-encode only the validated certificate blocks and the single
+                // validated private key into a pre-sized Zeroizing buffer (never
+                // reallocated mid-key) so damaged blocks, comments, or reversed
+                // chain order never break Key Vault's PEM import. PEM uploads are
+                // unencrypted, so any password typed or autofilled in the shared
+                // form is dropped.
+                let (described, order) = describe(&certs, key.as_deref().map(Vec::as_slice), now);
+                let total_cap = order
+                    .iter()
+                    .map(|&i| pem_block_len("CERTIFICATE", certs[i].len()))
+                    .sum::<usize>()
+                    + key
+                        .as_ref()
+                        .map_or(0, |k| pem_block_len("PRIVATE KEY", k.len()));
+                let mut out = Zeroizing::new(String::with_capacity(total_cap));
+                for i in order {
+                    append_pem_block(&mut out, "CERTIFICATE", &certs[i]);
+                }
+                if let Some(k) = &key {
+                    append_pem_block(&mut out, "PRIVATE KEY", k);
+                }
+                (
+                    ".pem",
+                    PEM,
+                    std::mem::take(&mut *out),
+                    described,
+                    false,
+                    None,
+                    duplicates_dropped,
+                )
+            }
+        };
+    let (cert, leaf_sure, chain, extra_certs) = described;
     let has_password = password.is_some();
     let upload_id = random_token(16);
     let waiting = PendingUpload {
@@ -853,6 +887,8 @@ pub(crate) async fn preview(
             cert,
             leaf_sure,
             chain,
+            extra_certs,
+            duplicates_dropped,
             unreadable,
             has_password,
             existing,
@@ -1143,7 +1179,7 @@ mod tests {
             matches!(parse_file(ENCRYPTED, "a.p12"), Ok(Parsed::Pfx { certs }) if certs.is_empty())
         );
         assert!(
-            matches!(parse_file(BUNDLE.as_bytes(), "a.pem"), Ok(Parsed::Pem { certs, key: Some(_) }) if certs.len() == 1)
+            matches!(parse_file(BUNDLE.as_bytes(), "a.pem"), Ok(Parsed::Pem { certs, key: Some(_), duplicates_dropped: 0 }) if certs.len() == 1)
         );
     }
 

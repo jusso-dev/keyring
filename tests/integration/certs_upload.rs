@@ -1234,9 +1234,12 @@ async fn the_next_version_starts_as_the_certificate_is() {
 #[tokio::test]
 async fn reversed_pem_chain_is_uploaded_leaf_first() {
     let w = support::world().await;
-    let key = BUNDLE.split("-----BEGIN PRIVATE KEY-----").nth(1).unwrap();
+    let key_pem = keyring::x509::to_pem(
+        "PRIVATE KEY",
+        &keyring::x509::pem_blocks(BUNDLE, "PRIVATE KEY")[0],
+    );
     // CHAIN has Keyring Test CA first, leaf.keyring.test second.
-    let pem = format!("{CHAIN}-----BEGIN PRIVATE KEY-----{key}");
+    let pem = format!("{CHAIN}{key_pem}");
     let (status, html) = preview(&w, pem.as_bytes(), "reversed.pem", &[]).await;
     assert_eq!(status, StatusCode::OK, "{html}");
     let id = hidden_value(&html, "upload_id").unwrap();
@@ -1247,14 +1250,100 @@ async fn reversed_pem_chain_is_uploaded_leaf_first() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let imports = w.kv.state.imports.lock().unwrap();
-    let sent = imports.last().expect("imported").body["value"]
-        .as_str()
-        .unwrap();
-    let blocks = keyring::x509::pem_blocks(sent, "CERTIFICATE");
+    let sent =
+        w.kv.state
+            .imports
+            .lock()
+            .unwrap()
+            .last()
+            .expect("imported")
+            .body["value"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let blocks = keyring::x509::pem_blocks(&sent, "CERTIFICATE");
     assert_eq!(blocks.len(), 2);
     let first = keyring::x509::summarise(&blocks[0]).unwrap();
     let second = keyring::x509::summarise(&blocks[1]).unwrap();
     assert_eq!(first.subject, "CN=leaf.keyring.test");
     assert_eq!(second.subject, "CN=Keyring Test CA");
+}
+
+/// Repeated identical certificates in a PEM upload are deduplicated so the
+/// intermediate is not shown twice or uploaded twice, while an unrelated extra
+/// certificate is flagged on the preview page.
+#[tokio::test]
+async fn duplicate_pem_certs_deduplicated_and_unrelated_cert_flagged() {
+    let w = support::world().await;
+    let key_pem = keyring::x509::to_pem(
+        "PRIVATE KEY",
+        &keyring::x509::pem_blocks(BUNDLE, "PRIVATE KEY")[0],
+    );
+    let ca_blocks = keyring::x509::pem_blocks(CHAIN, "CERTIFICATE");
+    // CHAIN[0] = Keyring Test CA, CHAIN[1] = leaf.keyring.test
+    let ca_pem = keyring::x509::to_pem("CERTIFICATE", &ca_blocks[0]);
+    let leaf_pem = keyring::x509::to_pem("CERTIFICATE", &ca_blocks[1]);
+    // Duplicate CA + unrelated self-signed cert (TEST_CERT_PEM, CN=keyring.test)
+    let pem = format!(
+        "{ca_pem}{ca_pem}{}{leaf_pem}{key_pem}",
+        support::TEST_CERT_PEM
+    );
+    let (status, html) = preview(&w, pem.as_bytes(), "messy.pem", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains("duplicate certificate"),
+        "preview should mention removed duplicate copy: {html}"
+    );
+    assert!(
+        html.contains("not part of this certificate") && html.contains("CN=keyring.test"),
+        "preview should flag unrelated extra certificate: {html}"
+    );
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &id)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let sent =
+        w.kv.state
+            .imports
+            .lock()
+            .unwrap()
+            .last()
+            .expect("imported")
+            .body["value"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let blocks = keyring::x509::pem_blocks(&sent, "CERTIFICATE");
+    assert_eq!(
+        blocks.len(),
+        3,
+        "duplicate CA should be removed (leaf + CA + extra)"
+    );
+    assert_eq!(
+        keyring::x509::summarise(&blocks[0]).unwrap().subject,
+        "CN=leaf.keyring.test"
+    );
+    assert_eq!(
+        keyring::x509::summarise(&blocks[1]).unwrap().subject,
+        "CN=Keyring Test CA"
+    );
+    assert_eq!(
+        keyring::x509::summarise(&blocks[2]).unwrap().subject,
+        "CN=keyring.test"
+    );
+
+    // Two duplicate copies of a valid cert with a mismatched private key must
+    // report a key mismatch (not "can't read the certificate").
+    let wrong_key_pem = format!("{ca_pem}{ca_pem}{key_pem}");
+    let (bad_status, bad_html) = preview(&w, wrong_key_pem.as_bytes(), "mismatch.pem", &[]).await;
+    assert_eq!(bad_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        bad_html.contains("doesn&#39;t belong") || bad_html.contains("doesn't belong"),
+        "{bad_html}"
+    );
+    assert!(!bad_html.contains("may be damaged"), "{bad_html}");
 }

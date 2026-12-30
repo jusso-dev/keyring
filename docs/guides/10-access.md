@@ -21,7 +21,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 
 1. Select **Access**.
 
-   Every role assignment on the vault or above it that reaches its contents is listed, including ones made on the resource group or subscription, with **Who**, **Type**, **Role** and **Comes from**. Ones made on a single secret, certificate or key aren't in the list: a line under it says how many there are. "People, groups and apps are shown by their Entra object ID and type, with a link to them in the Azure portal. Keyring doesn't look up their names."
+   Every role assignment on the vault or above it that reaches its contents is listed, including ones made on the resource group or subscription, with **Who**, **Type**, **Role** and **Comes from**. Ones made on a single secret, certificate or key aren't in the list: a line under it says how many there are. "People, groups and apps are shown by their Entra object ID and type, with a link to them in the Azure portal. Keyring doesn't look up their names." When Azure reports `principalType: Unknown` (an orphaned role assignment whose user, group or app was deleted from Entra ID), **Type** shows **Unknown (may be deleted)**.
 
    ![The Access page.](../images/guides/10-access.png)
 

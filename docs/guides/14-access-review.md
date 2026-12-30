@@ -27,7 +27,7 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 3. Read **Used by in the last 90 days**: the people, apps and managed identities that read a secret's value, read a certificate's private key or used a key, from Key Vault's audit log, up to 20 for each item. "None found" means none in the logs Keyring read for this period, not that nothing uses it. If the vault's log doesn't go back 90 days, a notice says which day it starts, and cells say "None found since" that day.
 
-4. Read **Who has access to the whole vault**. It includes roles given on the resource group or subscription, with **Eligible** for PIM assignments. Everything listed reaches every item, except a role marked with the kinds it is for, such as "(keys only)".
+4. Read **Who has access to the whole vault**. It includes roles given on the resource group or subscription, with **Eligible** for PIM assignments. Everything listed reaches every item, except a role marked with the kinds it is for, such as "(keys only)". An assignment whose type is **Unknown (may be deleted)** is one where Azure reports `principalType: Unknown`, which usually means the person, group or app was deleted from Entra ID leaving an orphaned role assignment.
 
 5. Work down **Items**. Each row has **Name** (with the description under it), **Type**, **Expires**, **Owner**, **Value changed**, **Used by (90 days)**, **Access on this item** and **Rotation**. "As the vault" means nobody has a role, active or eligible, on that item alone. "As the vault. Eligible roles weren't read" means that somebody may be eligible for a role on the item: its own page has them. Disabled items are marked **Disabled**. The page shows 100 items at a time, with **Next** and **Previous** below the table.
 

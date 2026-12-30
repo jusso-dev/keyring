@@ -13,6 +13,12 @@
 {% if edge_whitespace %}
 <p class="notice notice-warn">Note: one or more saved values start or end with a space or line break. If an app rejects one, check whether it was pasted by mistake.</p>
 {% endif %}
+{% if any_kept_soon_expiry %}
+<p class="notice notice-warn">One or more updated secrets kept an expiry date within 30 days because Expires was left blank. Set a new expiry date if you meant to extend them.</p>
+{% endif %}
+{% if any_stayed_disabled %}
+<p class="notice notice-warn">One or more updated secrets were already disabled and stayed disabled, so apps can't read the new value until you enable them.</p>
+{% endif %}
 
 {% call ui::table_wrap("env-results-caption") %}
 <table id="env-results">
@@ -47,7 +53,7 @@
       <td>
         {% match r.status %}
         {% when crate::routes::environments::EnvWriteStatus::Created | crate::routes::environments::EnvWriteStatus::NewVersion %}
-          <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>{% if !r.version.is_empty() %} <span class="muted small mono">({{ r.version }})</span>{% endif %}
+          <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>{% if !r.version.is_empty() %} <span class="muted small mono">({{ r.version }})</span>{% endif %}{% if r.stayed_disabled %} <span class="badge badge-muted">Still disabled</span>{% endif %}{% if let Some(exp) = r.kept_soon_expiry %} <span class="badge badge-warn">Still expires {{ exp }}</span>{% endif %}
         {% when crate::routes::environments::EnvWriteStatus::Unknown | crate::routes::environments::EnvWriteStatus::Changed %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}

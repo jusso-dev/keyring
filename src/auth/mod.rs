@@ -68,16 +68,18 @@ pub async fn require_session(
                 crate::audit::keep_session(session);
                 crate::audit::set_action(crate::audit::Action::RequestRefused);
                 crate::audit::refuse(crate::audit::Refusal::RateLimited);
+                let message = if matches!(*req.method(), Method::GET | Method::HEAD) {
+                    "You already have several requests running. Wait a few seconds for them to finish, then try again."
+                } else {
+                    "You already have several requests running. Wait a few seconds for them to finish, then try again. Nothing was changed."
+                };
                 return (
                     StatusCode::TOO_MANY_REQUESTS,
                     [
                         (axum::http::header::RETRY_AFTER, "5"),
                         (axum::http::header::CACHE_CONTROL, "no-store"),
                     ],
-                    crate::routes::assets::plain_page(
-                        "Too many requests at once",
-                        "You already have several requests running. Wait a few seconds for them to finish, then try again.",
-                    ),
+                    crate::routes::assets::plain_page("Too many requests at once", message),
                 )
                     .into_response();
             }

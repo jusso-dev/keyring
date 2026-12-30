@@ -382,8 +382,29 @@ async fn one_user_cannot_starve_other_users_or_healthz() {
         });
     }
 
-    // While User 1's burst is in flight, User 2 and `/healthz` both succeed.
+    // While User 1's burst is in flight, User 2 and `/healthz` both succeed,
+    // and a POST from User 1 gets 429 reassuring them nothing was changed.
     tokio::time::sleep(Duration::from_millis(50)).await;
+    let post_429 = w
+        .post(
+            "/v/kv-test/secrets/-/new",
+            &[("name", "nope"), ("value", "x")],
+        )
+        .await;
+    assert_eq!(post_429.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    let post_429_body = support::body_text(post_429).await;
+    assert!(
+        post_429_body.contains("Nothing was changed."),
+        "POST 429 should reassure user nothing was changed: {post_429_body}"
+    );
+    assert!(w.kv.state.current("nope").is_none());
+    let get_429 = w.get("/v/kv-test/secrets").await;
+    assert_eq!(get_429.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    let get_429_body = support::body_text(get_429).await;
+    assert!(
+        !get_429_body.contains("Nothing was changed."),
+        "GET 429 should omit write wording: {get_429_body}"
+    );
     let hz = w
         .app
         .clone()

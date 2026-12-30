@@ -246,13 +246,33 @@ pub fn pick_leaf(certs: &[Summary]) -> (usize, bool) {
     }
 }
 
+/// Result of ordering certificates in a bundle starting from the leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderedChain {
+    /// Indices into the input slice, leaf first, followed by its issuer chain,
+    /// followed by any remaining certificates in their original order.
+    pub order: Vec<usize>,
+    /// Number of leading entries in `order` that belong to the leaf and its
+    /// issuer chain (always at least 1 when `order` is non-empty). Any entries
+    /// at `order[chain_len..]` did not chain from the leaf.
+    pub chain_len: usize,
+}
+
 /// Order `certs` starting from `leaf`, following each certificate to its
 /// issuer (`other.subject == cur.issuer`) until a self-signed root or the
 /// end of the chain, then appending any remaining certificates in their
 /// original order so nothing is dropped.
-pub fn order_chain(certs: &[Summary], leaf: usize) -> Vec<usize> {
+///
+/// When multiple unused certificates share the same subject (for example, a
+/// cross-signed intermediate alongside the standard intermediate), prefer an
+/// intermediate whose own issuer is also present in `certs` before falling
+/// back to one whose issuer is missing or to a self-signed root.
+pub fn order_chain_parts(certs: &[Summary], leaf: usize) -> OrderedChain {
     if certs.is_empty() {
-        return Vec::new();
+        return OrderedChain {
+            order: Vec::new(),
+            chain_len: 0,
+        };
     }
     let start = if leaf < certs.len() { leaf } else { 0 };
     let mut order = Vec::with_capacity(certs.len());
@@ -263,8 +283,16 @@ pub fn order_chain(certs: &[Summary], leaf: usize) -> Vec<usize> {
     while !certs[cur].self_signed {
         let issuer = &certs[cur].issuer;
         let next = (0..certs.len())
-            .find(|&j| !used[j] && certs[j].subject == *issuer && !certs[j].self_signed)
-            .or_else(|| (0..certs.len()).find(|&j| !used[j] && certs[j].subject == *issuer));
+            .filter(|&j| !used[j] && certs[j].subject == *issuer)
+            .min_by_key(|&j| {
+                if certs[j].self_signed {
+                    2u8
+                } else {
+                    let chains_further = (0..certs.len())
+                        .any(|k| k != j && !used[k] && certs[k].subject == certs[j].issuer);
+                    u8::from(!chains_further)
+                }
+            });
         let Some(next) = next else {
             break;
         };
@@ -272,12 +300,18 @@ pub fn order_chain(certs: &[Summary], leaf: usize) -> Vec<usize> {
         used[next] = true;
         cur = next;
     }
+    let chain_len = order.len();
     for (i, &taken) in used.iter().enumerate() {
         if !taken {
             order.push(i);
         }
     }
-    order
+    OrderedChain { order, chain_len }
+}
+
+/// Order `certs` starting from `leaf`, returning the ordered indices.
+pub fn order_chain(certs: &[Summary], leaf: usize) -> Vec<usize> {
+    order_chain_parts(certs, leaf).order
 }
 
 /// Re-encode a parsed certificate, to check DER round-trips. Only the
@@ -520,6 +554,20 @@ pub(crate) mod tests {
             order_chain(&[root_same, cross_same, leaf_ca], 2),
             vec![2, 1, 0]
         );
+        // When both a dead-end cross-signed intermediate and a chained intermediate
+        // (whose issuer is present in the file) share a subject, prefer the one
+        // that chains to its issuer in the file.
+        let root_a = s("CN=RootA", "CN=RootA");
+        let cross_inter = s("CN=Inter", "CN=OuterRoot");
+        let good_inter = s("CN=Inter", "CN=RootA");
+        let leaf_x = s("CN=Leaf", "CN=Inter");
+        let parts = order_chain_parts(&[root_a, cross_inter, good_inter, leaf_x], 3);
+        assert_eq!(parts.order, vec![3, 2, 0, 1]);
+        assert_eq!(parts.chain_len, 3);
+        assert_eq!(order_chain_parts(&[], 0).chain_len, 0);
+        let self_only = order_chain_parts(&[s("CN=Self", "CN=Self"), s("CN=Extra", "CN=Other")], 0);
+        assert_eq!(self_only.order, vec![0, 1]);
+        assert_eq!(self_only.chain_len, 1);
     }
 
     /// A certificate comes from Key Vault or an upload, so any bytes at all

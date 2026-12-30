@@ -2267,3 +2267,111 @@ async fn edge_whitespace_is_noted_on_set_across_environments_results() {
         "prod-padded \n"
     );
 }
+
+/// Set across environments warns on the form and results page when an existing
+/// secret is disabled (and stays disabled) or expires within 30 days (and
+/// keeps that date because Expires was left blank).
+#[tokio::test]
+async fn set_across_environments_warns_about_disabled_and_soon_expiring_existing_secrets() {
+    let w = multi_world(&[]).await;
+    let now = support::now_unix();
+    let vaults = "kv-payments-test,kv-payments-prod";
+
+    w.test.put_with("go-live-key", "test-old", |v| {
+        v.exp = Some(now + 180 * DAY);
+    });
+    w.prod.put_with("go-live-key", "prod-old", |v| {
+        v.enabled = false;
+        v.exp = Some(now + 2 * DAY);
+    });
+
+    // Opening the form with the secret name surfaces both disabled and soon-expiring state.
+    let (status, form_html) = w
+        .get(&format!(
+            "/environments/set?vaults={vaults}&name=go-live-key"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{form_html}");
+    assert!(
+        form_html.contains("Disabled (stays disabled)"),
+        "form note should flag disabled prod secret: {form_html}"
+    );
+    assert!(
+        form_html.contains("leaving Expires blank keeps this date"),
+        "form note should flag soon-expiring prod secret: {form_html}"
+    );
+
+    // Submitting with Expires left blank and Enabled ticked keeps prod disabled
+    // and keeps its 2-day expiry, and flags both on the results page.
+    let (status, res_html) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", vaults),
+                ("name", "go-live-key"),
+                ("env-vault-1", "kv-payments-test"),
+                ("env-val-1", "new-test-go-live-val"),
+                ("env-vault-2", "kv-payments-prod"),
+                ("env-val-2", "new-prod-go-live-val"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res_html}");
+    assert!(
+        res_html.contains("Still disabled"),
+        "results row should flag disabled prod secret: {res_html}"
+    );
+    assert!(
+        res_html.contains("Still expires "),
+        "results row should flag soon-expiring prod secret: {res_html}"
+    );
+    assert!(
+        res_html.contains("stayed disabled"),
+        "results page should warn about disabled secrets: {res_html}"
+    );
+    assert!(
+        res_html.contains("kept an expiry date within 30 days"),
+        "results page should warn about kept soon-expiring dates: {res_html}"
+    );
+    let prod_cur = w.prod.current("go-live-key").unwrap();
+    assert!(!prod_cur.enabled, "disabled secret stays disabled");
+    assert_eq!(prod_cur.exp, Some(now + 2 * DAY));
+    assert_eq!(res_html.matches("Still disabled").count(), 1);
+    assert_eq!(res_html.matches("Still expires ").count(), 1);
+    assert!(!res_html.contains("new-test-go-live-val"));
+    assert!(!res_html.contains("new-prod-go-live-val"));
+
+    // Providing a fresh expiry date and unticking Enabled suppresses both warnings.
+    let future_date = keyring::dates::iso_date(now + 180 * DAY);
+    let (status, clean_html) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", vaults),
+                ("name", "go-live-key"),
+                ("env-vault-2", "kv-payments-prod"),
+                ("env-val-2", "extended-prod-val"),
+                ("expires", &future_date),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{clean_html}");
+    assert!(!clean_html.contains("Still disabled"), "{clean_html}");
+    assert!(!clean_html.contains("Still expires "), "{clean_html}");
+
+    // An expired secret shows the expired form note and drops the old date cleanly.
+    w.prod.put_with("expired-key", "old-exp", |v| {
+        v.exp = Some(now - 2 * DAY);
+    });
+    let (status, exp_form) = w
+        .get(&format!(
+            "/environments/set?vaults={vaults}&name=expired-key"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{exp_form}");
+    assert!(
+        exp_form.contains("Expired (leaving Expires blank drops the old expiry date)"),
+        "{exp_form}"
+    );
+}

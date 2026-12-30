@@ -1023,14 +1023,26 @@ async fn existing_notes(
             Some(CellState::Present(p)) => {
                 all_tags.push(p.tags.clone());
                 saw = p.created.map_or(Saw::Nothing, Saw::Made);
-                if p.changed.is_empty() {
+                let mut note = if p.changed.is_empty() {
                     "Exists (will add a new version)".to_owned()
                 } else {
                     format!(
                         "Exists, last changed {} (will add a new version)",
                         p.changed
                     )
+                };
+                if !p.enabled {
+                    note.push_str(". Disabled (stays disabled)");
                 }
+                if p.is_expired() {
+                    note.push_str(". Expired (leaving Expires blank drops the old expiry date)");
+                } else if p.is_expiring() && !p.expires.is_empty() {
+                    note.push_str(&format!(
+                        ". Expires {} (leaving Expires blank keeps this date)",
+                        p.expires
+                    ));
+                }
+                note
             }
             Some(CellState::Missing | CellState::Managed) | None => {
                 saw = Saw::NotThere;
@@ -1146,6 +1158,10 @@ struct EnvResultRow {
     why: String,
     /// The secret is there, so far as Keyring could see.
     there: bool,
+    /// Existing disabled secret stayed disabled even though Enabled was ticked.
+    stayed_disabled: bool,
+    /// Existing expiry within 30 days kept because Expires was left blank.
+    kept_soon_expiry: Option<String>,
 }
 
 #[derive(Template)]
@@ -1160,6 +1176,10 @@ struct ResultsPage {
     unknown: usize,
     /// True when at least one written value started or ended with whitespace.
     edge_whitespace: bool,
+    /// True when at least one updated secret stayed disabled despite Enabled being ticked.
+    any_stayed_disabled: bool,
+    /// True when at least one updated secret kept a soon-expiring date because Expires was blank.
+    any_kept_soon_expiry: bool,
     compare_url: String,
     /// The form with the vaults that failed and nothing typed, when this one
     /// is spent.
@@ -1168,7 +1188,12 @@ struct ResultsPage {
 
 /// How one vault's write ended, short of an Azure error.
 enum Wrote {
-    Version { version: String, existed: bool },
+    Version {
+        version: String,
+        existed: bool,
+        stayed_disabled: bool,
+        kept_soon_expiry: Option<String>,
+    },
     Blocked(EnvWriteStatus, String),
 }
 
@@ -1307,10 +1332,26 @@ async fn write_one(
     if let Some(words) = saw.differs(versions.first()) {
         return block(EnvWriteStatus::Changed, Refusal::InvalidRequest, words);
     }
-    let props = props.over(&versions, now_ts());
+    let now = now_ts();
+    let blank_expiry = props.attributes.expires.is_none();
+    let wanted_enabled = props.attributes.enabled.unwrap_or(true);
+    let props = props.over(&versions, now);
     if props.dates_clash(&versions) {
         return block(EnvWriteStatus::Failed, Refusal::InvalidRequest, DATES_CLASH);
     }
+    let stayed_disabled =
+        !versions.is_empty() && wanted_enabled && props.attributes.enabled == Some(false);
+    let kept_soon_expiry = (blank_expiry && !versions.is_empty())
+        .then(|| {
+            props
+                .attributes
+                .expires
+                .filter(|&at| {
+                    dates::within_days(at, now, crate::azure::secrets::EXPIRING_SOON_DAYS)
+                })
+                .map(dates::format_date)
+        })
+        .flatten();
     // The form checked this from the list, which may be a minute old.
     if require_owner && owner::owner_of(&props.tags).is_none() {
         return block(
@@ -1348,6 +1389,8 @@ async fn write_one(
     Ok(Wrote::Version {
         version: item.version().to_owned(),
         existed: !versions.is_empty(),
+        stayed_disabled,
+        kept_soon_expiry,
     })
 }
 
@@ -1801,6 +1844,8 @@ async fn check_and_write(
     let mut tried = 0usize;
     let mut all_denied = true;
     let mut edge_whitespace = false;
+    let mut any_stayed_disabled = false;
+    let mut any_kept_soon_expiry = false;
 
     for ev in sel.selected.iter().take(MAX_COMPARE_VAULTS) {
         let vault_name = &ev.vault.name;
@@ -1814,6 +1859,8 @@ async fn check_and_write(
             version: String::new(),
             why: "Left blank".to_owned(),
             there: false,
+            stayed_disabled: false,
+            kept_soon_expiry: None,
         };
         let Some(value) = values_by_vault.remove(&vault_name.to_ascii_lowercase()) else {
             rows.push(row);
@@ -1856,10 +1903,19 @@ async fn check_and_write(
         session.0.forget_list(vault_name);
 
         (row.status, row.why) = match ran {
-            Ok(Ok(Wrote::Version { version, existed })) => {
+            Ok(Ok(Wrote::Version {
+                version,
+                existed,
+                stayed_disabled,
+                kept_soon_expiry,
+            })) => {
                 written += 1;
                 edge_whitespace |= value_edge_ws;
+                any_stayed_disabled |= stayed_disabled;
+                any_kept_soon_expiry |= kept_soon_expiry.is_some();
                 row.version = version;
+                row.stayed_disabled = stayed_disabled;
+                row.kept_soon_expiry = kept_soon_expiry;
                 let status = if existed {
                     EnvWriteStatus::NewVersion
                 } else {
@@ -1931,6 +1987,8 @@ async fn check_and_write(
             failed,
             unknown,
             edge_whitespace,
+            any_stayed_disabled,
+            any_kept_soon_expiry,
             compare_url,
             again_url,
         })
