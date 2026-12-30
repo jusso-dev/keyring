@@ -1,8 +1,8 @@
 # The film
 
-[![What Azure Key Vault should have been: play the film](cover.png)](keyring.mp4)
+[![What Azure Key Vault should have been: play the film](cover.png)](https://films.middler.io/keyring)
 
-[keyring.mp4](keyring.mp4) is 52 seconds long, with music and no speech. It shows searching across vaults, revealing and copying a secret with a 30-second timer to hide it and try to clear the clipboard, comparing `dev`, `test` and `prod` environments and opening the form to set values per environment, changing owners in bulk with a preview and a CSV of what was there before, tracking expiring items and opening one with its **Back to expiry** link, opening the certificate upload form with its name prefilled, viewing a key's details and public PEM, checking vault health, and reviewing Key Vault's audit log and Keyring's own activity with reasons and ticket references.
+[Play the film](https://films.middler.io/keyring) (52 seconds, with music and no speech; a copy is also in this repository as [keyring.mp4](keyring.mp4)). It shows searching across vaults, revealing and copying a secret with a 30-second timer to hide it and try to clear the clipboard, comparing `dev`, `test` and `prod` environments and opening the form to set values per environment, changing owners in bulk with a preview and a CSV of what was there before, tracking expiring items and opening one with its **Back to expiry** link, opening the certificate upload form with its name prefilled, viewing a key's details and public PEM, checking vault health, and reviewing Key Vault's audit log and Keyring's own activity with reasons and ticket references.
 
 ## What is real in it, and what is made up
 
