@@ -27,6 +27,12 @@
 //!   also be in that list, or the delivery is refused with
 //!   `subscription_not_allowed`. Nothing from `topic` is logged or put in
 //!   an email.
+//! - **Freshness.** Each event's `eventTime` must be RFC 3339 within
+//!   [`MAX_EVENT_AGE_SECS`] in the past (matching Event Grid's 24-hour retry
+//!   window and the dedupe map, plus 5 minutes of clock skew) and at most
+//!   [`MAX_EVENT_FUTURE_SECS`] in the future, or the delivery is refused with
+//!   400 (`stale_event`). Replaying dead-lettered or old deliveries after the
+//!   dedupe window expires cannot trigger bogus emails.
 //! - **Rate limits.** Two fixed one-minute windows, each one counter, so
 //!   neither can grow. The token is checked first. A delivery whose token
 //!   passed takes from [`HookTuning::per_minute`]; one whose token failed
@@ -62,6 +68,13 @@ pub const RECIPIENT_HEADER: &str = "keyring-notify";
 
 /// The handshake Event Grid sends when a subscription is made.
 pub const VALIDATION_EVENT: &str = "Microsoft.EventGrid.SubscriptionValidationEvent";
+
+/// Oldest `eventTime` accepted: 24 hours (Event Grid's retry window and the
+/// dedupe window) plus 5 minutes for clock skew.
+pub const MAX_EVENT_AGE_SECS: i64 = 24 * 60 * 60 + 300;
+
+/// Furthest in the future `eventTime` may be: 5 minutes for clock skew.
+pub const MAX_EVENT_FUTURE_SECS: i64 = 300;
 
 /// Timings and sizes. Always the defaults outside tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +195,8 @@ pub struct ExpiryEvent {
     pub version: String,
     /// Unix seconds.
     pub expires: i64,
+    /// `eventTime` as Unix seconds.
+    pub event_time: i64,
 }
 
 /// What a delivery holds.
@@ -210,6 +225,9 @@ pub enum BadDelivery {
     /// An event from a Key Vault in a subscription that isn't in
     /// `KEYRING_EVENTGRID_SUBSCRIPTIONS`.
     SubscriptionNotAllowed,
+    /// An event whose `eventTime` is older than [`MAX_EVENT_AGE_SECS`] or
+    /// further in the future than [`MAX_EVENT_FUTURE_SECS`].
+    StaleEvent,
 }
 
 impl BadDelivery {
@@ -221,6 +239,7 @@ impl BadDelivery {
             Self::BadEvent => "bad_event",
             Self::BadTopic => "bad_topic",
             Self::SubscriptionNotAllowed => "subscription_not_allowed",
+            Self::StaleEvent => "stale_event",
         }
     }
 }
@@ -292,8 +311,13 @@ fn topic_subscription<'a>(topic: &'a str, vault: &str) -> Option<&'a str> {
 
 /// Check one event. With `allowed` set, the topic's subscription ID must
 /// be in it, compared without regard to case. A topic that isn't a Key
-/// Vault ID is `BadTopic` whatever the list says.
-fn checked_event(v: &Value, allowed: Option<&[String]>) -> Result<ExpiryEvent, BadDelivery> {
+/// Vault ID is `BadTopic` whatever the list says. `eventTime` must be within
+/// `[now - MAX_EVENT_AGE_SECS, now + MAX_EVENT_FUTURE_SECS]`.
+fn checked_event(
+    v: &Value,
+    allowed: Option<&[String]>,
+    now: i64,
+) -> Result<ExpiryEvent, BadDelivery> {
     let e = checked_fields(v).ok_or(BadDelivery::BadEvent)?;
     let topic = v.get("topic").and_then(Value::as_str);
     let Some(sub) = topic.and_then(|t| topic_subscription(t, e.item.vault())) else {
@@ -302,12 +326,18 @@ fn checked_event(v: &Value, allowed: Option<&[String]>) -> Result<ExpiryEvent, B
     if allowed.is_some_and(|list| !list.iter().any(|s| s.eq_ignore_ascii_case(sub))) {
         return Err(BadDelivery::SubscriptionNotAllowed);
     }
+    if e.event_time < now.saturating_sub(MAX_EVENT_AGE_SECS)
+        || e.event_time > now.saturating_add(MAX_EVENT_FUTURE_SECS)
+    {
+        return Err(BadDelivery::StaleEvent);
+    }
     Ok(e)
 }
 
 fn checked_fields(v: &Value) -> Option<ExpiryEvent> {
     let o = v.as_object()?;
     let event_type = ExpiryEventType::parse(o.get("eventType")?.as_str()?)?;
+    let event_time = crate::dates::parse_rfc3339(o.get("eventTime")?.as_str()?, false)?;
     let data = o.get("data")?.as_object()?;
     let field = |name: &str| data.get(name).and_then(Value::as_str);
     if field("ObjectType")? != event_type.object_type() {
@@ -324,14 +354,20 @@ fn checked_fields(v: &Value) -> Option<ExpiryEvent> {
         item,
         version: version.to_ascii_lowercase(),
         expires,
+        event_time,
     })
 }
 
 /// Parse a delivery in the Event Grid schema: a JSON array of 1 to
 /// [`MAX_EVENTS`] events. All or nothing: one bad event refuses the lot.
 /// `allowed` is `KEYRING_EVENTGRID_SUBSCRIPTIONS`, lower case; `None`
-/// allows any subscription.
-pub fn parse_delivery(body: &[u8], allowed: Option<&[String]>) -> Result<Delivery, BadDelivery> {
+/// allows any subscription. `now` is Unix seconds used to reject stale or
+/// far-future `eventTime` values.
+pub fn parse_delivery(
+    body: &[u8],
+    allowed: Option<&[String]>,
+    now: i64,
+) -> Result<Delivery, BadDelivery> {
     let events: Vec<Value> = serde_json::from_slice(body).map_err(|_| BadDelivery::NotEvents)?;
     if events.is_empty() {
         return Err(BadDelivery::NotEvents);
@@ -354,7 +390,7 @@ pub fn parse_delivery(body: &[u8], allowed: Option<&[String]>) -> Result<Deliver
     }
     events
         .iter()
-        .map(|e| checked_event(e, allowed))
+        .map(|e| checked_event(e, allowed, now))
         .collect::<Result<Vec<_>, _>>()
         .map(Delivery::Events)
 }
@@ -604,6 +640,8 @@ mod tests {
     use crate::notify::{EmailBody, EmailContext, NotifyType};
 
     const V: &str = "0123456789abcdef0123456789abcdef";
+    /// `2026-11-17T00:00:00Z`.
+    const NOW: i64 = 1_794_873_600;
 
     fn ev(t: &str, obj: &str, name: &str) -> Value {
         json!({
@@ -632,7 +670,7 @@ mod tests {
 
     /// With no subscription list, as when the setting is unset.
     fn parse(b: &[u8]) -> Result<Delivery, BadDelivery> {
-        parse_delivery(b, None)
+        parse_delivery(b, None, NOW)
     }
 
     #[test]
@@ -691,6 +729,12 @@ mod tests {
                     e.version
                 );
                 assert!((0..=MAX_EXP).contains(&e.expires), "seed {seed}");
+                assert!(
+                    (NOW - MAX_EVENT_AGE_SECS..=NOW + MAX_EVENT_FUTURE_SECS)
+                        .contains(&e.event_time),
+                    "seed {seed}: {}",
+                    e.event_time
+                );
                 // Whatever it says, it makes an email.
                 let _ = notice(&e, 1_790_000_000, "https://keyring.example.com");
             }
@@ -804,6 +848,7 @@ mod tests {
             item: ItemRef::new("kv-test", ItemKind::Secret, name).unwrap(),
             version: V.into(),
             expires: 1_797_465_600,
+            event_time: NOW,
         }
     }
 
@@ -953,16 +998,16 @@ mod tests {
         let listed = vec!["0a1b2c3d-4e5f-6789-abcd-ef0123456789".to_owned()];
         let other = vec!["11111111-2222-3333-4444-555555555555".to_owned()];
         let one = body(json!([good.clone()]));
-        assert!(parse_delivery(&one, Some(&listed)).is_ok());
-        assert!(parse_delivery(&one, None).is_ok());
+        assert!(parse_delivery(&one, Some(&listed), NOW).is_ok());
+        assert!(parse_delivery(&one, None, NOW).is_ok());
         assert_eq!(
-            parse_delivery(&one, Some(&other)),
+            parse_delivery(&one, Some(&other), NOW),
             Err(BadDelivery::SubscriptionNotAllowed)
         );
         // An upper-case GUID in the topic still matches.
         let mut upper = good.clone();
         upper["topic"] = json!(upper["topic"].as_str().unwrap().to_ascii_uppercase());
-        assert!(parse_delivery(&body(json!([upper])), Some(&listed)).is_ok());
+        assert!(parse_delivery(&body(json!([upper])), Some(&listed), NOW).is_ok());
         // One event from an unlisted subscription refuses the lot.
         let mut stray = good.clone();
         stray["topic"] = json!(good["topic"].as_str().unwrap().replace(
@@ -970,7 +1015,7 @@ mod tests {
             "11111111-2222-3333-4444-555555555555"
         ));
         assert_eq!(
-            parse_delivery(&body(json!([good.clone(), stray])), Some(&listed)),
+            parse_delivery(&body(json!([good.clone(), stray])), Some(&listed), NOW),
             Err(BadDelivery::SubscriptionNotAllowed)
         );
         // A topic that isn't a Key Vault ID is bad_topic, listed or not.
@@ -979,9 +1024,46 @@ mod tests {
             "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.EventGrid/topics/kv-test"
         );
         assert_eq!(
-            parse_delivery(&body(json!([custom])), Some(&listed)),
+            parse_delivery(&body(json!([custom])), Some(&listed), NOW),
             Err(BadDelivery::BadTopic)
         );
+    }
+
+    #[test]
+    fn stale_and_future_event_times_are_refused() {
+        let base = ev(
+            "Microsoft.KeyVault.SecretNearExpiry",
+            "Secret",
+            "db-password",
+        );
+        let at = |ts: i64| {
+            let mut e = base.clone();
+            e["eventTime"] = json!(crate::dates::rfc3339(ts));
+            body(json!([e]))
+        };
+        // Exact boundaries accepted.
+        assert!(parse(&at(NOW - MAX_EVENT_AGE_SECS)).is_ok());
+        assert!(parse(&at(NOW + MAX_EVENT_FUTURE_SECS)).is_ok());
+        // One second past either boundary refused.
+        assert_eq!(
+            parse(&at(NOW - MAX_EVENT_AGE_SECS - 1)),
+            Err(BadDelivery::StaleEvent)
+        );
+        assert_eq!(
+            parse(&at(NOW + MAX_EVENT_FUTURE_SECS + 1)),
+            Err(BadDelivery::StaleEvent)
+        );
+        // Timezone offset is resolved before checking freshness.
+        let mut offset = base.clone();
+        offset["eventTime"] = json!("2026-11-17T10:00:00+10:00");
+        assert!(parse(&body(json!([offset]))).is_ok());
+        // Missing or unparseable eventTime is BadEvent.
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove("eventTime");
+        assert_eq!(parse(&body(json!([missing]))), Err(BadDelivery::BadEvent));
+        let mut malformed = base;
+        malformed["eventTime"] = json!("2026-11-17T00:00:00");
+        assert_eq!(parse(&body(json!([malformed]))), Err(BadDelivery::BadEvent));
     }
 
     #[test]

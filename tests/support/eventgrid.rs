@@ -115,7 +115,10 @@ pub(crate) fn event(event_type: &str, object_type: &str, name: &str, exp: i64) -
         "topic": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-test",
         "subject": name,
         "eventType": format!("Microsoft.KeyVault.{event_type}"),
-        "eventTime": "2026-11-17T01:08:33.1036736Z",
+        "eventTime": format!(
+            "{}.1036736Z",
+            keyring::dates::rfc3339(now()).trim_end_matches('Z')
+        ),
         "data": {
             "Id": format!("https://kv-test.vault.azure.net/{path}/{name}/{VERSION}"),
             "VaultName": "kv-test",

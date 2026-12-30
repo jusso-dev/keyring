@@ -1403,3 +1403,95 @@ async fn a_delivery_leaves_an_event_with_what_became_of_it() {
         assert_eq!(last["NotifyEventCount"].as_u64(), count, "{what}: {last}");
     }
 }
+
+#[tokio::test]
+async fn stale_and_future_events_are_refused() {
+    let ingest = support::ingestion::start().await;
+    let identity = support::start_identity().await;
+    let sink = crate::audit_sink::sink_settings(&ingest, &identity);
+    let sink: Vec<_> = sink.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let r = rig_with(&sink, |c| {
+        c.audit_sink.as_mut().unwrap().tuning.flush_every = Duration::from_millis(5);
+    })
+    .await;
+    let token = good_token(&r);
+    let hook = r.w.state.expiry_hook.clone().unwrap();
+    let now = eg::now();
+
+    let with_time = |name: &str, event_time: Option<String>| {
+        let mut e = eg::event("SecretNearExpiry", "Secret", name, soon());
+        match event_time {
+            Some(t) => e["eventTime"] = json!(t),
+            None => {
+                e.as_object_mut().unwrap().remove("eventTime");
+            }
+        }
+        e
+    };
+
+    // Years old (e.g. replayed dead-lettered 2021 event), past the 24 h + 5 m
+    // retry/skew window, and more than 5 m in the future must all be refused
+    // with 400 and reason_code=stale_event.
+    for (label, ts) in [
+        ("2021 replay", 1_609_459_200),
+        ("past 24h + 5m", now - (24 * 60 * 60 + 360)),
+        ("future > 5m", now + 360),
+    ] {
+        let skip = ingest.state.rows().len();
+        let ev = with_time("db-password", Some(keyring::dates::rfc3339(ts)));
+        let (s, body) = send(&r, Some(&token), &json!([ev]), &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{label}");
+        assert_eq!(body, "", "{label}");
+        let rows = crate::audit_truth::events(&r.w, &ingest, skip, 1).await;
+        assert_eq!(rows[0]["Action"], "notify.webhook", "{label}: {rows:#?}");
+        assert_eq!(rows[0]["Outcome"], "refused", "{label}: {rows:#?}");
+        assert_eq!(rows[0]["ReasonCode"], "stale_event", "{label}: {rows:#?}");
+    }
+
+    // Missing or malformed eventTime is a bad_event (400).
+    for (label, val) in [
+        ("missing eventTime", None),
+        ("malformed eventTime", Some("not-a-timestamp".to_owned())),
+        (
+            "bare UTC without zone",
+            Some("2026-11-17T00:00:00".to_owned()),
+        ),
+    ] {
+        let skip = ingest.state.rows().len();
+        let ev = with_time("db-password", val);
+        let (s, body) = send(&r, Some(&token), &json!([ev]), &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{label}");
+        assert_eq!(body, "", "{label}");
+        let rows = crate::audit_truth::events(&r.w, &ingest, skip, 1).await;
+        assert_eq!(rows[0]["ReasonCode"], "bad_event", "{label}: {rows:#?}");
+    }
+
+    // A mixed batch containing one fresh and one stale event is refused whole.
+    let fresh = with_time("db-password", Some(keyring::dates::rfc3339(now - 60)));
+    let stale = with_time(
+        "other-secret",
+        Some(keyring::dates::rfc3339(now - (24 * 60 * 60 + 600))),
+    );
+    let (s, _) = send(&r, Some(&token), &json!([fresh.clone(), stale]), &[]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "mixed fresh + stale batch");
+
+    settle().await;
+    assert!(
+        r.acs.state.attempts().is_empty(),
+        "no email sent for stale/bad events"
+    );
+    assert_eq!(
+        hook.dedupe_len(),
+        0,
+        "nothing remembered for refused deliveries"
+    );
+
+    // A fresh retry within 24 hours (e.g. 23h50m old) is accepted and emailed.
+    let retry = with_time(
+        "db-password",
+        Some(keyring::dates::rfc3339(now - (23 * 60 * 60 + 50 * 60))),
+    );
+    let (s, _) = send(&r, Some(&token), &json!([retry]), &[]).await;
+    assert_eq!(s, StatusCode::OK, "within 24h retry window");
+    until("one email", || r.acs.state.attempts().len() == 1).await;
+}

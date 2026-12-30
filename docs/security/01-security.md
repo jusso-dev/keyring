@@ -64,7 +64,7 @@ Each control below maps directly to its implementation in `src/` and automated v
 | C12 | Mandatory audit event on every POST action & refusal | `src/audit/mod.rs`, `src/routes/mod.rs` | `tests/audit_events.rs` |
 | C13 | Audit sink to `KeyringAudit_CL` + fail-closed `KEYRING_AUDIT_REQUIRED` | `src/audit/sink.rs`, `src/routes/audit_gate.rs` | `tests/integration/audit_sink.rs`, `tests/integration/sentinel.rs` |
 | C14 | Email safety (allow-list, rate limits, fixed templates, never a value; the only typed text is an access request's reason and ticket) | `src/notify/` | `tests/integration/notify.rs`, `tests/integration/activity_emails.rs`, `tests/integration/access_request.rs` |
-| C15 | Event Grid webhook JWT auth, `topic` check & subscription allow-list | `src/auth/eventgrid.rs`, `src/notify/expiry.rs` | `tests/integration/eventgrid_webhook.rs` |
+| C15 | Event Grid webhook JWT auth, `topic` check, subscription allow-list & `eventTime` freshness window | `src/auth/eventgrid.rs`, `src/notify/expiry.rs` | `tests/integration/eventgrid_webhook.rs` |
 | C16 | Password policy & mandatory owner rules | `src/password_policy.rs`, `src/owner.rs` | `tests/integration/password_policy.rs`, `tests/integration/owner_tags.rs` |
 | C17 | TLS (rustls + ring), HTTPS-only outbound, fixed public cloud hosts, no redirects | `src/http.rs`, `src/config.rs` | `tests/integration/hardening.rs`, `tests/integration/federated.rs` |
 | C18 | Server & memory limits (512 connections, header/request timeouts, bounded queues, streaming outbound Azure/Entra/ACS response body caps) | `src/serve.rs`, `src/routes/mod.rs`, `src/azure/fanout.rs`, `src/http.rs`, `src/azure/client.rs` | `tests/integration/serve.rs`, `tests/integration/hardening.rs` |
@@ -92,6 +92,7 @@ Each control below maps directly to its implementation in `src/` and automated v
 | Unknown `keyring-reveal` tag value or case variant | Treated as `none` (refuses reveal, copy and private key download) | `outcome=refused`, `reason_code=reveal_limited` |
 | The same value entered for two environments in `/environments/set` without explicit confirmation | HTTP 422 inline refusal; zero vaults written; values never echoed | `secret.multi_env_set`, `outcome=refused`, `reason_code=invalid_request` |
 | Event Grid delivery from unlisted subscription (`KEYRING_EVENTGRID_SUBSCRIPTIONS`) | HTTP 400; no dedupe or email queued | `notify.webhook`, `outcome=refused`, `reason_code=subscription_not_allowed` |
+| Event Grid delivery with `eventTime` older than 24 h + 5 m or more than 5 m in the future | HTTP 400; no dedupe or email queued | `notify.webhook`, `outcome=refused`, `reason_code=stale_event` |
 | Unhandled panic in a request handler | HTTP 500 plain page with security headers; panic message never logged; other sessions survive | Request error line (location only) |
 
 # Threat model summary (STRIDE)

@@ -264,6 +264,45 @@ pub fn parse_rfc3339(s: &str, allow_bare_utc: bool) -> Option<i64> {
     Some(day + h * 3600 + m * 60 + sec.min(59) - offset)
 }
 
+/// Parse an RFC 7231 IMF-fixdate (`Tue, 17 Nov 2026 09:30:05 GMT`) into Unix
+/// seconds. Rejects dates that do not round-trip or whose weekday disagrees.
+pub fn parse_imf_fixdate(s: &str) -> Option<u64> {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let b = s.as_bytes();
+    if b.len() != 29
+        || !s.is_ascii()
+        || &b[3..5] != b", "
+        || b[7] != b' '
+        || b[11] != b' '
+        || b[16] != b' '
+        || b[19] != b':'
+        || b[22] != b':'
+        || &b[25..29] != b" GMT"
+    {
+        return None;
+    }
+    let digits = |part: &str| {
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let d = digits(&s[5..7])?;
+    let m = u32::try_from(MONTHS.iter().position(|&name| name == &s[8..11])?).ok()? + 1;
+    let y = i64::from(digits(&s[12..16])?);
+    let h = i64::from(digits(&s[17..19])?);
+    let min = i64::from(digits(&s[20..22])?);
+    let sec = i64::from(digits(&s[23..25])?);
+    if !(1970..=9999).contains(&y) || d == 0 || h > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    if civil_from_days(days) != (y, m, d) || DAYS[days.rem_euclid(7) as usize] != &s[0..3] {
+        return None;
+    }
+    u64::try_from(days * 86_400 + h * 3600 + min * 60 + sec).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +425,40 @@ mod tests {
         }
         assert_eq!(relative_days(now - 86_400, now), "1 day ago");
         assert_eq!(relative_days(now - 5 * 86_400, now), "5 days ago");
+    }
+
+    #[test]
+    fn imf_fixdate_parses_and_rejects_bad_dates() {
+        for (text, expected) in [
+            ("Thu, 01 Jan 1970 00:00:00 GMT", 0),
+            ("Tue, 29 Feb 2000 12:34:56 GMT", 951_827_696),
+            ("Tue, 17 Nov 2026 09:30:05 GMT", 1_794_907_805),
+        ] {
+            assert_eq!(parse_imf_fixdate(text), Some(expected), "{text}");
+            let formatted = crate::notify::sender::imf_fixdate(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(expected),
+            );
+            assert_eq!(formatted, text);
+        }
+        for bad in [
+            "",
+            // Wrong weekday for 17 Nov 2026.
+            "Mon, 17 Nov 2026 09:30:05 GMT",
+            // Non-existent calendar date.
+            "Tue, 30 Feb 2026 09:30:05 GMT",
+            // Non-GMT timezone.
+            "Tue, 17 Nov 2026 09:30:05 UTC",
+            // Leap second or out-of-range hour.
+            "Tue, 17 Nov 2026 09:30:60 GMT",
+            "Tue, 17 Nov 2026 24:00:00 GMT",
+            // Pre-epoch year.
+            "Wed, 31 Dec 1969 23:59:59 GMT",
+            // Wrong month / case / length / sign.
+            "Tue, 17 nov 2026 09:30:05 GMT",
+            "Tue, 7 Nov 2026 09:30:05 GMT",
+            "Tue, +7 Nov 2026 09:30:05 GMT",
+        ] {
+            assert_eq!(parse_imf_fixdate(bad), None, "{bad}");
+        }
     }
 }

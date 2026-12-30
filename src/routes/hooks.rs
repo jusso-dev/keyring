@@ -20,9 +20,10 @@
 //!    with the same limit.
 //!
 //! Then the delivery is parsed, all or nothing (400 on anything
-//! malformed, an event whose `topic` isn't its Key Vault, or, with
-//! `KEYRING_EVENTGRID_SUBSCRIPTIONS` set, a vault in a subscription not in
-//! that list), before any dedupe or email work. Then the
+//! malformed, an event whose `topic` isn't its Key Vault, a vault in a
+//! subscription not in `KEYRING_EVENTGRID_SUBSCRIPTIONS`, or an event whose
+//! `eventTime` is older than 24 hours + 5 minutes or more than 5 minutes in
+//! the future), before any dedupe or email work. Then the
 //! handshake is answered, or each event is deduplicated and queued. 200
 //! once every event's email was taken for sending, or it is a repeat or has
 //! no allowed recipient. 503 when an email couldn't be sent, or isn't yet
@@ -189,7 +190,8 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
         return status(StatusCode::PAYLOAD_TOO_LARGE);
     };
 
-    let events = match expiry::parse_delivery(&bytes, hook.subscriptions.as_deref()) {
+    let now = eventgrid::now_unix();
+    let events = match expiry::parse_delivery(&bytes, hook.subscriptions.as_deref(), now) {
         Ok(Delivery::Validation(code)) => {
             finish(Outcome::Success, "validation", Some(1));
             let body = serde_json::json!({ "validationResponse": code }).to_string();
@@ -214,7 +216,6 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
         return status(StatusCode::BAD_REQUEST);
     };
 
-    let now = eventgrid::now_unix();
     let mut busy = false;
     let mut limited = false;
     // Those another delivery, or an earlier copy in this one, is sending.

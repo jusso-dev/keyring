@@ -1,8 +1,10 @@
 //! Serializes Keyring writers across the final metadata check and mutation.
 //! A shared deployment claims an empty block blob atomically with a bounded
-//! TTL (`x-ms-meta-expires_at`) so an interrupted write or crashed replica
-//! self-heals automatically without manual cleanup while still excluding
-//! overlapping live writers.
+//! TTL (checked against Storage's own `Date` and `Last-Modified` headers, with
+//! `x-ms-meta-expires_at` as a fallback and legacy fail-closed guard) so an
+//! interrupted write or crashed replica self-heals automatically without manual
+//! cleanup while excluding overlapping live writers even when replica clocks
+//! diverge.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +14,7 @@ use crate::auth::assertion::ManagedIdentityTokens;
 use crate::azure::AzureError;
 use crate::azure::certs::{Cancelled, Operation};
 use crate::secret::Secret;
-use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
+use reqwest::header::{DATE, ETAG, IF_MATCH, IF_NONE_MATCH, LAST_MODIFIED};
 
 const UNAVAILABLE_CODE: &str = "WriteCoordinationUnavailable";
 const HELD_CODE: &str = "WriteInProgress";
@@ -185,6 +187,9 @@ enum Phase {
 /// A claim held by a certificate request.
 struct PendingClaim {
     expires_at: u64,
+    /// Elapsed seconds since Storage last updated the blob (`Date - Last-Modified`),
+    /// when available from shared Storage.
+    server_age: Option<u64>,
     kept: Kept,
 }
 
@@ -197,8 +202,21 @@ impl PendingClaim {
     /// Whether the request is over, by what Key Vault says of it. One that it
     /// has no record of was cancelled, or taken away with another tool.
     fn is_over(&self, now: u64, operation: Option<&Operation>) -> bool {
-        let made_at = self.expires_at.saturating_sub(PENDING_CERT_TTL_SECS);
-        operation.map_or(now >= made_at + GONE_AFTER_SECS, Operation::terminal)
+        operation.map_or_else(
+            || match self.server_age {
+                Some(age) => age >= GONE_AFTER_SECS,
+                None => {
+                    let made_at = self.expires_at.saturating_sub(PENDING_CERT_TTL_SECS);
+                    now >= made_at + GONE_AFTER_SECS
+                }
+            },
+            Operation::terminal,
+        )
+    }
+
+    fn is_live(&self, now: u64) -> bool {
+        self.server_age
+            .map_or(self.expires_at > now, |age| age < PENDING_CERT_TTL_SECS)
     }
 }
 
@@ -457,6 +475,7 @@ impl WriteLocks {
             }
             return Some(PendingClaim {
                 expires_at: expires_at(&res)?,
+                server_age: server_age(&res),
                 kept: Kept::Shared(Claim {
                     http: shared.http.clone(),
                     url,
@@ -471,6 +490,7 @@ impl WriteLocks {
             .cloned()?;
         Some(PendingClaim {
             expires_at: claim.expires_at.load(Ordering::Acquire),
+            server_age: None,
             kept: Kept::Local(claim),
         })
     }
@@ -558,7 +578,8 @@ impl WriteLocks {
         let key = item_key(vault_url, name);
         // Past its hour, a claim is there for anybody to take over.
         let claim = self.pending_claim(&key).await;
-        if let Some(claim) = claim.filter(|c| c.expires_at > (self.now)()) {
+        let now = (self.now)();
+        if let Some(claim) = claim.filter(|c| c.is_live(now)) {
             let answer = crate::audit::in_doubt_if_cut_off(cancel).await;
             let cancelled = answer.inspect_err(|e| {
                 if e.may_have_applied() {
@@ -605,6 +626,15 @@ fn expires_at(res: &reqwest::Response) -> Option<u64> {
         .ok()
 }
 
+/// Elapsed lifetime of a shared claim blob according to Storage's own clock
+/// (`Date - Last-Modified`), avoiding clock skew between Keyring replicas.
+fn server_age(res: &reqwest::Response) -> Option<u64> {
+    let date = crate::dates::parse_imf_fixdate(res.headers().get(DATE)?.to_str().ok()?)?;
+    let modified =
+        crate::dates::parse_imf_fixdate(res.headers().get(LAST_MODIFIED)?.to_str().ok()?)?;
+    Some(date.saturating_sub(modified))
+}
+
 /// One attempt at a shared claim.
 struct NewClaim {
     now: u64,
@@ -627,10 +657,11 @@ impl NewClaim {
     /// Make the claim, and return its `ETag`.
     ///
     /// It is asked for on condition that nothing is there or, once what is
-    /// there has outlived its `expires_at`, that it is still that: at most one
-    /// racing replica wins it. After anything but a plain yes, what is there is
-    /// looked at. It can be this attempt's own, made by a request whose answer
-    /// was lost, or which landed after another was sent.
+    /// there has outlived its TTL (by Storage's `Date` and `Last-Modified`
+    /// headers, falling back to `x-ms-meta-expires_at`), that it is still that:
+    /// at most one racing replica wins it. After anything but a plain yes, what
+    /// is there is looked at. It can be this attempt's own, made by a request
+    /// whose answer was lost, or which landed after another was sent.
     async fn make(
         &mut self,
         shared: &Shared,
@@ -688,12 +719,15 @@ impl NewClaim {
                 );
                 return Err(unavailable());
             };
-            if expires_at > self.now {
-                return Err(if is_pending(&head) {
-                    requested()
-                } else {
-                    held()
-                });
+            let pending = is_pending(&head);
+            let ttl = if pending {
+                PENDING_CERT_TTL_SECS
+            } else {
+                CLAIM_TTL_SECS
+            };
+            let live = server_age(&head).map_or(expires_at > self.now, |age| age < ttl);
+            if live {
+                return Err(if pending { requested() } else { held() });
             }
             outlived = Some(etag);
         }
@@ -1844,5 +1878,290 @@ mod tests {
             drop(locks.acquire("mallory", VAULT, &format!("item{n}")).await);
         }
         assert!(locks.fruitless.lock().unwrap()["mallory"].1.len() <= MOST_ITEMS);
+    }
+
+    async fn start_clocked_blob_server(
+        storage_clock: Arc<AtomicU64>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::http::header::{DATE, LAST_MODIFIED};
+        struct ClockedBlob {
+            etag: String,
+            owner: Option<String>,
+            pending: bool,
+            expires_at: Option<String>,
+            last_modified: u64,
+        }
+        #[derive(Clone)]
+        struct ServerState {
+            blobs: Arc<Mutex<HashMap<String, ClockedBlob>>>,
+            clock: Arc<AtomicU64>,
+        }
+        let fmt_time =
+            |secs: u64| crate::notify::sender::imf_fixdate(UNIX_EPOCH + Duration::from_secs(secs));
+        let state = ServerState {
+            blobs: Arc::new(Mutex::new(HashMap::new())),
+            clock: storage_clock,
+        };
+        let app = Router::new()
+            .route(
+                "/token",
+                get(|| async {
+                    serde_json::json!({"access_token":"fixture","expires_on":"4102444800"})
+                        .to_string()
+                }),
+            )
+            .route(
+                "/locks/{key}",
+                put(
+                    move |State(st): State<ServerState>,
+                          Path(key): Path<String>,
+                          uri: axum::http::Uri,
+                          headers: HeaderMap| async move {
+                        let now = st.clock.load(Ordering::Acquire);
+                        let mut blobs = st.blobs.lock().unwrap();
+                        let etag = format!(r#""{}""#, crate::audit::new_uuid());
+                        let expires_at = headers
+                            .get(EXPIRES_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        if uri.query() == Some("comp=metadata") {
+                            let Some(blob) = blobs.get_mut(&key) else {
+                                return StatusCode::NOT_FOUND.into_response();
+                            };
+                            if headers[IF_MATCH] != blob.etag.as_str() {
+                                return StatusCode::PRECONDITION_FAILED.into_response();
+                            }
+                            blob.pending = true;
+                            blob.owner = None;
+                            blob.expires_at = expires_at;
+                            blob.last_modified = now;
+                            blob.etag.clone_from(&etag);
+                            return (
+                                StatusCode::OK,
+                                [
+                                    (ETAG, etag),
+                                    (DATE, fmt_time(now)),
+                                    (LAST_MODIFIED, fmt_time(now)),
+                                ],
+                            )
+                                .into_response();
+                        }
+                        if headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some("*") {
+                            if blobs.contains_key(&key) {
+                                return StatusCode::CONFLICT.into_response();
+                            }
+                        } else if let Some(expected) = headers.get(IF_MATCH) {
+                            let Some(blob) = blobs.get(&key) else {
+                                return StatusCode::PRECONDITION_FAILED.into_response();
+                            };
+                            if expected != blob.etag.as_str() {
+                                return StatusCode::PRECONDITION_FAILED.into_response();
+                            }
+                        } else {
+                            return StatusCode::BAD_REQUEST.into_response();
+                        }
+                        blobs.insert(
+                            key,
+                            ClockedBlob {
+                                etag: etag.clone(),
+                                owner: headers
+                                    .get(OWNER_HEADER)
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_owned),
+                                pending: false,
+                                expires_at,
+                                last_modified: now,
+                            },
+                        );
+                        (
+                            StatusCode::CREATED,
+                            [
+                                (ETAG, etag),
+                                (DATE, fmt_time(now)),
+                                (LAST_MODIFIED, fmt_time(now)),
+                            ],
+                        )
+                            .into_response()
+                    },
+                )
+                .head(
+                    move |State(st): State<ServerState>, Path(key): Path<String>| async move {
+                        let now = st.clock.load(Ordering::Acquire);
+                        let blobs = st.blobs.lock().unwrap();
+                        let Some(blob) = blobs.get(&key) else {
+                            return StatusCode::NOT_FOUND.into_response();
+                        };
+                        let mut response = (
+                            StatusCode::OK,
+                            [
+                                (ETAG, blob.etag.clone()),
+                                (DATE, fmt_time(now)),
+                                (LAST_MODIFIED, fmt_time(blob.last_modified)),
+                            ],
+                        )
+                            .into_response();
+                        if blob.pending {
+                            response
+                                .headers_mut()
+                                .insert(PENDING_HEADER, "true".parse().unwrap());
+                        }
+                        if let Some(owner) = &blob.owner {
+                            response
+                                .headers_mut()
+                                .insert(OWNER_HEADER, owner.parse().unwrap());
+                        }
+                        if let Some(exp) = &blob.expires_at {
+                            response
+                                .headers_mut()
+                                .insert(EXPIRES_HEADER, exp.parse().unwrap());
+                        }
+                        response
+                    },
+                )
+                .delete(
+                    move |State(st): State<ServerState>,
+                          Path(key): Path<String>,
+                          headers: HeaderMap| async move {
+                        let mut blobs = st.blobs.lock().unwrap();
+                        let Some(blob) = blobs.get(&key) else {
+                            return StatusCode::NOT_FOUND;
+                        };
+                        if headers[IF_MATCH] != blob.etag.as_str() {
+                            return StatusCode::PRECONDITION_FAILED;
+                        }
+                        blobs.remove(&key);
+                        StatusCode::ACCEPTED
+                    },
+                ),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (base, server)
+    }
+
+    /// Two replicas whose clocks differ by more than the write TTL (here > 13
+    /// minutes apart) still agree on Storage's `Date` and `Last-Modified`
+    /// headers: a fast replica cannot steal a live claim or prematurely clear a
+    /// pending certificate, and a slow replica still reclaims a crashed claim
+    /// once Storage says its TTL has elapsed.
+    #[tokio::test]
+    async fn skewed_replica_clocks_follow_storage_server_time() {
+        let storage_clock = Arc::new(AtomicU64::new(1_700_000_000));
+        let (base, server) = start_clocked_blob_server(storage_clock.clone()).await;
+        // Replica A is 400 s behind Storage; Replica B is 400 s ahead (800 s apart).
+        let slow_clock = Arc::new(AtomicU64::new(1_700_000_000 - 400));
+        let fast_clock = Arc::new(AtomicU64::new(1_700_000_000 + 400));
+        let slow = test_replica(&base, slow_clock.clone());
+        let fast = test_replica(&base, fast_clock.clone());
+
+        // 1. Slow replica holds an active write; fast replica (whose local
+        //    clock is already past slow's `x-ms-meta-expires_at`) must not steal it.
+        let guard = slow.acquire("ann", VAULT, "skew-secret").await.unwrap();
+        let err = fast.acquire("bob", VAULT, "skew-secret").await.err();
+        assert_eq!(
+            err.as_ref().and_then(NoClaim::of),
+            Some(NoClaim::Held),
+            "fast replica must not steal slow replica's live write lock"
+        );
+        // Simulate Replica A crashing (in-doubt write stays in Storage).
+        let _: Result<(), _> = guard
+            .write(async { Err(AzureError::Network("replica died".into())) })
+            .await;
+
+        // 2. Just before Storage's CLAIM_TTL_SECS elapses, fast replica is still blocked.
+        storage_clock.fetch_add(CLAIM_TTL_SECS - 1, Ordering::AcqRel);
+        assert_eq!(
+            fast.acquire("bob", VAULT, "skew-secret")
+                .await
+                .err()
+                .as_ref()
+                .and_then(NoClaim::of),
+            Some(NoClaim::Held)
+        );
+
+        // 3. Once Storage's CLAIM_TTL_SECS elapses, even the slow replica (whose
+        //    local clock is still behind `x-ms-meta-expires_at`) reclaims it.
+        storage_clock.fetch_add(1, Ordering::AcqRel);
+        let reclaimed = slow
+            .acquire("ann", VAULT, "skew-secret")
+            .await
+            .expect("slow replica should reclaim once Storage TTL elapses");
+        reclaimed.write(async { Ok(()) }).await.unwrap();
+
+        // 4. Slow replica starts a pending certificate issuance. 10 s later by
+        //    Storage's clock, fast replica observes `Ok(None)` from Key Vault
+        //    and must NOT clear the claim before Storage's GONE_AFTER_SECS.
+        slow.acquire("ann", VAULT, "skew-cert")
+            .await
+            .unwrap()
+            .write_until(async { Ok(()) }, |()| false)
+            .await
+            .unwrap();
+        storage_clock.fetch_add(10, Ordering::AcqRel);
+        fast.observe_certificate(VAULT, "skew-cert", async { Ok(None) })
+            .await
+            .unwrap();
+        assert_eq!(
+            fast.acquire("bob", VAULT, "skew-cert")
+                .await
+                .err()
+                .as_ref()
+                .and_then(NoClaim::of),
+            Some(NoClaim::Requested),
+            "fast replica must not prematurely clear a pending certificate claim"
+        );
+
+        // 5. After Storage's GONE_AFTER_SECS elapses, even the slow replica
+        //    accepts `Ok(None)` and releases the orphaned pending claim.
+        storage_clock.fetch_add(GONE_AFTER_SECS - 10, Ordering::AcqRel);
+        slow.observe_certificate(VAULT, "skew-cert", async { Ok(None) })
+            .await
+            .unwrap();
+        claimed_soon(&fast, "skew-cert", "after storage GONE_AFTER_SECS").await;
+
+        // 6. Fast replica cancelling a live pending certificate created by the
+        //    slow replica (even when fast's clock is > PENDING_CERT_TTL_SECS
+        //    ahead) still uses Storage's clock instead of stealing the lock.
+        slow.acquire("ann", VAULT, "skew-cancel")
+            .await
+            .unwrap()
+            .write_until(async { Ok(()) }, |()| false)
+            .await
+            .unwrap();
+        let very_fast = test_replica(
+            &base,
+            Arc::new(AtomicU64::new(
+                storage_clock.load(Ordering::Acquire) + PENDING_CERT_TTL_SECS + 600,
+            )),
+        );
+        let cancelled = very_fast
+            .cancel_certificate("bob", VAULT, "skew-cancel", async {
+                Ok(Cancelled::Cleared)
+            })
+            .await
+            .expect("cancel uses live pending claim via Storage clock");
+        assert!(matches!(cancelled, Cancelled::Cleared));
+        claimed_soon(&slow, "skew-cancel", "after skew cancel").await;
+
+        // 7. Minor Storage front-end clock jitter (`Date < Last-Modified`)
+        //    saturates elapsed age to 0 (fails closed as still live).
+        let guard = slow.acquire("ann", VAULT, "skew-jitter").await.unwrap();
+        storage_clock.fetch_sub(2, Ordering::AcqRel);
+        assert_eq!(
+            fast.acquire("bob", VAULT, "skew-jitter")
+                .await
+                .err()
+                .as_ref()
+                .and_then(NoClaim::of),
+            Some(NoClaim::Held)
+        );
+        storage_clock.fetch_add(2, Ordering::AcqRel);
+        guard.write(async { Ok(()) }).await.unwrap();
+
+        server.abort();
     }
 }
