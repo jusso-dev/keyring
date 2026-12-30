@@ -529,41 +529,50 @@ pub(crate) fn parse_file(bytes: &[u8], file_name: &str) -> Result<Parsed, String
     }
 }
 
-/// The certificate being uploaded and the rest of its chain. For PEM the
-/// one matching the private key wins; otherwise the one that didn't issue
-/// any of the others.
+/// The certificate being uploaded, the rest of its chain, and the indices
+/// ordered leaf-first (`[leaf, issuer, ..., root, remaining...]`). For PEM
+/// the certificate matching the private key wins; otherwise the one that
+/// didn't issue any of the others.
 fn describe(
     certs: &[Vec<u8>],
     key: Option<&[u8]>,
     now: i64,
-) -> (Option<PreviewCert>, bool, Vec<ChainCert>) {
-    let summaries: Vec<x509::Summary> = certs.iter().filter_map(|c| x509::summarise(c)).collect();
-    if summaries.is_empty() {
-        return (None, true, Vec::new());
-    }
-    let by_key = key.and_then(|k| {
-        certs
-            .iter()
-            .position(|c| x509::key_matches(c, k) == Some(true))
-    });
-    let (leaf, sure) = match by_key {
-        Some(i) if i < summaries.len() => (i, true),
-        _ => x509::pick_leaf(&summaries),
-    };
-    let chain = summaries
+) -> ((Option<PreviewCert>, bool, Vec<ChainCert>), Vec<usize>) {
+    let mut indexed: Vec<(usize, x509::Summary)> = certs
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i != leaf)
-        .map(|(_, s)| ChainCert {
-            subject: s.subject.clone(),
-            valid_to: dates::format_date(s.not_after),
+        .filter_map(|(i, c)| x509::summarise(c).map(|s| (i, s)))
+        .collect();
+    if indexed.is_empty() {
+        return ((None, true, Vec::new()), Vec::new());
+    }
+    let summaries: Vec<x509::Summary> = indexed.iter().map(|(_, s)| s.clone()).collect();
+    let by_key = key.and_then(|k| {
+        indexed
+            .iter()
+            .position(|(orig_i, _)| x509::key_matches(&certs[*orig_i], k) == Some(true))
+    });
+    let (leaf, sure) = match by_key {
+        Some(i) => (i, true),
+        None => x509::pick_leaf(&summaries),
+    };
+    let summary_order = x509::order_chain(&summaries, leaf);
+    let cert_order: Vec<usize> = summary_order.iter().map(|&i| indexed[i].0).collect();
+    let chain = summary_order[1..]
+        .iter()
+        .map(|&i| {
+            let s = &indexed[i].1;
+            ChainCert {
+                subject: s.subject.clone(),
+                valid_to: dates::format_date(s.not_after),
+            }
         })
         .collect();
-    let main = summaries
-        .into_iter()
-        .nth(leaf)
-        .map(|s| PreviewCert::from_summary(s, now));
-    (main, sure, chain)
+    let main = Some(PreviewCert::from_summary(
+        indexed.swap_remove(summary_order[0]).1,
+        now,
+    ));
+    ((main, sure, chain), cert_order)
 }
 
 pub(crate) async fn preview(
@@ -766,7 +775,7 @@ pub(crate) async fn preview(
             ".pfx",
             PFX,
             STANDARD.encode(&bytes),
-            describe(&certs, None, now),
+            describe(&certs, None, now).0,
             false,
             p.password,
         ),
@@ -779,26 +788,28 @@ pub(crate) async fn preview(
             p.password,
         ),
         Parsed::Pem { certs, key } => {
-            // Re-encode only the validated certificate blocks and the single
+            // Order the chain leaf-first (leaf -> issuer -> ... -> root) and
+            // re-encode only the validated certificate blocks and the single
             // validated private key into a pre-sized Zeroizing buffer (never
-            // reallocated mid-key) so damaged certificate blocks or comments
-            // never reach Key Vault. PEM uploads are unencrypted, so any
-            // password typed or autofilled in the shared form is dropped.
-            let total_cap = certs
+            // reallocated mid-key) so damaged blocks, comments, or reversed
+            // chain order never break Key Vault's PEM import. PEM uploads are
+            // unencrypted, so any password typed or autofilled in the shared
+            // form is dropped.
+            let (described, order) = describe(&certs, key.as_deref().map(Vec::as_slice), now);
+            let total_cap = order
                 .iter()
-                .map(|d| pem_block_len("CERTIFICATE", d.len()))
+                .map(|&i| pem_block_len("CERTIFICATE", certs[i].len()))
                 .sum::<usize>()
                 + key
                     .as_ref()
                     .map_or(0, |k| pem_block_len("PRIVATE KEY", k.len()));
             let mut out = Zeroizing::new(String::with_capacity(total_cap));
-            for der in &certs {
-                append_pem_block(&mut out, "CERTIFICATE", der);
+            for i in order {
+                append_pem_block(&mut out, "CERTIFICATE", &certs[i]);
             }
             if let Some(k) = &key {
                 append_pem_block(&mut out, "PRIVATE KEY", k);
             }
-            let described = describe(&certs, key.as_deref().map(Vec::as_slice), now);
             (
                 ".pem",
                 PEM,

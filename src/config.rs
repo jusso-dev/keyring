@@ -7,6 +7,9 @@ use crate::secret::Secret;
 
 /// Shortest `SESSION_SECRET` we accept, in bytes.
 pub const MIN_SESSION_SECRET_LEN: usize = 32;
+/// Fewest distinct byte values `SESSION_SECRET` may have, catching trivial
+/// repeated strings like `00000000...` or `aaaaaaaa...`.
+pub const MIN_SESSION_SECRET_DISTINCT_BYTES: usize = 8;
 
 /// Typed app configuration. Built once at start-up.
 #[derive(Debug, Clone)]
@@ -452,6 +455,21 @@ impl Config {
                 ),
             });
         }
+        let distinct = session_secret
+            .bytes()
+            .fold([false; 256], |mut seen, b| {
+                seen[usize::from(b)] = true;
+                seen
+            })
+            .into_iter()
+            .filter(|&seen| seen)
+            .count();
+        if distinct < MIN_SESSION_SECRET_DISTINCT_BYTES {
+            return Err(ConfigError::Invalid {
+                name: "SESSION_SECRET",
+                reason: "has too few distinct characters to be random. Make a new one with: openssl rand -base64 48".into(),
+            });
+        }
 
         let allow_purge = bool_var(&get, "KEYRING_ALLOW_PURGE")?;
 
@@ -605,13 +623,30 @@ impl Config {
                 (true, false) => Some("KEYRING_SHARING is on without the reason gate (KEYRING_REQUIRE_REASON), so nobody has to say why they share a secret (threat T29). Turn it on with sharing"),
             });
         }
+        if self.is_https() && self.trusted_proxy_hops == 0 {
+            out.push(
+                "APP_BASE_URL is https://, but KEYRING_TRUSTED_PROXY_HOPS is 0, so audit logs and refusal bursts record the reverse proxy's address instead of the browser's. Set KEYRING_TRUSTED_PROXY_HOPS to the number of proxies in front of Keyring (1 on App Service or Container Apps)",
+            );
+        }
         if let Some(n) = &self.notify
             && n.allowed_domains.is_none()
-            && n.types.contains(&crate::notify::NotifyType::WatchedReads)
         {
-            out.push(
-                "watched-reads is on without KEYRING_NOTIFY_ALLOWED_DOMAINS, so anyone who can write an item's tags can have any address told who read it (threat T26). Set the allow-list",
-            );
+            use crate::notify::NotifyType;
+            if n.types.contains(&NotifyType::WatchedReads) {
+                out.push(
+                    "watched-reads is on without KEYRING_NOTIFY_ALLOWED_DOMAINS, so anyone who can write an item's tags can have any address told who read it (threat T26). Set the allow-list",
+                );
+            }
+            if n.types.iter().any(|t| {
+                matches!(
+                    t,
+                    NotifyType::Destructive | NotifyType::RoleUse | NotifyType::AccessRequests
+                )
+            }) {
+                out.push(
+                    "destructive, role-use or access-requests email is on without KEYRING_NOTIFY_ALLOWED_DOMAINS, so anyone who can write a vault's keyring-owners tag can send those notices to any domain (threats T25, T27). Set the allow-list",
+                );
+            }
         }
         out
     }
@@ -1388,7 +1423,10 @@ pub(crate) mod tests {
             ),
             ("ENTRA_CLIENT_SECRET", "client-secret-value".into()),
             ("APP_BASE_URL", "http://localhost:3000/".into()),
-            ("SESSION_SECRET", "x".repeat(64)),
+            (
+                "SESSION_SECRET",
+                "0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            ),
         ])
     }
 
@@ -1427,6 +1465,24 @@ pub(crate) mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn rejects_trivial_low_entropy_session_secret() {
+        for bad in ["0".repeat(32), "a".repeat(64), "1234".repeat(12)] {
+            let mut env = sample_env();
+            env.insert("SESSION_SECRET", bad.clone());
+            assert!(
+                matches!(
+                    load(&env),
+                    Err(ConfigError::Invalid {
+                        name: "SESSION_SECRET",
+                        ..
+                    })
+                ),
+                "trivial secret should be refused: {bad}"
+            );
+        }
     }
 
     #[test]
@@ -2155,6 +2211,27 @@ pub(crate) mod tests {
         env.insert("KEYRING_NOTIFY_TYPES", "expiry".into());
         env.remove("KEYRING_NOTIFY_ALLOWED_DOMAINS");
         assert!(warned(&env).is_empty(), "watched reads off");
+
+        for tag_driven in ["destructive", "role-use", "access-requests"] {
+            env.insert("KEYRING_NOTIFY_TYPES", tag_driven.into());
+            assert!(
+                warned(&env).iter().any(|w| w.contains("T25, T27")),
+                "{tag_driven} without allow-list should warn"
+            );
+        }
+        env.insert("KEYRING_NOTIFY_ALLOWED_DOMAINS", "example.com".into());
+        assert!(warned(&env).is_empty(), "allow-list silences T26");
+
+        let mut https = sample_env();
+        https.insert("APP_BASE_URL", "https://keyring.example.com".into());
+        assert!(
+            warned(&https)
+                .iter()
+                .any(|w| w.contains("KEYRING_TRUSTED_PROXY_HOPS")),
+            "https without trusted proxy hops should warn"
+        );
+        https.insert("KEYRING_TRUSTED_PROXY_HOPS", "1".into());
+        assert!(warned(&https).is_empty(), "proxy hops set");
     }
 
     #[test]

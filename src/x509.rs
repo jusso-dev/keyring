@@ -34,10 +34,11 @@ pub fn summarise(der: &[u8]) -> Option<Summary> {
             }
         }
     }
-    let subject = tbs.subject().to_string();
-    let issuer = tbs.issuer().to_string();
+    let self_signed = tbs.subject() == tbs.issuer();
+    let subject = crate::text::one_line(&tbs.subject().to_string());
+    let issuer = crate::text::one_line(&tbs.issuer().to_string());
     Some(Summary {
-        self_signed: subject == issuer,
+        self_signed,
         subject,
         issuer,
         serial: tbs
@@ -74,7 +75,7 @@ fn shown_names(der: &[u8]) -> Vec<String> {
 }
 
 fn shown_name(name: &GeneralName) -> Option<String> {
-    Some(match name {
+    let raw = match name {
         GeneralName::DnsName(n) => n.to_string(),
         GeneralName::Rfc822Name(n) => n.to_string(),
         GeneralName::UniformResourceIdentifier(n) => n.to_string(),
@@ -84,7 +85,9 @@ fn shown_name(name: &GeneralName) -> Option<String> {
         // A person's sign-in name, on a smart card's certificate.
         GeneralName::OtherName(n) => n.value.decode_as::<String>().ok()?,
         _ => return None,
-    })
+    };
+    let cleaned = crate::text::one_line(&raw);
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 fn shown_ip(b: &[u8]) -> Option<String> {
@@ -241,6 +244,40 @@ pub fn pick_leaf(certs: &[Summary]) -> (usize, bool) {
         [only] => (*only, true),
         _ => (0, false),
     }
+}
+
+/// Order `certs` starting from `leaf`, following each certificate to its
+/// issuer (`other.subject == cur.issuer`) until a self-signed root or the
+/// end of the chain, then appending any remaining certificates in their
+/// original order so nothing is dropped.
+pub fn order_chain(certs: &[Summary], leaf: usize) -> Vec<usize> {
+    if certs.is_empty() {
+        return Vec::new();
+    }
+    let start = if leaf < certs.len() { leaf } else { 0 };
+    let mut order = Vec::with_capacity(certs.len());
+    let mut used = vec![false; certs.len()];
+    let mut cur = start;
+    order.push(cur);
+    used[cur] = true;
+    while !certs[cur].self_signed {
+        let issuer = &certs[cur].issuer;
+        let next = (0..certs.len())
+            .find(|&j| !used[j] && certs[j].subject == *issuer && !certs[j].self_signed)
+            .or_else(|| (0..certs.len()).find(|&j| !used[j] && certs[j].subject == *issuer));
+        let Some(next) = next else {
+            break;
+        };
+        order.push(next);
+        used[next] = true;
+        cur = next;
+    }
+    for (i, &taken) in used.iter().enumerate() {
+        if !taken {
+            order.push(i);
+        }
+    }
+    order
 }
 
 /// Re-encode a parsed certificate, to check DER round-trips. Only the
@@ -445,6 +482,46 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn order_chain_puts_leaf_then_issuers_first() {
+        let s = |subject: &str, issuer: &str| Summary {
+            self_signed: subject == issuer,
+            subject: subject.into(),
+            issuer: issuer.into(),
+            ..Summary::default()
+        };
+        let root = s("CN=Root", "CN=Root");
+        let inter = s("CN=Inter", "CN=Root");
+        let leaf = s("CN=Leaf", "CN=Inter");
+        let extra = s("CN=Extra", "CN=Other");
+        // [Root, Inter, Leaf] -> [Leaf, Inter, Root]
+        assert_eq!(
+            order_chain(&[root.clone(), inter.clone(), leaf.clone()], 2),
+            vec![2, 1, 0]
+        );
+        // [Extra, Root, Leaf, Inter] -> [Leaf, Inter, Root, Extra]
+        assert_eq!(
+            order_chain(&[extra, root, leaf, inter], 2),
+            vec![2, 3, 1, 0]
+        );
+        // Empty input and out-of-bounds leaf are safe.
+        assert_eq!(order_chain(&[], 0), Vec::<usize>::new());
+        assert_eq!(order_chain(&[s("CN=Only", "CN=Only")], 9), vec![0]);
+        // Cycle A -> B -> A terminates without looping and preserves every cert.
+        assert_eq!(
+            order_chain(&[s("CN=A", "CN=B"), s("CN=B", "CN=A")], 0),
+            vec![0, 1]
+        );
+        // Cross-signed intermediate is preferred over self-signed root with same subject.
+        let root_same = s("CN=CA", "CN=CA");
+        let cross_same = s("CN=CA", "CN=OuterRoot");
+        let leaf_ca = s("CN=Leaf", "CN=CA");
+        assert_eq!(
+            order_chain(&[root_same, cross_same, leaf_ca], 2),
+            vec![2, 1, 0]
+        );
+    }
+
     /// A certificate comes from Key Vault or an upload, so any bytes at all
     /// get an answer or none, never a panic, and one that isn't a
     /// certificate's key is never said to be.
@@ -534,5 +611,48 @@ pub(crate) mod tests {
         assert!(summarise(b"not a cert").is_none());
         assert!(pem_blocks("nothing here", "CERTIFICATE").is_empty());
         assert!(!is_certificate(b"\x30\x03\x02\x01\x00"));
+    }
+
+    #[test]
+    fn bidi_and_control_chars_are_stripped_from_subject_issuer_and_sans() {
+        // Patch the 12-byte UTF8String CN ("keyring.test") in TEST_CERT_PEM
+        // with 12 bytes of UTF-8 holding a BiDi RLO (\u{202E}) and control
+        // characters so all outer DER lengths remain exact.
+        let mut bad_der = pem_blocks(TEST_CERT_PEM, "CERTIFICATE")[0].clone();
+        let needle = b"\x0c\x0ckeyring.test";
+        let hostile = b"\x0c\x0ca\xe2\x80\xae\r\n\x1b[31m!";
+        assert_eq!(needle.len(), hostile.len());
+        let mut patched = 0;
+        for i in 0..=bad_der.len() - needle.len() {
+            if &bad_der[i..i + needle.len()] == needle {
+                bad_der[i..i + needle.len()].copy_from_slice(hostile);
+                patched += 1;
+            }
+        }
+        assert!(patched >= 2, "expected subject and issuer CNs patched");
+        let s = summarise(&bad_der).expect("patched cert parses");
+        assert!(s.self_signed);
+        for field in [&s.subject, &s.issuer] {
+            assert!(
+                !field.chars().any(crate::reason::is_unsafe),
+                "unsafe char survived in {field:?}"
+            );
+            assert!(field.contains("CN="), "{field:?}");
+        }
+        // Also check GeneralName::OtherName carrying BiDi / control characters.
+        let mut raw_val = Vec::new();
+        x509_cert::der::asn1::Utf8StringRef::new("upn\u{202E}evil@example.com")
+            .unwrap()
+            .encode_to_vec(&mut raw_val)
+            .unwrap();
+        let other_name = GeneralName::OtherName(x509_cert::ext::pkix::name::OtherName {
+            type_id: x509_cert::der::oid::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.311.20.2.3"),
+            value: x509_cert::der::Any::from_der(&raw_val).unwrap(),
+        });
+        let shown = shown_name(&other_name).unwrap();
+        assert!(
+            !shown.chars().any(crate::reason::is_unsafe),
+            "unsafe char survived in SAN {shown:?}"
+        );
     }
 }

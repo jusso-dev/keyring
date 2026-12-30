@@ -318,3 +318,116 @@ async fn an_event_has_the_address_of_the_connection() {
     assert_eq!(rows[0]["Action"], "secret.reveal", "{rows:#?}");
     assert_eq!(rows[0]["ClientIp"], "127.0.0.1", "{rows:#?}");
 }
+
+/// One signed-in person opening many concurrent slow requests (even across
+/// multiple sessions of their own) hits a per-user cap with 429 and cannot
+/// starve another signed-in user or `/healthz`.
+#[tokio::test]
+async fn one_user_cannot_starve_other_users_or_healthz() {
+    use keyring::auth::SESSION_COOKIE;
+    use keyring::auth::session::{User, UserId, UserTokens};
+    use keyring::secret::Secret;
+    use std::time::SystemTime;
+    use tower::ServiceExt;
+
+    let w = support::world().await;
+    *w.kv.state.delay.lock().unwrap() = Duration::from_millis(350);
+
+    let tokens = || UserTokens {
+        access_token: Secret::new("api-tok"),
+        expires_at: SystemTime::now() + Duration::from_secs(3600),
+        refresh_token: None,
+    };
+    let my_id = w.cookie.split('=').nth(1).unwrap();
+    let me = w.state.sessions.get(my_id).unwrap().user.clone();
+    // Second session belonging to the SAME user (different browser/tab).
+    let my_second_id = w.state.sessions.create(me, tokens());
+    let my_second_cookie = format!("{SESSION_COOKIE}={my_second_id}");
+    // Another distinct signed-in user.
+    let other_id = w.state.sessions.create(
+        User {
+            name: "Other User".into(),
+            username: Some("other@example.com".into()),
+            subject: UserId {
+                sub: "other-sub".into(),
+                oid: Some("99999999-9999-9999-9999-999999999999".into()),
+                tid: Some(support::TENANT.into()),
+            },
+        },
+        tokens(),
+    );
+    let other_cookie = format!("{SESSION_COOKIE}={other_id}");
+
+    // Launch 20 concurrent slow requests for User 1 (10 per session).
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..20 {
+        let app = w.app.clone();
+        let cookie = if i < 10 {
+            w.cookie.clone()
+        } else {
+            my_second_cookie.clone()
+        };
+        set.spawn(async move {
+            let req = axum::http::Request::get("/v/kv-test/secrets")
+                .header("cookie", cookie)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            let retry_after = res
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            (res.status(), retry_after)
+        });
+    }
+
+    // While User 1's burst is in flight, User 2 and `/healthz` both succeed.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let hz = w
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::get("/healthz")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hz.status(), axum::http::StatusCode::OK);
+    let other = w
+        .app
+        .clone()
+        .oneshot(
+            axum::http::Request::get("/v/kv-test/secrets")
+                .header("cookie", &other_cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other.status(), axum::http::StatusCode::OK);
+
+    let results = set.join_all().await;
+    let ok_count = results
+        .iter()
+        .filter(|(s, _)| *s == axum::http::StatusCode::OK)
+        .count();
+    let limited: Vec<_> = results
+        .iter()
+        .filter(|(s, _)| *s == axum::http::StatusCode::TOO_MANY_REQUESTS)
+        .collect();
+    assert_eq!(ok_count, 16, "at most 16 concurrent per user: {results:?}");
+    assert_eq!(limited.len(), 4, "excess refused with 429: {results:?}");
+    assert!(
+        limited.iter().all(|(_, ra)| ra.as_deref() == Some("5")),
+        "429 carries Retry-After: {limited:?}"
+    );
+
+    // Once the burst finishes, all permits are freed and User 1 works again.
+    *w.kv.state.delay.lock().unwrap() = Duration::ZERO;
+    assert_eq!(
+        w.get("/v/kv-test/secrets").await.status(),
+        axum::http::StatusCode::OK
+    );
+}

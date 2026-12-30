@@ -51,6 +51,15 @@ pub const NAMES: [&str; 44] = [
     "KEYRING_WRITE_LOCK_ACCOUNT",
 ];
 
+/// Every `ENTRA_*` environment variable Keyring reads.
+pub const ENTRA_NAMES: [&str; 5] = [
+    "ENTRA_API_SCOPE",
+    "ENTRA_AUTHORITY_HOST",
+    "ENTRA_CLIENT_ID",
+    "ENTRA_CLIENT_SECRET",
+    "ENTRA_TENANT_ID",
+];
+
 /// Read by the VM's start-up script (`infra/vm/scripts`) from the file that is
 /// also Keyring's environment. Keyring has no use for them.
 pub const START_SCRIPT: [&str; 2] = [
@@ -67,14 +76,23 @@ pub fn unknown(set: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut names: Vec<String> = set
         .into_iter()
         .filter(|n| is_ours(n))
-        .filter(|n| !NAMES.contains(&n.as_str()) && !START_SCRIPT.contains(&n.as_str()))
+        .filter(|n| {
+            !NAMES.contains(&n.as_str())
+                && !ENTRA_NAMES.contains(&n.as_str())
+                && !START_SCRIPT.contains(&n.as_str())
+        })
         .collect();
     names.sort();
     names
         .into_iter()
         .map(|n| {
             let upper = n.to_ascii_uppercase();
-            let closest = NAMES
+            let pool: &[&str] = if upper.starts_with("ENTRA_") {
+                &ENTRA_NAMES
+            } else {
+                &NAMES
+            };
+            let closest = pool
                 .iter()
                 .map(|known| (distance(&upper, known), *known))
                 .min()
@@ -85,8 +103,8 @@ pub fn unknown(set: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-/// Starts with `KEYRING_`, in any case, and isn't one of the variables
-/// Kubernetes adds for a service that is called keyring.
+/// Starts with `KEYRING_` or `ENTRA_`, in any case, and isn't one of the
+/// variables Kubernetes adds for a service that is called keyring.
 fn is_ours(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -94,7 +112,9 @@ fn is_ours(name: &str) -> bool {
         .iter()
         .any(|k| upper.contains(k))
         || upper.ends_with("_PORT");
-    upper.starts_with("KEYRING_") && name.bytes().all(word) && !kubernetes
+    (upper.starts_with("KEYRING_") || upper.starts_with("ENTRA_"))
+        && name.bytes().all(word)
+        && !kubernetes
 }
 
 /// How many characters to add, drop or change to turn `a` into `b`.
@@ -141,6 +161,8 @@ mod tests {
             ("KEYRING_STEPUP_MAX_AGE", "KEYRING_STEP_UP_MAX_AGE"),
             ("KEYRING_NOTIFY_ADMIN", "KEYRING_NOTIFY_ADMINS"),
             ("keyring_sharing", "KEYRING_SHARING"),
+            ("ENTRA_AUTHORITY_HOSTS", "ENTRA_AUTHORITY_HOST"),
+            ("ENTRA_API_SCOPES", "ENTRA_API_SCOPE"),
         ] {
             assert_eq!(
                 warned(&[wrong]),
@@ -159,6 +181,7 @@ mod tests {
     #[test]
     fn nothing_is_said_about_the_rest_of_the_environment() {
         assert!(warned(&NAMES).is_empty());
+        assert!(warned(&ENTRA_NAMES).is_empty());
         assert!(warned(&START_SCRIPT).is_empty());
         assert!(
             warned(&[

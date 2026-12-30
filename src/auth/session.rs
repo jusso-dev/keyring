@@ -44,6 +44,9 @@ pub const MAX_SESSIONS_PER_USER: usize = 20;
 /// Most sessions in all. Past this, once expired ones are gone, the
 /// session idle the longest is ended.
 pub const MAX_SESSIONS: usize = 10_000;
+/// Most concurrent in-flight requests allowed for one signed-in person across
+/// all of their sessions, so one user cannot starve other users or `/healthz`.
+pub const MAX_IN_FLIGHT_PER_USER: usize = 16;
 
 /// How long the signed-in person's own permissions at a scope are reused
 /// to grey out buttons before ARM is asked again. See
@@ -1001,6 +1004,10 @@ fn owner_key(user: &User) -> OwnerKey {
 struct SessionIndex {
     map: HashMap<String, Arc<Session>>,
     by_owner: HashMap<OwnerKey, Vec<String>>,
+    /// Per-user concurrent in-flight request semaphore (`MAX_IN_FLIGHT_PER_USER`),
+    /// shared across all sessions belonging to the same user and retained until
+    /// all permits are returned even if the user signs out and signs back in.
+    in_flight: HashMap<OwnerKey, Arc<tokio::sync::Semaphore>>,
     /// Conservative lower bound on the earliest expiry across all live sessions.
     /// Whenever `now < min_expiry_bound`, no session in `map` can be expired.
     min_expiry_bound: Option<Instant>,
@@ -1014,6 +1021,9 @@ impl SessionIndex {
             None => bound,
         });
         let owner = owner_key(&session.user);
+        self.in_flight
+            .entry(owner.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_PER_USER)));
         self.by_owner.entry(owner).or_default().push(id.clone());
         self.map.insert(id, session);
     }
@@ -1023,6 +1033,13 @@ impl SessionIndex {
             ids.retain(|x| x != id);
             if ids.is_empty() {
                 self.by_owner.remove(owner);
+                if self
+                    .in_flight
+                    .get(owner)
+                    .is_some_and(|sem| sem.available_permits() == MAX_IN_FLIGHT_PER_USER)
+                {
+                    self.in_flight.remove(owner);
+                }
             }
         }
     }
@@ -1070,6 +1087,9 @@ impl SessionIndex {
                 });
                 true
             }
+        });
+        self.in_flight.retain(|owner, sem| {
+            self.by_owner.contains_key(owner) || sem.available_permits() < MAX_IN_FLIGHT_PER_USER
         });
         self.min_expiry_bound = next_bound;
         gone
@@ -1162,6 +1182,18 @@ pub fn spawn_sweeper(store: Arc<SessionStore>) -> tokio::task::JoinHandle<()> {
             store.sweep_at(Instant::now());
         }
     })
+}
+
+/// Result of looking up a live session and acquiring an in-flight request slot
+/// atomically under the session store's read lock.
+pub enum SessionLookup {
+    /// No live session with that ID (missing or expired).
+    Missing,
+    /// The session is live, but this user already holds
+    /// [`MAX_IN_FLIGHT_PER_USER`] concurrent in-flight requests.
+    RateLimited(Arc<Session>),
+    /// Live session with one acquired in-flight request permit.
+    Ready(Arc<Session>, tokio::sync::OwnedSemaphorePermit),
 }
 
 impl SessionStore {
@@ -1299,6 +1331,43 @@ impl SessionStore {
     /// Look up a live session and mark it as used.
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.get_at(id, Instant::now())
+    }
+
+    /// Look up a live session and atomically acquire one per-user in-flight
+    /// request permit under the same read lock, preventing TOCTOU races with
+    /// concurrent session removal, replacement, or sweeping.
+    pub fn get_in_flight(&self, id: &str) -> SessionLookup {
+        self.get_in_flight_at(id, Instant::now())
+    }
+
+    pub fn get_in_flight_at(&self, id: &str, now: Instant) -> SessionLookup {
+        let (session, permit) = {
+            let idx = rlock(&self.sessions);
+            let Some(session) = idx.map.get(id).cloned() else {
+                return SessionLookup::Missing;
+            };
+            if session.expired_at(now) {
+                drop(idx);
+                let removed = wlock(&self.sessions).remove(id);
+                if let Some(session) = removed {
+                    use crate::audit::{from_this_browser, record};
+                    record(from_this_browser(ended(&session, None)), self.sink());
+                }
+                return SessionLookup::Missing;
+            }
+            let owner = owner_key(&session.user);
+            let permit = idx
+                .in_flight
+                .get(&owner)
+                .cloned()
+                .and_then(|sem| sem.try_acquire_owned().ok());
+            (session, permit)
+        };
+        session.touch(now);
+        match permit {
+            Some(permit) => SessionLookup::Ready(session, permit),
+            None => SessionLookup::RateLimited(session),
+        }
     }
 
     pub fn get_at(&self, id: &str, now: Instant) -> Option<Arc<Session>> {
@@ -2091,5 +2160,45 @@ pub(crate) mod tests {
         assert!(!out.contains(s.csrf.expose()), "form key leaked: {out}");
         assert!(!out.contains(&s.csrf_token()), "form token leaked: {out}");
         assert!(!out.contains(&id), "session ID leaked: {out}");
+    }
+
+    #[test]
+    fn in_flight_permits_survive_session_replace_and_reap_on_sweep() {
+        let store = SessionStore::default();
+        let id1 = store.create(user(), tokens());
+        let mut held = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT_PER_USER {
+            match store.get_in_flight(&id1) {
+                SessionLookup::Ready(_, permit) => held.push(permit),
+                _ => panic!("expected Ready"),
+            }
+        }
+        assert!(matches!(
+            store.get_in_flight(&id1),
+            SessionLookup::RateLimited(_)
+        ));
+        // Removing the session returns Missing (never spurious RateLimited) and
+        // retains the user's semaphore while permits remain held so signing
+        // back in cannot reset the cap.
+        store.remove(&id1);
+        assert!(matches!(store.get_in_flight(&id1), SessionLookup::Missing));
+        let id2 = store.create(user(), tokens());
+        assert!(matches!(
+            store.get_in_flight(&id2),
+            SessionLookup::RateLimited(_)
+        ));
+        // Dropping one permit frees exactly one slot on the new session.
+        held.pop();
+        match store.get_in_flight(&id2) {
+            SessionLookup::Ready(_, permit) => held.push(permit),
+            _ => panic!("expected Ready after releasing one permit"),
+        }
+        // Removing the last session while permits are held retains the entry;
+        // once all permits drop, sweep_at reaps the idle semaphore entry.
+        store.remove(&id2);
+        assert_eq!(rlock(&store.sessions).in_flight.len(), 1);
+        drop(held);
+        store.sweep_at(Instant::now());
+        assert!(rlock(&store.sessions).in_flight.is_empty());
     }
 }

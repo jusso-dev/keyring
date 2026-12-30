@@ -1228,3 +1228,33 @@ async fn the_next_version_starts_as_the_certificate_is() {
         "{html}"
     );
 }
+
+/// Uploading a PEM file with the CA before the leaf still sends the leaf
+/// certificate first to Key Vault (followed by its issuer chain).
+#[tokio::test]
+async fn reversed_pem_chain_is_uploaded_leaf_first() {
+    let w = support::world().await;
+    let key = BUNDLE.split("-----BEGIN PRIVATE KEY-----").nth(1).unwrap();
+    // CHAIN has Keyring Test CA first, leaf.keyring.test second.
+    let pem = format!("{CHAIN}-----BEGIN PRIVATE KEY-----{key}");
+    let (status, html) = preview(&w, pem.as_bytes(), "reversed.pem", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let id = hidden_value(&html, "upload_id").unwrap();
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/confirm",
+            &[("upload_id", &id)],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let imports = w.kv.state.imports.lock().unwrap();
+    let sent = imports.last().expect("imported").body["value"]
+        .as_str()
+        .unwrap();
+    let blocks = keyring::x509::pem_blocks(sent, "CERTIFICATE");
+    assert_eq!(blocks.len(), 2);
+    let first = keyring::x509::summarise(&blocks[0]).unwrap();
+    let second = keyring::x509::summarise(&blocks[1]).unwrap();
+    assert_eq!(first.subject, "CN=leaf.keyring.test");
+    assert_eq!(second.subject, "CN=Keyring Test CA");
+}

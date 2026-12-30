@@ -57,7 +57,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 11. Select **Check the file**.
 
-    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file. "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. Anything you left blank, such as the owner or a tag, keeps what the certificate has now, and the page names each one that the upload replaces, with what it was. It also says when the upload turns a disabled certificate back on, ends automatic renewal, or changes whether apps can read the private key.
+    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file (for `.pem` files with a chain, Keyring puts the leaf certificate first and follows its issuer chain before uploading to Key Vault, even if the file listed the CA first). "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. Anything you left blank, such as the owner or a tag, keeps what the certificate has now, and the page names each one that the upload replaces, with what it was. It also says when the upload turns a disabled certificate back on, ends automatic renewal, or changes whether apps can read the private key.
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
@@ -133,7 +133,8 @@ Downloading the public certificate writes no event. `certificate.upload`, `certi
 | "A certificate request with this name hasn't finished" | Keyring holds a name, for secrets and keys too, for a certificate request that it made, until the request finishes or an hour has passed. Try the change again then, or cancel the request on the certificate's page if you don't need it |
 | Upload refused: password probably wrong | Start again and type the password. If it's right, check that the certificate hasn't expired: Key Vault doesn't take an expired one in a `.pfx`. Key Vault's own message shows after "Key Vault said:" |
 | "There's no private key in this version's file" | The policy allowed the download only after this version was made. Nothing was downloaded. The next version will have a key that can be |
-| A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`) |
+| A PEM upload is refused | The key must be unencrypted PKCS #8 (`BEGIN PRIVATE KEY`), not PKCS #1 (`BEGIN RSA PRIVATE KEY`). Keyring puts the leaf certificate first automatically if the chain was in the wrong order |
+| Uploaded to the wrong vault | Open the certificate in the wrong vault, select **More**, **Delete**, and confirm its name; then switch to the right vault and upload it there |
 
 ## Related walkthroughs
 

@@ -67,7 +67,7 @@ Each control below maps directly to its implementation in `src/` and automated v
 | C15 | Event Grid webhook JWT auth, `topic` check, subscription allow-list & `eventTime` freshness window | `src/auth/eventgrid.rs`, `src/notify/expiry.rs` | `tests/integration/eventgrid_webhook.rs` |
 | C16 | Password policy & mandatory owner rules | `src/password_policy.rs`, `src/owner.rs` | `tests/integration/password_policy.rs`, `tests/integration/owner_tags.rs` |
 | C17 | TLS (rustls + ring), HTTPS-only outbound, fixed public cloud hosts, no redirects | `src/http.rs`, `src/config.rs` | `tests/integration/hardening.rs`, `tests/integration/federated.rs` |
-| C18 | Server & memory limits (512 connections, header/request timeouts, bounded queues, streaming outbound Azure/Entra/ACS response body caps) | `src/serve.rs`, `src/routes/mod.rs`, `src/azure/fanout.rs`, `src/http.rs`, `src/azure/client.rs` | `tests/integration/serve.rs`, `tests/integration/hardening.rs` |
+| C18 | Server & memory limits (512 connections, 16 concurrent in-flight requests per user, header/request timeouts, bounded queues, streaming outbound Azure/Entra/ACS response body caps) | `src/serve.rs`, `src/auth/session.rs`, `src/auth/mod.rs`, `src/routes/mod.rs`, `src/azure/fanout.rs`, `src/http.rs`, `src/azure/client.rs` | `tests/integration/serve.rs`, `tests/integration/hardening.rs` |
 | C19 | Supply-chain controls (`Cargo.lock`, `deny.toml`, SBOMs, pinned actions/digests) | `deny.toml`, `Dockerfile`, `.github/workflows/*.yml` | CI `cargo deny`, `cargo audit`, `cargo cyclonedx` |
 | C20 | Runtime hardening (`forbid(unsafe_code)`, distroless, non-root, unwind; a read-only file system on the VM and in the `docker run` examples, as App Service and Container Apps have no setting for it) | `Cargo.toml`, `Dockerfile`, `src/routes/mod.rs` | CI container checks, `src/routes/mod.rs` panic test |
 | C21 | Browser data limits (30 s auto-hide, clipboard clear, safe pins cleared on sign-out) | `static/app.js`, `static/pins.js` | `tests/js/*.test.mjs`, `tests/integration/pins.rs` |
@@ -93,6 +93,7 @@ Each control below maps directly to its implementation in `src/` and automated v
 | The same value entered for two environments in `/environments/set` without explicit confirmation | HTTP 422 inline refusal; zero vaults written; values never echoed | `secret.multi_env_set`, `outcome=refused`, `reason_code=invalid_request` |
 | Event Grid delivery from unlisted subscription (`KEYRING_EVENTGRID_SUBSCRIPTIONS`) | HTTP 400; no dedupe or email queued | `notify.webhook`, `outcome=refused`, `reason_code=subscription_not_allowed` |
 | Event Grid delivery with `eventTime` older than 24 h + 5 m or more than 5 m in the future | HTTP 400; no dedupe or email queued | `notify.webhook`, `outcome=refused`, `reason_code=stale_event` |
+| Signed-in user exceeding 16 concurrent in-flight protected requests across all sessions | HTTP 429 (`Retry-After: 5`); zero Azure calls | `request.refused`, `outcome=refused`, `reason_code=rate_limited` |
 | Unhandled panic in a request handler | HTTP 500 plain page with security headers; panic message never logged; other sessions survive | Request error line (location only) |
 
 # Threat model summary (STRIDE)

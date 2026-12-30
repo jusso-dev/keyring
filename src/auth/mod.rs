@@ -55,11 +55,34 @@ pub async fn require_session(
 ) -> Response {
     let cookie_name = state.cookies.name(SESSION_COOKIE);
     let id = cookies::get(req.headers(), &cookie_name).map(str::to_owned);
-    if let Some(session) = id.as_deref().and_then(|id| state.sessions.get(id)) {
-        crate::audit::note_session(&session);
-        crate::audit::keep_session(session.clone());
-        req.extensions_mut().insert(CurrentSession(session));
-        return next.run(req).await;
+    if let Some(id) = id.as_deref() {
+        match state.sessions.get_in_flight(id) {
+            session::SessionLookup::Ready(session, _in_flight) => {
+                crate::audit::note_session(&session);
+                crate::audit::keep_session(session.clone());
+                req.extensions_mut().insert(CurrentSession(session));
+                return next.run(req).await;
+            }
+            session::SessionLookup::RateLimited(session) => {
+                crate::audit::note_session(&session);
+                crate::audit::keep_session(session);
+                crate::audit::set_action(crate::audit::Action::RequestRefused);
+                crate::audit::refuse(crate::audit::Refusal::RateLimited);
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [
+                        (axum::http::header::RETRY_AFTER, "5"),
+                        (axum::http::header::CACHE_CONTROL, "no-store"),
+                    ],
+                    crate::routes::assets::plain_page(
+                        "Too many requests at once",
+                        "You already have several requests running. Wait a few seconds for them to finish, then try again.",
+                    ),
+                )
+                    .into_response();
+            }
+            session::SessionLookup::Missing => {}
+        }
     }
 
     // A GET goes back where it was going. A form post is never replayed:

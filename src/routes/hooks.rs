@@ -207,6 +207,11 @@ pub(super) async fn eventgrid(State(state): State<AppState>, req: Request) -> Re
         }
         Ok(Delivery::Events(e)) => e,
         Err(why) => {
+            if why == expiry::BadDelivery::StaleEvent {
+                tracing::warn!(
+                    "eventgrid: delivery refused as stale_event; check the host clock if live deliveries are being rejected"
+                );
+            }
             finish(Outcome::Refused, why.as_str(), None);
             return status(StatusCode::BAD_REQUEST);
         }
