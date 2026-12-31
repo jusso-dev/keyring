@@ -37,11 +37,8 @@
     return !!el && root.contains(el);
   }
 
-  // Focus recovery. `change` may remove or hide the element that holds
-  // focus. If focus was inside `scope` before and is lost after (on the
-  // body, or on an element that is gone or hidden), it moves to the first
-  // usable element in `fallbacks`, so a keyboard user keeps their place.
-  // Something else that took focus meanwhile keeps it.
+  // If a change loses focus inside scope, focus the first usable fallback.
+  // Leave focus alone if another element took it during the change.
   function recover(scope, change, fallbacks) {
     var had = within(scope, document.activeElement);
     change();
@@ -274,8 +271,7 @@
     });
   }
 
-  // Of two quick presses the browser shows the answer to the second, which
-  // can only be that the first is still being made. So it isn't sent.
+  // Block a second submit so the browser shows the first response.
   function sendOnce(form) {
     var sent = -SEND_MS;
     form.addEventListener("submit", function (e) {
@@ -288,8 +284,7 @@
   window.KeyringBehaviors = { recover: recover, combobox: combobox, menu: menu };
 
   try {
-    // A partial date can block Apply even after Filter has been closed.
-    // Open it before the browser tries to focus the invalid control.
+    // Reopen Filter before the browser focuses an incomplete date.
     list(document.querySelectorAll("details.filter-more")).forEach(function (panel) {
       panel.addEventListener("invalid", function () { panel.open = true; }, true);
     });
@@ -297,7 +292,6 @@
     tableStops(list(document.querySelectorAll("[data-table-wrap]")));
     list(document.querySelectorAll("form[method=\"post\"]")).forEach(sendOnce);
   } catch (e) {
-    // Menus are <details> elements and wrappers start as tab stops, so both
-    // work without it.
+    // Native details and table tab stops still work without script.
   }
 })();

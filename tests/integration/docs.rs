@@ -497,6 +497,9 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
         "src/notify/health.rs",
     ),
     ("Unknown (check in Entra ID)", "src/routes/access.rs"),
+    ("New owner", "src/routes/bulk.rs"),
+    ("New notify list", "src/routes/bulk.rs"),
+    ("New description", "src/routes/bulk.rs"),
 ];
 
 /// Every bold name in the walkthroughs (docs/guides/) is a button, field,
