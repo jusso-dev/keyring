@@ -2129,8 +2129,18 @@ impl RawEvent {
             operation: op.into(),
             item: item.into(),
             status,
-            app_id: "04b07795-8ddb-461a-bbee-02f9e1bf7b46".into(),
-            object_id: format!("oid-{who}"),
+            // Tokenless requests have neither a person nor an app. The by_app
+            // builder supplies the identity for application-only events.
+            app_id: if who.is_empty() {
+                String::new()
+            } else {
+                "04b07795-8ddb-461a-bbee-02f9e1bf7b46".into()
+            },
+            object_id: if who.is_empty() {
+                String::new()
+            } else {
+                format!("oid-{who}")
+            },
             managed: false,
             client_info: "Mozilla/5.0".into(),
             ip: "203.0.113.5".into(),
