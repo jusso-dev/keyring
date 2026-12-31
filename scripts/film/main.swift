@@ -121,7 +121,8 @@ func brand() {
     text("Keyring", 174, 109, 40, white, .semibold, tracking: -1)
 }
 
-let shots = Dictionary(uniqueKeysWithValues: ["search", "compare", "set", "expiry", "audit"].map {
+let pages = ["home", "search", "compare", "set", "expiry", "audit", "actor"] + (0...8).map { "query\($0)" }
+let shots = Dictionary(uniqueKeysWithValues: pages.map {
     ($0, read(directory.appendingPathComponent($0 + ".png").path))
 })
 
@@ -207,86 +208,88 @@ func window(_ t: Double, _ length: Double) -> CGRect {
     return CGRect(x: 126 + 36*move, y: 304 + 244*move - 45*exit, width: 1668 - 72*move, height: 686)
 }
 
+func home(_ u: Double) {
+    header(u, "HOME", "See what’s in your vaults.", 1)
+    let zoom = ease(u, 0.50, 1.05)
+    let frame = window(u, 2.77).insetBy(dx: 221*zoom, dy: 0)
+    screen("home", frame, 640 - 144*zoom, 263 - 52*zoom, 1.31 + 1.0*zoom) {
+        focus(CGRect(x: 244, y: 98, width: 324, height: 25), ease(u, 1.43, 0.31))
+    }
+}
+
 func search(_ u: Double) {
-    header(u, "SEARCH", "Search all your vaults at once.", 1)
-    let zoom = ease(u, 0.65, 1.32)
-    let results = ease(u, 3.61, 1.01)
-    let push = ease(u, 4.64, 2.92)
-    let frame = window(u, 7.38)
-    screen("search", frame, 640 - 135*zoom + 78*results - 23*push,
-           265 - 10*zoom + 213*results, 1.31 + 1.39*zoom - 0.42*results + 0.15*push) {
-        let n = min(8, max(0, Int((u-1.76)*8)))
-        let edge = 317.0 + [0.0,8.9,16.8,24.2,36.7,45.2,53.9,59.0,66.0][n]
-        if u < 3.53 {
-            box(CGRect(x: edge, y: 233, width: 101, height: 24), 0, color(0xffffff))
-            if u > 1.30 && u < 3.05 {
-                box(CGRect(x: edge, y: 237, width: 0.85, height: 17), 0, color(0x1b3355))
-            }
-            box(CGRect(x: 192, y: 312, width: 1088, height: 688), 0, color(0xebf1f7))
-        }
-        focus(CGRect(x: 237, y: 229, width: 463, height: 32),
-              ease(u, 1.12, 0.39) - ease(u, 2.89, 0.31))
-        focus(CGRect(x: 227, y: 436, width: 220, height: 37), ease(u, 5.12, 0.48))
-        let a = ease(u, 2.66, 0.67)
-        pointer(597 - 72*a, 356 - 68*a, clamp((u-3.35)/0.44), ease(u, 2.60, 0.26) - ease(u, 3.87, 0.23))
+    header(u, "SEARCH", "Find a secret across vaults.", 2)
+    let zoom = ease(u, 0.48, 0.80)
+    let results = ease(u, 2.25, 0.92)
+    let n = min(8, max(0, Int((u-0.76)*9)))
+    let shot = u < 2.31 ? "query\(n)" : "search"
+    let frame = window(u, 4.61).insetBy(dx: 0, dy: 127*(zoom - results))
+    screen(shot, frame, 752 - 172*zoom - 62*results,
+           256 - 7*zoom + 143*results, 1.60 + 0.82*zoom + 0.44*results) {
+        focus(CGRect(x: 253, y: 385, width: 217, height: 38), ease(u, 3.10, 0.38))
     }
 }
 
 func compare(_ u: Double) {
     let detail = ease(u, 2.96, 1.02)
-    let frame = window(u, 7.39)
-    header(u, "ENVIRONMENTS", "Compare dev, test and prod.", 2)
+    header(u, "ENVIRONMENTS", "Compare dev, test and prod.", 3)
     let reveal = ease(u, 0.74, 1.03)
-    screen("compare", frame, 640 + 96*reveal + 185*detail, 341 + 164*reveal + 83*detail,
-           1.31 + 0.27*reveal + 0.98*detail) {
-        focus(CGRect(x: 422, y: 575, width: 175, height: 90),
+    let frame = window(u, 7.39).insetBy(dx: 0, dy: 87*reveal - 41*detail)
+    screen("compare", frame, 640 + 112*reveal + 200*detail, 348 + 118*reveal + 50*detail,
+           1.31 + 0.29*reveal + 1.08*detail) {
+        focus(CGRect(x: 252, y: 529, width: 386, height: 83),
               ease(u, 1.87, 0.4) - ease(u, 2.86, 0.42))
-        focus(CGRect(x: 611, y: 522, width: 152, height: 144),
+        focus(CGRect(x: 648, y: 472, width: 155, height: 141),
               ease(u, 3.72, 0.4) - ease(u, 4.82, 0.39), 0x08804a)
-        focus(CGRect(x: 771, y: 522, width: 152, height: 144),
+        focus(CGRect(x: 809, y: 472, width: 155, height: 141),
               ease(u, 4.17, 0.4) - ease(u, 4.99, 0.39), 0x08804a)
-        focus(CGRect(x: 931, y: 522, width: 170, height: 144),
+        focus(CGRect(x: 970, y: 472, width: 177, height: 141),
               ease(u, 4.71, 0.4), 0xe02b43)
         let p = ease(u, 5.89, 0.96)
-        pointer(1057 + p*145, 689 - p*65, clamp((u-7.02)/0.39), ease(u,5.72,0.41))
+        pointer(1080 + p*128, 638 - p*65, clamp((u-7.02)/0.39), ease(u,5.72,0.41))
     }
 }
 
 func setValue(_ u: Double) {
     let p = rise(u, 0)
     let slide = ease(u, 0.77, 1.13)
-    let frame = CGRect(x: 867+180*(1-p), y: 111, width: 938, height: 858)
-    screen("set", frame, 480, 334 + 110*slide, 1.55 + 0.07*slide) {
-        focus(CGRect(x: 223, y: 584, width: 514, height: 36), ease(u, 1.75, 0.46))
+    let frame = CGRect(x: 793+180*(1-p), y: 111, width: 1012, height: 858)
+    screen("set", frame, 568, 340 + 121*slide, 1.56 + 0.05*slide) {
+        focus(CGRect(x: 272, y: 671, width: 592, height: 40), ease(u, 1.75, 0.46))
         let move = ease(u, 1.45, 0.86)
-        pointer(578 - 182*move, 657 - 48*move, clamp((u-2.32)/0.42), ease(u, 1.42, 0.5) - ease(u, 2.7, 0.38))
+        pointer(612 - 182*move, 737 - 46*move, clamp((u-2.32)/0.42), ease(u, 1.42, 0.5) - ease(u, 2.7, 0.38))
         if u > 2.41 && u.truncatingRemainder(dividingBy: 0.8) < 0.48 {
-            box(CGRect(x: 234, y: 594, width: 1, height: 17), 0, color(0x17263c))
+            box(CGRect(x: 286, y: 682, width: 1, height: 18), 0, color(0x17263c))
         }
     }
     title("Set only the", 104, 463, 103, rise(u, 0.06))
     title("prod value.", 104, 580, 103, rise(u, 0.21), blue)
-    title("Leave dev and test unchanged.", 109, 678, 44, rise(u, 0.55), muted, weight: .medium)
+    title("Leave dev and test unchanged.", 109, 678, 42, rise(u, 0.55), muted, weight: .medium)
 }
 
 func expiry(_ u: Double) {
-    header(u, "EXPIRY", "See what expires next.", 3)
+    header(u, "EXPIRY", "See what expires next.", 4)
     let p = ease(u, 0.40, 1.13)
     let q = ease(u, 2.46, 0.98)
-    screen("expiry", window(u, 5.53), 667 - 146*p + 50*q, 288 + 62*p + 293*q,
-           1.38 + 1.41*p - 0.47*q) {
-        focus(CGRect(x: 396, y: 318, width: 161, height: 81),
+    let frame = window(u, 5.53).insetBy(dx: 0, dy: 99*p - 73*q)
+    screen("expiry", frame, 752 - 204*p + 38*q, 284 + 22*p + 367*q,
+           1.60 + 1.05*p - 0.27*q) {
+        focus(CGRect(x: 451, y: 308, width: 194, height: 84),
               ease(u, 1.24, 0.42) - ease(u, 2.57, 0.4))
-        focus(CGRect(x: 227, y: 660, width: 498, height: 37), ease(u, 3.39, 0.46))
+        focus(CGRect(x: 253, y: 753, width: 641, height: 38), ease(u, 3.39, 0.46))
     }
 }
+
 func audit(_ u: Double) {
-    header(u, "AUDIT", "See who changed what.", 4)
+    header(u, "AUDIT", "See who changed what.", 5)
     let p = ease(u, 0.52, 1.1)
     let q = ease(u, 2.41, 1.14)
-    screen("audit", window(u, 5.33), 640 + 95*p - 72*q, 306 + 183*p + 87*q,
-           1.31 + 0.29*p + 0.27*q) {
-        focus(CGRect(x: 383, y: 553, width: 718, height: 37), ease(u, 2.02, 0.52))
+    let move = ease(u, 2.36, 0.74)
+    let expanded = u >= 3.22
+    screen(expanded ? "actor" : "audit", window(u, 5.33), 640 + 112*p + 22*q, 306 + 138*p + 41*q,
+           1.31 + 0.29*p + 0.59*q) {
+        focus(CGRect(x: 403, y: 501, width: 747, height: expanded ? 60 : 40), ease(u, 1.72, 0.48))
+        pointer(699 - 111*move, 590 - 69*move, clamp((u-3.13)/0.36), ease(u, 2.20, 0.35) - ease(u, 3.32, 0.38))
     }
 }
 
@@ -312,18 +315,25 @@ func message(_ t: Double) {
 func endCard(_ t: Double) {
     let u = t - 44.07
     let p = rise(u, -0.1, 1.28)
-    stage(t, 961, 470, 0, 0, 0, 0, 0, 0.83)
-    let size = 201 + 105*(1-p)
-    image(logo, CGRect(x: 960-size/2, y: 291-size/2, width: size, height: size))
+    stage(t, 960, 223, 165 + 55*(1-p), 1.1*(1-p) + 0.21*sin(u), -0.14, 0, 1, 0.83)
     title("Keyring", 960, 578, 169, rise(u, 0.09), white, align: 0.5, weight: .bold)
     title("Open source. Self-hosted. Built for Azure Key Vault.", 960, 685, 47, rise(u, 0.42), muted, align: 0.5, weight: .medium)
     title("github.com/jusso-dev/keyring", 960, 818, 60, rise(u, 0.89), blue, align: 0.5)
     layer(rise(u, 1.41)) {
-        text("Music by Arulo  ·  Young Trizzy  ·  Mixkit #416, edited under the Mixkit Stock Music Free License",
-             960, 982, 23, muted, .regular, align: 0.5)
+        text("Young Trizzy by Arulo  ·  Mixkit #416  ·  Edited under the Mixkit Stock Music Free License",
+             960, 963, 32, muted, .regular, align: 0.5)
         text("Keyring is independent of Microsoft. Azure and Key Vault are trademarks of Microsoft.",
-             960, 1016, 23, muted, .regular, align: 0.5)
+             960, 1010, 30, muted, .regular, align: 0.5)
     }
+}
+
+func poster() {
+    stage(5.8, 421, 278, 214, -0.28, -0.13, 0, 1)
+    text("Keyring", 421, 686, 160, white, .bold, align: 0.5, tracking: -4)
+    text("A self-hosted console", 421, 794, 56, muted, .medium, align: 0.5)
+    text("for Azure Key Vault.", 421, 862, 56, blue, .medium, align: 0.5)
+    screen("home", CGRect(x: 830, y: 246, width: 1000, height: 588), 496, 211, 1.92)
+    c.flush()
 }
 
 func frame(_ t: Double) {
@@ -331,7 +341,8 @@ func frame(_ t: Double) {
     else if t < 36.46 {
         stage(t, 960 + 560*cos(t*0.47), 850, 0, 0, 0, 0, 0, 0.84)
         switch t {
-        case ..<14.52: search(t - 7.14)
+        case ..<9.91: home(t - 7.14)
+        case ..<14.52: search(t - 9.91)
         case ..<21.91: compare(t - 14.52)
         case ..<25.60: setValue(t - 21.91)
         case ..<31.13: expiry(t - 25.6)
@@ -347,7 +358,7 @@ func frame(_ t: Double) {
 
 if CommandLine.arguments.count > 2 {
     for second in CommandLine.arguments.dropFirst(2) {
-        frame(Double(second)!)
+        if second == "cover" { poster() } else { frame(Double(second)!) }
         let url = directory.appendingPathComponent(second + ".png")
         let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
         CGImageDestinationAddImage(dest, c.makeImage()!, nil)

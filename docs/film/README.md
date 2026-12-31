@@ -2,11 +2,11 @@
 
 ## Product overview
 
-[![Keyring, a self-hosted console for Azure Key Vault](overview.jpg)](https://films.middler.io/keyring-overview)
+[![Keyring Home with inventory counts and an expiry chart](overview.jpg)](https://films.middler.io/keyring-overview)
 
-[Watch the overview](https://films.middler.io/keyring-overview) (52 seconds, 1080p at 60 fps, music only). Follow a merchant key from search to the comparison across dev, test and prod. The console shows where the key is missing and how to target just that environment. The film then shows an upcoming expiry and an audit entry for a secret change.
+[Watch the overview](https://films.middler.io/keyring-overview) (52 seconds, 1080p at 60 fps, music only). Start with the counts on [Home](../guides/01-getting-started.md) and search for `payments`. The merchant key appears in dev and test. [Environments](../guides/17-environments.md) shows it missing in prod. Leave the first two fields blank to set a value in prod alone. The film then shows a password [due to expire in the next seven days](../guides/08-expiry.md) and an [audit entry](../guides/11-audit.md) for a separate change to a database connection string.
 
-[Download the overview](keyring.mp4) for offline viewing. The overview uses fresh captures of the local demo at three times the display resolution. The camera, pointer, typing, highlights and rotating Keyring mark are animated. The form stays empty and the film submits no changes. The soundtrack comes directly from the original film. Both cuts share the [music credit and licence](#music-credit-and-licence) below.
+[Download the overview](keyring.mp4) for offline viewing. Every screen, including the cover, comes from the local demo at `0cb221d`, captured at three times the display resolution. The filter row, each step of typing, the results and the expanded audit name are real browser states. The camera, pointer, caret, highlights and rotating Keyring mark are animated. No secret value is entered or shown. The form submits no changes. Both films use the same [edited recording of Young Trizzy by Arulo](#music-credit-and-licence).
 
 ### Render the overview
 
@@ -20,6 +20,8 @@ scripts/film/render.sh
 The [render script](../../scripts/film/render.sh) starts the synthetic demo on loopback, captures the console with Playwright, then closes the demo. It renders the [edit](../../scripts/film/main.swift) and [3D mark](../../scripts/film/studio.metal) off-screen and writes the web copy (`keyring.mp4`), the player poster (`cover.png`) and the README image (`overview.jpg`) here. The full-quality `keyring-overview.mp4` stays local. Keep `walkthrough.mp4` as the soundtrack source. Dates in the demo move with the clock. Check the framing after changes to the console layout.
 
 ## Original walkthrough
+
+This earlier film shows the previous interface. Use the overview above to see the current layout.
 
 [![Original Keyring walkthrough](walkthrough.png)](walkthrough.mp4)
 

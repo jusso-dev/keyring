@@ -41,13 +41,26 @@ try {
   const page = await context.newPage();
   async function shot(file, path) {
     if (path && (await page.goto(base + path)).status() !== 200) throw new Error(path);
+    await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: join(out, file + '.png'), animations: 'disabled', caret: 'hide' });
   }
-  await shot('search', '/search?q=payments');
+  await shot('home', '/');
+  await shot('query0', '/search');
+  const query = 'payments';
+  for (let i = 1; i <= query.length; i++) {
+    await page.locator('#q').fill(query.slice(0, i));
+    await shot('query' + i);
+  }
+  await page.locator('form.filters button[type=submit]').click();
+  await page.getByText('apple-pay-merchant-key', { exact: true }).first().waitFor();
+  await shot('search');
   await shot('compare', '/environments?group=payments');
   await shot('set', '/environments/set?vaults=kv-payments-dev,kv-payments-test,kv-payments-prod&name=apple-pay-merchant-key');
   await shot('expiry', '/expiry');
   await shot('audit', '/v/kv-payments-prod/audit');
+  const change = page.locator('table.ledger tbody tr').filter({ hasText: 'Set secret value' });
+  await change.locator('td:nth-child(2) summary').click();
+  await shot('actor');
 } finally {
   stop();
   await browser?.close();
