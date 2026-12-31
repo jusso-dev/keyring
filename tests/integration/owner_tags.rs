@@ -1026,12 +1026,12 @@ async fn expiry_and_age_pages_show_the_owner() {
         v.tags
             .insert("owner".into(), "Payments <p@example.com>".into());
     });
-    for path in ["/expiry?show=all", "/expiry/age"] {
+    for (path, heading) in [("/expiry?show=all", "Owner tag"), ("/expiry/age", "Owner")] {
         let (_, html) = w.page(path).await;
         assert!(
-            html.contains(
-                "<th scope=\"col\">Owner</th><th scope=\"col\" class=\"col-p3\">Tags</th>"
-            ),
+            html.contains(&format!(
+                "<th scope=\"col\">{heading}</th><th scope=\"col\" class=\"col-p3\">Tags</th>"
+            )),
             "{path}"
         );
         assert!(
