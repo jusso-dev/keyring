@@ -269,8 +269,20 @@ impl Recovery {
     }
 
     fn new(level: Option<&str>, days: Option<u32>) -> Self {
-        let purge_protected = level.is_some_and(|l| !l.is_empty() && !l.contains("Purgeable"));
-        let purgeable = level.is_some_and(|l| l.contains("Purgeable"));
+        let lower = level.map(str::to_ascii_lowercase);
+        let purge_protected = matches!(
+            lower.as_deref(),
+            Some(
+                "recoverable"
+                    | "recoverable+protectedsubscription"
+                    | "customizedrecoverable"
+                    | "customizedrecoverable+protectedsubscription"
+            )
+        );
+        let purgeable = matches!(
+            lower.as_deref(),
+            Some("purgeable" | "recoverable+purgeable" | "customizedrecoverable+purgeable")
+        );
         Self {
             // 0 means soft delete is off, which Key Vault no longer allows.
             // Don't promise a figure we can't trust.
@@ -321,6 +333,8 @@ impl Recovery {
             s.push_str(
                 " Purge protection is off on this vault, so someone with the Officer role can permanently delete one before then.",
             );
+        } else {
+            s.push_str(" Keyring couldn't confirm whether this vault has purge protection.");
         }
         s
     }
@@ -364,6 +378,8 @@ impl Checked {
 pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
     let purge_note = if found.recovery.purgeable {
         " Purge protection is off on this vault, so someone with the Officer role can permanently delete it before then."
+    } else if !found.recovery.purge_protected {
+        " Keyring couldn't confirm whether this vault has purge protection."
     } else {
         ""
     };
@@ -806,6 +822,10 @@ mod tests {
                 true,
                 false,
             ),
+            (Some("SomeUnknownFutureLevel"), false, false),
+            (Some("NotPurgeable"), false, false),
+            (Some("recoverable"), true, false),
+            (Some("recoverable+purgeable"), false, true),
             (Some(""), false, false),
             (None, false, false),
         ] {

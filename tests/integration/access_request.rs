@@ -659,3 +659,111 @@ async fn an_owner_is_led_to_share_what_was_asked_for() {
         text(&mail[1])
     );
 }
+
+/// When the email queue is full, an access request must not lie with "Your
+/// request was sent" or lock the requester out for an hour: return 503 and
+/// release the rate-limit slot so they can retry once the queue clears.
+#[tokio::test]
+async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
+    let acs = acs::start().await;
+    let mi = support::start_identity().await;
+    let env: Vec<(&'static str, String)> = vec![
+        (
+            "KEYRING_MANAGED_IDENTITY_CLIENT_ID",
+            support::IDENTITY_CLIENT_ID.to_owned(),
+        ),
+        ("IDENTITY_ENDPOINT", mi.endpoint()),
+        ("IDENTITY_HEADER", support::IDENTITY_HEADER.to_owned()),
+        (
+            "KEYRING_NOTIFY_ACS_ENDPOINT",
+            "https://keyring-mail.australia.communication.azure.com".to_owned(),
+        ),
+        (
+            "KEYRING_NOTIFY_SENDER",
+            "DoNotReply@mail.example.com".to_owned(),
+        ),
+        ("KEYRING_NOTIFY_TYPES", "access-requests,expiry".to_owned()),
+        ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+        ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
+    ];
+    let w = support::world_configured(env, |c| {
+        let n = c.notify.as_mut().unwrap();
+        n.tuning.queue_capacity = 1;
+        n.tuning.backoff_first = Duration::from_millis(10);
+        n.tuning.poll_wait_default = Duration::from_millis(10);
+        n.tuning.poll_wait_max = Duration::from_millis(20);
+    })
+    .await;
+    let mut row = support::vault_row("kv-test", "00000000-0000-0000-0000-00000000000a", true);
+    row["tags"] = json!({"env": "prod", "keyring-owners": "owner@example.com"});
+    *w.arm.state.vaults.lock().unwrap() = vec![row];
+    w.kv.state.put("db-password", "VALUE-1");
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    // Hold ACS busy and fill the 1-slot queue with an expiry notice.
+    for _ in 0..40 {
+        acs.state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(acs::Answer::Status(503, Some(1)));
+    }
+    let notifier = w.state.notifier.as_ref().unwrap();
+    let exp = |addr: &str| keyring::notify::Notification {
+        kind: keyring::notify::NotifyType::Expiry,
+        to: vec![keyring::notify::Address::parse(addr).unwrap()],
+        item: None,
+        data: keyring::notify::Notice::new("exp").line("expiring"),
+    };
+    assert!(notifier.enqueue(exp("seed@example.com")).is_queued());
+    let start = std::time::Instant::now();
+    while acs.state.attempts().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(notifier.enqueue(exp("queued@example.com")).is_queued());
+
+    // Load the real form to get a real GUID `once` token.
+    let (form_status, form_html) = w
+        .page(&format!(
+            "{FORM}?role={SECRETS_USER}&kind=secret&name=db-password&back=%2Fv%2Fkv-test%2Fsecrets%2Fdb-password"
+        ))
+        .await;
+    assert_eq!(form_status, StatusCode::OK);
+    let once = hidden_value(&form_html, "once").expect("once token");
+
+    // Queue is full: submitting an access request must return 503 before
+    // inspecting vault owners/recipients (no owner oracle), point "Try again"
+    // back to the request form (not the 403 item page), and preserve `once`.
+    let res = w.post(FORM, &fields(&[("once", &once)])).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let html = body_text(res).await;
+    assert!(!html.contains("Your request was sent"), "{html}");
+    assert!(
+        html.contains(&format!(
+            "href=\"{FORM}?role={SECRETS_USER}&#38;kind=secret&#38;name=db-password&#38;back="
+        )),
+        "Try again should point back to the request form: {html}"
+    );
+
+    // Even when a vault has no allowed recipients (disallowed domain), a full
+    // queue still returns 503 identically so 503 vs 200 cannot leak owner state.
+    w.arm.state.vaults.lock().unwrap()[0]["tags"] =
+        json!({"keyring-owners": "nobody@blocked.invalid"});
+    let res2 = w.post(FORM, &fields(&[("once", &once)])).await;
+    assert_eq!(res2.status(), StatusCode::SERVICE_UNAVAILABLE);
+    w.arm.state.vaults.lock().unwrap()[0]["tags"] =
+        json!({"env": "prod", "keyring-owners": "owner@example.com"});
+
+    // Drain the queue: retrying with the same `once` token and same role must
+    // succeed (neither `once` nor the hourly rate limit was consumed).
+    acs.state.script.lock().unwrap().clear();
+    let start = std::time::Instant::now();
+    while notifier.health().queued > 0
+        || notifier.health().delivered + notifier.health().unknown < 2
+    {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let retry = w.post(FORM, &fields(&[("once", &once)])).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+}

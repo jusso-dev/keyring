@@ -403,3 +403,50 @@ async fn deleted_detail_warns_when_purge_protection_off_and_links_to_audit() {
         "deleted item audit page must not render broken live-item tabs: {audit_html}"
     );
 }
+
+#[tokio::test]
+async fn unknown_and_missing_recovery_levels_do_not_claim_purge_protection() {
+    let w = support::world().await;
+    for level in [
+        Some(("SomeUnknownFutureLevel", 30)),
+        Some(("NotPurgeable", 30)),
+        Some(("", 0)),
+    ] {
+        *w.kv.state.retention.lock().unwrap() = level;
+        w.kv.state.put("db-password", "x");
+        let (_, detail) = w.page("/v/kv-test/secrets/db-password").await;
+        assert!(
+            !detail.contains("The vault has purge protection")
+                && !detail.contains("Purge protection is off"),
+            "detail page must not misclassify {level:?}: {detail}"
+        );
+        assert!(
+            detail.contains("couldn&#39;t confirm whether this vault has purge protection")
+                || detail.contains("couldn't confirm whether this vault has purge protection"),
+            "detail page should state purge protection is unknown for {level:?}: {detail}"
+        );
+        let (_, del_form) = w.page("/v/kv-test/secrets/db-password/delete").await;
+        assert!(
+            !del_form.contains("The vault has purge protection"),
+            "must never claim purge protection for {level:?}: {del_form}"
+        );
+        assert!(
+            del_form.contains("couldn&#39;t confirm whether this vault has purge protection")
+                || del_form.contains("couldn't confirm whether this vault has purge protection"),
+            "delete form should state purge protection is unknown for {level:?}: {del_form}"
+        );
+        w.kv.state.soft_delete("db-password");
+        let (status, html) = w.page("/v/kv-test/secrets/-/deleted/db-password").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !html.contains("The vault has purge protection"),
+            "deleted detail must never claim purge protection for {level:?}: {html}"
+        );
+        assert!(
+            html.contains("couldn&#39;t confirm whether this vault has purge protection")
+                || html.contains("couldn't confirm whether this vault has purge protection"),
+            "deleted detail should state purge protection is unknown for {level:?}: {html}"
+        );
+        w.kv.state.deleted.lock().unwrap().clear();
+    }
+}

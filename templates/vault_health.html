@@ -13,6 +13,7 @@
 <p>Pick one vault to also check certificate renewal and key rotation, which need a call per item.</p>
 <p><strong>Expiring soon</strong> warns about enabled secrets, certificates and keys that have expired or expire within {{ crate::text::days(expiry_warn_days) }}. <strong>Old values</strong> warns about those without a new value in over {{ crate::text::days(stale_after_days) }}. Whoever runs Keyring sets both, with <span class="mono">KEYRING_EXPIRY_WARN_DAYS</span> and <span class="mono">KEYRING_STALE_AFTER_DAYS</span>.</p>
 <p><strong>Defender for Key Vault</strong> comes from Microsoft Defender for Cloud: whether its Key Vault plan is on for the vault's subscription, and its open alerts on the vault. Reading it needs Security Reader or Reader on the subscription. See <a href="/defender">Defender alerts</a>.</p>
+<p>Vault settings, diagnostic settings and Defender checks are read live on every load. Secret, certificate and key lists are reused for up to 1 minute; select <strong>Refresh</strong> to re-read them from Azure right away after making changes in the portal.</p>
 {% endcall %}
 </div>
 
@@ -24,7 +25,7 @@
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Check</button>
   </div>
-  <div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>
+  <div class="filters-end"><span class="cmd-item"><a class="button cmd" href="{{ refresh_url }}">Refresh</a></span> <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>
 </form>
 
 {% if capped %}{% let omitted = vault_names.len().saturating_sub(*max_vaults) %}<p class="notice notice-warn">You can see {{ vault_names.len() }} vaults, so this checked the first {{ max_vaults }} by name ({{ crate::text::count(omitted, "vault") }} {% if omitted == 1 %}was{% else %}were{% endif %} not checked{% if let Some(first_omitted) = vault_names.get(*max_vaults) %}, starting at <span class="item-name">{{ first_omitted }}</span>{% endif %}). Pick a vault in the Vault filter above to check others.</p>{% endif %}

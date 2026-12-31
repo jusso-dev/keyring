@@ -1058,6 +1058,77 @@ async fn full_queue_evicts_non_expiry_routine_before_expiry() {
     );
 }
 
+/// When a full queue holds only an Expiry notice (which Event Grid retries on
+/// 503) and an AccessRequests notice (which nobody retries), a priority alert
+/// evicts Expiry first so the human access request isn't silently lost.
+#[tokio::test]
+async fn full_queue_evicts_expiry_before_access_request() {
+    let r = rig_with(|s| {
+        s.types = keyring::notify::NotifyType::ALL.to_vec();
+        s.tuning.queue_capacity = 2;
+    })
+    .await;
+    for _ in 0..40 {
+        r.acs
+            .state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Answer::Status(503, Some(1)));
+    }
+    let of = |kind, addr: &str| Notification {
+        kind,
+        to: vec![Address::parse(addr).unwrap()],
+        item: None,
+        data: Notice::new("notice").line("body"),
+    };
+    assert!(
+        r.n.enqueue(of(NotifyType::Destructive, "seed@example.com"))
+            .is_queued()
+    );
+    until("seed in flight", || !r.acs.state.attempts().is_empty()).await;
+    // Queue 1 AccessRequests notice first, then 1 Expiry notice (tracked with taken).
+    assert!(
+        r.n.enqueue(of(NotifyType::AccessRequests, "owner@example.com"))
+            .is_queued()
+    );
+    let (exp_enq, exp_taken) =
+        r.n.enqueue_and_tell(of(NotifyType::Expiry, "expiry@example.com"));
+    assert!(exp_enq.is_queued());
+    // Queue is full (2/2). Enqueue a priority Health alert: Expiry must be
+    // evicted (reporting false to Event Grid so it retries) while AccessRequests
+    // survives.
+    assert!(
+        r.n.enqueue(of(NotifyType::Health, "admin@example.com"))
+            .is_queued()
+    );
+    assert_eq!(exp_taken.await, Ok(false));
+    r.acs.state.script.lock().unwrap().clear();
+    until("seed, health and access request delivered", || {
+        r.n.health().delivered + r.n.health().unknown >= 3
+    })
+    .await;
+    let sent: Vec<String> = r
+        .acs
+        .state
+        .attempts()
+        .into_iter()
+        .filter_map(|a| {
+            a.body["recipients"]["to"][0]["address"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(
+        sent.iter().any(|a| a == "owner@example.com"),
+        "access request should survive eviction ahead of retriable expiry: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|a| a == "expiry@example.com"),
+        "retriable expiry should be evicted before access request: {sent:?}"
+    );
+}
+
 #[tokio::test]
 async fn late_enqueue_after_shutdown_is_counted_and_does_not_hang() {
     let r = rig().await;

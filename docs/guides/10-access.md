@@ -90,7 +90,7 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 15. Select **Send request**.
 
-    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. For most requests it says "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." You see the same page whatever happened to the email.
+    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. For most requests it says "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." If Keyring's global email queue is full or Keyring is restarting, it says it couldn't send your request right now so you can try again; otherwise you see the same page whether the vault names owners or not.
 
     If your Keyring has sharing on and you asked for **Key Vault Secrets User** on one secret, the page instead says "Keyring keeps no request: an owner shares the secret with you from Keyring, or grants the role in the Azure portal, and Key Vault can take a few minutes to see it." The owner's email links straight to **Share**, so they can give you that secret with an end date ([Share a secret](16-share-secret.md)); without PIM, Azure doesn't end it on that date, Keyring marks it **Overdue**, and somebody has to revoke it.
 

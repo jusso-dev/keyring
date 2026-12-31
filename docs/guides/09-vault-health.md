@@ -44,7 +44,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 4. Select **Download CSV** for a spreadsheet of the checks.
 
-5. Fix a warning in the Azure portal or with the Azure CLI, or ask whoever owns the vault. For the **Owners** check, see [03 Tags, notes and owners](03-tags-notes-owners.md). Keyring doesn't change vault settings or vault tags.
+5. Fix a warning in the Azure portal or with the Azure CLI, or ask whoever owns the vault. For the **Owners** check, see [03 Tags, notes and owners](03-tags-notes-owners.md). Keyring doesn't change vault settings or vault tags. Vault settings, diagnostic settings and Defender checks are read live on every load; secret, certificate and key lists are reused for up to 1 minute, so select **Refresh** to re-read them from Azure right away after making changes in the portal.
 
 ## What Keyring checks
 

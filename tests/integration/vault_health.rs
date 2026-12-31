@@ -620,6 +620,58 @@ async fn kept_lists_and_fresh_ones_come_to_the_same_findings() {
     );
 }
 
+/// Fixing a secret in the Azure portal won't drop Keyring's 60-second item list
+/// cache automatically, so Vault health offers a Refresh link (`?fresh=1`) that
+/// bypasses the cache and reads live from Key Vault right away.
+#[tokio::test]
+async fn refresh_bypasses_cached_item_list_after_portal_fix() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+    w.kv.state.put("no-expiry", "x");
+    let (status, first) = page(&w, "/vault-health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.contains("no expiry date"), "{first}");
+    assert!(
+        first.contains("href=\"/vault-health?fresh=1\""),
+        "Vault health should offer a Refresh link: {first}"
+    );
+    // Simulate an Azure portal fix setting an expiry date without going through Keyring.
+    let future = keyring::azure::secrets::now_ts() + 180 * 86_400;
+    w.kv.state
+        .put_with("no-expiry", "x", |v| v.exp = Some(future));
+    // A plain reload within 60 seconds still sees the cached list.
+    let (_, cached_reload) = page(&w, "/vault-health").await;
+    assert!(cached_reload.contains("no expiry date"), "{cached_reload}");
+    // Refresh bypasses the 60-second item cache, updates it, and immediately reflects the fix.
+    let (status, refreshed) = page(&w, "/vault-health?fresh=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !refreshed.contains("no expiry date"),
+        "Refresh should re-read Key Vault live instead of showing stale cache: {refreshed}"
+    );
+    // Subsequent CSV download uses the refreshed cache.
+    let (csv_status, csv_body) = page(&w, "/vault-health.csv").await;
+    assert_eq!(csv_status, StatusCode::OK);
+    assert!(!csv_body.contains("no expiry date"), "{csv_body}");
+    // Single-vault page includes a vault-scoped Refresh link.
+    let (_, single) = page(&w, "/vault-health?vault=kv-test").await;
+    assert!(
+        single.contains("href=\"/vault-health?vault=kv-test&#38;fresh=1\"")
+            || single.contains("href=\"/vault-health?vault=kv-test&amp;fresh=1\""),
+        "{single}"
+    );
+    // If access is revoked before Refresh, `?fresh=1` drops the old cache so
+    // a subsequent CSV doesn't report stale pre-refresh Pass rows.
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, after_revoke) = page(&w, "/vault-health?fresh=1").await;
+    assert!(after_revoke.contains("Unknown"), "{after_revoke}");
+    let (_, csv_after_revoke) = page(&w, "/vault-health.csv").await;
+    assert!(
+        !csv_after_revoke.contains("Secret expiry,Pass"),
+        "failed refresh must not leave stale Pass cache behind: {csv_after_revoke}"
+    );
+}
+
 /// A vault whose lists take too long still has an answer about its audit logs,
 /// which comes from somewhere else. The lists go on being read, so that the
 /// next page has them however long they took.

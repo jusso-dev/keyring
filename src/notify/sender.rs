@@ -261,6 +261,14 @@ impl Ending {
     }
 }
 
+/// Why the notifier queue cannot accept a routine notice right now, without
+/// inspecting any recipient list or per-recipient rate limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueUnavailable {
+    Closed,
+    Full,
+}
+
 /// Queued notifications and whether the sender has stopped taking new ones.
 /// Security-critical alerts (`high`) drain ahead of routine notices (`normal`)
 /// with bounded fairness ([`MAX_CONSECUTIVE_PRIORITY`]) so routine expiry
@@ -276,6 +284,36 @@ struct Queue {
 impl Queue {
     fn len(&self) -> usize {
         self.high.len() + self.normal.len()
+    }
+
+    /// Evict one routine notice when a full queue needs room for a priority
+    /// alert: drop noisy notices (`WatchedReads`, `Shares`) first, then
+    /// Event Grid-retriable `Expiry` notices, and `AccessRequests` only last
+    /// (since no caller automatically retries an access request).
+    fn evict_normal(&mut self) -> Option<Job> {
+        let pos = self
+            .normal
+            .iter()
+            .position(|j| matches!(j.kind, NotifyType::WatchedReads | NotifyType::Shares))
+            .or_else(|| {
+                self.normal
+                    .iter()
+                    .position(|j| j.kind == NotifyType::Expiry)
+            })
+            .unwrap_or(0);
+        self.normal.remove(pos)
+    }
+
+    /// Pick the next routine notice for a fairness turn: prefer `Expiry` and
+    /// `AccessRequests` in FIFO order so neither starves the other behind a
+    /// flood of `WatchedReads` or `Shares`.
+    fn pop_fair_normal(&mut self) -> Option<Job> {
+        let pos = self
+            .normal
+            .iter()
+            .position(|j| matches!(j.kind, NotifyType::Expiry | NotifyType::AccessRequests))
+            .unwrap_or(0);
+        self.normal.remove(pos)
     }
 }
 
@@ -372,6 +410,20 @@ impl Notifier {
         let task = tokio::spawn(n.clone().run(stop_rx));
         *lock(&n.task) = Some(task);
         n
+    }
+
+    /// Returns `Some(Closed)` when shutting down or `Some(Full)` when the
+    /// queue has no free slots for a routine notice, without inspecting any
+    /// recipients or per-recipient rate limits.
+    pub fn queue_unavailable(&self) -> Option<QueueUnavailable> {
+        let q = lock(&self.queue);
+        if q.closed {
+            Some(QueueUnavailable::Closed)
+        } else if q.len() >= self.settings.tuning.queue_capacity {
+            Some(QueueUnavailable::Full)
+        } else {
+            None
+        }
     }
 
     /// True when this type is in `KEYRING_NOTIFY_TYPES`.
@@ -543,14 +595,7 @@ impl Notifier {
             let mut evicted = None;
             if q.len() >= cap {
                 if n.kind.is_priority() && cap > 0 && !q.normal.is_empty() {
-                    // Prefer keeping Expiry warnings over other routine notices when a
-                    // full queue has to evict a routine item for a priority alert.
-                    let evict_at = q
-                        .normal
-                        .iter()
-                        .position(|j| j.kind != NotifyType::Expiry)
-                        .unwrap_or(0);
-                    evicted = q.normal.remove(evict_at);
+                    evicted = q.evict_normal();
                 } else {
                     drop(q);
                     // Never sent, so it costs nobody their count.
@@ -720,13 +765,7 @@ impl Notifier {
                 let next =
                     if consecutive_priority >= MAX_CONSECUTIVE_PRIORITY && !q.normal.is_empty() {
                         consecutive_priority = 0;
-                        // Give Expiry warnings first call on the anti-starvation turn.
-                        let pick = q
-                            .normal
-                            .iter()
-                            .position(|j| j.kind == NotifyType::Expiry)
-                            .unwrap_or(0);
-                        q.normal.remove(pick)
+                        q.pop_fair_normal()
                     } else if let Some(j) = q.high.pop_front() {
                         consecutive_priority += 1;
                         Some(j)
@@ -772,12 +811,27 @@ impl Notifier {
                         if q.closed {
                             AfterYield::DropShutdown(job)
                         } else if q.len() >= self.settings.tuning.queue_capacity {
-                            // Keep a yielded Expiry notice if a non-Expiry routine
-                            // notice can be evicted to make room for it.
-                            if job.kind == NotifyType::Expiry
-                                && let Some(pos) =
-                                    q.normal.iter().position(|j| j.kind != NotifyType::Expiry)
-                            {
+                            // Keep a yielded AccessRequests or Expiry notice if a lower-priority
+                            // routine notice can be evicted to make room for it.
+                            let evict_pos = match job.kind {
+                                NotifyType::AccessRequests => q
+                                    .normal
+                                    .iter()
+                                    .position(|j| {
+                                        matches!(
+                                            j.kind,
+                                            NotifyType::WatchedReads | NotifyType::Shares
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        q.normal.iter().position(|j| j.kind == NotifyType::Expiry)
+                                    }),
+                                NotifyType::Expiry => q.normal.iter().position(|j| {
+                                    matches!(j.kind, NotifyType::WatchedReads | NotifyType::Shares)
+                                }),
+                                _ => None,
+                            };
+                            if let Some(pos) = evict_pos {
                                 let evicted = q.normal.remove(pos).expect("position in bounds");
                                 q.normal.push_front(job);
                                 AfterYield::Evicted(evicted)

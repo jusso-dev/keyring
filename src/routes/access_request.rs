@@ -13,8 +13,10 @@
 //! a fixed list and a name that passes Key Vault's rules, the recipients
 //! are the vault's `keyring-owners` tag (read as the person from Resource
 //! Graph) or the admins, plus the requester's own sign-in name from the
-//! session. Every accepted request gets the same confirmation, whatever
-//! happened to the email.
+//! session. Accepted requests get the same confirmation page whether the
+//! email queued, had no allowed recipients, or hit a recipient's rate limit,
+//! while global queue-full or shutdown states fail early with HTTP 503
+//! before checking recipients so no owner information is disclosed.
 
 use std::time::Duration;
 
@@ -33,7 +35,7 @@ use crate::azure::authz::is_guid;
 use crate::notify::access::{self, Request, SentTo, Taken};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
-use crate::routes::error::{Halt, PageError, PageResult, Problem};
+use crate::routes::error::{Halt, NextStep, PageError, PageResult, Problem};
 use crate::routes::forms::{FieldErrors, once_id, spend_once};
 use crate::routes::pim::{OFFERED_NEEDS, is_offered_role, offered_name, role_for, safe_back};
 use crate::routes::shell::{Section, Shell};
@@ -324,6 +326,21 @@ pub(super) async fn form(
     ))
 }
 
+/// The request form's own URL, so retries lead back to the form rather than
+/// an inaccessible item page.
+fn form_url(vault: &str, n: &Named, back: &str) -> String {
+    let item = match &n.item {
+        Some((k, name)) => format!("&kind={}&name={name}", k.as_str()),
+        None => String::new(),
+    };
+    format!(
+        "{}?role={}{item}&back={}",
+        vault_path(vault, "/my-access/request"),
+        n.role,
+        return_to::encode(back)
+    )
+}
+
 /// The form, with what was `typed` into it.
 fn form_page(
     shell: Shell,
@@ -339,18 +356,9 @@ fn form_page(
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
     };
-    let item = match &n.item {
-        Some((k, name)) => format!("&kind={}&name={name}", k.as_str()),
-        None => String::new(),
-    };
     let page = FormPage {
         shell,
-        action: format!(
-            "{}?role={}{item}&back={}",
-            vault_path(&vault, "/my-access/request"),
-            n.role,
-            return_to::encode(&back)
-        ),
+        action: form_url(&vault, n, &back),
         vault,
         role: n.role,
         role_name: n.role_name,
@@ -458,6 +466,42 @@ pub(super) async fn send(
         }
     };
     crate::audit::note_access_request(n.role, None, kind, Some(&given));
+
+    let retry = form_url(&vault, &n, &back);
+    let queue_busy = |shell, why: crate::notify::sender::QueueUnavailable| -> Halt {
+        let (code, message) = match why {
+            crate::notify::sender::QueueUnavailable::Full => (
+                "queue_full",
+                "Keyring's email queue is full, so your request wasn't sent. Try again in a few minutes.",
+            ),
+            crate::notify::sender::QueueUnavailable::Closed => (
+                "shutdown",
+                "Keyring is restarting, so your request wasn't sent. Try again in a moment.",
+            ),
+        };
+        crate::audit::end(AuditOutcome::Failed, code);
+        PageError::new(
+            shell,
+            Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Keyring couldn't send your request right now",
+                message,
+            )
+            .returning_to(&retry)
+            .with_also(NextStep::Go {
+                url: back.clone(),
+                label: "Back",
+            }),
+        )
+        .into()
+    };
+
+    // Check global queue availability BEFORE consuming the hourly limit or
+    // reading vault owners/per-recipient limits so 503 vs 200 can never act
+    // as an owner-existence or owner-rate-limit oracle.
+    if let Some(why) = notifier.queue_unavailable() {
+        return Err(queue_busy(shell, why));
+    }
 
     // One request per person, vault and role an hour.
     let who = session
@@ -588,6 +632,14 @@ pub(super) async fn send(
         .ok()
         .filter(|me| !to.iter().any(|a| a.mailbox_key() == me.mailbox_key()))
         .map(|me| (me, access::for_requester(notice.clone(), shareable)));
+    // Check again right before enqueue so even if the queue filled during the
+    // Resource Graph read above, we fail on global queue state before
+    // `Notifier::put` evaluates recipient allow-lists or per-recipient limits.
+    if let Some(why) = notifier.queue_unavailable() {
+        state.access_requests.release(&key);
+        session.0.release_form(&form.once);
+        return Err(queue_busy(shell, why));
+    }
     let queued = notifier.enqueue(Notification {
         kind: NotifyType::AccessRequests,
         to,
@@ -602,13 +654,32 @@ pub(super) async fn send(
             data,
         });
     }
-    // Recorded on the event; the person sees the same page either way.
+    // QueueFull and ShuttingDown are process-wide operational states that reveal
+    // nothing about vault owners or per-recipient limits: release the rate-limit
+    // slot and tell the requester to try again so nobody waits for an email that
+    // was never queued. NoRecipients and RateLimited keep the same confirmation
+    // page so owner existence and owner rate limits are never disclosed.
     match queued {
         crate::notify::Enqueued::Queued { .. } => crate::audit::succeed(),
+        crate::notify::Enqueued::QueueFull => {
+            state.access_requests.release(&key);
+            session.0.release_form(&form.once);
+            return Err(queue_busy(
+                shell,
+                crate::notify::sender::QueueUnavailable::Full,
+            ));
+        }
+        crate::notify::Enqueued::ShuttingDown => {
+            state.access_requests.release(&key);
+            session.0.release_form(&form.once);
+            return Err(queue_busy(
+                shell,
+                crate::notify::sender::QueueUnavailable::Closed,
+            ));
+        }
         other => crate::audit::end(
             AuditOutcome::Failed,
             match other {
-                crate::notify::Enqueued::QueueFull => "queue_full",
                 crate::notify::Enqueued::RateLimited => "recipient_rate_limited",
                 crate::notify::Enqueued::NoRecipients => "no_recipients",
                 _ => "not_sent",

@@ -58,6 +58,16 @@ pub(super) struct HealthFilter {
     /// One vault, or empty for all.
     #[serde(default)]
     pub vault: String,
+    /// `1` bypasses the session's 60-second item list cache and reads live
+    /// from Key Vault (for checking fixes made in the Azure portal right away).
+    #[serde(default)]
+    pub fresh: String,
+}
+
+impl HealthFilter {
+    fn is_fresh(&self) -> bool {
+        self.fresh == "1"
+    }
 }
 
 /// Plain words for an ARM error on the diagnostic settings read. A 403
@@ -126,19 +136,21 @@ where
 /// kept in the result as reasons, so the fan-out only skips a vault that
 /// ran out of time. The vault's three lists are read once and used for
 /// every check that needs them.
+#[allow(clippy::too_many_arguments)]
 async fn read_vault(
     azure: AzureClient,
     session: Arc<Session>,
     vault: String,
     urls: (String, String, String),
     per_item_checks: bool,
+    fresh: bool,
     thresholds: Thresholds,
     longest: Duration,
 ) -> (Reads, Option<String>) {
     let deadline = Instant::now() + ITEM_DEADLINE;
     let (management_url, vault_url, vault_id) = urls;
     let generation = session.list_generation();
-    let cached = session.cached_list(&vault);
+    let cached = (!fresh).then(|| session.cached_list(&vault)).flatten();
     let settings = audit::audit_sinks(&azure, &session, &management_url, &vault_id);
     let (sinks, lists) = if cached.is_some() {
         (settings.await, None)
@@ -368,6 +380,16 @@ async fn load(
         .map(|n| (n.clone(), by_name[n].id.clone()))
         .collect();
     let thresholds = state.config.thresholds();
+    let fresh = filter.is_fresh();
+    // Drop stale cached item lists for all wanted vaults once BEFORE the
+    // fan-out starts so a partial failure, 403, or timeout on refresh never
+    // leaves pre-refresh cached data behind for subsequent loads or CSVs,
+    // without bumping list_generation mid-fanout.
+    if fresh {
+        for v in &wanted {
+            session.0.forget_list(v);
+        }
+    }
     let (read, defender) = tokio::join!(
         fanout::read_each_within(
             wanted.clone(),
@@ -383,6 +405,7 @@ async fn load(
                     vault,
                     urls,
                     per_item_checks,
+                    fresh,
                     thresholds,
                     state.fanout.vault_timeout,
                 )
@@ -435,6 +458,7 @@ struct HealthPage {
     per_item_checks: bool,
     filter: HealthFilter,
     csv_url: String,
+    refresh_url: String,
     max_vaults: usize,
     max_item_checks: usize,
     expiry_warn_days: u32,
@@ -562,6 +586,17 @@ fn csv_url(filter: &HealthFilter) -> String {
     )
 }
 
+fn refresh_url(filter: &HealthFilter) -> String {
+    if filter.vault.is_empty() {
+        "/vault-health?fresh=1".to_owned()
+    } else {
+        format!(
+            "/vault-health?vault={}&fresh=1",
+            crate::auth::return_to::encode(&filter.vault)
+        )
+    }
+}
+
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,
@@ -587,6 +622,7 @@ pub(super) async fn page(
         warnings: count(Status::Warn),
         unknowns: count(Status::Unknown),
         csv_url: csv_url(&filter),
+        refresh_url: refresh_url(&filter),
         shell,
         rows: loaded.rows,
         kinds: Kind::ALL,

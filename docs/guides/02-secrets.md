@@ -144,7 +144,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 28. Select **Recover** on its row, or its name and then **Recover** and the name.
 
-    On a deleted secret's page, select **See audit history** to open the vault's audit log filtered to that secret and see who deleted it. If purge protection is off on the vault, the page warns that an Officer can permanently delete it early and that neither Keyring nor Microsoft can recover it afterwards. Items that were permanently deleted (purged) or passed their retention period don't appear in **Deleted secrets** and can't be recovered.
+    On a deleted secret's page, select **See audit history** to open the vault's audit log filtered to that secret and see who deleted it. If purge protection is off on the vault, the page warns that an Officer can permanently delete it early and that neither Keyring nor Microsoft can recover it afterwards; if Key Vault didn't report a known recovery level, Keyring says plainly that it couldn't confirm whether purge protection is on. Items that were permanently deleted (purged) or passed their retention period don't appear in **Deleted secrets** and can't be recovered.
 
     Keyring says "Recovering" and the name: "It can take a few seconds to show". It comes back with every version and its value.
 
