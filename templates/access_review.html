@@ -6,7 +6,7 @@
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb(access_url, "Access") }}{{ ui::crumb_here("Access review") }}</ol></nav>
 <div class="title-row"><h1>Access review <span class="muted">of {{ vault }}</span></h1></div>
 <p class="page-desc">Every secret, certificate and key in this vault, with its owner, who uses it and who has access.</p>
-<p class="muted small">Page generated {{ generated_utc }}</p>
+<small class="muted">Page generated {{ generated_utc }}</small>
 {% call ui::about() %}
 <p>Each item shows when its value last changed, who used it in the last 90 days, who has access to it and what its rotation tags say.</p>
 <p>Secrets and keys that belong to a certificate are listed as the certificate. Cells Keyring couldn't fill say "Not known", which isn't the same as none.</p>

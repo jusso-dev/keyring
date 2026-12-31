@@ -9,7 +9,7 @@
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/", "Home") }}{{ ui::crumb_here("Environments") }}</ol></nav>
 <div class="title-row"><h1>Environments</h1></div>
 <p class="page-desc">The same secrets in each environment: what is missing, and what differs.</p>
-<p class="muted small">Page generated {{ generated_utc }}</p>
+<small class="muted">Page generated {{ generated_utc }}</small>
 {% if total_visible_vaults > 0 %}{% call ui::about() %}
 <p>Keyring groups vaults that share an ARM tag (<span class="mono">keyring-group</span>, <span class="mono">app</span>, <span class="mono">application</span>, <span class="mono">service</span>, <span class="mono">workload</span> or <span class="mono">system</span>) or a common prefix with an environment suffix such as <span class="mono">-dev</span>, <span class="mono">-test</span> and <span class="mono">-prod</span>. Environment labels come from the vault's <span class="mono">keyring-env</span>, <span class="mono">env</span>, <span class="mono">environment</span> or <span class="mono">stage</span> tag, or from the suffix.</p>
 <p>You can also pick any vaults you can see (up to {{ max_vaults }}) under <strong>Choose vaults to compare</strong>. Every vault is read with your own Azure roles; a vault you can't read is shown as <strong>Not read</strong> rather than missing.</p>

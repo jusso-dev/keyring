@@ -42,6 +42,21 @@ const readable = (page) =>
 const focused = (page) => page.evaluate(() => document.activeElement.textContent.trim() || document.activeElement.id);
 
 const checks = {
+  async "report timestamps line up with the page description and help"(page) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const path of [`${vault}/access/review`, "/environments?group=payments"]) {
+      await page.goto(base + path);
+      const centres = await page.locator(".page-head").evaluate(async (head) => {
+        await document.fonts.ready;
+        return [".page-desc", ".page-desc + *", "details.about summary"].map((selector) => {
+          const box = head.querySelector(selector).getBoundingClientRect();
+          return box.top + box.height / 2;
+        });
+      });
+      assert.ok(Math.max(...centres) - Math.min(...centres) <= 1, `${path}: row centres ${centres}`);
+    }
+  },
+
   async "filters and form errors keep keyboard focus without scripts"(page) {
     const context = await page.context().browser().newContext({
       javaScriptEnabled: false,
