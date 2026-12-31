@@ -267,6 +267,8 @@
       });
     }
     fit();
+    // A web font can change column widths without a window resize.
+    if (document.fonts) document.fonts.ready.then(fit);
     wraps.forEach(function (w) { w.addEventListener("scroll", function () { edge(w); }, { passive: true }); });
     window.addEventListener("resize", function () {
       clearTimeout(resizing);

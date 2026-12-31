@@ -306,10 +306,28 @@ pub(crate) fn page_basics(html: &str, path: &str) {
     regions_have_their_own_names(html, path);
     help_text_is_linked(html, path);
     identifier_fields_keep_case(html, path);
-    assert!(
-        !html.contains(" placeholder=\""),
-        "{path}: hints go in help text"
-    );
+    for tag in html
+        .split('<')
+        .filter_map(|s| s.split_once('>').map(|t| t.0))
+    {
+        if tag.contains(" placeholder=\"") {
+            assert!(
+                tag.starts_with("input ") && tag.contains("type=\"search\""),
+                "{path}: only labelled searches may have placeholders"
+            );
+            let id = tag
+                .split("id=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            assert!(
+                html.contains(&format!("for=\"{id}\"")),
+                "{path}: search needs a persistent label"
+            );
+        }
+    }
     assert!(
         !html.contains(" title=\""),
         "{path}: tooltips can't be reached by touch or keyboard"
@@ -646,7 +664,7 @@ fn stylesheet_keeps_hidden_things_hidden() {
 #[test]
 fn stylesheet_lets_pages_reflow() {
     let css = include_str!("../../static/style.css");
-    assert!(css.contains("grid-template-columns: 12rem minmax(0, 1fr);"));
+    assert!(css.contains("grid-template-columns: var(--nav-width) minmax(0, 1fr);"));
     assert!(css.contains(".layout { grid-template-columns: minmax(0, 1fr);"));
     assert!(css.contains(".table-wrap { overflow-x: auto; position: relative; }"));
     assert!(

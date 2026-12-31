@@ -1,27 +1,27 @@
 /*
- * Keyring's cool console palette and type, from design.md. Light only, as in
+ * Keyring’s light palette from design.md. Light only, as in
  * the app. The system font stack: no font files are loaded.
  * tests/integration/design.rs compares the colours with the app's.
  */
 
 :root {
-  --color-paper: #ecf1f7;
-  --color-paper-2: #e1e7ef;
+  --color-paper: #ffffff;
+  --color-paper-2: #f1f3f7;
   --color-surface: #ffffff;
-  --color-rule: #d3dae2;
-  --color-rule-strong: #737b86;
-  --color-ink: #111923;
-  --color-ink-2: #4a5361;
+  --color-rule: #e2e5e9;
+  --color-rule-strong: #858991;
+  --color-ink: #131416;
+  --color-ink-2: #52555c;
   --color-accent: #0056c5;
   --color-accent-strong: #0041a9;
   --color-accent-tint: #e5f1ff;
   --color-accent-rule: #91baf1;
   --color-focus: #0056c5;
-  --color-chrome: #050e1e;
-  --color-chrome-ink: #f2f5f9;
-  --color-chrome-muted: #a2acb9;
-  --color-chrome-link: #89c6ff;
-  --color-chrome-focus: #79caff;
+  --color-chrome: #ffffff;
+  --color-chrome-ink: #131416;
+  --color-chrome-muted: #52555c;
+  --color-chrome-link: #0056c5;
+  --color-chrome-focus: #0056c5;
   --color-warn: #8c4500;
   --color-warn-tint: #fff2d9;
   --color-warn-rule: #e5b87a;

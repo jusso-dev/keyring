@@ -26,7 +26,15 @@
       <option value="certificate"{% if filter.kind == "certificate" %} selected{% endif %}>Certificates</option>
       <option value="key"{% if filter.kind == "key" %} selected{% endif %}>Keys</option>
     </select></div>
-  {% call ui::tag_filter(filter.tag, tag_options) %}{% endcall %}
+  {% let chips = crate::routes::forms::filter_chips([
+    ("vault", filter.vault.as_str(), ""),
+    ("type", filter.kind.as_str(), ""),
+    ("group", filter.group.as_str(), ""),
+    ("tag", filter.tag.as_str(), "Tag")
+  ]) %}
+  {% call ui::extra_filters(chips) %}
+    {% call ui::tag_filter(filter.tag, tag_options) %}{% endcall %}
+  {% endcall %}
   {% if !filter.group.is_empty() %}<input type="hidden" name="group" value="{{ filter.group }}">{% endif %}
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>

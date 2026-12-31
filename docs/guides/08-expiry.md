@@ -23,7 +23,7 @@ Nothing. Both pages read names and dates only, never values.
 
    ![The expiry dashboard.](../images/screenshots/expiry.png)
 
-2. Narrow it with **Vault**, **Type** and **Tag**, then press Enter or select **Apply**.
+2. Choose **Vault** and **Type**. Open **Filter** for **Tag**, then press Enter or select **Apply**.
 
 3. Select an item's name to go to it. Select **Back to expiry** on its page to return without making a change, or set a new value, edit details, enable or disable it, upload a new version, change renewal, rotate, or save a rotation policy: after saving, Keyring returns straight to the **Expiry** (or **By time since the value changed**) view with your filters intact and shows what was saved at the top.
 
@@ -50,7 +50,7 @@ Nothing. Both pages read names and dates only, never values.
 
 7. Filter and download it the same way as the dashboard.
 
-   Items past your Keyring's threshold (a year unless it is set otherwise) also get a "Not changed in over a year" badge on their list and page, and the secrets list has a **Not changed in over** filter.
+   Items past your Keyring's threshold (a year unless it is set otherwise) also get a "Not changed in over a year" badge on their list and page, and the secrets list has **Not changed in over** under **Filter**.
 
 ### Expiry emails
 

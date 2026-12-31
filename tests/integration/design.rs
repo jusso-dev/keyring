@@ -161,7 +161,7 @@ fn every_contrast_ratio_is_as_stated_and_enough() {
             checked += 1;
         }
     }
-    assert!(checked > 50, "only {checked} pairs read");
+    assert!(checked >= 70, "only {checked} pairs read");
 }
 
 /// The stylesheet without its comments.
@@ -215,7 +215,8 @@ fn the_stylesheet_keeps_to_the_type_shape_and_decoration_rules() {
         let ok = match property.as_str() {
             "font-size" => value.starts_with("var(--text-"),
             "line-height" => value.starts_with("var(--lh-") || value == "1",
-            "font-weight" => ["400", "600"].contains(&value.as_str()),
+            "font-weight" if selector == "@font-face" => value == "100 900",
+            "font-weight" => ["400", "500", "600"].contains(&value.as_str()),
             "font-style" => value == "normal",
             // No capitals, and no spaced-out letters.
             "text-transform" | "letter-spacing" | "text-shadow" | "filter" | "backdrop-filter" => {
@@ -227,21 +228,28 @@ fn the_stylesheet_keeps_to_the_type_shape_and_decoration_rules() {
             }
             // Drawn arrows: a drop-down's, where Safari has none of ours.
             "background" | "background-image" => {
-                !value.contains("gradient(") || selector.contains("select")
+                !value.contains("gradient(")
+                    || selector.contains("select")
+                    || selector == ".side-nav"
             }
-            // Only the rail's current item has a bar down its side.
+            // Hairlines and the lines of a chevron.
             "border-left" | "border-right" | "border-left-width" => {
                 ["0", "none"].contains(&value.as_str())
                     || value.starts_with("1px ")
                     || value.starts_with("1.5px ") && selector.contains("::")
-                    || value.starts_with("3px ") && selector == ".side-nav a"
             }
             // Nothing moves under the pointer.
             "transform" | "translate" | "scale" => !selector.contains(":hover"),
             _ => true,
         };
         assert!(ok, "design.md doesn't allow {at}");
-        let colour = ["#", "rgb(", "rgba(", "hsl("];
+        let colour = ["#", "rgb(", "rgba(", "hsl(", "hsla(", "oklab(", "color("];
+        if value.contains("oklch(") {
+            assert!(
+                selector.starts_with(".report-theme-") && property == "--report",
+                "{at}"
+            );
+        }
         assert!(
             !colour.iter().any(|c| value.contains(c)),
             "not a token: {at}"
@@ -375,4 +383,38 @@ fn every_class_in_the_stylesheet_is_on_a_page() {
         }
     }
     assert!(classes > 300, "only {classes} classes read");
+}
+
+#[test]
+fn common_controls_and_statuses_keep_their_shape() {
+    for rule in [
+        "--control-h: 2.375rem;",
+        "--space-field: 0.375rem;",
+        "--text-metric: 2.375rem;",
+        "--radius-field: 8px;",
+    ] {
+        assert!(CSS.contains(rule), "missing {rule}");
+    }
+    let css = css();
+    let all = declarations(&css);
+    for (selector, property, expected) in [
+        (".badge", "border", "0"),
+        (".badge", "font-weight", "500"),
+        (".score strong", "font-size", "var(--text-metric)"),
+        ("tbody tr", "height", "2.75rem"),
+        ("select", "padding-right", "var(--space-lg)"),
+        (".filter-fields", "gap", "var(--space-sm)"),
+    ] {
+        assert!(
+            all.iter()
+                .any(|(s, p, v)| s == selector && p == property && v == expected),
+            "{selector} needs {property} {expected}"
+        );
+    }
+    for name in tokens().keys() {
+        assert!(
+            css.contains(&format!("var(--color-{name})")),
+            "unused colour {name}"
+        );
+    }
 }

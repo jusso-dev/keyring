@@ -26,24 +26,30 @@
 
 <form class="filters" method="get" action="{{ shell.vault_prefix() }}/audit" role="search" aria-label="Filters">
   {% if !filter.from.is_empty() %}<input type="hidden" name="from" value="{{ filter.from }}"><input type="hidden" name="of" value="{{ filter.item }}">{% endif %}
+  <div class="fpill filter-search">{{ ui::icon("search") }}<label class="visually-hidden" for="item">Item</label><input id="item" name="item" type="search" placeholder="Search by item" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}>{% let field_name = "item" %}{% include "_field_error.html" %}</div>
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for r in ranges %}<option value="{{ r.slug() }}"{% if *r == range %} selected{% endif %}>{{ r.label() }}</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
-  <div class="fpill"><label for="item">Item</label><input id="item" name="item" type="text" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}></div>
   <div class="fpill"><label for="operation">Action</label><select id="operation" name="operation"{% call ui::aria("operation") %}{% endcall %}>
       <option value="">Any</option>
       {% for (op, label) in operations %}<option value="{{ op }}"{% if filter.operation == *op %} selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select></div>
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
+    </select>{% let field_name = "operation" %}{% include "_field_error.html" %}</div>
+  {% let chips = crate::routes::forms::filter_chips([
+    ("range", filter.range.as_str(), ""),
+    ("item", filter.item.as_str(), ""),
+    ("operation", filter.operation.as_str(), ""),
+    ("until", crate::routes::forms::applied(filter.until.as_str(), errors.error_for("until").is_some()), "Up to"),
+    ("person", crate::routes::forms::applied(filter.person.as_str(), errors.error_for("person").is_some()), "Person"),
+    ("from", filter.from.as_str(), "")
+  ]) %}
+  {% call ui::extra_filters(chips, !errors.is_empty()) %}
+    <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}>{% let field_name = "until" %}{% include "_field_error.html" %}</div>
+    <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span>{% let field_name = "person" %}{% include "_field_error.html" %}</div>
+  {% endcall %}
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
   {% if unavailable.is_none() && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
-  {% let field_name = "until" %}{% include "_field_error.html" %}
-  {% let field_name = "item" %}{% include "_field_error.html" %}
-  {% let field_name = "operation" %}{% include "_field_error.html" %}
-  {% let field_name = "person" %}{% include "_field_error.html" %}
 </form>
 
 {% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}

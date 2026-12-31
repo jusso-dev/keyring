@@ -41,7 +41,7 @@ Everyone who uses Keyring.
 
    ![The home page.](../images/screenshots/home.png)
 
-4. Use the menu on the left. It has four groups. **Vault**: **Secrets**, **Certificates** and **Keys**. **Across vaults**: **Vaults**, **Environments**, **Expiry**, **Vault health**, **Defender alerts** and **Search**. **Governance**: **Audit**, **Access**, **My access** and **Executive reports**. **Tools**: **Generator**.
+4. Use the menu on the left. On narrow screens, scroll the navigation row sideways below the header. It has four groups. **Vault**: **Secrets**, **Certificates** and **Keys**. **Across vaults**: **Vaults**, **Environments**, **Expiry**, **Vault health**, **Defender alerts** and **Search**. **Governance**: **Audit**, **Access**, **My access** and **Executive reports**. **Tools**: **Generator**.
 
    Secrets, Certificates, Keys, Audit, Access and My access are about one vault at a time. Expiry, Vault health, Defender alerts and search cover every vault you can see, and Environments compares up to 8 of them at a time. Audit opens reports across your vaults until you choose one.
 
@@ -53,7 +53,7 @@ Everyone who uses Keyring.
 
    ![The vault list.](../images/screenshots/vaults.png)
 
-6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
+6. Narrow the list if it is long: type in **Search**, pick a **Subscription**, or open **Filter** and type a **Tag** such as `env` or `env=prod`, then press Enter or select **Apply**. **Clear** removes the filters.
 
 7. Select **Open** on the vault you want. If it isn't listed but you know you can use it, type its name under **Open a vault that isn't listed**.
 
@@ -65,7 +65,7 @@ Everyone who uses Keyring.
 
 8. Type part of a name in the search box at the top of every page and select **Search**.
 
-   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. Only names and properties are read, never values. Narrow it with **Vault**, **Type** and **Status**. Results are grouped by vault, and each name opens the item.
+   The **Search** page finds secrets, certificates and keys in every vault you can see, by name, tag (such as `env=prod`), description, owner or content type. Only names and properties are read, never values. Choose **Vault** and **Type** beside the search field. Open **Filter** for **Status**. Results are grouped by vault, and each name opens the item.
 
    ![Search results across vaults.](../images/guides/01-search.png)
 

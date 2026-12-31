@@ -15,6 +15,46 @@ use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::Shell;
 use crate::routes::vault_ctx::is_valid_object_name;
 
+/// A link back to this list without one of its secondary filters.
+pub(crate) struct FilterChip {
+    pub label: String,
+    pub query: String,
+}
+
+/// Invalid fields remain in their controls for correction, but do not
+/// describe the result set or belong in a removal link.
+pub(crate) fn applied(value: &str, invalid: bool) -> &str {
+    if invalid { "" } else { value }
+}
+
+/// The template supplies the same (name, value) pairs as its GET form.
+/// An empty label marks a field that stays visible or carries scope.
+/// Never copy arbitrary URL parameters, page numbers or cursors to a link.
+pub(crate) fn filter_chips(fields: &[(&str, &str, &str)]) -> Vec<FilterChip> {
+    let mut chips = Vec::new();
+    for &(name, value, label) in fields {
+        if label.is_empty() || value.trim().is_empty() {
+            continue;
+        }
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for &(other, kept, _) in fields {
+            if other != name && !other.is_empty() && !kept.is_empty() {
+                query.append_pair(other, kept);
+            }
+        }
+        let label = match name {
+            "mine" => label.to_owned(),
+            "older" => format!("{label} {value} days"),
+            _ => format!("{label}: {value}"),
+        };
+        chips.push(FilterChip {
+            label,
+            query: query.finish(),
+        });
+    }
+    chips
+}
+
 /// The one-use ID for a form that is answered with a page of its own, not a
 /// redirect. A browser sends such a form again on a reload of that page, and
 /// Safari on Back to it, and it would do its work again, over what others have

@@ -96,3 +96,47 @@ fn body_of(pairs: &[(&str, &str)]) -> String {
         .extend_pairs(pairs)
         .finish()
 }
+
+#[tokio::test]
+async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
+    let w = support::world().await;
+    w.kv.state.put("example", "demo");
+    let path = "/v/kv-test/secrets";
+    let page =
+        |days: &str| format!("{path}?q=example&show=disabled&tag=team%3Da%26b&mine=1&older={days}");
+    for (days, count) in [("30", 3), ("0", 2), ("abc", 2)] {
+        let (status, html) = w.page(&page(days)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(&format!("class=\"filter-count\">{count}</span>")));
+        assert_eq!(html.contains("class=\"filter-more\" open"), count == 2);
+        assert_eq!(html.contains("id=\"older-error\""), count == 2);
+        let links = html
+            .split_once("class=\"filter-chips\">")
+            .unwrap()
+            .1
+            .split_once("</div>")
+            .unwrap()
+            .0;
+        let queries: Vec<_> = links
+            .split("href=\"?")
+            .skip(1)
+            .map(|a| a.split('"').next().unwrap().replace("&#38;", "&"))
+            .collect();
+        assert_eq!(queries.len(), count);
+        for q in &queries {
+            assert!(q.starts_with("q=example&show=disabled&"));
+            assert!(!q.contains("older=") || (count == 3 && q.contains("older=30")));
+        }
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|q| q.contains("tag=team%3Da%26b"))
+                .count(),
+            count - 1
+        );
+        assert_eq!(
+            queries.iter().filter(|q| q.contains("mine=1")).count(),
+            count - 1
+        );
+    }
+}

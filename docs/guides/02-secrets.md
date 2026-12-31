@@ -26,7 +26,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
    ![The secrets list.](../images/screenshots/secrets-list.png)
 
-2. Filter with **Search** (a name, tag, owner, description or content type), **Tag**, **Status**, **Not changed in over** (a number of days) and **Owned by me**, then press Enter or select **Apply**.
+2. Use **Search** for a name, tag, owner, description or content type. Choose **Status** beside it. Open **Filter** for **Tag**, **Not changed in over** (days) and **Owned by me**, then press Enter or select **Apply**. The number beside **Filter** counts those extra filters. Select the × beside one to remove it, or **Clear** to start over.
 
 3. Select a secret's name to open it.
 

@@ -30,16 +30,14 @@
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for g in ranges %}<option value="{{ g.slug() }}"{% if *g == range %} selected{% endif %}>{{ g.label() }}</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
+  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}>{% let field_name = "until" %}{% include "_field_error.html" %}</div>
   {% if is_person_report() %}
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}" required{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
+  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" class="fpill-wide" value="{{ filter.person }}" required{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span>{% let field_name = "person" %}{% include "_field_error.html" %}</div>
   {% endif %}
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Run report</button>
   </div>
   {% if ran %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
-  {% let field_name = "until" %}{% include "_field_error.html" %}
-  {% if is_person_report() %}{% let field_name = "person" %}{% include "_field_error.html" %}{% endif %}
 </form>
 
 {% if ran %}

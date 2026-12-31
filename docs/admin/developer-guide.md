@@ -224,7 +224,7 @@ Verify `/healthz` returns `ok` with `Cache-Control: no-store`.
 
 ## 8. Building the PDF and Word documentation suite
 
-All formal PDF and editable Word DOCX documents in `docs/` are built from Markdown using Pandoc 3, Python 3 and WeasyPrint (`brew install pandoc weasyprint`), styled with the locked `design.md` colour tokens and system fonts:
+All formal PDF and editable Word DOCX documents in `docs/` are built from Markdown using Pandoc 3, Python 3 and WeasyPrint (`brew install pandoc weasyprint`), using print styles and system fonts. For the web interface, see `design.md`. The app embeds the Geist and Inter Latin variable fonts and their SIL Open Font Licences in the binary.
 
 ```sh
 # 1. Solution Design Document (docs/Keyring-Design-Document.pdf & .docx)

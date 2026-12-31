@@ -80,7 +80,7 @@ All paths are in the Keyring repository.
 | `docs/app-credentials.md` | Why app registration credentials aren't shown, and Entra's own tools |
 | `docs/real-vault-checklist.md` | What has and hasn't been confirmed against a real tenant and vault |
 | `docs/troubleshooting.md` | Common problems and Entra error codes |
-| `design.md` | The locked visual design system (colours and type used here too) |
+| `design.md` | The web interface design system and contrast checks |
 | `SECURITY.md` | Reporting a vulnerability and verifying an image |
 | `CHANGELOG.md` | Every change, by pull request |
 

@@ -18,17 +18,17 @@ use serde::Deserialize;
 struct Asset {
     name: &'static str,
     mime: &'static str,
-    body: &'static str,
+    body: &'static [u8],
     version: String,
 }
 
 /// First 16 hex digits of the SHA-256 of `body`.
-fn hash(body: &str) -> String {
-    let d = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
+fn hash(body: &[u8]) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, body);
     d.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn asset(name: &'static str, mime: &'static str, body: &'static str) -> Asset {
+fn asset(name: &'static str, mime: &'static str, body: &'static [u8]) -> Asset {
     Asset {
         name,
         mime,
@@ -37,47 +37,67 @@ fn asset(name: &'static str, mime: &'static str, body: &'static str) -> Asset {
     }
 }
 
-static ASSETS: LazyLock<[Asset; 8]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 12]> = LazyLock::new(|| {
     [
         asset(
             "style.css",
             "text/css; charset=utf-8",
-            include_str!("../../static/style.css"),
+            include_bytes!("../../static/style.css"),
+        ),
+        asset(
+            "geist-OFL.txt",
+            "text/plain; charset=utf-8",
+            include_bytes!("../../static/geist-OFL.txt"),
+        ),
+        asset(
+            "geist.woff2",
+            "font/woff2",
+            include_bytes!("../../static/geist.woff2"),
+        ),
+        asset(
+            "inter-OFL.txt",
+            "text/plain; charset=utf-8",
+            include_bytes!("../../static/inter-OFL.txt"),
+        ),
+        asset(
+            "inter.woff2",
+            "font/woff2",
+            include_bytes!("../../static/inter.woff2"),
         ),
         asset(
             "logo.svg",
             "image/svg+xml; charset=utf-8",
-            include_str!("../../static/logo.svg"),
+            include_bytes!("../../static/logo.svg"),
         ),
         asset(
             "app.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/app.js"),
+            include_bytes!("../../static/app.js"),
         ),
         asset(
             "pins.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/pins.js"),
+            include_bytes!("../../static/pins.js"),
         ),
         asset(
             "tags.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/tags.js"),
+            include_bytes!("../../static/tags.js"),
         ),
         asset(
             "share.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/share.js"),
+            include_bytes!("../../static/share.js"),
         ),
         asset(
             "filter.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/filter.js"),
+            include_bytes!("../../static/filter.js"),
         ),
         asset(
             "behaviors.js",
             "text/javascript; charset=utf-8",
-            include_str!("../../static/behaviors.js"),
+            include_bytes!("../../static/behaviors.js"),
         ),
     ]
 });
@@ -191,10 +211,21 @@ mod tests {
     }
 
     #[test]
-    fn native_fonts_need_no_downloads() {
-        let css = find("style.css").unwrap().body;
-        assert!(!css.contains("@font-face"));
-        assert!(!css.contains(".woff"));
+    fn fonts_are_embedded_and_only_loaded_locally() {
+        let css = std::str::from_utf8(find("style.css").unwrap().body).unwrap();
+        assert_eq!(css.matches("@font-face").count(), 2);
+        assert_eq!(css.matches("url(").count(), 2);
+        for family in ["geist", "inter"] {
+            let license = find(&format!("{family}-OFL.txt")).unwrap();
+            assert_eq!(license.mime, "text/plain; charset=utf-8");
+            let notice = std::str::from_utf8(license.body).unwrap();
+            assert!(notice.contains("SIL OPEN FONT LICENSE Version 1.1"));
+            let name = format!("{family}.woff2");
+            let font = find(&name).unwrap();
+            assert_eq!(font.mime, "font/woff2");
+            assert!(font.body.starts_with(b"wOF2"));
+            assert!(css.contains(&format!("url(\"{name}\")")));
+        }
     }
 
     #[test]

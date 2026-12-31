@@ -1,7 +1,7 @@
 /* Keyring Solution Design Document: print stylesheet for WeasyPrint.
-   Colours are Keyring's tokens from design.md: ink #1c222a, ink-2 #515963, accent (slate teal) #186575,
+   Print palette: ink #1c222a, ink-2 #515963, accent (slate teal) #186575,
    accent tint #e3f4f8, paper #f5f7fa, paper-2 #ebeff2, rule #dadee3, chrome #1d252d, warn #804d0c.
-   Type follows design.md too: the operating system's own sans-serif and monospace faces, no font files. */
+   Printed documents use operating system fonts. */
 
 :root {
   --ink: #1c222a;

@@ -20,14 +20,21 @@
         <option value="">All</option>
         {% for v in vault_names %}<option value="{{ v }}"{% if filter.vault.eq_ignore_ascii_case(v) %} selected{% endif %}>{{ v }}</option>{% endfor %}
       </select></div>
-    <div class="fpill"><label for="severity">Severity</label><select id="severity" name="severity">
-        <option value="">Any</option>
-        {% for s in severities %}<option value="{{ s.slug() }}"{% if filter.severity == s.slug() %} selected{% endif %}>{{ s.label() }}</option>{% endfor %}
-      </select></div>
     <div class="fpill"><label for="status">Status</label><select id="status" name="status">
         <option value="open">Open</option>
         <option value="all"{% if filter.status == "all" %} selected{% endif %}>Open, resolved and dismissed</option>
       </select></div>
+    {% let chips = crate::routes::forms::filter_chips([
+      ("vault", filter.vault.as_str(), ""),
+      ("status", filter.status.as_str(), ""),
+      ("severity", filter.severity.as_str(), "Severity")
+    ]) %}
+    {% call ui::extra_filters(chips) %}
+      <div class="fpill"><label for="severity">Severity</label><select id="severity" name="severity">
+          <option value="">Any</option>
+          {% for s in severities %}<option value="{{ s.slug() }}"{% if filter.severity == s.slug() %} selected{% endif %}>{{ s.label() }}</option>{% endfor %}
+        </select></div>
+    {% endcall %}
     <div class="filters-submit"><button type="submit" class="button-secondary">Apply</button></div>
     <div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>
   </form>

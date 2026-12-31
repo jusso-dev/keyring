@@ -19,5 +19,5 @@ npm run serve
 
 - `docusaurus.config.js`: the site's settings. The docs come from `../docs`, without `docs/design/` (the design document's pandoc source) and `docs/diagrams/`.
 - `sidebars.js`: the ten sections and their order. New walkthroughs in `docs/guides/` are added in file order.
-- `src/css/custom.css`: colours and type from `design.md`. Light only, system fonts.
+- `src/css/custom.css`: colours from `design.md`. The documentation site uses system fonts.
 - `src/remark/repo-links.js`: points links from `docs/` to files elsewhere in the repository (the README, `SECURITY.md`) at GitHub.

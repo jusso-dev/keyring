@@ -87,14 +87,14 @@
 {%- endmacro -%}
 
 {#- Status badges for a secret, certificate or key. "Active" when nothing
-    else applies. Each badge has a CSS glyph and a label, so colour is never
+    else applies. Each badge has a text label, so colour is never
     the only signal. -#}
 {%- macro status(enabled, expired, within30, within90 = false, not_yet = false, managed = false) -%}
 {%- if !enabled %}<span class="badge badge-muted">Disabled</span> {% endif -%}
 {%- if expired %}<span class="badge badge-error">Expired</span> {% elif within30 %}<span class="badge badge-error">Expires within 30 days</span> {% elif within90 %}<span class="badge badge-warn">Expires within 90 days</span> {% endif -%}
 {%- if not_yet %}<span class="badge badge-muted">Not active yet</span> {% endif -%}
 {%- if managed %}<span class="badge badge-muted">Managed by a certificate</span> {% endif -%}
-{%- if enabled && !expired && !within30 && !within90 && !not_yet && !managed %}<span class="badge badge-ok">Active</span>{% endif -%}
+{%- if enabled && !expired && !within30 && !within90 && !not_yet && !managed %}<span class="badge badge-muted">Active</span>{% endif -%}
 {%- endmacro -%}
 
 {#- The Result cell of an audit row (an EventRow). One rule decides the
@@ -132,15 +132,22 @@
 {%- if r.system %}<span class="nowrap">Keyring <span class="badge badge-muted">System</span></span>{% else %}{% call clip_more(r.who, "lg", 18, "name") %}{% endcall %}{% endif -%}
 {%- endmacro -%}
 
-{#- Search and Tag filter pills shared by vault item lists. -#}
-{%- macro list_search_and_tag(common, options) -%}
-<div class="fpill"><label for="q">Search</label><input id="q" name="q" type="search" value="{{ common.q }}"{% call ident() %}{% endcall %}></div>
-  {% call tag_filter(common.tag, options) %}{% endcall %}
+{#- The applied secondary filters are links even without scripts. The fields
+    stay in the list's GET form when the disclosure is closed. -#}
+{%- macro extra_filters(chips, invalid = false) -%}
+<details class="filter-more"{% if invalid %} open{% endif %}>
+  <summary>{{ icon("filter") }}Filter{% if !chips.is_empty() %} <span class="filter-count">{{ chips.len() }}</span>{% endif %}</summary>
+  <div class="filter-fields">{{ caller() }}</div>
+</details>
+{% if !chips.is_empty() %}
+<div class="filter-chips">
+  {% for chip in chips %}<a href="?{{ chip.query }}"><span class="visually-hidden">Remove filter </span>{{ chip.label }} <span aria-hidden="true">×</span></a>{% endfor %}
+</div>
+{% endif %}
 {%- endmacro -%}
 
-{#- Owner-related filter pills shared by vault item lists. -#}
-{%- macro list_owner_filters(common) -%}
-{% call mine_filter(common.mine()) %}{% endcall %}
+{%- macro list_search(q, hint) -%}
+<div class="fpill filter-search">{{ icon("search") }}<label for="q" class="visually-hidden">Search</label><input id="q" name="q" type="search" value="{{ q }}" placeholder="{{ hint }}"{% call ident() %}{% endcall %}></div>
 {%- endmacro -%}
 
 {#- Apply button and Clear link shared by vault item lists. -#}
@@ -151,13 +158,12 @@
   </div>
 {%- endmacro -%}
 
-{#- The Tag filter as a pill: the label as a prefix, the syntax kept
-    visible after the box, and suggestions from the items read. -#}
+{#- The Tag filter with its syntax below the box, and suggestions from the items read. -#}
 {%- macro tag_filter(value, options) -%}
 <div class="fpill"><label for="tag">Tag</label><input id="tag" name="tag" type="text" value="{{ value }}" list="tag-filter-options" aria-describedby="tag-help"{% call ident() %}{% endcall %}><span class="fpill-hint" id="tag-help">name or name=value</span>{% call filter_options(options) %}{% endcall %}</div>
 {%- endmacro -%}
 
-{#- "Owned by me" as a checkbox pill, with what it matches beside it. -#}
+{#- "Owned by me" with its explanation below. -#}
 {%- macro mine_filter(checked) -%}
 <div class="fpill fpill-check"><input id="mine" name="mine" type="checkbox" value="1"{% if checked %} checked{% endif %} aria-describedby="mine-help"><label for="mine">Owned by me</label><span class="fpill-hint" id="mine-help">Matches items you own or are on the notify list for.</span></div>
 {%- endmacro -%}
@@ -418,6 +424,7 @@
 {%- elif name == "health" %}<path d="M8 2l5.5 2v4c0 3-2.5 5.25-5.5 6-3-.75-5.5-3-5.5-6V4z"/><path d="M5.5 8l1.75 1.75L10.5 6.5"/>
 {%- elif name == "defender" %}<path d="M8 2l5.5 2v4c0 3-2.5 5.25-5.5 6-3-.75-5.5-3-5.5-6V4z"/><path d="M8 5.5v3.25M8 10.75v.25"/>
 {%- elif name == "reports" %}<path d="M2.5 13.5h11M4.5 11V8M8 11V5M11.5 11V3.5"/>
+{%- elif name == "filter" %}<path d="M2 3h12L9.5 8v4l-3 1.5V8z"/>
 {%- elif name == "search" %}<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25L14 14"/>
 {%- elif name == "audit" %}<path d="M4 2.5h8v11H4z"/><path d="M6 5.5h4M6 8h4M6 10.5h2.5"/>
 {%- elif name == "access" %}<circle cx="6" cy="5.5" r="2.25"/><path d="M2 13.5c0-2.5 1.75-4 4-4s4 1.5 4 4M10.5 3.5a2.25 2.25 0 0 1 0 4.25M12 9.75c1.25.5 2 1.75 2 3.75"/>

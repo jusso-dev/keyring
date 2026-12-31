@@ -18,24 +18,29 @@
 {% call ui::error_summary(errors) %}{% endcall %}
 
 <form class="filters" method="get" action="{{ shell.vault_prefix() }}/audit/keyring" role="search" aria-label="Filters">
+  <div class="fpill filter-search">{{ ui::icon("search") }}<label class="visually-hidden" for="item">Item</label><input id="item" name="item" type="search" placeholder="Search by item" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}>{% let field_name = "item" %}{% include "_field_error.html" %}</div>
   <div class="fpill"><label for="range">When</label><select id="range" name="range">
       {% for r in ranges %}<option value="{{ r.slug() }}"{% if *r == range %} selected{% endif %}>{{ r.label() }}</option>{% endfor %}
     </select></div>
-  <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}></div>
-  <div class="fpill"><label for="item">Item</label><input id="item" name="item" type="text" value="{{ filter.item }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("item") %}{% endcall %}></div>
   <div class="fpill"><label for="action">Action</label><select id="action" name="action"{% call ui::aria("action") %}{% endcall %}>
       <option value="">Any</option>
       {% for (a, label) in actions %}<option value="{{ a }}"{% if filter.action == *a %} selected{% endif %}>{{ label }} ({{ a }})</option>{% endfor %}
-    </select></div>
-  <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span></div>
+    </select>{% let field_name = "action" %}{% include "_field_error.html" %}</div>
+  {% let chips = crate::routes::forms::filter_chips([
+    ("range", filter.range.as_str(), ""),
+    ("item", filter.item.as_str(), ""),
+    ("action", filter.action.as_str(), ""),
+    ("until", crate::routes::forms::applied(filter.until.as_str(), errors.error_for("until").is_some()), "Up to"),
+    ("person", crate::routes::forms::applied(filter.person.as_str(), errors.error_for("person").is_some()), "Person")
+  ]) %}
+  {% call ui::extra_filters(chips, !errors.is_empty()) %}
+    <div class="fpill"><label for="until">Up to</label><input id="until" name="until" type="date" value="{{ filter.until }}"{% call ui::aria("until") %}{% endcall %}>{% let field_name = "until" %}{% include "_field_error.html" %}</div>
+    <div class="fpill"><label for="person">Person</label><input id="person" name="person" type="text" value="{{ filter.person }}"{% call ui::ident() %}{% endcall %}{% call ui::aria("person", "person-help") %}{% endcall %}><span class="fpill-hint" id="person-help">name, email or ID</span>{% let field_name = "person" %}{% include "_field_error.html" %}</div>
+  {% endcall %}
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
   {% if !no_access && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
-  {% let field_name = "until" %}{% include "_field_error.html" %}
-  {% let field_name = "item" %}{% include "_field_error.html" %}
-  {% let field_name = "action" %}{% include "_field_error.html" %}
-  {% let field_name = "person" %}{% include "_field_error.html" %}
 </form>
 
 {% if no_access %}

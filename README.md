@@ -137,7 +137,7 @@ Keyring is for people. Apps, services and pipelines should read Key Vault direct
 
 ## Screenshots
 
-These show the current Keyring app running against the mock Azure services from the test suite. Screenshots refreshed on 29 December 2026; every vault, name and value is made up. The interface uses native system fonts, so text follows the operating system you use.
+These show the current Keyring app running against the mock Azure services from the test suite. Every vault, name and value is made up. The web interface serves Geist and Inter locally, with system fallbacks. The overview and walkthrough films show the earlier layout.
 
 ### Home
 

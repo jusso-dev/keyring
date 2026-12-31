@@ -25,7 +25,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    ![A vault's audit page.](../images/screenshots/audit.png)
 
-2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 31 days**), **Up to**, **Item**, **Action** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
+2. Narrow it with **When** (**Last hour**, **Last 24 hours**, **Last 7 days** or **Last 31 days**), **Item** and **Action**. Open **Filter** for **Up to** and **Person**, then press Enter or select **Apply**. **Person** takes part of a sign-in name or email, an app ID, or at least the first 8 characters of an object ID, such as one from the **Access** page.
 
    **Up to** is the last day to show. For October, pick **Last 31 days** and up to 31 October: that is as long as any month, so for a shorter one the first day or so is of the month before. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
 
