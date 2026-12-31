@@ -345,6 +345,8 @@ async fn as_it_is(state: &AppState, session: &CurrentSession, vault: &str, view:
 #[derive(Deserialize)]
 pub(crate) struct StartAgain {
     #[serde(default)]
+    upload_id: String,
+    #[serde(default)]
     csrf: String,
     /// The name the preview was for, to fill it in again.
     #[serde(default)]
@@ -362,15 +364,27 @@ pub(crate) async fn cancel(
     Form(f): Form<StartAgain>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
-    // Dropping the waiting file is safe whichever vault the form was for.
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    let said = if session.0.forget_pending_upload() {
-        "Keyring has forgotten that file. Nothing was uploaded."
+    // A reset during a preview has no ID yet. Once shown, cancel only that file.
+    let cleared = if f.upload_id.is_empty() {
+        session.0.forget_pending_upload()
     } else {
-        "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again."
+        session
+            .0
+            .take_pending_upload(&vault, &f.upload_id)
+            .is_some()
     };
+    if !cleared {
+        // Opening the form again would also clear a newer preview.
+        return Ok(flash::redirect_success(
+            &state,
+            &vault_path(&vault, "/certificates"),
+            "This upload preview is no longer waiting. Any newer preview is unchanged. If you pressed Upload before this, look for the certificate in the list before trying again.",
+        ));
+    }
+    let said = "Keyring has forgotten that file. Nothing was uploaded.";
     let mut form = vault_path(&vault, "/certificates/-/upload");
     if is_valid_object_name(&f.name) {
         form = format!("{form}?name={}", f.name);

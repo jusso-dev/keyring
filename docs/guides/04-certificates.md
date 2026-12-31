@@ -61,7 +61,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
-    Keyring says "Uploaded" and the name. Only one certificate preview waits per session, in memory for up to 10 minutes. Confirming, restarting, signing out, starting again or reopening the upload form in any tab or vault clears it. Check the current thumbprint before retrying an interrupted upload. Apps pinned to a specific version keep requesting it.
+    Keyring says "Uploaded" and the name. Only one certificate preview waits per session, in memory for up to 10 minutes. A completed upload, restart, sign-out, **Start again** on that preview or reopening the upload form in any tab or vault clears it. If a busy certificate stops confirmation before the file is taken, retry from the same preview within its original 10 minutes once issuance finishes. **Start again** on an outdated preview leaves a newer one alone. Check the current thumbprint before retrying an interrupted upload. Apps pinned to a specific version keep requesting it.
 
 ### Change what happens near expiry
 

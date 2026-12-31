@@ -651,6 +651,15 @@ async fn demo_audit_finds_the_change_and_the_consumer_of_this_secret() {
         .await;
     assert!(!dev.contains(SETTLEMENT_APP), "prod reads appeared in dev");
     assert!(audit.contains("10.0.0.4") && detail.contains("10.0.0.4"));
+    for report in ["reads", "person&person=11111111-aaaa"] {
+        let (_, page) = w.page(&format!("/audit?report={report}")).await;
+        assert!(
+            page.split("<tr>").any(|row| row.contains(SETTLEMENT_APP)
+                && row.contains("db-connection-string")
+                && row.contains("10.0.0.4")),
+            "missing consumer in {report}"
+        );
+    }
 }
 
 #[tokio::test]

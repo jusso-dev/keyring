@@ -37,6 +37,7 @@ fn upgrade_instructions_match_the_deployment_and_health_checks() {
         .next()
         .unwrap();
     has(changes, "CHANGELOG.md", &format!("`{locks}`"));
+    assert!(!changes.contains("1.0.0 replica crashed holding a claim"));
     has(upgrade, "admin-sops.md", "one replica");
     has(upgrade, "admin-sops.md", "status=off");
     assert!(

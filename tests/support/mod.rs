@@ -1907,10 +1907,9 @@ async fn arm_fallback(
                 .iter()
                 .filter(|e| e.read_by(&query) && e.vault_id.to_ascii_lowercase().ends_with(&suffix))
             {
-                let who = if e.who.is_empty() { &e.app_id } else { &e.who };
                 rows.push(json!([
                     e.time,
-                    who,
+                    e.caller(),
                     e.operation,
                     e.item,
                     e.signature(),
@@ -2183,6 +2182,14 @@ impl RawEvent {
         self
     }
 
+    fn caller(&self) -> &str {
+        if self.who.is_empty() {
+            &self.app_id
+        } else {
+            &self.who
+        }
+    }
+
     fn signature(&self) -> &'static str {
         match self.status {
             201 => "Created",
@@ -2249,7 +2256,7 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
         for e in mine.iter().filter(|e| matches!(e.status, 401 | 403)) {
             match groups
                 .iter_mut()
-                .find(|g| g.0 == e.vault_id && g.1 == e.who)
+                .find(|g| g.0 == e.vault_id && g.1 == e.caller())
             {
                 Some(g) => {
                     g.2 += 1;
@@ -2262,7 +2269,7 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
                 }
                 None => groups.push((
                     e.vault_id.clone(),
-                    e.who.clone(),
+                    e.caller().to_owned(),
                     1,
                     e.time.clone(),
                     vec![e.operation.clone()],
@@ -2323,7 +2330,7 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
                 let has = |v: &str| v.to_lowercase().contains(&who.to_lowercase());
                 // Object IDs only from eight characters, as the query says.
                 assert!(query.contains("strlen(who) >= 8 and ObjectId contains who"));
-                has(&e.who) || (who.len() >= 8 && has(&e.object_id))
+                has(e.caller()) || (who.len() >= 8 && has(&e.object_id))
             })
             .copied()
             .collect()
@@ -2338,11 +2345,11 @@ pub(crate) fn answer_report(query: &str, events: &[RawEvent]) -> serde_json::Val
             json!([
                 e.time,
                 e.vault_id,
-                e.who,
+                e.caller(),
                 e.operation,
                 e.item,
                 e.signature(),
-                "203.0.113.5",
+                e.ip,
                 e.status,
                 if (200..300).contains(&e.status) {
                     "Success"

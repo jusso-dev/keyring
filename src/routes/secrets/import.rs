@@ -212,18 +212,30 @@ pub(crate) async fn cancel(
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(f): Form<crate::routes::forms::CsrfForm>,
+    Form(f): Form<ConfirmForm>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
-    // Dropping the waiting import is safe whichever vault the form was for.
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
-    let said = if session.0.forget_pending_import() {
-        "Keyring has forgotten that file. Nothing was imported."
+    // A reset during a preview has no ID yet. Once shown, cancel only that file.
+    let cleared = if f.import_id.is_empty() {
+        session.0.forget_pending_import()
     } else {
-        "Keyring had no file waiting. If you pressed Import before this, look for the secrets in the list before you import them again."
+        session
+            .0
+            .take_pending_import(&vault, &f.import_id)
+            .is_some()
     };
+    if !cleared {
+        // Opening the form again would also clear a newer preview.
+        return Ok(flash::redirect_success(
+            &state,
+            &vault_path(&vault, "/secrets"),
+            "This import preview is no longer waiting. Any newer preview is unchanged. If you pressed Import before this, look for the secrets in the list before trying again.",
+        ));
+    }
+    let said = "Keyring has forgotten that file. Nothing was imported.";
     let form = vault_path(&vault, IMPORT_PATH);
     Ok(flash::redirect_success(&state, &form, said))
 }

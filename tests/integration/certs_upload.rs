@@ -628,6 +628,40 @@ async fn starting_again_after_an_upload_does_not_deny_it() {
     );
 }
 
+#[tokio::test]
+async fn stale_start_again_preserves_the_newer_upload() {
+    let w = support::world().await;
+    let (_, first) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    let id = hidden_value(&first, "upload_id").unwrap();
+    let confirm = "/v/kv-test/certificates/-/upload/confirm";
+    assert_eq!(
+        w.post(confirm, &[("upload_id", &id)]).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (_, next) = preview(&w, PLAIN, "web.pfx", &[Part::Text("name", "other-tls")]).await;
+    let res = w
+        .post(
+            "/v/kv-test/certificates/-/upload/cancel",
+            &[("upload_id", &id)],
+        )
+        .await;
+    let page = w.landed(res).await;
+    assert!(!page.contains("Nothing was uploaded."));
+    let next_id = hidden_value(&next, "upload_id").unwrap();
+    assert_eq!(
+        w.post(confirm, &[("upload_id", &next_id)]).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(w.kv.state.imports.lock().unwrap().len(), 2);
+    assert_eq!(
+        hidden_value(
+            first.split("id=\"start-again\"").nth(1).unwrap(),
+            "upload_id"
+        ),
+        Some(id)
+    );
+}
+
 /// What a certificate from a file takes away from the one it follows: Key
 /// Vault can't renew it, and its key may be readable where it wasn't, or not
 /// where it was.

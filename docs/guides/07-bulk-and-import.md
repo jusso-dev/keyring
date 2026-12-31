@@ -71,7 +71,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
    The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**. Open a secret marked **Unknown** to see whether it was written before you import it again.
 
-   Keyring holds one import per session in memory for up to 10 minutes. Confirming, starting again, opening the import form again in any vault, signing out or a restart clears it. Finish a newer preview before returning to an older file.
+   Keyring holds one import per session in memory for up to 10 minutes. Confirming, starting again, opening the import form again in any vault, signing out or a restart clears it. An outdated confirmation or **Start again** on an older preview leaves a newer file alone. Finish the newer preview before opening the import form again.
 
 ### Recover from a partial or wrong import
 

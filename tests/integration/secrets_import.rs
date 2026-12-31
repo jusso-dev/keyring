@@ -356,6 +356,30 @@ async fn starting_again_after_an_import_does_not_deny_it() {
 }
 
 #[tokio::test]
+async fn stale_start_again_preserves_the_newer_import() {
+    let w = support::world().await;
+    let (_, first) = preview(&w, b"A=1\n", ".env").await;
+    let id = hidden_value(&first, "import_id").unwrap();
+    assert_eq!(confirm(&w, &first).await.0, StatusCode::OK);
+    let (_, next) = preview(&w, b"B=2\n", ".env").await;
+    let res = w
+        .post("/v/kv-test/secrets/-/import/cancel", &[("import_id", &id)])
+        .await;
+    let page = w.landed(res).await;
+    assert!(!page.contains("Nothing was imported."));
+    assert_eq!(confirm(&w, &next).await.0, StatusCode::OK);
+    assert_eq!(w.kv.state.version_count("A"), 1);
+    assert_eq!(w.kv.state.version_count("B"), 1);
+    assert_eq!(
+        hidden_value(
+            first.split("id=\"start-again\"").nth(1).unwrap(),
+            "import_id"
+        ),
+        Some(id)
+    );
+}
+
+#[tokio::test]
 async fn start_again_during_a_preview_means_it_is_not_kept() {
     let w = support::world().await;
     // The vault lists are slow, so "Start again" lands while the preview
