@@ -99,6 +99,25 @@ async fn a_session_that_meets_the_settings_goes_ahead() {
 }
 
 #[tokio::test]
+async fn import_review_survives_step_up_before_confirmation_or_submit() {
+    let (w, old, current) = seeded(&[CONTEXT]).await;
+    met(&w, &[], Some(now()));
+    let path = "/v/kv-test/secrets/db-password/rollback";
+    let back = format!("{path}?version={old}&review={current}");
+    let (_, confirm) = w.page(&back).await;
+    let submit = w
+        .post(path, &[("version", &old), ("current", &current)])
+        .await;
+    for html in [confirm, body_text(submit).await] {
+        assert_eq!(
+            query(&start_link(&html), "return_to").as_deref(),
+            Some(back.as_str())
+        );
+    }
+    assert!(w.kv.state.value_reads().is_empty());
+}
+
+#[tokio::test]
 async fn without_the_context_every_sensitive_action_asks_first() {
     let (w, old, _) = seeded(&[CONTEXT]).await;
     met(&w, &[], Some(now()));

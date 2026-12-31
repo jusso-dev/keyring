@@ -706,7 +706,7 @@ async fn import_review_follows_the_written_version_and_stops_after_another_write
         assert!(page.contains("Version to check"));
         assert!(!page.contains("/reveal") && !page.contains("after-import"));
         if name == "existing" {
-            assert!(page.contains(&format!("rollback?version={old}")));
+            assert!(page.contains(&format!("rollback?version={old}&amp;review={version}")));
         } else {
             assert!(page.contains("only version"));
         }
@@ -717,6 +717,39 @@ async fn import_review_follows_the_written_version_and_stops_after_another_write
         assert!(!changed.contains("/rollback?") && !changed.contains("/reveal"));
         assert_eq!(w.kv.state.current(name).unwrap().version, later);
     }
+    assert!(w.kv.state.value_reads().is_empty());
+}
+
+#[tokio::test]
+async fn import_review_explains_when_all_earlier_versions_are_disabled() {
+    let w = support::world().await;
+    w.kv.state.put_with("example", "old", |v| v.enabled = false);
+    let current = w.kv.state.put("example", "imported");
+    let (_, page) = w
+        .page(&format!(
+            "/v/kv-test/secrets/example/versions?review={current}"
+        ))
+        .await;
+    assert!(page.contains("All earlier versions are disabled"));
+    assert!(page.contains("with the owner"));
+    assert!(!page.contains("Roll back to this"));
+    assert!(w.kv.state.value_reads().is_empty());
+}
+
+#[tokio::test]
+async fn import_review_rechecks_the_link_before_confirming_and_shows_full_ids() {
+    let w = support::world().await;
+    let old = w.kv.state.put("example", "old");
+    let current = w.kv.state.put("example", "imported");
+    let path = format!("/v/kv-test/secrets/example/rollback?version={old}&review={current}");
+    let (status, page) = w.page(&path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(&format!(">{old}</span>")));
+    assert!(page.contains(&format!(">{current}</span>")));
+    w.kv.state.put("example", "later");
+    let (status, page) = w.page(&path).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!page.contains("Make a new version"));
     assert!(w.kv.state.value_reads().is_empty());
 }
 

@@ -86,7 +86,10 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
    ![A later change has made the link stale. The review offers no rollback.](../images/guides/07-import-changed.png)
 
-5. For **New version**, identify the previous working version and verify its ID again on the confirmation page. Follow [Roll back to an older version](02-secrets.md#roll-back-to-an-older-version) to restore the earlier value and content type. Check owner, notify, tags, dates and enabled state separately. Rollback keeps current metadata subject to expiry and reveal rules.
+5. For **New version**, identify the previous working version. If all earlier versions are disabled, stop and consult the owner. Otherwise, choose **Roll back to this** on the intended enabled version. Compare both full IDs on the confirmation page. Keyring checks the imported version again when you open the confirmation, after any extra sign-in and when you submit. If the current version changed or the order is uncertain, stop and check the history. Follow [Roll back to an older version](02-secrets.md#roll-back-to-an-older-version) to restore the earlier value and content type. Check owner, notify, tags, dates and enabled state separately. Rollback keeps current metadata subject to expiry and reveal rules.
+
+   ![Rollback confirmation showing the full source and current version IDs.](../images/guides/07-rollback-confirmation.png)
+
 6. For **Created**, check **Who used it**, coordinate with the owner and check for later versions. If removal is appropriate, use the individual delete confirmation. Deleting removes every version of that name. Recover a mistaken deletion from **Deleted secrets** within the vault's retention period. Do not purge to undo an import.
 
 7. Record the outcome and new ID for each correction. If interrupted, reopen each original review link and reconcile it with the current history, **Deleted secrets** and audit events before continuing. A changed ID could be someone else's work. Leave it alone until you know. Do not repeat a completed rollback.

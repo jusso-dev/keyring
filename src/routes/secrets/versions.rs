@@ -106,6 +106,8 @@ impl Review {
             Some("A different version is current.")
         } else if is_managed(items) {
             Some("This secret belongs to a certificate. Manage it from the certificate.")
+        } else if items.len() > 1 && !items[1..].iter().any(|i| i.attributes.is_enabled()) {
+            Some("All earlier versions are disabled.")
         } else {
             None
         };
@@ -210,6 +212,38 @@ fn carried_expiry(current: &SecretItem, now: i64) -> Option<i64> {
 pub(crate) struct RollbackQuery {
     #[serde(default)]
     version: String,
+    review: Option<String>,
+}
+
+/// Check the version the user saw before offering or applying a rollback.
+/// A fresh listing must not silently replace that baseline.
+fn check_current(
+    shell: Shell,
+    expected: Option<String>,
+    items: &[SecretItem],
+    vault: &str,
+    name: &str,
+) -> Result<Shell, Halt> {
+    if let Some(review) = expected.map(|id| Review::check(id, items))
+        && let Some(reason) = review.warning
+    {
+        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
+        return Err(PageError::new(
+            shell,
+            Problem::new(
+                axum::http::StatusCode::CONFLICT,
+                if review.ambiguous || items[0].version().eq_ignore_ascii_case(&review.version) {
+                    "Check the versions again"
+                } else {
+                    "This secret changed since you opened it"
+                },
+                format!("{reason} Nothing was rolled back. Check the history with the owner before making changes."),
+            )
+            .leading_to(&vault_path(vault, &format!("/secrets/{name}/versions")), "See its versions"),
+        )
+        .into());
+    }
+    Ok(shell)
 }
 
 /// Find `version` in the list, refusing the current one.
@@ -262,7 +296,15 @@ pub(crate) async fn confirm(
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
-    let shell = rollback_step_up(&state, &session, shell, &vault, &name, &q.version)?;
+    let shell = rollback_step_up(
+        &state,
+        &session,
+        shell,
+        &vault,
+        &name,
+        &q.version,
+        q.review.as_deref(),
+    )?;
     let (fetched, used_by) = tokio::join!(
         fetch_versions(&state, &session, shell, &vault, &name),
         crate::routes::used_by::for_item(
@@ -279,6 +321,7 @@ pub(crate) async fn confirm(
             shell, &vault, &name,
         ));
     }
+    let shell = check_current(shell, q.review, &items, &vault, &name)?;
     let (shell, target) = pick(&items, &q.version, shell, &vault, &name)?;
     let shell = tags_fit(shell, &rolled_back_tags(&items, target), &vault, &name)?;
     let now = now_ts();
@@ -349,14 +392,20 @@ fn rollback_step_up(
     vault: &str,
     name: &str,
     version: &str,
+    review: Option<&str>,
 ) -> Result<Shell, Halt> {
     let versions = vault_path(vault, &format!("/secrets/{name}/versions"));
-    // Only a well-formed version goes in the return path.
-    let confirm = if is_valid_version(version) {
-        vault_path(
+    // Only well-formed IDs go in the return path.
+    let confirm = if is_valid_version(version) && review.is_none_or(is_valid_version) {
+        let mut path = vault_path(
             vault,
             &format!("/secrets/{name}/rollback?version={version}"),
-        )
+        );
+        if let Some(id) = review {
+            path.push_str("&review=");
+            path.push_str(id);
+        }
+        path
     } else {
         versions.clone()
     };
@@ -384,7 +433,16 @@ pub(crate) async fn rollback(
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     let (name, shell) = checked_name(&name, shell)?;
     let shell = crate::routes::vault_ctx::check_csrf(&session, &vault, &f.csrf, shell)?;
-    let shell = rollback_step_up(&state, &session, shell, &vault, &name, &f.version)?;
+    let expected = (!f.current.is_empty()).then_some(f.current);
+    let shell = rollback_step_up(
+        &state,
+        &session,
+        shell,
+        &vault,
+        &name,
+        &f.version,
+        expected.as_deref(),
+    )?;
     let guard = crate::routes::vault_ctx::write_guard(
         &state,
         &session,
@@ -402,19 +460,7 @@ pub(crate) async fn rollback(
     }
     let (shell, target) = pick(&items, &f.version, shell, &vault, &name)?;
     let back = vault_path(&vault, &format!("/secrets/{name}/versions"));
-    if !f.current.is_empty() && !f.current.eq_ignore_ascii_case(items[0].version()) {
-        crate::audit::refuse(crate::audit::Refusal::InvalidRequest);
-        return Err(PageError::new(
-            shell,
-            Problem::new(
-                axum::http::StatusCode::CONFLICT,
-                "This secret changed since you opened it",
-                format!("Someone saved a new version of {name} after you opened the page, so nothing was rolled back. Check the versions again, then roll back if you still need to."),
-            )
-            .leading_to(&back, "See its versions"),
-        )
-        .into());
-    }
+    let shell = check_current(shell, expected, &items, &vault, &name)?;
     let tags = rolled_back_tags(&items, target);
     // Record the restored-from version early so failed or unknown outcomes
     // carry it too.
