@@ -109,6 +109,14 @@ impl NotifyType {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|t| t.as_str() == name)
     }
+
+    /// True for security-critical notices (`health`, `destructive`, `role-use`)
+    /// that preempt routine notices (`expiry`, `access-requests`,
+    /// `watched-reads`, `shares`) in the sender queue and use a separate
+    /// rate-limit map so a routine flood cannot starve or drop them.
+    pub fn is_priority(self) -> bool {
+        matches!(self, Self::Health | Self::Destructive | Self::RoleUse)
+    }
 }
 
 impl fmt::Display for NotifyType {

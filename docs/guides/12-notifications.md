@@ -106,6 +106,7 @@ Confirmed on a real tenant on 18-11-2026: the access request, watched read, dele
 
 - Every recipient must be in your organisation's allowed email domains, when Keyring is set to limit them.
 - Each recipient gets at most a set number of emails an hour for each kind (20 unless set otherwise). The last one says "This may be the last of these emails you get for up to an hour". The first one held back is a `notify.failed` event with `reason_code` `recipient_rate_limited`.
+- Security-critical notices (`health`, `destructive` and `role-use`) take priority over routine notices (`expiry`, `access-requests`, `watched-reads` and `shares`): they are sent first, keep their own rate-limit table, and evict the oldest queued routine notice rather than being dropped if the queue fills.
 - Addresses are never logged or put in an audit event unless whoever runs Keyring turns that on.
 
 ## What is recorded

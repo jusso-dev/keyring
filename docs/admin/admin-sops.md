@@ -18,7 +18,7 @@ Settings and template parameters are described once, in the README (Configuratio
 | Item | Value |
 | --- | --- |
 | Version | 1.3 |
-| Date | 29-12-2026 |
+| Date | 31-12-2026 |
 | Owner | Keyring maintainer |
 | Review | After any release that changes deployment, settings or email |
 | Status | Current |
@@ -732,7 +732,7 @@ Not yet confirmed on a real tenant: every sharing step, including the PIM end da
 
 | Asset | Stored where | Backup approach |
 | --- | --- | --- |
-| Active Keyring sessions | Process RAM only | None; users sign in again after a restart or rebuild |
+| Active Keyring sessions and transient runtime state | Process RAM only | None; after a restart or host loss, users sign in again. Pending certificate uploads and secret imports in progress, unflushed audit sink rows (up to 10,000 events if the sink was degraded), queued emails not yet accepted by ACS, the 24-hour Event Grid dedupe cache (one duplicate expiry email may follow a rebuild), in-memory rate-limit and refusal-burst counters, single-replica local write claims, and client-secret expiry reminder step state are lost and start fresh on the rebuilt host |
 | Keyring IaC templates, Bicep `.bicepparam` or Terraform `.tfvars` | Private ops Git repo (no secrets) | Version control; commit every setting change |
 | Entra app registration (redirect URIs, delegated permissions, optional `auth_time` claim, federated credential subjects) | Entra ID | Export non-secret manifest (`az ad app show --id <clientId>`) or manage in Terraform (`infra/terraform/modules/entra-app`) |
 | Keyring config vault secrets (`session-secret`, optional `entra-client-secret`) | Config Key Vault (soft delete 90 days + purge protection) | Re-generatable at restore (`openssl rand -base64 48` for `session-secret`; new client secret or federated credential in Entra); never export plaintext values to disk |

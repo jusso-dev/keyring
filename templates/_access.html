@@ -10,7 +10,7 @@
 <details class="about"><summary>How this is worked out</summary>
 {% if access.for_item() %}<p>Role assignments that reach this item come from the item itself, the vault, its resource group, its subscription and any management group above it. A role that reaches only other kinds of item isn't listed.</p>{% endif %}
 {% if access.for_certificate() %}<p>A certificate's private key is held in a secret and a key with the same name, so what is given on those counts too.</p>{% endif %}
-<p>People, groups and apps are shown by their Entra object ID and type, with a link to them in the Azure portal. Keyring doesn't look up their names. Group members aren't listed: open the group to see them.</p>
+<p>People, groups and apps are shown by their Entra object ID and type, with a link to them in the Azure portal. Keyring doesn't look up their names. Group members aren't listed: open the group to see them. "Unknown (check in Entra ID)" means Azure couldn't identify the principal type: it may be deleted, newly created or invited and still replicating, or unreadable in the directory, so check the object ID in Entra ID before removing access.</p>
 <p>"Can grant itself access" means the role can add a role or policy that reaches the contents, whether or not it reaches them already. "Eligible" means a PIM assignment the person has to turn on first. Keyring doesn't read deny assignments, so someone listed here may still be blocked by one.</p>
 </details>
 {% if !access.rbac %}

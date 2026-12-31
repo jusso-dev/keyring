@@ -148,12 +148,17 @@ impl Allowed {
 }
 
 /// A fixed one-hour window per recipient and type.
+///
+/// Priority notices ([`NotifyType::is_priority`]) keep their own bounded map
+/// so a flood of routine recipients cannot fill the map and block critical
+/// `Health`, `Destructive` or `RoleUse` alerts.
 pub struct RateLimit {
     per_window: u32,
     window: Duration,
     /// Keyed by [`Address::mailbox_key`], so a change of case or a `+tag`
     /// doesn't get a mailbox a second limit or a second place in the map.
-    seen: Mutex<BoundedWindowMap<(NotifyType, String), u32>>,
+    priority: Mutex<BoundedWindowMap<(NotifyType, String), u32>>,
+    normal: Mutex<BoundedWindowMap<(NotifyType, String), u32>>,
 }
 
 impl std::fmt::Debug for RateLimit {
@@ -170,7 +175,16 @@ impl RateLimit {
         Self {
             per_window,
             window,
-            seen: Mutex::new(BoundedWindowMap::new(max_entries)),
+            priority: Mutex::new(BoundedWindowMap::new(max_entries)),
+            normal: Mutex::new(BoundedWindowMap::new(max_entries)),
+        }
+    }
+
+    fn bucket(&self, kind: NotifyType) -> &Mutex<BoundedWindowMap<(NotifyType, String), u32>> {
+        if kind.is_priority() {
+            &self.priority
+        } else {
+            &self.normal
         }
     }
 
@@ -186,7 +200,7 @@ impl RateLimit {
 
     fn allow_at(&self, kind: NotifyType, to: &Address, now: Instant) -> Allowed {
         let key = (kind, to.mailbox_key());
-        let mut seen = crate::lock(&self.seen);
+        let mut seen = crate::lock(self.bucket(kind));
         let taken = seen.take(key.clone(), now, self.window, self.per_window);
         match (taken, seen.get_mut(&key)) {
             (true, Some((_, n))) if *n == self.per_window => Allowed::Last,
@@ -204,7 +218,7 @@ impl RateLimit {
     /// then not queued, so it doesn't count against `to`. A window that has
     /// since started again is left alone.
     pub fn give_back(&self, kind: NotifyType, to: &Address) {
-        let mut seen = crate::lock(&self.seen);
+        let mut seen = crate::lock(self.bucket(kind));
         if let Some(entry) = seen.get_mut(&(kind, to.mailbox_key()))
             && Instant::now().saturating_duration_since(entry.0) < self.window
         {
@@ -213,9 +227,15 @@ impl RateLimit {
         }
     }
 
-    /// Pairs tracked now.
+    /// Pairs tracked now across both priority and routine maps.
     pub fn tracked(&self) -> usize {
-        crate::lock(&self.seen).len()
+        let p = crate::lock(&self.priority).len();
+        p + crate::lock(&self.normal).len()
+    }
+
+    #[cfg(test)]
+    fn tracked_for(&self, kind: NotifyType) -> usize {
+        crate::lock(self.bucket(kind)).len()
     }
 }
 
@@ -224,12 +244,12 @@ mod tests {
     use super::*;
 
     /// Against the plain rule: so many in an hour from the first, for each
-    /// mailbox and type, and nobody new once the map is full. An address in
-    /// other capitals or with a `+tag` is the same mailbox.
+    /// mailbox and type, and nobody new once that priority tier's map is full.
+    /// An address in other capitals or with a `+tag` is the same mailbox.
     #[test]
     fn prop_matches_the_rule_written_plainly() {
         let window = Duration::from_secs(60);
-        let (per_window, most) = (3, 8);
+        let (per_window, most) = (3, 4);
         let mut decided: HashMap<&str, usize> = HashMap::new();
         for seed in 0..40 {
             let r = &mut crate::test_rng::Rng(seed);
@@ -251,7 +271,11 @@ mod tests {
                 let to = Address::parse(&to[r.next(3)]).unwrap();
                 let kind = [NotifyType::Expiry, NotifyType::Health][r.next(2)];
                 model.retain(|_, (first, _)| now.duration_since(*first) < window);
-                let full = model.len() >= most;
+                let full = model
+                    .keys()
+                    .filter(|(k, _)| k.is_priority() == kind.is_priority())
+                    .count()
+                    >= most;
                 let why = match model.get_mut(&(kind, who)) {
                     Some((_, n)) if *n >= per_window => "over",
                     Some((_, n)) => {
@@ -271,7 +295,11 @@ mod tests {
                     sent,
                     "seed {seed}: {why}"
                 );
-                assert_eq!(limit.tracked(), model.len(), "seed {seed}");
+                let tier_len = model
+                    .keys()
+                    .filter(|(k, _)| k.is_priority() == kind.is_priority())
+                    .count();
+                assert_eq!(limit.tracked_for(kind), tier_len, "seed {seed}");
             }
         }
         for why in ["over", "another", "full", "first"] {
@@ -373,5 +401,41 @@ mod tests {
                 .sent()
         );
         assert_eq!(r.tracked(), 1);
+    }
+
+    /// Flooding the rate-limit map with routine notifications must not block
+    /// new recipients for security-critical alerts (Health, Destructive, RoleUse).
+    #[test]
+    fn normal_flood_cannot_exhaust_priority_rate_limit_map() {
+        let r = RateLimit::new(5, Duration::from_secs(3600), 3);
+        let t0 = Instant::now();
+        for n in 0..3 {
+            assert!(
+                r.allow_at(
+                    NotifyType::WatchedReads,
+                    &a(&format!("flood{n}@example.com")),
+                    t0,
+                )
+                .sent()
+            );
+        }
+        // Routine map is now full: another routine recipient is refused.
+        assert!(
+            !r.allow_at(NotifyType::AccessRequests, &a("extra@example.com"), t0)
+                .sent()
+        );
+        // Priority alerts still get through for brand-new recipients.
+        assert!(
+            r.allow_at(NotifyType::Health, &a("admin@example.com"), t0)
+                .sent()
+        );
+        assert!(
+            r.allow_at(NotifyType::Destructive, &a("owner@example.com"), t0)
+                .sent()
+        );
+        assert!(
+            r.allow_at(NotifyType::RoleUse, &a("secops@example.com"), t0)
+                .sent()
+        );
     }
 }

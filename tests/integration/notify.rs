@@ -805,6 +805,122 @@ async fn a_full_queue_says_so_and_never_blocks() {
 }
 
 #[tokio::test]
+async fn priority_alerts_preempt_and_survive_normal_flood() {
+    let r = rig_with(|s| {
+        s.tuning.queue_capacity = 2;
+        s.types = keyring::notify::NotifyType::ALL.to_vec();
+    })
+    .await;
+    // Hold the sender on retries while we fill the queue with routine mail.
+    for _ in 0..200 {
+        r.acs
+            .state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Answer::Status(503, Some(1)));
+    }
+    let of = |kind, addr| Notification {
+        kind,
+        to: vec![Address::parse(addr).unwrap()],
+        item: None,
+        data: Notice::new("notice").line("body"),
+    };
+    // First job enters in-flight on ACS; next two fill queue_capacity = 2.
+    assert!(
+        r.n.enqueue(of(NotifyType::WatchedReads, "r0@example.com"))
+            .is_queued()
+    );
+    until("first email in flight", || {
+        !r.acs.state.attempts().is_empty()
+    })
+    .await;
+    assert!(
+        r.n.enqueue(of(NotifyType::WatchedReads, "r1@example.com"))
+            .is_queued()
+    );
+    assert!(
+        r.n.enqueue(of(NotifyType::AccessRequests, "r2@example.com"))
+            .is_queued()
+    );
+    // Another routine email is refused because the queue is full.
+    assert!(
+        r.n.enqueue(of(NotifyType::Expiry, "r3@example.com"))
+            .is_queue_full()
+    );
+    // Security-critical alerts must still be accepted by evicting queued normal jobs.
+    assert!(
+        r.n.enqueue(of(NotifyType::Destructive, "owner@example.com"))
+            .is_queued()
+    );
+    assert!(
+        r.n.enqueue(of(NotifyType::Health, "admin@example.com"))
+            .is_queued()
+    );
+    // Release ACS and verify both priority alerts are delivered.
+    r.acs.state.script.lock().unwrap().clear();
+    until("priority alerts delivered", || {
+        let attempts = r.acs.state.attempts();
+        let has = |addr: &str| {
+            attempts
+                .iter()
+                .any(|a| a.body["recipients"]["to"][0]["address"] == addr)
+        };
+        has("owner@example.com") && has("admin@example.com")
+    })
+    .await;
+    assert!(r.n.health().dropped_queue_full >= 3);
+}
+
+#[tokio::test]
+async fn acs_429_on_normal_notice_yields_to_waiting_priority_alert() {
+    let r = rig_with(|s| {
+        s.types = keyring::notify::NotifyType::ALL.to_vec();
+        s.tuning.backoff_first = Duration::from_millis(40);
+        s.tuning.backoff_max = Duration::from_millis(40);
+    })
+    .await;
+    // First attempt (the routine email) gets ACS 429; subsequent calls succeed.
+    r.acs
+        .state
+        .script
+        .lock()
+        .unwrap()
+        .push_back(Answer::Status(429, None));
+    let of = |kind, addr| Notification {
+        kind,
+        to: vec![Address::parse(addr).unwrap()],
+        item: None,
+        data: Notice::new("notice").line("body"),
+    };
+    assert!(
+        r.n.enqueue(of(NotifyType::AccessRequests, "req@example.com"))
+            .is_queued()
+    );
+    until("routine email hit 429", || {
+        r.acs.state.attempts().len() == 1
+    })
+    .await;
+    // While the routine email backs off after 429, enqueue a Health alert.
+    assert!(
+        r.n.enqueue(of(NotifyType::Health, "admin@example.com"))
+            .is_queued()
+    );
+    until("both sent", || r.acs.state.attempts().len() >= 3).await;
+    let attempts = r.acs.state.attempts();
+    // Attempt 0: routine email (429). Attempt 1 MUST be the waiting Health alert,
+    // before the routine email is retried on attempt 2.
+    assert_eq!(
+        attempts[1].body["recipients"]["to"][0]["address"], "admin@example.com",
+        "waiting priority alert must preempt a 429-backed-off routine notice"
+    );
+    assert_eq!(
+        attempts[2].body["recipients"]["to"][0]["address"],
+        "req@example.com"
+    );
+}
+
+#[tokio::test]
 async fn late_enqueue_after_shutdown_is_counted_and_does_not_hang() {
     let r = rig().await;
     r.n.shutdown().await;

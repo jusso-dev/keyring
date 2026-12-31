@@ -317,7 +317,7 @@ fn principal(kind: &str, id: &str) -> (&'static str, bool, String) {
         ),
         "foreigngroup" => ("Group in another tenant", ""),
         "device" => ("Device", ""),
-        "unknown" => ("Unknown (may be deleted)", ""),
+        "unknown" => ("Unknown (check in Entra ID)", ""),
         "" => ("Type not given", ""),
         _ => ("Other", ""),
     };
@@ -988,7 +988,7 @@ mod tests {
             "App or managed identity"
         );
         let (unknown_label, unknown_group, unknown_url) = principal("Unknown", id);
-        assert_eq!(unknown_label, "Unknown (may be deleted)");
+        assert_eq!(unknown_label, "Unknown (check in Entra ID)");
         assert!(!unknown_group);
         assert!(unknown_url.is_empty());
     }

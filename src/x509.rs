@@ -260,8 +260,10 @@ pub struct OrderedChain {
 
 /// Order `certs` starting from `leaf`, following each certificate to its
 /// issuer (`other.subject == cur.issuer`) until a self-signed root or the
-/// end of the chain, then appending any remaining certificates in their
-/// original order so nothing is dropped.
+/// end of the chain, then including any cross-signed alternate CA certificates
+/// whose subject matches an issuer in that chain, and finally appending any
+/// unrelated remaining certificates in their original order so nothing is
+/// dropped.
 ///
 /// When multiple unused certificates share the same subject (for example, a
 /// cross-signed intermediate alongside the standard intermediate), prefer an
@@ -299,6 +301,33 @@ pub fn order_chain_parts(certs: &[Summary], leaf: usize) -> OrderedChain {
         order.push(next);
         used[next] = true;
         cur = next;
+    }
+    // Include cross-signed alternate CA certificates (e.g. a self-signed root
+    // alongside its cross-signed version, or an alternate intermediate with the
+    // same subject) and any issuers they chain to, so ordinary public CA
+    // bundles are not flagged as containing unrelated certificates.
+    // Self-signed leaves contribute no issuer, so a second self-signed leaf
+    // with the same CN is still flagged as extra.
+    let mut issuers: std::collections::HashSet<&str> = order
+        .iter()
+        .filter(|&&i| !certs[i].self_signed)
+        .map(|&i| certs[i].issuer.as_str())
+        .collect();
+    loop {
+        let mut added = false;
+        for i in 0..certs.len() {
+            if !used[i] && issuers.contains(certs[i].subject.as_str()) {
+                order.push(i);
+                used[i] = true;
+                if !certs[i].self_signed {
+                    issuers.insert(certs[i].issuer.as_str());
+                }
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
     }
     let chain_len = order.len();
     for (i, &taken) in used.iter().enumerate() {
@@ -563,11 +592,70 @@ pub(crate) mod tests {
         let leaf_x = s("CN=Leaf", "CN=Inter");
         let parts = order_chain_parts(&[root_a, cross_inter, good_inter, leaf_x], 3);
         assert_eq!(parts.order, vec![3, 2, 0, 1]);
-        assert_eq!(parts.chain_len, 3);
+        assert_eq!(parts.chain_len, 4);
         assert_eq!(order_chain_parts(&[], 0).chain_len, 0);
         let self_only = order_chain_parts(&[s("CN=Self", "CN=Self"), s("CN=Extra", "CN=Other")], 0);
         assert_eq!(self_only.order, vec![0, 1]);
         assert_eq!(self_only.chain_len, 1);
+    }
+
+    /// Ordinary public CA cross-signed bundles carry both a cross-signed and a
+    /// self-signed CA cert for the same issuer subject. Both belong to the
+    /// leaf's issuer chain and must not trigger the unrelated-certificate
+    /// warning, while genuinely unrelated certs and a second self-signed leaf
+    /// still do.
+    #[test]
+    fn cross_signed_public_ca_alternates_are_part_of_chain_not_extra() {
+        let s = |subject: &str, issuer: &str| Summary {
+            self_signed: subject == issuer,
+            subject: subject.into(),
+            issuer: issuer.into(),
+            ..Summary::default()
+        };
+        let leaf = s("CN=app.example", "CN=Inter R10");
+        let inter = s("CN=Inter R10", "CN=ISRG Root X1");
+        let cross_root = s("CN=ISRG Root X1", "CN=DST Root X3");
+        let self_root = s("CN=ISRG Root X1", "CN=ISRG Root X1");
+        let old_root = s("CN=DST Root X3", "CN=DST Root X3");
+        let unrelated = s("CN=other.example", "CN=Other CA");
+
+        // [Leaf, Inter, CrossRoot, SelfRoot]: all 4 belong to the chain.
+        let p1 = order_chain_parts(
+            &[
+                leaf.clone(),
+                inter.clone(),
+                cross_root.clone(),
+                self_root.clone(),
+            ],
+            0,
+        );
+        assert_eq!(p1.chain_len, 4);
+        assert_eq!(p1.order[0], 0);
+        assert_eq!(p1.order[1], 1);
+
+        // With OldRoot also included, every cross-signed branch cert chains.
+        let p2 = order_chain_parts(
+            &[
+                self_root.clone(),
+                old_root.clone(),
+                cross_root.clone(),
+                inter.clone(),
+                leaf.clone(),
+            ],
+            4,
+        );
+        assert_eq!(p2.chain_len, 5);
+        assert_eq!(p2.order[0], 4);
+        assert_eq!(p2.order[1], 3);
+
+        // Adding a genuinely unrelated cert leaves only that cert past chain_len.
+        let p3 = order_chain_parts(&[leaf, inter, cross_root, self_root, unrelated], 0);
+        assert_eq!(p3.chain_len, 4);
+        assert_eq!(p3.order[4], 4);
+
+        // A second self-signed leaf with the same CN is still flagged as extra.
+        let p4 = order_chain_parts(&[s("CN=Same", "CN=Same"), s("CN=Same", "CN=Same")], 0);
+        assert_eq!(p4.chain_len, 1);
     }
 
     /// A certificate comes from Key Vault or an upload, so any bytes at all

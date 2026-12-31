@@ -433,7 +433,7 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
         "Keyring's client secret has expired",
         "src/notify/health.rs",
     ),
-    ("Unknown (may be deleted)", "src/routes/access.rs"),
+    ("Unknown (check in Entra ID)", "src/routes/access.rs"),
 ];
 
 /// Every bold name in the walkthroughs (docs/guides/) is a button, field,

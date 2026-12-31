@@ -21,7 +21,7 @@ It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a line `KEYRI
    cp .env.example .env
    ```
 
-   Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` and `SESSION_SECRET`. Leave `APP_BASE_URL=http://localhost:3000`.
+   Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` and `SESSION_SECRET` (generate a random value with `openssl rand -base64 48`; Keyring refuses values shorter than 32 characters or with fewer than 8 distinct characters). Leave `APP_BASE_URL=http://localhost:3000`. Keyring defaults `ENTRA_API_SCOPE` to `api://<ENTRA_CLIENT_ID>/access_as_user`, which requires the "Expose an API" step in the Entra app registration guide.
 
 3. Start Keyring, with Rust or Docker:
 

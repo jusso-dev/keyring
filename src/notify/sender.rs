@@ -151,6 +151,9 @@ struct Job {
     /// Told whether ACS took it, for whoever waits to know. Dropped unused
     /// when Keyring shuts down first.
     taken: Option<oneshot::Sender<bool>>,
+    /// When this job was first tried on ACS, preserved if it yields on a 429
+    /// for a higher-priority alert so its total `limited_for` window is bounded.
+    first_try: Option<Instant>,
 }
 
 /// Counts since start, for `/healthz/notify`.
@@ -254,10 +257,28 @@ impl Ending {
 }
 
 /// Queued notifications and whether the sender has stopped taking new ones.
+/// Security-critical alerts (`high`) are always drained before routine notices
+/// (`normal`), and can evict the oldest routine notice when full.
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<Job>,
+    high: VecDeque<Job>,
+    normal: VecDeque<Job>,
     closed: bool,
+}
+
+impl Queue {
+    fn len(&self) -> usize {
+        self.high.len() + self.normal.len()
+    }
+}
+
+/// Outcome of one [`Notifier::submit`] turn.
+enum SubmitOutcome {
+    Accepted(Option<(String, Duration)>),
+    Failed(Ending),
+    /// A routine notice backed off on ACS 429 yielded so a waiting priority
+    /// alert can be attempted first.
+    Yielded,
 }
 
 /// The running notifier. Shared by the app state.
@@ -501,7 +522,7 @@ impl Notifier {
         });
         let body = serde_json::to_vec(&body).unwrap_or_default();
         let recipients = to.len();
-        {
+        let evicted = {
             let mut q = lock(&self.queue);
             if q.closed {
                 drop(q);
@@ -511,38 +532,78 @@ impl Notifier {
                 self.finish(n.kind, n.item.as_ref(), &to, Ending::Shutdown);
                 return Enqueued::ShuttingDown;
             }
-            if q.jobs.len() >= self.settings.tuning.queue_capacity {
-                drop(q);
-                // Never sent, so it costs nobody their count.
-                for a in &to {
-                    self.rate.give_back(n.kind, a);
+            let cap = self.settings.tuning.queue_capacity;
+            let mut evicted = None;
+            if q.len() >= cap {
+                if n.kind.is_priority() && cap > 0 && !q.normal.is_empty() {
+                    evicted = q.normal.pop_front();
+                } else {
+                    drop(q);
+                    // Never sent, so it costs nobody their count.
+                    for a in &to {
+                        self.rate.give_back(n.kind, a);
+                    }
+                    self.counts
+                        .dropped_queue_full
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(
+                        notify_type = n.kind.as_str(),
+                        "notify: queue full; email not queued"
+                    );
+                    self.audit_event(
+                        n.kind,
+                        n.item.as_ref(),
+                        &to,
+                        Ending::GaveUp,
+                        Some("queue_full"),
+                    );
+                    return Enqueued::QueueFull;
                 }
-                self.counts
-                    .dropped_queue_full
-                    .fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(
-                    notify_type = n.kind.as_str(),
-                    "notify: queue full; email not queued"
-                );
-                self.audit_event(
-                    n.kind,
-                    n.item.as_ref(),
-                    &to,
-                    Ending::GaveUp,
-                    Some("queue_full"),
-                );
-                return Enqueued::QueueFull;
             }
-            q.jobs.push_back(Job {
+            let job = Job {
                 kind: n.kind,
                 item: n.item,
                 to,
                 body,
                 taken,
-            });
+                first_try: None,
+            };
+            if n.kind.is_priority() {
+                q.high.push_back(job);
+            } else {
+                q.normal.push_back(job);
+            }
+            evicted
+        };
+        if let Some(evicted) = evicted {
+            self.drop_evicted(evicted);
         }
         self.wake.notify_one();
         Enqueued::Queued { recipients }
+    }
+
+    /// Account for a routine notice dropped to make room for a priority alert.
+    fn drop_evicted(&self, mut evicted: Job) {
+        for a in &evicted.to {
+            self.rate.give_back(evicted.kind, a);
+        }
+        if let Some(tell) = evicted.taken.take() {
+            let _ = tell.send(false);
+        }
+        self.counts
+            .dropped_queue_full
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(
+            notify_type = evicted.kind.as_str(),
+            "notify: queue full; routine email dropped to make room for a priority alert"
+        );
+        self.audit_event(
+            evicted.kind,
+            evicted.item.as_ref(),
+            &evicted.to,
+            Ending::GaveUp,
+            Some("queue_full"),
+        );
     }
 
     /// True when `KEYRING_NOTIFY_ALLOWED_DOMAINS` lets mail go to `a`.
@@ -572,7 +633,7 @@ impl Notifier {
         let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
         Health {
             degraded: self.degraded(),
-            queued: lock(&self.queue).jobs.len(),
+            queued: lock(&self.queue).len(),
             delivered: l(&c.delivered),
             failed: l(&c.failed),
             unknown: l(&c.unknown),
@@ -603,8 +664,9 @@ impl Notifier {
         let mut left: Vec<JobRef> = {
             let mut q = lock(&self.queue);
             q.closed = true;
-            std::mem::take(&mut q.jobs)
+            std::mem::take(&mut q.high)
                 .into_iter()
+                .chain(std::mem::take(&mut q.normal))
                 .map(|j| (j.kind, j.item, j.to))
                 .collect()
         };
@@ -640,7 +702,7 @@ impl Notifier {
             while checks.try_join_next().is_some() {}
             let job = {
                 let mut q = lock(&self.queue);
-                match q.jobs.pop_front() {
+                match q.high.pop_front().or_else(|| q.normal.pop_front()) {
                     Some(j) => Some(j),
                     None if *stop.borrow() => {
                         q.closed = true;
@@ -661,8 +723,32 @@ impl Notifier {
                 continue;
             };
             *lock(&self.in_flight) = Some((job.kind, job.item.clone(), job.to.clone()));
-            let sent = self.submit(&job).await;
+            let sent = self.submit(&mut job).await;
             lock(&self.in_flight).take();
+            let sent = match sent {
+                SubmitOutcome::Accepted(op) => Ok(op),
+                SubmitOutcome::Failed(ending) => Err(ending),
+                SubmitOutcome::Yielded => {
+                    let drop_kind = {
+                        let mut q = lock(&self.queue);
+                        if q.closed {
+                            Some(Ending::Shutdown)
+                        } else if q.len() >= self.settings.tuning.queue_capacity {
+                            Some(Ending::GaveUp)
+                        } else {
+                            q.normal.push_front(job);
+                            continue;
+                        }
+                    };
+                    match drop_kind {
+                        Some(Ending::Shutdown) => {
+                            self.finish(job.kind, job.item.as_ref(), &job.to, Ending::Shutdown);
+                        }
+                        _ => self.drop_evicted(job),
+                    }
+                    continue;
+                }
+            };
             let not_sent = matches!(sent, Err(Ending::Rejected | Ending::GaveUp));
             if let Some(tell) = job.taken.take() {
                 if not_sent {
@@ -771,12 +857,15 @@ impl Notifier {
         *failing = Some(Failing { since, last: now });
     }
 
-    /// Send one email until ACS accepts or refuses it. `Ok` with the poll
-    /// URL and first wait when its result can be checked.
-    async fn submit(&self, job: &Job) -> Result<Option<(String, Duration)>, Ending> {
+    /// Send one email until ACS accepts or refuses it. Returns
+    /// [`SubmitOutcome::Accepted`] with the poll URL and first wait when its
+    /// result can be checked, [`SubmitOutcome::Failed`] when given up, or
+    /// [`SubmitOutcome::Yielded`] when a routine notice hit ACS 429 and a
+    /// higher-priority alert is waiting.
+    async fn submit(&self, job: &mut Job) -> SubmitOutcome {
         let t = self.settings.tuning;
-        let first = Instant::now();
-        let mut started = first;
+        let first = *job.first_try.get_or_insert_with(Instant::now);
+        let mut started = Instant::now();
         let new_id = || (crate::audit::new_uuid(), imf_fixdate(SystemTime::now()));
         let (mut request_id, mut first_sent) = new_id();
         let mut backoff = t.backoff_first;
@@ -790,7 +879,7 @@ impl Notifier {
         let op = loop {
             let left = t.give_up_after.saturating_sub(started.elapsed());
             if left.is_zero() {
-                return Err(self.gave_up(maybe_sent));
+                return SubmitOutcome::Failed(self.gave_up(maybe_sent));
             }
             let mut limited = false;
             let wait = match self.send(job, &request_id, &first_sent).await {
@@ -800,15 +889,15 @@ impl Notifier {
                 }
                 Send::Rejected => {
                     self.note_failure();
-                    return Err(rejected(maybe_sent));
+                    return SubmitOutcome::Failed(rejected(maybe_sent));
                 }
                 Send::TooOld => {
                     self.note_failure();
-                    return Err(Ending::GaveUpMaybeSent);
+                    return SubmitOutcome::Failed(Ending::GaveUpMaybeSent);
                 }
                 Send::Refused if refused => {
                     self.note_failure();
-                    return Err(rejected(maybe_sent));
+                    return SubmitOutcome::Failed(rejected(maybe_sent));
                 }
                 Send::Refused => {
                     self.note_failure();
@@ -848,9 +937,12 @@ impl Notifier {
             };
             if wait >= left {
                 tokio::time::sleep(left).await;
-                return Err(self.gave_up(maybe_sent));
+                return SubmitOutcome::Failed(self.gave_up(maybe_sent));
             }
             tokio::time::sleep(wait).await;
+            if limited && !job.kind.is_priority() && !lock(&self.queue).high.is_empty() {
+                return SubmitOutcome::Yielded;
+            }
             if !maybe_sent {
                 (request_id, first_sent) = new_id();
             }
@@ -858,7 +950,7 @@ impl Notifier {
                 started = Instant::now();
             }
         };
-        Ok(op)
+        SubmitOutcome::Accepted(op)
     }
 
     /// Check an accepted email's result, at most [`MAX_POLLS`] times.

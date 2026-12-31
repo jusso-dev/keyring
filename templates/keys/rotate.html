@@ -4,7 +4,7 @@
 {% block content %}
 <div class="panel narrow">
   <h1>Rotate <span class="item-name">{{ name }}</span> in {{ vault }}?</h1>
-  <p>Key Vault will make a <strong>new version</strong> of the key, and it becomes current. Anything that asks for the key by name starts using the new version.</p>
+  <p>Key Vault will make a <strong>new version</strong> of the key, and it becomes current. Anything that asks for the key by name starts using the new version. Azure Key Vault can't delete a version or undo a rotation: if you rotate the wrong key by mistake, disable the new version from the key's page while older versions stay enabled.</p>
   {% if enabled %}
   <p class="muted">Older versions stay, so data encrypted or signed with them can still be decrypted or verified.</p>
   {% else %}
