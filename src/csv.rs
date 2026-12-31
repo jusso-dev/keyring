@@ -7,7 +7,9 @@ const FORMULA_STARTS: [char; 9] = [
 ];
 
 fn needs_formula_guard(v: &str) -> bool {
-    v.starts_with(['\t', '\r', '\n']) || v.trim_start().starts_with(FORMULA_STARTS)
+    v.starts_with(['\t', '\r', '\n'])
+        || v.trim_start_matches(|c: char| c.is_whitespace() || crate::reason::is_unsafe(c))
+            .starts_with(FORMULA_STARTS)
 }
 
 /// Where a field has a formula after a semicolon or a line break. A spreadsheet
@@ -15,7 +17,7 @@ fn needs_formula_guard(v: &str) -> bool {
 /// commas. Quotes in the middle of a cell then don't hold the field together,
 /// so a line break in it starts a row.
 fn starts_cell_after(rest: &str) -> bool {
-    rest.trim_start_matches(|c: char| c.is_whitespace() || c == '"')
+    rest.trim_start_matches(|c: char| c.is_whitespace() || c == '"' || crate::reason::is_unsafe(c))
         .starts_with(FORMULA_STARTS)
 }
 

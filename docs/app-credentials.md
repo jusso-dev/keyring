@@ -39,6 +39,20 @@ az ad app list --all --query "[].{app: displayName, appId: appId, secrets: passw
 
 Microsoft's docs: [az ad app list](https://learn.microsoft.com/cli/azure/ad/app#az-ad-app-list), [passwordCredential](https://learn.microsoft.com/graph/api/resources/passwordcredential), [keyCredential](https://learn.microsoft.com/graph/api/resources/keycredential), [default user permissions](https://learn.microsoft.com/entra/fundamentals/users-default-permissions).
 
+### Rotating an app credential stored in Key Vault
+
+When an app registration's client secret is also stored as a Key Vault secret that you update through Keyring, keep both credentials valid during the overlap:
+
+1. Create the new client secret in Entra ID (**Certificates & secrets**) without deleting the old one yet, and copy its value immediately (Entra shows a client secret value only once).
+2. In Keyring, open the vault secret, select **Set a new value**, paste the new value, set its **Expires** date to match Entra's expiry, and save.
+3. Verify the application picks up the new version (check **Used by** or Key Vault's audit log, and confirm app health). Only remove the old client secret in Entra ID once nothing uses it.
+
+If something goes wrong partway through:
+
+- **Two people renew at the same time:** Keyring detects that the secret changed while the second person's **Set a new value** form was open and refuses the second save (HTTP 409) with a summary of what changed, so the first person's version is not silently overwritten. Check Entra ID's **Certificates & secrets** for the second unused credential and remove it.
+- **Saving to Key Vault fails or is in doubt after creating the Entra secret:** Keyring tells you plainly whether Key Vault refused the write or the outcome is in doubt (for example after a 5xx or timeout). Open the secret's **Versions** tab first to check whether a new version landed. If it did not and you still have the copied value, try **Set a new value** again; if you already closed Entra's screen and lost the value, delete the unused secret in Entra ID and create a fresh one.
+- **The old client secret was removed in Entra too early:** Rolling back to the previous version in Keyring restores the old string in Key Vault, but cannot resurrect a deleted credential in Entra ID. If the old Entra secret is already gone, create a new client secret in Entra ID, save it in Keyring with **Set a new value**, and restart or refresh the application.
+
 ### Better: no secret to expire
 
 The surest fix is a credential that can't expire unnoticed:

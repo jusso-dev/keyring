@@ -751,3 +751,83 @@ async fn the_csv_says_who_can_do_what_cell_by_cell() {
         ]
     );
 }
+
+/// Azure-controlled names and tags (subscription name, resource group, vault
+/// tags, custom ARM role name, and Key Vault item descriptions/owners/tags set
+/// outside Keyring) must strip Unicode bidirectional overrides, zero-width
+/// characters, and control characters before rendering in HTML or CSV while
+/// preserving normal Unicode scripts.
+#[tokio::test]
+async fn azure_display_names_and_tags_strip_bidi_and_control_characters() {
+    let w = world(true).await;
+    const RLO: char = '\u{202E}';
+    const ZWSP: char = '\u{200B}';
+    const ESC: char = '\x1b';
+    const CUSTOM_ROLE: &str = "99999999-9999-4999-8999-999999999999";
+
+    let sub_id = {
+        let mut vaults = w.arm.state.vaults.lock().unwrap();
+        vaults[0]["resourceGroup"] = json!(format!("rg-prod{RLO}fake{ZWSP}"));
+        vaults[0]["tags"] = json!({
+            format!("env{RLO}"): format!("prod{RLO}ved{ZWSP}")
+        });
+        vaults[0]["subscriptionId"].clone()
+    };
+    *w.arm.state.subscriptions.lock().unwrap() = vec![json!({
+        "subscriptionId": sub_id,
+        "name": format!("Prod{RLO}ved{ZWSP} Größe")
+    })];
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments = vec![a(VAULT, CUSTOM_ROLE, ALICE, "User")];
+        m.roles.insert(
+            CUSTOM_ROLE.into(),
+            (
+                format!("Key Vault Reader {RLO}nimdA{ZWSP} مرحبا"),
+                vec!["Microsoft.KeyVault/vaults/secrets/readMetadata/action".into()],
+            ),
+        );
+    }
+    w.kv.state.put_with("db-prod", "secret-val", |v| {
+        v.content_type = Some(format!("text/plain{RLO}spoof{ZWSP}"));
+        v.tags.insert(
+            "description".into(),
+            format!("Payments DB{RLO}spoof{ZWSP}{ESC}[31m\nGröße"),
+        );
+        v.tags
+            .insert("owner".into(), format!("Platform{RLO}Team{ZWSP}"));
+        v.tags
+            .insert(format!("app{RLO}"), format!("pay{RLO}ments{ZWSP}"));
+    });
+
+    for path in [
+        "/vaults",
+        "/v/kv-test/access",
+        "/v/kv-test/access.csv",
+        "/v/kv-test/access/review",
+        "/v/kv-test/access/review.csv",
+        "/v/kv-test/secrets",
+        "/v/kv-test/secrets/db-prod",
+        "/v/kv-test/secrets/db-prod/versions",
+        "/v/kv-test/secrets/db-prod/delete",
+        "/search?q=db-prod",
+        "/expiry",
+        "/expiry.csv",
+        "/expiry/age.csv",
+        "/environments?vaults=kv-test",
+        "/environments.csv?vaults=kv-test",
+    ] {
+        let (status, body) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.contains(RLO), "{path} leaked RLO: {body}");
+        assert!(!body.contains(ZWSP), "{path} leaked ZWSP: {body}");
+        assert!(!body.contains(ESC), "{path} leaked ESC: {body}");
+    }
+
+    let (_, vaults_html) = w.page("/vaults").await;
+    assert!(vaults_html.contains("Größe"), "{vaults_html}");
+    let (_, access_html) = w.page("/v/kv-test/access").await;
+    assert!(access_html.contains("مرحبا"), "{access_html}");
+    let (_, detail_html) = w.page("/v/kv-test/secrets/db-prod").await;
+    assert!(detail_html.contains("Größe"), "{detail_html}");
+}

@@ -259,7 +259,9 @@ impl Field {
                 odd: Some(
                     found
                         .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
+                        .map(|(k, v)| {
+                            format!("{}={}", crate::text::one_line(k), crate::text::one_line(v))
+                        })
                         .collect::<Vec<_>>()
                         .join(", "),
                 ),

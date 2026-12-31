@@ -234,7 +234,10 @@ impl ReviewPage {
     fn brings(&self) -> String {
         let mut parts = vec!["the value".to_owned()];
         if self.bring.content_type && !self.content_type.is_empty() {
-            parts.push(format!("the content type {}", self.content_type));
+            parts.push(format!(
+                "the content type {}",
+                crate::text::one_line(&self.content_type)
+            ));
         }
         if self.bring.tags && self.tag_count > 0 {
             parts.push(crate::text::count(self.tag_count, "tag"));

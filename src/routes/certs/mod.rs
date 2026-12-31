@@ -385,7 +385,7 @@ impl PolicyView {
             issuer: match p.issuer_name() {
                 "Self" => "Self-signed".into(),
                 "Unknown" => "Signed or made outside Key Vault".into(),
-                other => other.into(),
+                other => crate::text::one_line(other),
             },
             key,
             exportable: p.exportable(),
@@ -443,14 +443,14 @@ impl PendingView {
                 "inprogress" => "Waiting for the issuer".into(),
                 "failed" => "Failed".into(),
                 "cancelled" | "canceled" => "Cancelled".into(),
-                _ => status,
+                _ => crate::text::one_line(&status),
             },
             details: op
                 .error
                 .as_ref()
                 .and_then(|e| e.code.clone())
-                .map(|c| format!("The issuer returned {c}."))
-                .or_else(|| op.status_details.clone())
+                .map(|c| format!("The issuer returned {}.", crate::text::one_line(&c)))
+                .or_else(|| op.status_details.as_deref().map(crate::text::one_line))
                 .unwrap_or_default(),
             failed,
             ended: op.terminal(),

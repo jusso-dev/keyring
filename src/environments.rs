@@ -652,7 +652,7 @@ impl Matrix {
                         let limit = reveal_limit::of(&tag_map);
                         let exp = ExpiryState::of(item.expires, now);
                         let stale = age::stale_badge(item.created, false, stale_after_days, now);
-                        let description = item.description().to_owned();
+                        let description = crate::text::clean_multiline(item.description());
                         let cell = PresentCell {
                             vault: col.vault.clone(),
                             enabled: item.enabled,
@@ -663,10 +663,14 @@ impl Matrix {
                             stale,
                             expires: item.expires.map(dates::format_date).unwrap_or_default(),
                             content_type: item.content_type.clone(),
-                            type_shown: crate::secret_types::shown(&item.content_type).to_owned(),
+                            type_shown: crate::secret_types::shown(&item.content_type).into_owned(),
                             owners: owners.clone(),
                             limit,
-                            tags: item.tags.clone(),
+                            tags: item
+                                .tags
+                                .iter()
+                                .map(|(k, v)| (crate::text::one_line(k), crate::text::one_line(v)))
+                                .collect(),
                             description: description.clone(),
                         };
                         if cell.needs_attention() {
@@ -810,7 +814,7 @@ impl Matrix {
                         w.field(&p.status_text());
                         w.field(&p.changed);
                         w.field(&p.expires);
-                        w.field(&p.owners.owner);
+                        w.field(&crate::text::one_line(&p.owners.owner));
                     }
                     CellState::Missing => {
                         w.raw("Missing");

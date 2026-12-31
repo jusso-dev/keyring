@@ -120,6 +120,7 @@ Copying the public key writes nothing. `key.create`, `key.rotate`, `key.update`,
 | **Rotate now** is missing | The key belongs to a certificate. Renew the certificate instead |
 | Rotated, but an app still uses the old version | Apps that name a version keep using it. Apps that ask for the key by name get the new one. **Used by** groups operations by key name across all versions; to see which specific version an app called, inspect `RequestUri` (or `requestUri_s` / `id_s` in `AzureDiagnostics`) in Key Vault's Log Analytics diagnostic logs |
 | Rotated the wrong key by mistake | Azure Key Vault can't delete a key version or roll the current version back to an earlier one. Open the key, select **More**, and select **Disable**: that disables only the mistaken new current version while older versions stay enabled, so apps pinned to the previous version keep working and unversioned calls stop using the new version. To turn individual older versions on or off, use the Azure portal or CLI |
+| An older key version was disabled while storage or a database still needs it | Open the key and look under **Versions**: Keyring marks disabled older versions with a **Disabled** badge and shows the exact version ID. Keyring only toggles the current version, so re-enable the older version in the Azure portal or with `az keyvault key set-attributes --vault-name <vault> --name <key> --version <version-id> --enabled true` (needs Key Vault Crypto Officer). Older versions immediately start decrypting and unwrapping again once enabled |
 
 ## Related walkthroughs
 

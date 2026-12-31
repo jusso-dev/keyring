@@ -459,7 +459,10 @@ impl Display {
                 Ok(_) => d.entries.push(Shown::Address(e.to_owned())),
                 Err(_) => {
                     d.odd = true;
-                    d.entries.push(Shown::Text(e.to_owned()));
+                    let clean = crate::text::one_line(e);
+                    if !clean.is_empty() {
+                        d.entries.push(Shown::Text(clean));
+                    }
                 }
             }
         }
@@ -471,8 +474,13 @@ impl Display {
         let mut d = Self::of(value);
         // Even one with nothing after it: nobody is emailed, or found, by that.
         if !d.is_empty() && value.contains(',') {
+            let clean = crate::text::one_line(value);
             d = Self {
-                entries: vec![Shown::Text(value.trim().to_owned())],
+                entries: if clean.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Shown::Text(clean)]
+                },
                 odd: true,
             };
         }

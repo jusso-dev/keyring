@@ -225,19 +225,29 @@ pub(crate) fn classify(content_type: Option<&str>) -> ContentKind {
 }
 
 /// A content type as the pages show it: a Keyring type's name, or the
-/// content type as it is. From the content type alone, so no value is read.
-pub(crate) fn shown(content_type: &str) -> &str {
+/// content type cleaned of hidden control/bidirectional characters. From the
+/// content type alone, so no value is read.
+pub(crate) fn shown(content_type: &str) -> std::borrow::Cow<'_, str> {
     match classify((!content_type.is_empty()).then_some(content_type)) {
-        ContentKind::Typed(t) => t.label(),
-        _ => content_type,
+        ContentKind::Typed(t) => std::borrow::Cow::Borrowed(t.label()),
+        _ if content_type.chars().any(crate::reason::is_unsafe) => {
+            std::borrow::Cow::Owned(crate::text::one_line(content_type))
+        }
+        _ => std::borrow::Cow::Borrowed(content_type),
     }
 }
 
 /// As [`shown`], for a list's narrow column: "json" for "application/json",
 /// as most content types start alike.
-pub(crate) fn in_list(content_type: &str) -> &str {
-    let all = shown(content_type);
-    all.strip_prefix("application/").unwrap_or(all)
+pub(crate) fn in_list(content_type: &str) -> std::borrow::Cow<'_, str> {
+    match shown(content_type) {
+        std::borrow::Cow::Borrowed(all) => {
+            std::borrow::Cow::Borrowed(all.strip_prefix("application/").unwrap_or(all))
+        }
+        std::borrow::Cow::Owned(all) => {
+            std::borrow::Cow::Owned(all.strip_prefix("application/").unwrap_or(&all).to_owned())
+        }
+    }
 }
 
 /// A PEM key or certificate on one line: a masked box is a single line, and

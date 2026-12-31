@@ -251,7 +251,7 @@ pub(super) async fn page(
             kind: i.kind,
             name: i.name.clone(),
             status: Status::of(i, now),
-            content_type: crate::secret_types::in_list(&i.content_type).to_owned(),
+            content_type: crate::secret_types::in_list(&i.content_type).into_owned(),
             expires: i.expires.map(dates::format_date).unwrap_or_default(),
             expires_note: i
                 .expires
@@ -261,9 +261,9 @@ pub(super) async fn page(
                 .tags
                 .iter()
                 .filter(|(k, _)| !crate::owner::has_own_field(k))
-                .cloned()
+                .map(|(k, v)| (crate::text::one_line(k), crate::text::one_line(v)))
                 .collect(),
-            description: i.description().to_owned(),
+            description: crate::text::clean_multiline(i.description()),
             owner: crate::owner::Display::of_owner(i.owner()),
         };
         match out.groups.last_mut() {

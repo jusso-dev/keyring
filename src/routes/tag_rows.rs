@@ -84,9 +84,14 @@ fn breaks(s: &str) -> bool {
     s.contains(['\r', '\n', '\0'])
 }
 
-/// Can a row show this tag and post it back the same?
+/// Can a row show this tag and post it back the same without rendering hidden
+/// control or bidirectional formatting characters?
 pub(crate) fn fits(name: &str, value: &str) -> bool {
-    !name.trim().is_empty() && !breaks(name) && !breaks(value)
+    !name.trim().is_empty()
+        && !breaks(name)
+        && !breaks(value)
+        && !name.chars().any(crate::reason::is_unsafe)
+        && !value.chars().any(crate::reason::is_unsafe)
 }
 
 /// The tags a row can't show, without the ones that have their own field.
@@ -390,7 +395,15 @@ impl TagField {
         pad(&mut rows);
         Self {
             rows,
-            locked: locked(tags).into_iter().collect(),
+            locked: locked(tags)
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        crate::text::clean_multiline(&k),
+                        crate::text::clean_multiline(&v),
+                    )
+                })
+                .collect(),
             suggest: Suggestions::default(),
         }
     }
@@ -420,7 +433,15 @@ impl TagField {
         pad(&mut rows);
         Self {
             rows,
-            locked: locked(current).into_iter().collect(),
+            locked: locked(current)
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        crate::text::clean_multiline(&k),
+                        crate::text::clean_multiline(&v),
+                    )
+                })
+                .collect(),
             suggest: Suggestions::default(),
         }
     }
@@ -609,11 +630,18 @@ pub(crate) fn matches_filter(filter: &str, tags: &[(String, String)]) -> bool {
         None => (tag, None),
     };
     tags.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case(key)
+        let k_clean = crate::text::one_line(k);
+        let key_ok = k.eq_ignore_ascii_case(key) || k_clean.eq_ignore_ascii_case(key);
+        key_ok
             && value.is_none_or(|want| {
                 v.eq_ignore_ascii_case(want)
+                    || crate::text::one_line(v).eq_ignore_ascii_case(want)
                     || (k == owner::NOTIFY_TAG
-                        && v.split(',').any(|e| e.trim().eq_ignore_ascii_case(want)))
+                        && v.split(',').any(|e| {
+                            let e = e.trim();
+                            e.eq_ignore_ascii_case(want)
+                                || crate::text::one_line(e).eq_ignore_ascii_case(want)
+                        }))
             })
     })
 }
@@ -636,19 +664,26 @@ pub(crate) fn filter_text<'a>(
     tags: impl IntoIterator<Item = (&'a str, &'a str)>,
     content_type: &'a str,
 ) -> String {
-    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
-    let mut out = vec![one_line(name)];
+    let mut out = vec![crate::text::one_line(name)];
     let mut note = "";
     for (k, v) in tags {
         if k == description::TAG {
             note = v;
         } else {
-            out.push(one_line(&format!("{k}={v}")));
+            out.push(format!(
+                "{}={}",
+                crate::text::one_line(k),
+                crate::text::one_line(v)
+            ));
         }
     }
     let shown = crate::secret_types::shown(content_type);
-    let other = if shown == content_type { "" } else { shown };
-    out.extend([note, content_type, other].map(one_line));
+    let other = if shown.as_ref() == content_type {
+        ""
+    } else {
+        shown.as_ref()
+    };
+    out.extend([note, content_type, other].map(crate::text::one_line));
     out.retain(|line| !line.is_empty());
     out.join("\n").to_lowercase()
 }
@@ -832,6 +867,8 @@ mod tests {
         assert!(!fits("a\nb", "x"));
         assert!(!fits("a", "b\r"));
         assert!(!fits("a", "nul\0"));
+        assert!(!fits("a\u{202E}b", "x"));
+        assert!(!fits("a", "b\u{200B}c"));
     }
 
     #[test]

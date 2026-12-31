@@ -446,7 +446,7 @@ pub async fn role_definition(
         } else {
             reply.name
         },
-        role_name: reply.properties.role_name,
+        role_name: crate::text::one_line(&reply.properties.role_name),
         sets: reply.properties.permissions,
     })
 }

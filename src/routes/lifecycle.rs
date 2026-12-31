@@ -351,7 +351,7 @@ pub(crate) struct About {
 impl About {
     pub(crate) fn of(tags: &BTreeMap<String, String>) -> Self {
         Self {
-            note: crate::description::of(tags).unwrap_or_default().to_owned(),
+            note: crate::description::display(tags),
             owner: crate::owner::OfItem::of(tags).owner_shown(),
         }
     }
@@ -574,7 +574,11 @@ impl DeletedRow {
             purge_note: purge
                 .map(|p| dates::relative_days(p, now))
                 .unwrap_or_default(),
-            content_type: item.content_type.clone().unwrap_or_default(),
+            content_type: item
+                .content_type
+                .as_deref()
+                .map(crate::text::one_line)
+                .unwrap_or_default(),
             recovery: Recovery::of(&item.attributes),
             managed: item.managed,
         }

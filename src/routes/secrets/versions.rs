@@ -56,7 +56,7 @@ impl VersionRow {
             content_type: crate::secret_types::shown(
                 item.content_type.as_deref().unwrap_or_default(),
             )
-            .to_owned(),
+            .into_owned(),
             limit: current.max(crate::reveal_limit::of(item.tags())),
         }
     }

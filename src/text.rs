@@ -47,6 +47,22 @@ pub(crate) fn one_line(raw: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+/// `raw` with hidden control, zero-width and bidirectional formatting
+/// characters ([`crate::reason::is_unsafe`]) removed while preserving line
+/// breaks (`\n`) and ordinary Unicode scripts.
+pub(crate) fn clean_multiline(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(|line| {
+            line.chars()
+                .filter(|&c| !crate::reason::is_unsafe(c))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +83,13 @@ mod tests {
             ["0 vaults", "1 vault", "2 vaults", "21 vaults"]
         );
         assert_eq!([1, 30].map(days), ["1 day", "30 days"]);
+    }
+
+    #[test]
+    fn clean_multiline_strips_bidi_and_keeps_lines_and_scripts() {
+        assert_eq!(
+            clean_multiline("Prod\u{202E}ved\u{200B}\r\nLine 2 \x1bمرحبا Größe 日本語"),
+            "Prodved\nLine 2 مرحبا Größe 日本語"
+        );
     }
 }

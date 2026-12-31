@@ -803,9 +803,9 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
             expired: Group::of(i.expires, now) == Group::Expired,
             expires_iso: i.expires.map(dates::iso_date).unwrap_or_default(),
             owner: owner::Display::of_owner(i.owner()),
-            owner_raw: i.owner().to_owned(),
-            notify: i.notify().to_owned(),
-            description: i.description().to_owned(),
+            owner_raw: crate::text::one_line(i.owner()),
+            notify: crate::text::one_line(i.notify()),
+            description: crate::text::clean_multiline(i.description()),
             changed: i.created.map(dates::format_date).unwrap_or_default(),
             changed_iso: i.created.map(dates::iso_date).unwrap_or_default(),
             days: i

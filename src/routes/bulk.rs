@@ -386,11 +386,21 @@ pub(crate) enum Plan {
 /// What `op` changes on `cur`, and what is there now, empty if nothing is.
 fn before(op: &Op, cur: &Current) -> (String, String) {
     let tag = |field: &str, name: &str| {
-        let was = cur.tags.get(name).cloned().unwrap_or_default();
+        let was = cur
+            .tags
+            .get(name)
+            .map(|s| {
+                if name == crate::description::TAG {
+                    crate::text::clean_multiline(s)
+                } else {
+                    crate::text::one_line(s)
+                }
+            })
+            .unwrap_or_default();
         (field.to_owned(), was)
     };
     match op {
-        Op::SetTag(k, _) | Op::RemoveTag(k) => tag(&format!("tag {k}"), k),
+        Op::SetTag(k, _) | Op::RemoveTag(k) => tag(&format!("tag {}", crate::text::one_line(k)), k),
         Op::SetNote(_) | Op::RemoveNote => tag("description", crate::description::TAG),
         Op::SetOwner(_) | Op::RemoveOwner => tag("owner", crate::owner::OWNER_TAG),
         Op::SetNotify(_) | Op::RemoveNotify => tag("notify", crate::owner::NOTIFY_TAG),
@@ -462,7 +472,12 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             }
             body.tags = Some(tags);
             match old {
-                Some(o) => format!("Changes {k} from {} to {}.", shown(o), shown(v)),
+                Some(o) => format!(
+                    "Changes {} from {} to {}.",
+                    crate::text::one_line(k),
+                    shown(&crate::text::one_line(o)),
+                    shown(&crate::text::one_line(v))
+                ),
                 None => format!("Adds {}.", tag_text(k, v)),
             }
         }
@@ -476,7 +491,10 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
                 Err(m) => return Plan::Blocked(Blocked::TooManyTags, m),
             }
             match old {
-                Some(o) => format!("Replaces its description, which was “{o}”."),
+                Some(o) => format!(
+                    "Replaces its description, which was “{}”.",
+                    crate::text::clean_multiline(o)
+                ),
                 None => "Adds the description.".into(),
             }
         }
@@ -484,7 +502,10 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             let Some(old) = cur.tags.get(crate::description::TAG) else {
                 return Plan::NoChange("Has no description.".into());
             };
-            let words = format!("Removes its description, “{old}”.");
+            let words = format!(
+                "Removes its description, “{}”.",
+                crate::text::clean_multiline(old)
+            );
             let mut tags = cur.tags.clone();
             tags.remove(crate::description::TAG);
             body.tags = Some(tags);
@@ -506,7 +527,7 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
                 Err(m) => return Plan::Blocked(Blocked::TooManyTags, m),
             }
             match old {
-                Some(o) => format!("Replaces its {noun}, {o}."),
+                Some(o) => format!("Replaces its {noun}, {}.", crate::text::one_line(o)),
                 None => format!("Adds the {noun}."),
             }
         }
@@ -518,7 +539,7 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             let Some(old) = cur.tags.get(tag) else {
                 return Plan::NoChange(format!("Has no {noun}."));
             };
-            let words = format!("Removes its {noun}, {old}.");
+            let words = format!("Removes its {noun}, {}.", crate::text::one_line(old));
             let mut tags = cur.tags.clone();
             tags.remove(tag);
             body.tags = Some(tags);
@@ -526,7 +547,7 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
         }
         Op::RemoveTag(k) => {
             let Some(old) = cur.tags.get(k) else {
-                return Plan::NoChange(format!("Has no {k} tag."));
+                return Plan::NoChange(format!("Has no {} tag.", crate::text::one_line(k)));
             };
             let words = format!("Removes {}.", tag_text(k, old));
             let mut tags = cur.tags.clone();
@@ -617,6 +638,8 @@ fn stamp(op: &Op, cur: &Current) -> String {
 }
 
 fn tag_text(k: &str, v: &str) -> String {
+    let k = crate::text::one_line(k);
+    let v = crate::text::one_line(v);
     if v.is_empty() {
         format!("the tag {k}")
     } else {

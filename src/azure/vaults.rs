@@ -196,12 +196,16 @@ struct SubscriptionRow {
 fn stringify_tags(raw: Option<BTreeMap<String, serde_json::Value>>) -> BTreeMap<String, String> {
     raw.unwrap_or_default()
         .into_iter()
-        .map(|(k, v)| {
+        .filter_map(|(k, v)| {
+            let k = crate::text::one_line(&k);
+            if k.is_empty() {
+                return None;
+            }
             let v = match v {
-                serde_json::Value::String(s) => s,
-                other => other.to_string(),
+                serde_json::Value::String(s) => crate::text::one_line(&s),
+                other => crate::text::one_line(&other.to_string()),
             };
-            (k, v)
+            Some((k, v))
         })
         .collect()
 }
@@ -212,25 +216,29 @@ fn stringify_tags(raw: Option<BTreeMap<String, serde_json::Value>>) -> BTreeMap<
 fn map_vaults(rows: Vec<VaultRow>, subs: &HashMap<String, String>) -> Vec<Vault> {
     let mut vaults: Vec<Vault> = rows
         .into_iter()
-        .map(|r| Vault {
-            subscription_name: subs
+        .map(|r| {
+            let sub_name = subs
                 .get(&r.subscription_id.to_ascii_lowercase())
-                .cloned()
-                .unwrap_or_else(|| r.subscription_id.clone()),
-            id: r.id,
-            name: r.name,
-            resource_group: r.resource_group,
-            subscription_id: r.subscription_id,
-            location: r.location,
-            tags: stringify_tags(r.tags),
-            rbac: r.enable_rbac_authorization.unwrap_or(false),
-            purge_protection: r.enable_purge_protection.unwrap_or(false),
-            health: HealthProps {
-                soft_delete: r.enable_soft_delete,
-                public_access: r.public_network_access,
-                default_action: r.network_default_action,
-                private_endpoints: endpoint_statuses(r.private_endpoint_connections),
-            },
+                .map(|s| crate::text::one_line(s))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::text::one_line(&r.subscription_id));
+            Vault {
+                subscription_name: sub_name,
+                id: r.id,
+                name: r.name,
+                resource_group: crate::text::one_line(&r.resource_group),
+                subscription_id: r.subscription_id,
+                location: crate::text::one_line(&r.location),
+                tags: stringify_tags(r.tags),
+                rbac: r.enable_rbac_authorization.unwrap_or(false),
+                purge_protection: r.enable_purge_protection.unwrap_or(false),
+                health: HealthProps {
+                    soft_delete: r.enable_soft_delete,
+                    public_access: r.public_network_access,
+                    default_action: r.network_default_action,
+                    private_endpoints: endpoint_statuses(r.private_endpoint_connections),
+                },
+            }
         })
         .collect();
     vaults.sort_by(|a, b| {
@@ -571,5 +579,24 @@ mod tests {
         assert!(f("", "", "env=prod").matches(&v));
         assert!(!f("", "", "env=test").matches(&v));
         assert!(!f("", "", "owner").matches(&v));
+    }
+
+    #[test]
+    fn maps_vaults_strips_bidi_and_control_chars_from_display_fields() {
+        let rows: Vec<VaultRow> = serde_json::from_value(serde_json::json!([{
+            "id": "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-prod",
+            "name": "kv-prod",
+            "resourceGroup": "rg-\u{202E}fake\u{200B}",
+            "subscriptionId": "s1",
+            "location": "australia\x1beast",
+            "tags": {"env\u{202E}": "prod\u{202E}ved\u{200B}"}
+        }]))
+        .unwrap();
+        let subs = HashMap::from([("s1".to_owned(), "Prod\u{202E}ved\nSub".to_owned())]);
+        let v = map_vaults(rows, &subs);
+        assert_eq!(v[0].subscription_name, "Prod ved Sub");
+        assert_eq!(v[0].resource_group, "rg- fake");
+        assert_eq!(v[0].location, "australia east");
+        assert_eq!(v[0].tags.get("env").map(String::as_str), Some("prod ved"));
     }
 }

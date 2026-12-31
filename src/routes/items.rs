@@ -30,12 +30,12 @@ impl ItemMeta {
         raw_tags: &BTreeMap<String, String>,
         content_type: &str,
     ) -> Self {
-        let tags: Vec<(String, String)> =
-            crate::owner::without_fields(raw_tags).into_iter().collect();
+        let tags: Vec<(String, String)> = crate::owner::without_fields(raw_tags)
+            .into_iter()
+            .map(|(k, v)| (crate::text::one_line(&k), crate::text::one_line(&v)))
+            .collect();
         let owners = crate::owner::OfItem::of(raw_tags);
-        let description = crate::description::of(raw_tags)
-            .unwrap_or_default()
-            .to_owned();
+        let description = crate::description::display(raw_tags);
         let filter_tags = tag_rows::filter_tags(raw_tags);
         let every = raw_tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
         let filter_text = tag_rows::filter_text(name, every, content_type);

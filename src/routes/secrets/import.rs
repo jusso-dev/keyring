@@ -317,7 +317,7 @@ impl There {
             disabled: !current.attributes.is_enabled(),
             typed: (kind != crate::secret_types::ContentKind::Plain).then(|| {
                 let t = current.content_type.as_deref().unwrap_or_default();
-                crate::secret_types::shown(t).to_owned()
+                crate::secret_types::shown(t).into_owned()
             }),
         }
     }

@@ -163,7 +163,7 @@ impl Item {
         self.tags
             .iter()
             .filter(|(k, _)| !crate::owner::has_own_field(k))
-            .map(|(k, v)| format!("{k}={v}"))
+            .map(|(k, v)| format!("{}={}", crate::text::one_line(k), crate::text::one_line(v)))
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -216,9 +216,9 @@ pub(crate) fn to_csv(items: &[Item], now: i64) -> String {
             w.raw("");
         }
         w.raw(i.group(now).label());
-        w.field(i.description());
-        w.field(i.owner());
-        w.field(i.notify());
+        w.field(&crate::text::clean_multiline(i.description()));
+        w.field(&crate::text::one_line(i.owner()));
+        w.field(&crate::text::one_line(i.notify()));
         w.field(&i.tags_text());
         w.end_row();
     }

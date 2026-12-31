@@ -1114,9 +1114,9 @@ impl EventCols {
 
 pub(crate) fn cell_text(v: Option<&Value>) -> String {
     match v {
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => crate::text::clean_multiline(s),
         Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
+        Some(other) => crate::text::clean_multiline(&other.to_string()),
     }
 }
 

@@ -178,14 +178,14 @@ fn replaced(
         crate::owner::OWNER_TAG => "owner".to_owned(),
         crate::owner::NOTIFY_TAG => "notify".to_owned(),
         crate::description::TAG => "description".to_owned(),
-        other => format!("tag {other}"),
+        other => format!("tag {}", crate::text::one_line(other)),
     };
     given
         .iter()
         .filter_map(|(k, v)| {
             cur.get(k)
                 .filter(|was| *was != v && !was.is_empty())
-                .map(|was| (label(k), was.clone()))
+                .map(|was| (label(k), crate::text::one_line(was)))
         })
         .collect()
 }

@@ -103,11 +103,11 @@ impl SecretRow {
     /// The content type as the pages show it: a Keyring type's name, from
     /// the content type alone (no value is read), or the content type as
     /// it is.
-    pub(super) fn type_shown(&self) -> &str {
+    pub(super) fn type_shown(&self) -> std::borrow::Cow<'_, str> {
         crate::secret_types::shown(&self.content_type)
     }
 
-    pub(super) fn type_in_list(&self) -> &str {
+    pub(super) fn type_in_list(&self) -> std::borrow::Cow<'_, str> {
         crate::secret_types::in_list(&self.content_type)
     }
 
@@ -484,7 +484,7 @@ pub(super) async fn detail(
         updated: a.updated.map(dates::format_datetime).unwrap_or_default(),
         not_before: a.not_before.map(dates::format_datetime).unwrap_or_default(),
         recovery: crate::routes::lifecycle::Recovery::of(a).sentence(Kind::Secret),
-        rotation: crate::rotation::Rotation::from_tags(&row.tags),
+        rotation: crate::rotation::Rotation::from_tags(&row.filter_tags),
         row,
         shell,
         vault,

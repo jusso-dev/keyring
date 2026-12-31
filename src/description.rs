@@ -76,6 +76,14 @@ pub fn of(tags: &BTreeMap<String, String>) -> Option<&str> {
     tags.get(TAG).map(String::as_str).filter(|s| !s.is_empty())
 }
 
+/// The item's note cleaned for display: hidden control, zero-width and
+/// bidirectional formatting characters removed while preserving line breaks.
+pub fn display(tags: &BTreeMap<String, String>) -> String {
+    of(tags)
+        .map(crate::text::clean_multiline)
+        .unwrap_or_default()
+}
+
 /// The tags without the note, for the tag editor and tag lists.
 pub fn without(tags: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     tags.iter()
@@ -119,12 +127,7 @@ pub fn merge(
 /// characters with an ellipsis. The page puts the whole note in the cell's
 /// accessible text.
 pub fn short(note: &str) -> String {
-    let flat: String = note
-        .split('\n')
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let flat = crate::text::one_line(note);
     if flat.chars().count() <= SHORT_CHARS {
         return flat;
     }

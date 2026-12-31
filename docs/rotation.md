@@ -67,3 +67,11 @@ On the secret's page, beside its tags, when any of the three tags is set:
 On the expiry dashboard, a **Rotation failed** table lists secrets whose `rotation-status` is exactly `failed`, with the vault, the rotator's name and the last attempt. It follows the dashboard's vault, type and tag filters, and shows only when there is something in it.
 
 The access review has the rotator, its last run and its status for each item, on the page and in the CSV file, where an item with only the `rotation` tag says `No result`.
+
+## When a manual rotation goes wrong
+
+Because **Set a new value** writes to Key Vault only (and never changes the target app, database, or Entra app registration):
+
+- **Two people rotate the same secret at once:** the second save is refused with HTTP 409 and shows what changed since the form was opened, so the first rotation is not silently overwritten. Clean up any duplicate credential created on the target system.
+- **Key Vault fails or times out after the new credential was created on the target system:** check the secret's **Versions** tab before retrying. If Keyring reported the write was in doubt, confirm whether the new version was created; if it was not and the target system only showed the new secret once (as Entra ID does for client secrets), revoke the unused credential on the target system and generate a new one.
+- **An old credential was deleted on the target system too early:** Keyring's **Roll back** restores the earlier version's value inside Key Vault, which helps only while the target system still accepts that credential. If the old credential was already revoked or deleted on the target, issue a fresh credential on the target and save it with **Set a new value**. See also [App registration credentials](app-credentials.md#rotating-an-app-credential-stored-in-key-vault).
