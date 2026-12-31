@@ -494,6 +494,28 @@ impl Notifier {
                 return Enqueued::Invalid;
             }
         };
+        // For access requests, fail early on global queue unavailability
+        // before inspecting recipients or per-recipient rate limits so a
+        // TOCTOU race between pre-check and enqueue can never turn 503 into
+        // an owner-existence or owner-rate-limit oracle.
+        if n.kind == NotifyType::AccessRequests {
+            let q = lock(&self.queue);
+            if q.closed {
+                drop(q);
+                return Enqueued::ShuttingDown;
+            }
+            if q.len() >= self.settings.tuning.queue_capacity {
+                drop(q);
+                self.counts
+                    .dropped_queue_full
+                    .fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    notify_type = n.kind.as_str(),
+                    "notify: queue full; email not queued"
+                );
+                return Enqueued::QueueFull;
+            }
+        }
         let mut allowed: Vec<Address> = Vec::new();
         for a in n.to {
             // One mailbox once, however its address is written.

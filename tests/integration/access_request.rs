@@ -683,7 +683,7 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
             "DoNotReply@mail.example.com".to_owned(),
         ),
         ("KEYRING_NOTIFY_TYPES", "access-requests,expiry".to_owned()),
-        ("KEYRING_NOTIFY_ADMINS", "ops@example.com".to_owned()),
+        ("KEYRING_NOTIFY_ALLOWED_DOMAINS", "example.com".to_owned()),
         ("KEYRING_TEST_NOTIFY_ACS_URL", acs.url()),
     ];
     let w = support::world_configured(env, |c| {
@@ -732,21 +732,57 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
     let once = hidden_value(&form_html, "once").expect("once token");
 
     // Queue is full: submitting an access request must return 503 before
-    // inspecting vault owners/recipients (no owner oracle), point "Try again"
-    // back to the request form (not the 403 item page), and preserve `once`.
+    // inspecting vault owners/recipients (no owner oracle), re-render the form
+    // with the typed reason, ticket, scope and `once` token intact, and mark
+    // the response `Cache-Control: no-store`.
     let res = w.post(FORM, &fields(&[("once", &once)])).await;
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        res.headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("no-store"))
+    );
     let html = body_text(res).await;
     assert!(!html.contains("Your request was sent"), "{html}");
     assert!(
-        html.contains(&format!(
-            "href=\"{FORM}?role={SECRETS_USER}&#38;kind=secret&#38;name=db-password&#38;back="
-        )),
-        "Try again should point back to the request form: {html}"
+        html.contains("Keyring couldn&#39;t send your request right now")
+            || html.contains("Keyring couldn't send your request right now"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Fixing INC-42 in production"),
+        "503 response must preserve the typed reason: {html}"
+    );
+    assert!(
+        html.contains("value=\"CHG-42\""),
+        "503 response must preserve the typed ticket: {html}"
+    );
+    assert_eq!(
+        hidden_value(&html, "once").as_deref(),
+        Some(once.as_str()),
+        "503 response must preserve the form's once token"
+    );
+    assert!(
+        html.contains("id=\"scope-item\" name=\"scope\" type=\"radio\" value=\"item\" checked"),
+        "503 response must preserve the chosen scope: {html}"
+    );
+    // Choosing whole-vault scope on an item-scoped form must also keep both
+    // radio options with `scope-vault` checked on 503.
+    let res_vault_scope = w
+        .post(FORM, &fields(&[("once", &once), ("scope", "vault")]))
+        .await;
+    assert_eq!(res_vault_scope.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let vault_scope_html = body_text(res_vault_scope).await;
+    assert!(
+        vault_scope_html
+            .contains("id=\"scope-vault\" name=\"scope\" type=\"radio\" value=\"vault\" checked"),
+        "503 response must preserve vault scope on an item-scoped form: {vault_scope_html}"
     );
 
-    // Even when a vault has no allowed recipients (disallowed domain), a full
-    // queue still returns 503 identically so 503 vs 200 cannot leak owner state.
+    // Even when a vault has no allowed recipients (both vault owners and admin
+    // fallback fall outside KEYRING_NOTIFY_ALLOWED_DOMAINS), a full queue still
+    // returns 503 identically so 503 vs 200 cannot leak owner state.
     w.arm.state.vaults.lock().unwrap()[0]["tags"] =
         json!({"keyring-owners": "nobody@blocked.invalid"});
     let res2 = w.post(FORM, &fields(&[("once", &once)])).await;
@@ -754,8 +790,8 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
     w.arm.state.vaults.lock().unwrap()[0]["tags"] =
         json!({"env": "prod", "keyring-owners": "owner@example.com"});
 
-    // Drain the queue: retrying with the same `once` token and same role must
-    // succeed (neither `once` nor the hourly rate limit was consumed).
+    // Drain the queue: retrying with the preserved `once` token and same role
+    // must succeed once.
     acs.state.script.lock().unwrap().clear();
     let start = std::time::Instant::now();
     while notifier.health().queued > 0
@@ -766,4 +802,32 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
     }
     let retry = w.post(FORM, &fields(&[("once", &once)])).await;
     assert_eq!(retry.status(), StatusCode::OK);
+    // Refill the queue and reload/resubmit the already-spent form: it must
+    // report "This form was sent already" (409) instead of a misleading 503.
+    for _ in 0..40 {
+        acs.state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(acs::Answer::Status(503, Some(1)));
+    }
+    let _ = notifier.enqueue(exp("refill1@example.com"));
+    let _ = notifier.enqueue(exp("refill2@example.com"));
+    let reload_while_full = w.post(FORM, &fields(&[("once", &once)])).await;
+    assert_eq!(reload_while_full.status(), StatusCode::CONFLICT);
+    let reload_html = body_text(reload_while_full).await;
+    assert!(
+        reload_html.contains("This form was sent already"),
+        "{reload_html}"
+    );
+    acs.state.script.lock().unwrap().clear();
+    let start = std::time::Instant::now();
+    while notifier.health().queued > 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let duplicate = w
+        .post(FORM, &fields(&[("once", &keyring::audit::new_uuid())]))
+        .await;
+    assert_eq!(duplicate.status(), StatusCode::TOO_MANY_REQUESTS);
 }

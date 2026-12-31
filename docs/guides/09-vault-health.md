@@ -44,7 +44,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 4. Select **Download CSV** for a spreadsheet of the checks.
 
-5. Fix a warning in the Azure portal or with the Azure CLI, or ask whoever owns the vault. For the **Owners** check, see [03 Tags, notes and owners](03-tags-notes-owners.md). Keyring doesn't change vault settings or vault tags. Vault settings, diagnostic settings and Defender checks are read live on every load; secret, certificate and key lists are reused for up to 1 minute, so select **Refresh** to re-read them from Azure right away after making changes in the portal.
+5. Fix a warning in the Azure portal or with the Azure CLI, or ask whoever owns the vault. For the **Owners** check, see [03 Tags, notes and owners](03-tags-notes-owners.md). Keyring doesn't change vault settings or vault tags. Vault settings, diagnostic settings and Defender checks are read live on every load; secret, certificate and key lists are reused for up to 1 minute, so select **Refresh** to re-read them from Azure right away after making changes in the portal. Each signed-in person may run one live refresh at a time across all of their sessions and at most two within 10 seconds for the same view (all vaults or one vault; excess clicks return HTTP 429 so rapid retries cannot throttle Key Vault); if Key Vault throttles a vault anyway, every check that depends on it shows Unknown, never Pass.
 
 ## What Keyring checks
 
@@ -58,7 +58,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 ## What is recorded
 
-Nothing. Vault health writes no audit event.
+Nothing for normal loads. A live refresh refused by the per-user refresh cap writes `request.refused` with `reason_code` `rate_limited`.
 
 ## Troubleshooting
 

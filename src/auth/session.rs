@@ -47,6 +47,17 @@ pub const MAX_SESSIONS: usize = 10_000;
 /// Most concurrent in-flight requests allowed for one signed-in person across
 /// all of their sessions, so one user cannot starve other users or `/healthz`.
 pub const MAX_IN_FLIGHT_PER_USER: usize = 16;
+/// Sliding window for consecutive live Vault health refreshes (`?fresh=1`)
+/// per user and scope (all vaults or one named vault) across all of their
+/// sessions, so rapid or concurrent Refresh clicks cannot flood Key Vault.
+pub const FRESH_HEALTH_WINDOW: Duration = Duration::from_secs(10);
+/// Most live Vault health refreshes (`?fresh=1`) allowed per user for the same
+/// scope within [`FRESH_HEALTH_WINDOW`], with at most one live refresh in
+/// flight per user at a time across all scopes and sessions.
+pub const MAX_FRESH_HEALTH_PER_WINDOW: usize = 2;
+/// Most distinct single-vault scopes tracked per user inside
+/// [`FRESH_HEALTH_WINDOW`] (bounded memory).
+const MAX_FRESH_HEALTH_SCOPES: usize = 128;
 
 /// How long the signed-in person's own permissions at a scope are reused
 /// to grey out buttons before ARM is asked again. See
@@ -313,6 +324,39 @@ type ToldVaults = (u64, Arc<Vec<crate::azure::vaults::Vault>>);
 struct PermissionsCache {
     generation: u64,
     map: HashMap<String, CachedPermissions>,
+}
+
+#[derive(Default)]
+struct FreshHealthState {
+    in_flight: bool,
+    /// Recent refresh timestamps keyed by scope (`""` for all vaults, or
+    /// lower-case vault name for a single-vault view).
+    recent: HashMap<String, VecDeque<Instant>>,
+}
+
+impl FreshHealthState {
+    fn evict_expired(&mut self, now: Instant) {
+        self.recent.retain(|_, q| {
+            while q
+                .front()
+                .is_some_and(|&t| now.saturating_duration_since(t) >= FRESH_HEALTH_WINDOW)
+            {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+    }
+}
+
+/// Releases the per-user live Vault health refresh slot when dropped.
+pub(crate) struct FreshHealthGuard {
+    state: Arc<Mutex<FreshHealthState>>,
+}
+
+impl Drop for FreshHealthGuard {
+    fn drop(&mut self) {
+        lock(&self.state).in_flight = false;
+    }
 }
 
 /// One signed-in session.
@@ -1008,6 +1052,10 @@ struct SessionIndex {
     /// shared across all sessions belonging to the same user and retained until
     /// all permits are returned even if the user signs out and signs back in.
     in_flight: HashMap<OwnerKey, Arc<tokio::sync::Semaphore>>,
+    /// Per-user live Vault health refresh (`?fresh=1`) guard, shared across all
+    /// sessions of the same user and retained across sign-out while active or
+    /// within [`FRESH_HEALTH_WINDOW`].
+    fresh_health: HashMap<OwnerKey, Arc<Mutex<FreshHealthState>>>,
     /// Conservative lower bound on the earliest expiry across all live sessions.
     /// Whenever `now < min_expiry_bound`, no session in `map` can be expired.
     min_expiry_bound: Option<Instant>,
@@ -1024,6 +1072,9 @@ impl SessionIndex {
         self.in_flight
             .entry(owner.clone())
             .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT_PER_USER)));
+        self.fresh_health
+            .entry(owner.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(FreshHealthState::default())));
         self.by_owner.entry(owner).or_default().push(id.clone());
         self.map.insert(id, session);
     }
@@ -1039,6 +1090,13 @@ impl SessionIndex {
                     .is_some_and(|sem| sem.available_permits() == MAX_IN_FLIGHT_PER_USER)
                 {
                     self.in_flight.remove(owner);
+                }
+                if self.fresh_health.get(owner).is_some_and(|fh| {
+                    let mut st = lock(fh);
+                    st.evict_expired(Instant::now());
+                    !st.in_flight && st.recent.is_empty()
+                }) {
+                    self.fresh_health.remove(owner);
                 }
             }
         }
@@ -1090,6 +1148,11 @@ impl SessionIndex {
         });
         self.in_flight.retain(|owner, sem| {
             self.by_owner.contains_key(owner) || sem.available_permits() < MAX_IN_FLIGHT_PER_USER
+        });
+        self.fresh_health.retain(|owner, fh| {
+            let mut st = lock(fh);
+            st.evict_expired(now);
+            self.by_owner.contains_key(owner) || st.in_flight || !st.recent.is_empty()
         });
         self.min_expiry_bound = next_bound;
         gone
@@ -1419,6 +1482,58 @@ impl SessionStore {
 
     pub fn remove(&self, id: &str) -> Option<Arc<Session>> {
         wlock(&self.sessions).remove(id)
+    }
+
+    /// Claim the per-user live Vault health refresh (`?fresh=1`) slot across
+    /// all sessions belonging to `user`. Allows at most one live refresh in
+    /// flight at a time per user across all scopes, and at most
+    /// [`MAX_FRESH_HEALTH_PER_WINDOW`] within [`FRESH_HEALTH_WINDOW`] for the
+    /// same scope (`""` for all vaults, or a vault name). Returns
+    /// `Err(retry_after_secs)` when busy or over the burst limit.
+    pub(crate) fn try_start_fresh_health(
+        &self,
+        user: &User,
+        scope: &str,
+    ) -> Result<FreshHealthGuard, u64> {
+        self.try_start_fresh_health_at(user, scope, Instant::now())
+    }
+
+    pub(crate) fn try_start_fresh_health_at(
+        &self,
+        user: &User,
+        scope: &str,
+        now: Instant,
+    ) -> Result<FreshHealthGuard, u64> {
+        let owner = owner_key(user);
+        let state = {
+            let mut idx = wlock(&self.sessions);
+            Arc::clone(
+                idx.fresh_health
+                    .entry(owner)
+                    .or_insert_with(|| Arc::new(Mutex::new(FreshHealthState::default()))),
+            )
+        };
+        let mut st = lock(&state);
+        if st.in_flight {
+            return Err(5);
+        }
+        st.evict_expired(now);
+        let key = scope.trim().to_ascii_lowercase();
+        if let Some(q) = st.recent.get(&key)
+            && q.len() >= MAX_FRESH_HEALTH_PER_WINDOW
+        {
+            let oldest = q[0];
+            let left = FRESH_HEALTH_WINDOW.saturating_sub(now.saturating_duration_since(oldest));
+            let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+            return Err(secs.max(1));
+        }
+        if !st.recent.contains_key(&key) && st.recent.len() >= MAX_FRESH_HEALTH_SCOPES {
+            return Err(5);
+        }
+        st.in_flight = true;
+        st.recent.entry(key).or_default().push_back(now);
+        drop(st);
+        Ok(FreshHealthGuard { state })
     }
 
     pub fn len(&self) -> usize {
@@ -2200,5 +2315,57 @@ pub(crate) mod tests {
         drop(held);
         store.sweep_at(Instant::now());
         assert!(rlock(&store.sessions).in_flight.is_empty());
+    }
+
+    #[test]
+    fn fresh_health_refresh_limits_concurrency_and_bursts() {
+        let store = SessionStore::default();
+        let id1 = store.create(user(), tokens());
+        let s1 = store.get(&id1).unwrap();
+        let t0 = Instant::now();
+        // First refresh succeeds and holds the per-user in-flight slot.
+        let g1 = store
+            .try_start_fresh_health_at(&s1.user, "kv-a", t0)
+            .expect("first refresh");
+        // A second concurrent session for the same user shares the in-flight cap,
+        // even for a different vault.
+        let id2 = store.create(user(), tokens());
+        let s2 = store.get(&id2).unwrap();
+        assert!(
+            store
+                .try_start_fresh_health_at(&s2.user, "kv-b", t0)
+                .is_err(),
+            "concurrent refresh across sessions of the same user must be rejected"
+        );
+        drop(g1);
+        // Second sequential refresh on the same vault within 10s succeeds (case-insensitive).
+        let g2 = store
+            .try_start_fresh_health_at(&s2.user, "KV-A", t0 + Duration::from_secs(2))
+            .expect("second refresh");
+        drop(g2);
+        // Sequential refreshes of OTHER vaults still succeed while kv-a is cooled down.
+        let g_other = store
+            .try_start_fresh_health_at(&s2.user, "kv-b", t0 + Duration::from_secs(3))
+            .expect("different vault refresh");
+        drop(g_other);
+        // Signing out and signing back in cannot reset kv-a's 10-second burst cap.
+        store.remove(&id1);
+        store.remove(&id2);
+        let id3 = store.create(user(), tokens());
+        let s3 = store.get(&id3).unwrap();
+        let wait = store
+            .try_start_fresh_health_at(&s3.user, "kv-a", t0 + Duration::from_secs(4))
+            .err()
+            .expect("third refresh within window must be rejected across re-login");
+        assert!(wait >= 1 && wait <= FRESH_HEALTH_WINDOW.as_secs());
+        // Once the first refresh ages out of the 10-second window, another succeeds.
+        let g3 = store
+            .try_start_fresh_health_at(&s3.user, "kv-a", t0 + FRESH_HEALTH_WINDOW)
+            .expect("refresh after window elapsed");
+        drop(g3);
+        // Removing all sessions and sweeping after the window expires reaps the entry.
+        store.remove(&id3);
+        store.sweep_at(t0 + FRESH_HEALTH_WINDOW * 2);
+        assert!(rlock(&store.sessions).fresh_health.is_empty());
     }
 }

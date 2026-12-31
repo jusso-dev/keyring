@@ -8,6 +8,9 @@
 <p class="page-desc">Keyring emails your request to the owners of {{ vault }}, as named in the vault's <span class="mono">keyring-owners</span> tag, or to Keyring's admins when it names nobody. You get a copy.</p>
 {% call ui::about() %}<p>{% if shell.sharing %}Keyring keeps no request: an owner grants the role in the Azure portal, or shares one secret with you from Keyring.{% else %}Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal.{% endif %}</p>{% endcall %}
 </div>
+{% if let Some(msg) = queue_error %}
+<div class="notice notice-warn" role="alert"><p><strong>Keyring couldn't send your request right now.</strong> {{ msg }} Your reason and ticket are still below; try sending again in a moment, or <a href="{{ back }}">go back</a>.</p></div>
+{% endif %}
 {% call ui::error_summary(errors) %}{% endcall %}
 <form method="post" action="{{ action }}" class="stacked" novalidate>
   <input type="hidden" name="csrf" value="{{ shell.csrf() }}">

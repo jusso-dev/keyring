@@ -35,9 +35,10 @@ use crate::azure::authz::is_guid;
 use crate::notify::access::{self, Request, SentTo, Taken};
 use crate::notify::{Address, ItemKind, Notification, NotifyType};
 use crate::routes::assets::render;
-use crate::routes::error::{Halt, NextStep, PageError, PageResult, Problem};
-use crate::routes::forms::{FieldErrors, once_id, spend_once};
+use crate::routes::error::{Halt, PageError, PageResult, Problem};
+use crate::routes::forms::{FieldErrors, once_id, sent_already, spend_once};
 use crate::routes::pim::{OFFERED_NEEDS, is_offered_role, offered_name, role_for, safe_back};
+use crate::routes::secrets::reveal::no_store;
 use crate::routes::shell::{Section, Shell};
 use crate::routes::vault_ctx::{self, check_csrf, is_valid_object_name, vault_path};
 
@@ -193,6 +194,7 @@ struct FormPage {
     reason: String,
     ticket: String,
     errors: FieldErrors,
+    queue_error: Option<&'static str>,
 }
 
 #[derive(Template)]
@@ -323,6 +325,7 @@ pub(super) async fn form(
             ..RequestForm::default()
         },
         FieldErrors::new(),
+        None,
     ))
 }
 
@@ -342,6 +345,7 @@ fn form_url(vault: &str, n: &Named, back: &str) -> String {
 }
 
 /// The form, with what was `typed` into it.
+#[allow(clippy::too_many_arguments)]
 fn form_page(
     shell: Shell,
     vault: String,
@@ -350,8 +354,11 @@ fn form_page(
     whole_vault: bool,
     typed: RequestForm,
     errors: FieldErrors,
+    queue_error: Option<&'static str>,
 ) -> Response {
-    let status = if errors.is_empty() {
+    let status = if queue_error.is_some() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if errors.is_empty() {
         StatusCode::OK
     } else {
         StatusCode::UNPROCESSABLE_ENTITY
@@ -369,8 +376,9 @@ fn form_page(
         reason: crate::reason::typed(&typed.reason, crate::reason::MAX_REASON_CHARS),
         ticket: crate::reason::typed(&typed.ticket, crate::reason::MAX_TICKET_CHARS),
         errors,
+        queue_error,
     };
-    (status, render(&page)).into_response()
+    no_store((status, render(&page)).into_response())
 }
 
 pub(super) async fn send(
@@ -462,13 +470,19 @@ pub(super) async fn send(
                     ..form
                 },
                 errors,
+                None,
             ));
         }
     };
     crate::audit::note_access_request(n.role, None, kind, Some(&given));
 
-    let retry = form_url(&vault, &n, &back);
-    let queue_busy = |shell, why: crate::notify::sender::QueueUnavailable| -> Halt {
+    let queue_busy = |shell,
+                      vault: String,
+                      mut n: Named,
+                      back: String,
+                      form: RequestForm,
+                      why: crate::notify::sender::QueueUnavailable|
+     -> Response {
         let (code, message) = match why {
             crate::notify::sender::QueueUnavailable::Full => (
                 "queue_full",
@@ -480,27 +494,37 @@ pub(super) async fn send(
             ),
         };
         crate::audit::end(AuditOutcome::Failed, code);
-        PageError::new(
+        if !for_item && shown_item {
+            n.item = named(&form.role, &form.kind, &form.name).and_then(|x| x.item);
+        }
+        form_page(
             shell,
-            Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Keyring couldn't send your request right now",
-                message,
-            )
-            .returning_to(&retry)
-            .with_also(NextStep::Go {
-                url: back.clone(),
-                label: "Back",
-            }),
+            vault,
+            &n,
+            back,
+            !for_item,
+            RequestForm {
+                once: once_id(&session, &form.once),
+                ..form
+            },
+            FieldErrors::new(),
+            Some(message),
         )
-        .into()
     };
+
+    // If this form was already submitted and accepted, always report that
+    // before checking global queue availability so a reload/Back while the
+    // queue is full never returns a misleading 503 or mints a fresh `once` ID.
+    let mine = vault_path(&vault, "/my-access");
+    if is_guid(&form.once) && session.0.form_is_spent(&form.once) {
+        return Err(sent_already(shell, (&mine, "Open My access")));
+    }
 
     // Check global queue availability BEFORE consuming the hourly limit or
     // reading vault owners/per-recipient limits so 503 vs 200 can never act
     // as an owner-existence or owner-rate-limit oracle.
     if let Some(why) = notifier.queue_unavailable() {
-        return Err(queue_busy(shell, why));
+        return Ok(queue_busy(shell, vault, n, back, form, why));
     }
 
     // One request per person, vault and role an hour.
@@ -535,7 +559,6 @@ pub(super) async fn send(
     }
 
     // An hour later the limit is no help: the same form would ask again.
-    let mine = vault_path(&vault, "/my-access");
     let shell = spend_once(&session, &form.once, shell, (&mine, "Open My access"))
         .inspect_err(|_| state.access_requests.release(&key))?;
 
@@ -638,7 +661,7 @@ pub(super) async fn send(
     if let Some(why) = notifier.queue_unavailable() {
         state.access_requests.release(&key);
         session.0.release_form(&form.once);
-        return Err(queue_busy(shell, why));
+        return Ok(queue_busy(shell, vault, n, back, form, why));
     }
     let queued = notifier.enqueue(Notification {
         kind: NotifyType::AccessRequests,
@@ -664,16 +687,24 @@ pub(super) async fn send(
         crate::notify::Enqueued::QueueFull => {
             state.access_requests.release(&key);
             session.0.release_form(&form.once);
-            return Err(queue_busy(
+            return Ok(queue_busy(
                 shell,
+                vault,
+                n,
+                back,
+                form,
                 crate::notify::sender::QueueUnavailable::Full,
             ));
         }
         crate::notify::Enqueued::ShuttingDown => {
             state.access_requests.release(&key);
             session.0.release_form(&form.once);
-            return Err(queue_busy(
+            return Ok(queue_busy(
                 shell,
+                vault,
+                n,
+                back,
+                form,
                 crate::notify::sender::QueueUnavailable::Closed,
             ));
         }

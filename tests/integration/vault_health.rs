@@ -670,6 +670,71 @@ async fn refresh_bypasses_cached_item_list_after_portal_fix() {
         !csv_after_revoke.contains("Secret expiry,Pass"),
         "failed refresh must not leave stale Pass cache behind: {csv_after_revoke}"
     );
+    // Rapid consecutive `?fresh=1` beyond the per-session burst cap (2 per 10s)
+    // is refused with 429 + Retry-After before hitting Key Vault again.
+    let burst = w.get("/vault-health?fresh=1").await;
+    assert_eq!(burst.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(burst.headers().contains_key("retry-after"));
+    let burst_html = body_text(burst).await;
+    assert!(
+        burst_html.contains("Wait a moment before refreshing again"),
+        "{burst_html}"
+    );
+    assert!(
+        burst_html.contains("href=\"/vault-health\""),
+        "429 page should link back to the normal Vault health URL: {burst_html}"
+    );
+}
+
+/// Concurrent `?fresh=1` requests from the same session are limited to one live
+/// refresh at a time so one user hammering Refresh cannot flood Key Vault, and
+/// a Key Vault 429 always renders Unknown, never Pass.
+#[tokio::test]
+async fn refresh_limits_concurrent_bursts_and_throttled_vault_shows_unknown() {
+    let slow = std::sync::Arc::new(support::keyvault::KvState::default());
+    slow.put("db-password", "x");
+    *slow.delay.lock().unwrap() = std::time::Duration::from_millis(250);
+    let w = support::world_of_vaults(
+        vec![("kv-slow", slow.clone())],
+        keyring::azure::fanout::Limits::STANDARD,
+    )
+    .await;
+    *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-slow")];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+
+    let (r1, r2, r3) = tokio::join!(
+        w.get("/vault-health?vault=kv-slow&fresh=1"),
+        w.get("/vault-health?vault=kv-slow&fresh=1"),
+        w.get("/vault-health?vault=kv-slow&fresh=1"),
+    );
+    let statuses = [r1.status(), r2.status(), r3.status()];
+    assert_eq!(
+        statuses.iter().filter(|&&s| s == StatusCode::OK).count(),
+        1,
+        "only one concurrent live refresh may run per session: {statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|&&s| s == StatusCode::TOO_MANY_REQUESTS)
+            .count(),
+        2,
+        "excess concurrent refreshes must fail fast with 429: {statuses:?}"
+    );
+
+    // When Key Vault returns 429, every Key Vault check renders Unknown, never Pass.
+    *slow.delay.lock().unwrap() = std::time::Duration::ZERO;
+    *slow.fail.lock().unwrap() = Some((429, "Throttled"));
+    let (status, html) = page(&w, "/vault-health?vault=kv-slow&fresh=1").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = row_statuses(&html, "kv-slow");
+    for idx in [6, 7, 8, 10, 11] {
+        assert_eq!(
+            row[idx], "Unknown",
+            "throttled Key Vault check {idx} must be Unknown, never Pass: {row:?}"
+        );
+    }
+    assert!(html.contains("Azure was throttling requests"), "{html}");
 }
 
 /// A vault whose lists take too long still has an answer about its audit logs,

@@ -348,12 +348,30 @@ struct Loaded {
     per_item_checks: bool,
 }
 
+enum LoadError {
+    Azure(AzureError),
+    RefreshBusy(u64),
+}
+
 async fn load(
     state: &AppState,
     session: &CurrentSession,
     filter: &HealthFilter,
-) -> Result<Loaded, AzureError> {
-    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url).await?;
+) -> Result<Loaded, LoadError> {
+    let fresh = filter.is_fresh();
+    let _fresh_guard = if fresh {
+        Some(
+            state
+                .sessions
+                .try_start_fresh_health(&session.0.user, &filter.vault)
+                .map_err(LoadError::RefreshBusy)?,
+        )
+    } else {
+        None
+    };
+    let all = vaults::list_vaults(&state.azure, &session.0, &state.config.management_url)
+        .await
+        .map_err(LoadError::Azure)?;
     // Vault names are unique across Azure; keep the first of any repeat.
     let mut by_name: HashMap<String, Vault> = HashMap::new();
     for v in all {
@@ -380,7 +398,6 @@ async fn load(
         .map(|n| (n.clone(), by_name[n].id.clone()))
         .collect();
     let thresholds = state.config.thresholds();
-    let fresh = filter.is_fresh();
     // Drop stale cached item lists for all wanted vaults once BEFORE the
     // fan-out starts so a partial failure, 403, or timeout on refresh never
     // leaves pre-refresh cached data behind for subsequent loads or CSVs,
@@ -597,6 +614,33 @@ fn refresh_url(filter: &HealthFilter) -> String {
     }
 }
 
+fn normal_url(filter: &HealthFilter) -> String {
+    if filter.vault.is_empty() {
+        "/vault-health".to_owned()
+    } else {
+        format!(
+            "/vault-health?vault={}",
+            crate::auth::return_to::encode(&filter.vault)
+        )
+    }
+}
+
+fn refresh_busy(shell: Shell, filter: &HealthFilter, wait: u64) -> axum::response::Response {
+    crate::audit::set_action(crate::audit::Action::RequestRefused);
+    crate::audit::refuse(crate::audit::Refusal::RateLimited);
+    let problem = Problem::new(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        "Wait a moment before refreshing again",
+        "Vault health is already refreshing, or was refreshed a moment ago. Wait a few seconds before asking Azure again, or open the page without refreshing.",
+    )
+    .leading_to(&normal_url(filter), "Open Vault health");
+    let mut res = PageError::new(shell, problem).into_response();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&wait.to_string()) {
+        res.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+    }
+    res
+}
+
 pub(super) async fn page(
     State(state): State<AppState>,
     session: CurrentSession,
@@ -606,7 +650,8 @@ pub(super) async fn page(
     let shell = shell.at(Section::Health);
     let loaded = match load(&state, &session, &filter).await {
         Ok(l) => l,
-        Err(e) => {
+        Err(LoadError::RefreshBusy(wait)) => return Ok(refresh_busy(shell, &filter, wait)),
+        Err(LoadError::Azure(e)) => {
             return Err(PageError::new(
                 shell,
                 Problem::from_azure(&e, Need::ListVaults).returning_to("/vault-health"),
@@ -647,7 +692,10 @@ pub(super) async fn csv(
 ) -> PageResult {
     let loaded = match load(&state, &session, &filter).await {
         Ok(l) => l,
-        Err(e) => {
+        Err(LoadError::RefreshBusy(wait)) => {
+            return Ok(refresh_busy(shell.at(Section::Health), &filter, wait));
+        }
+        Err(LoadError::Azure(e)) => {
             return Err(PageError::new(
                 shell.at(Section::Health),
                 Problem::from_azure(&e, Need::ListVaults),
