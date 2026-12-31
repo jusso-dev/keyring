@@ -1630,10 +1630,12 @@ async fn values_never_reach_the_logs() {
     let _ = support::body_text(res).await;
     {
         let start = std::time::Instant::now();
-        while aacs.state.attempts().len() < 2 {
+        // Each role request sends one owner email and one requester copy.
+        // The first two deliveries can both belong to the same request.
+        while aacs.state.attempts().len() < 4 {
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(5),
-                "two access request emails"
+                "two access request emails and their requester copies"
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
