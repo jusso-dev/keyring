@@ -10,6 +10,7 @@
   --color-surface: oklch(100% 0 0);
   --color-rule: oklch(92% 0.006 262);
   --color-rule-strong: oklch(63% 0.012 262);
+  --color-field-edge: oklch(61% 0.012 262);
   /* Text */
   --color-ink: oklch(19% 0.005 265);
   --color-ink-2: oklch(45% 0.012 265);
@@ -271,7 +272,6 @@ small, .small { font-size: var(--text-caption); line-height: var(--lh-caption); 
   width: 100%;
   min-width: 0;
   padding-left: 2.125rem;
-  border: 0;
   background: var(--color-chrome-2);
   color: var(--color-chrome-ink);
   border-radius: var(--radius);
@@ -817,7 +817,7 @@ textarea {
   max-width: 32rem;
   min-height: var(--control-h);
   padding: var(--space-field) var(--space-xs);
-  border: 1px solid var(--color-rule-strong);
+  border: 1px solid var(--color-field-edge);
   border-radius: var(--radius-field);
   background: var(--color-surface);
   color: var(--color-ink);
@@ -834,10 +834,21 @@ input[type="file"] { padding: var(--space-3xs) var(--space-2xs); }
 input.mono, textarea.mono { font-family: var(--font-mono); font-size: var(--text-mono); line-height: var(--lh-mono); }
 input[type="checkbox"],
 input[type="radio"] { accent-color: var(--color-accent); width: 1rem; height: 1rem; margin: 0; }
+/* Keep the browser's native marks, keyboard focus and high contrast controls. */
+@media (forced-colors: none) {
+  input[type="checkbox"]:not(:checked):not(:indeterminate),
+  input[type="radio"]:not(:checked) {
+    appearance: none;
+    border: 1px solid var(--color-field-edge);
+    border-radius: var(--radius-sm);
+  }
+  input[type="radio"]:not(:checked) { border-radius: 50%; }
+}
 input:disabled,
 select:disabled,
 textarea:disabled,
-button[disabled] { cursor: not-allowed; background: var(--color-paper-2); color: var(--color-ink-2); border-color: var(--color-rule); }
+button[disabled] { cursor: not-allowed; background: var(--color-paper-2); color: var(--color-ink-2); }
+button[disabled] { border-color: var(--color-rule); }
 button[disabled]:hover { background: var(--color-paper-2); color: var(--color-ink-2); border-color: var(--color-rule); }
 button.button-secondary[disabled]:hover { background: var(--color-surface); border-color: var(--color-rule-strong); }
 button.button-danger[disabled],
@@ -931,7 +942,6 @@ a.button-danger:hover {
 }
 .filter-search input[type="search"] {
   max-width: none;
-  border: 0;
   padding-left: 2.25rem;
   background: var(--color-paper-2);
 }
@@ -1761,7 +1771,8 @@ select {
 }
 @media (forced-colors: active) {
   select { appearance: auto; background-image: none; }
-  .filter-more > summary, .filter-search input[type="search"], .site-search input[type="search"] { border: 1px solid CanvasText; }
+  .filter-more > summary { border: 1px solid CanvasText; }
+  input, select, textarea { border-color: CanvasText; }
 }
 @media (max-width: 62rem) {
   .layout { grid-template-columns: minmax(0, 1fr); align-content: start; }

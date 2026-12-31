@@ -161,7 +161,7 @@ fn every_contrast_ratio_is_as_stated_and_enough() {
             checked += 1;
         }
     }
-    assert!(checked >= 70, "only {checked} pairs read");
+    assert!(checked >= 76, "only {checked} pairs read");
 }
 
 /// The stylesheet without its comments.
@@ -412,6 +412,30 @@ fn common_controls_and_statuses_keep_their_shape() {
                 .any(|(s, p, v)| s == selector && p == property && v == expected),
             "{selector} needs {property} {expected}"
         );
+    }
+    // The global and list searches used to cancel the common field border.
+    for field in [
+        r#"input[type="search"]"#,
+        r#"input[type="text"]"#,
+        "select",
+        "textarea",
+    ] {
+        assert!(
+            all.iter().any(|(selector, property, value)| {
+                selector.split(", ").any(|s| s == field)
+                    && property == "border"
+                    && value == "1px solid var(--color-field-edge)"
+            }),
+            "{field} needs the common field border"
+        );
+    }
+    for (selector, property, value) in &all {
+        if selector.contains(r#"input[type="search"]"#) && property.starts_with("border") {
+            assert!(
+                !matches!(value.as_str(), "0" | "none" | "transparent"),
+                "{selector} removes the search border"
+            );
+        }
     }
     for name in tokens().keys() {
         assert!(

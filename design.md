@@ -30,6 +30,7 @@ decorative gradient. Select arrows use two small strokes.
 | `--color-surface` | `oklch(100% 0 0)` | `#ffffff` | Surface |
 | `--color-rule` | `oklch(92% 0.006 262)` | `#e2e5e9` | Rule |
 | `--color-rule-strong` | `oklch(63% 0.012 262)` | `#858991` | Rule strong |
+| `--color-field-edge` | `oklch(61% 0.012 262)` | `#7f838b` | Input boundary |
 | `--color-ink` | `oklch(19% 0.005 265)` | `#131416` | Ink |
 | `--color-ink-2` | `oklch(45% 0.012 265)` | `#52555c` | Ink 2 |
 | `--color-accent` | `oklch(48% 0.19 258)` | `#0056c5` | Accent |
@@ -79,6 +80,7 @@ Text needs 4.5 to 1 or better. Focus and meaningful graphical boundaries need
 | danger | danger-tint / surface / paper | 5.95 / 6.63 / 6.63 | Errors |
 | chrome-ink / chrome-muted / chrome-link | chrome / chrome-2 | 18.43 / 16.59 / 7.47 / 6.72 / 6.69 / 6.03 | Header and global search |
 | rail-ink / rail-muted / rail-accent | rail / rail-end / rail-hover / rail-active | 17.69 / 17.26 / 16.35 / 14.96 / 7.17 / 6.99 / 6.62 / 6.06 / 17.69 / 17.26 / 16.35 / 14.96 | Navigation |
+| field-edge | paper / surface / paper-2 / chrome / chrome-2 / rail-active | 3.80 / 3.80 / 3.42 / 3.80 / 3.42 / 3.09 | Input edges including search and hover (3:1) |
 | rule-strong / focus | surface / paper / paper-2 | 3.51 / 3.51 / 3.16 / 6.69 / 6.69 / 6.03 | Controls and focus (3:1) |
 | ink-2 / accent | rail-active | 6.06 / 5.43 | Search hover text and focus |
 | chrome-focus | chrome / chrome-2 / rail / rail-end / rail-active / rail-hover | 6.69 / 6.03 / 6.42 / 6.27 / 5.43 / 5.94 | Header and rail focus (3:1) |
@@ -100,8 +102,11 @@ Give one primary action a solid fill. Use text and an icon for adjacent commands
 Use a soft fill for the current tab or view. Respect disabled and permission
 states. Keep warnings visible before destructive actions.
 
-Search sits on a filled surface at least 12 rem wide when space allows.
-Keep its accessible label.
+Give text fields, search, selects and text areas a 1 px field-edge border,
+including disabled fields. Keep the same edge on unchecked boxes and radios.
+Keep the native check mark, the separate focus ring and system colours in
+forced-colour mode. All six report themes use the same field colours.
+Search keeps its fill, accessible label and 12 rem minimum where space allows.
 Only search fields may use a placeholder. Keep common choices beside search.
 Filter opens the remaining fields in the same GET form. Its count and removal
 links describe the applied secondary filters. Removing one preserves the other
@@ -643,6 +648,7 @@ they are.
   --color-surface: oklch(100% 0 0);
   --color-rule: oklch(92% 0.006 262);
   --color-rule-strong: oklch(63% 0.012 262);
+  --color-field-edge: oklch(61% 0.012 262);
   /* Text */
   --color-ink: oklch(19% 0.005 265);
   --color-ink-2: oklch(45% 0.012 265);
