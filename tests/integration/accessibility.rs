@@ -685,6 +685,26 @@ fn stylesheet_hides_revealed_values_in_print() {
     assert!(print.contains("[data-secret-value] { visibility: hidden; }"));
 }
 
+#[tokio::test]
+async fn review_and_comparison_pages_date_their_printable_content() {
+    use keyring::azure::secrets::now_ts;
+    use keyring::dates::format_datetime;
+
+    let w = support::world().await;
+    for path in ["/v/kv-test/access/review", "/environments"] {
+        let before = now_ts();
+        let (status, html) = w.page(path).await;
+        assert_eq!(status, StatusCode::OK);
+        let after = now_ts();
+        assert!(
+            [before, after]
+                .iter()
+                .any(|&ts| html.contains(&format!("Page generated {}", format_datetime(ts)))),
+            "{path} lacks a current UTC timestamp"
+        );
+    }
+}
+
 /// A list on paper can't be scrolled or opened, so nothing in it is cut off
 /// or left out, and it says what it was filtered by.
 #[test]

@@ -949,6 +949,7 @@ fn notes(r: &Report) -> Vec<String> {
 #[template(path = "access_review.html")]
 struct ReviewPage {
     shell: Shell,
+    generated_utc: String,
     vault: String,
     /// With one page of the rows: a vault of thousands is a page of
     /// megabytes otherwise. The CSV has them all.
@@ -978,6 +979,7 @@ pub(super) async fn page(
     });
     report.rows = rows;
     Ok(render(&ReviewPage {
+        generated_utc: dates::format_datetime(now_ts()),
         total,
         pager,
         csv_url: vault_ctx::vault_path(&vault, "/access/review.csv"),

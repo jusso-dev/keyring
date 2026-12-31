@@ -4,7 +4,7 @@
 <body style="margin:0;padding:24px;background:#ffffff;color:#131416;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:20px">
 <div style="max-width:40rem;background:#ffffff;border:1px solid #e2e5e9;padding:24px">
 <h1 style="margin:0 0 12px;font-size:20px;line-height:28px;font-weight:600">{{ n.heading }}</h1>
-{% for l in n.lines %}<p style="margin:0 0 12px">{{ l }}</p>
+{% for l in n.lines %}<p style="margin:0 0 12px;overflow-wrap:anywhere">{{ l }}</p>
 {% endfor %}
 {%- if let Some(n_max) = last_of %}<p style="margin:0 0 12px;font-weight:600">This may be the last of these emails you get for up to an hour: Keyring sends one address at most {{ n_max }} email{% if *n_max != 1 %}s{% endif %} of this kind in that time. {% if kind == "expiry" %}You may hear of other items later or not at all: the Expiry page in Keyring has them all now.{% elif kind == "health" %}Keyring's own log has whatever comes after this one.{% else %}If more happens, it is only in the audit log.{% endif %}</p>
 {% endif %}
@@ -23,7 +23,7 @@
 <p style="margin:0 0 4px;font-weight:600">Items changed</p>
 <ul style="margin:0 0 16px">
 {%- for i in n.items %}
-<li>{{ i }}</li>
+<li style="overflow-wrap:anywhere">{{ i }}</li>
 {%- endfor %}
 </ul>
 {%- if n.more > 0 %}<p style="margin:0 0 16px">and {{ n.more }} more</p>{% endif %}

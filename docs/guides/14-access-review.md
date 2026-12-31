@@ -33,6 +33,10 @@ The report reads as you. With fewer roles it still opens, and says what it could
 
 6. Select **Download CSV** to keep a copy with the review record. It has every item, whichever page you are on. The file is named `keyring-access-review-<vault>-<date>.csv`, and has the vault, the notify list, days since the value changed, and a complete **Who has access** column for each row, up to 50 entries (past that it says how many more, and the vault's **Access** CSV has them all). Anything Keyring couldn't read is a `NOT READ` row at the end. When Keyring found the vault's Log Analytics workspace, the last row, `LOOKED AT`, says which logs "Used by" comes from and what they can't show. Or print the page, to paper or a PDF: every column and name on the page you are on is printed whole.
 
+   For a meeting, check **Page generated** under the title. It records the UTC time Keyring made this page. The latest logged read can be much earlier. Reload before printing if the page has been open for a while. Keep the page number and coverage warnings with the copy.
+
+   ![Access review showing the page time and log coverage.](../images/guides/14-access-review.png)
+
 7. Ask the vault's owners to confirm each assignment and each item, and have whoever looks after Azure roles remove what isn't needed. Keyring doesn't change role assignments.
 
 8. For anyone whose access you question, run **Activity by one person** (on the vault's **Audit** page, select **Reports across every vault**) to see what they actually did, in every vault you can see.

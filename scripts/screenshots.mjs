@@ -111,6 +111,7 @@ if (guides) {
   await shot(page, "07-bulk-review", 900);
   await visit(page, `${vault}/access`, "10-access", 900);
   await visit(page, `${vault}/my-access`, "10-my-access", 900);
+  await visit(page, `${vault}/access/review`, "14-access-review", 820);
   await visit(page, "/environments?group=payments", "17-environments", 950);
   await visit(
     page,

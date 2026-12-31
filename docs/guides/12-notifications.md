@@ -32,6 +32,10 @@ Who gets it: the addresses whoever runs Keyring set for that vault's event subsc
 
 Repeats: one email per item, version and event in 24 hours.
 
+Long names wrap in the message and in lists of changed items. The name and link stay intact. If your mail app cuts off the message, switch to plain text. Check **Vault**, **Item**, **Version** and the UTC deadline before acting. **Open it in Keyring** opens the current item, which may have changed since the warning. Compare versions before replacing anything.
+
+![Expiry notice with a long secret name wrapping on a phone.](../images/guides/12-expiry-phone.png)
+
 ### Health (to the admins only)
 
 Subject: `[Keyring] Health`.

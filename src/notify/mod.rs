@@ -728,6 +728,30 @@ mod tests {
     }
 
     #[test]
+    fn long_names_can_wrap_in_notice_paragraphs_and_lists() {
+        let name = "a".repeat(127);
+        let mut notice = Notice::new("Items changed").line(&name);
+        notice.items.push(name.clone());
+        let mail = notice
+            .render(&EmailContext {
+                kind: NotifyType::Destructive,
+                item: None,
+                link: None,
+                last_of: None,
+            })
+            .unwrap();
+        // Allow line breaks in the content, without splitting short table
+        // labels or inserting characters that would be copied with the name.
+        for tag in ["p", "li"] {
+            let end = format!(">{name}</{tag}>");
+            let (before, _) = mail.html.split_once(&end).unwrap();
+            let (_, element) = before.rsplit_once('<').unwrap();
+            assert!(element.starts_with(tag) && element.contains("overflow-wrap:anywhere"));
+        }
+        assert_eq!(mail.text.matches(&name).count(), 2);
+    }
+
+    #[test]
     fn the_notice_cleans_text_and_escapes_html() {
         let item = ItemRef::new("kv-test", ItemKind::Certificate, "web-tls").unwrap();
         let link = item.link("https://keyring.example.com");

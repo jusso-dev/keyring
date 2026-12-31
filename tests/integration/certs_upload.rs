@@ -832,6 +832,10 @@ async fn import_409_for_a_request_in_progress_leads_to_it() {
     };
     ask("inProgress");
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(html.contains("Key Vault takes no upload while a request is under way"));
+    assert!(html.contains("href=\"/v/kv-test/certificates/web-tls\">Check the request</a>"));
+    assert!(html.contains("Current thumbprint"));
+    assert!(!html.contains("only a request so far"));
     let id = hidden_value(&html, "upload_id").unwrap();
     let confirm = "/v/kv-test/certificates/-/upload/confirm";
     let res = w.post(confirm, &[("upload_id", &id)]).await;
@@ -856,6 +860,7 @@ async fn import_409_for_a_request_in_progress_leads_to_it() {
         "Conflict",
     ));
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert!(!html.contains("Check the request"));
     let id = hidden_value(&html, "upload_id").unwrap();
     let res = w.post(confirm, &[("upload_id", &id)]).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
@@ -871,6 +876,19 @@ async fn import_409_for_a_request_in_progress_leads_to_it() {
     let id = hidden_value(&html, "upload_id").unwrap();
     let res = w.post(confirm, &[("upload_id", &id)]).await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn upload_preview_does_not_guess_when_the_request_cannot_be_read() {
+    let w = support::world().await;
+    w.kv.state.add_cert("web-tls", true, "x");
+    *w.kv.state.fail_path.lock().unwrap() = Some("/pending".into());
+    *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
+    let (status, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Keyring couldn't check for a pending request"));
+    assert!(html.contains("Current thumbprint"));
+    assert!(!html.contains("only a request so far"));
 }
 
 #[tokio::test]

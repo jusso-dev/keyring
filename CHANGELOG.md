@@ -9,6 +9,8 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ## [Unreleased]
 
 ### In short
+- **Certificate renewal.** [Check the request](docs/guides/04-certificates.md#upload-a-certificate) from the upload preview. Keyring now checks for pending renewals even when an older version is current. This adds one pending-operation read when previewing an existing certificate. Confirmation still depends on Key Vault.
+- **Meeting copies and email.** [Access review](docs/guides/14-access-review.md) and [Environments](docs/guides/17-environments.md) show when each page was generated in UTC, including in print. Long names wrap in [notification emails](docs/guides/12-notifications.md) on narrow screens. No change to CSV formats, links, permissions or settings.
 - **Review bulk changes.** Before confirming an owner, notify list or description on secrets, certificates or keys, check the proposed value above the table. [Review and correct a bulk change](docs/guides/07-bulk-and-import.md#change-many-at-once). No new permissions, settings or migration steps.
 - **Keyboard and filter fixes.** Apply now accepts days pasted with surrounding spaces. Invalid days reopen Filter and receive focus, even if the panel was closed. An incomplete audit date is flagged on the closed panel. Removing a chip returns focus to Filter. Form validation summaries take focus with scripts off. Existing bookmarks work. No settings, permissions or data migration change. [First-install checks](docs/deploy.md#6-check-it) now start on Home and distinguish finding a vault from reading its contents.
 - **Web layout.** Search and common filters share a row. Open **Filter** for additional choices and remove applied filters individually. Create and edit forms keep help and errors with their fields. Lists share one table style, and Home emphasises the security score. Geist and Inter ship with Keyring. Existing links, permissions and content security policy stay the same.
@@ -23,6 +25,10 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 - **New:** virtual machine and confidential VM templates, Terraform for each way to host Keyring, **Defender alerts**, and three more **Vault health** checks.
 
 ### Upgrading from 1.0.0
+Keep the current parameter file and its matching template with the old image digest. Follow the [upgrade and rollback procedure](docs/admin/admin-sops.md#12-upgrade-and-roll-back-keyring). Tell users to finish previews, then sign in again after the restart. Existing bookmarks still work at the same base URL. Home now emphasises the security score and **Filter** holds the extra search options.
+
+Three new settings affect upgrades. Leave `KEYRING_WRITE_LOCK_ACCOUNT` unset for a single copy unless you need shared claims. Set it before adding a second copy. `KEYRING_MANAGED_IDENTITY_MODE` defaults to `platform` on App Service and Container Apps. Use `imds` with a managed identity on an Azure VM. `KEYRING_EXPIRY_WARN_DAYS` defaults to 30 (1–365). It changes warning thresholds, while the dated buckets on Expiry stay fixed.
+
 Do these as you deploy the new image. Each is explained under the headings below.
 
 - **App Service and Container Apps: say who can reach Keyring**, or the templates stop. Make it private, or list your own ranges in `allowedIpRanges`. An existing Container Apps environment can't be moved into a subnet or made internal, so making that one private means a new environment and a new address: docs/deploy.md, "Internal Container Apps".

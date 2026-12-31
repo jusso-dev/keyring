@@ -194,8 +194,8 @@ fn replaced(
 pub(crate) struct ExistingCert {
     /// It has no certificate: it was only asked for.
     pub unissued: bool,
-    /// That request may still be under way.
-    pub under_way: bool,
+    /// A first issue or renewal is under way. None if the check failed.
+    pub pending: Option<bool>,
     /// What the file's owner, description and tags take the place of.
     pub replaced: Vec<(String, String)>,
     pub enabled: bool,
@@ -765,15 +765,16 @@ pub(crate) async fn preview(
             let now = now_ts();
             let cur = b.tags.clone().unwrap_or_default();
             after = Some(merged(&cur, &tags));
-            let under_way = b.unissued()
-                && match api(&state, &session, &vault).pending(&p.name).await {
-                    Ok(op) => op.is_some_and(|op| !op.terminal()),
-                    Err(_) => true,
-                };
+            // A renewal can be pending while the old version is still current.
+            let pending = api(&state, &session, &vault)
+                .pending(&p.name)
+                .await
+                .ok()
+                .map(|op| op.is_some_and(|op| !op.terminal()));
             (
                 Some(ExistingCert {
                     unissued: b.unissued(),
-                    under_way,
+                    pending,
                     replaced: replaced(&cur, &tags),
                     enabled: b.attributes.is_enabled(),
                     subject: b

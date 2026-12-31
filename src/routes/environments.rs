@@ -296,6 +296,7 @@ struct VaultPick {
 #[template(path = "environments/index.html")]
 struct MatrixPage {
     shell: Shell,
+    generated_utc: String,
     groups: Vec<GroupTab>,
     vault_picks: Vec<VaultPick>,
     columns: Vec<MatrixColumn>,
@@ -544,6 +545,7 @@ pub(super) async fn page(
     let (no_group, not_visible) = (left_out(NO_GROUP).pop(), left_out(NOT_VISIBLE));
     let past_the_cap = left_out(PAST_THE_CAP);
     Ok(render(&MatrixPage {
+        generated_utc: dates::format_datetime(now_ts()),
         shell,
         groups,
         vault_picks,

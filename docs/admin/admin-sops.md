@@ -581,6 +581,7 @@ Keyring is stateless and writes no schema migrations to user vaults, so rolling 
 **Verification.**
 
 - `/healthz` says `ok`; sign in and open a vault.
+- Reopen a saved item link with the same account. Check one known setting on the running site, such as a required owner on **Edit details**, without submitting a change. Compare the effective settings with the saved parameters if anything differs. The [upgrade notes](../../CHANGELOG.md#upgrading-from-100) list the new defaults and the settings 1.0.0 ignores.
 - The running image's `org.opencontainers.image.revision` label is the commit you expected.
 - Check `/healthz/audit` and `/healthz/notify` on each copy. An intentionally unused service returns only `status=off`. Unexpectedly off means check the deployed settings. For an enabled service expect `status=ok` and confirm delivery using SOP 5 or 7. `failed_attempts` counts failures since the process started and can stay nonzero after recovery. Investigate increases or a 503 response with SOP 11.
 

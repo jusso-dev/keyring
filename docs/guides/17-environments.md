@@ -35,6 +35,8 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 4. Use **Search** or open **Filter** for **Tag** and **Owned by me**, then select **Apply** (or **Clear** to reset). A comparison of more than 100 secrets is split into pages; the tiles and the CSV count them all.
 
+   When printing or saving a PDF, include **Page generated** under the heading. This is the UTC time of this comparison page. **Changed** in a cell belongs to that secret. Reload a stale tab before printing. Only the current page prints, so use the CSV for the full comparison.
+
 5. Select **Download CSV** to save a parity report (`keyring-environments.csv`) for change approval or release readiness. Any vault you couldn't read is marked `NOT READ` in the file, and a secret that agrees everywhere else is **In sync where read**, so a partial export isn't mistaken for a complete check. When only one vault could be read, it says **Nothing to compare with**.
 
 ### Fill in a missing secret or promote across environments

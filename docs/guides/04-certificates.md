@@ -57,11 +57,19 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 11. Select **Check the file**.
 
+    If the preview says a request is pending, select **Check the request**. A renewal can be waiting while the previous certificate is still current. Key Vault refuses an upload until the request ends. If Keyring couldn't check, reopen the certificate and verify the request status before continuing. If the status stays unavailable, ask a Certificates Officer to check in the Azure portal.
+
+    ![Upload preview showing a pending renewal above the current certificate details.](../images/guides/04-pending-renewal.png)
+
+    For a request marked "Waiting to be signed", have the person handling the request take the signing request to the certificate authority and merge its response in the Azure portal or CLI. A returned public certificate alone cannot be uploaded as a new key pair. After a merge, choose **Check again** and compare the current thumbprint and expiry with the issued certificate. Stop there if they match. For a separate replacement file, start a fresh preview against the current version.
+
     The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file (for `.pem` files with a chain, Keyring puts the leaf certificate first and follows its issuer chain before uploading to Key Vault, preferring an intermediate whose issuer is also in the file when cross-signed intermediates are present, treating cross-signed alternate CA certificates whose subject matches an issuer in the chain as part of the chain without warning, removing byte-identical duplicate certificate copies, flagging any certificate in the chain or extra list that has already expired or isn't valid yet, and warning if the file also holds unrelated certificates outside the leaf's issuer chain — noting that they are still included in the upload). "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. Anything you left blank, such as the owner or a tag, keeps what the certificate has now, and the page names each one that the upload replaces, with what it was. It also says when the upload turns a disabled certificate back on, ends automatic renewal, or changes whether apps can read the private key.
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
     Keyring says "Uploaded" and the name. Only one certificate preview waits per session, in memory for up to 10 minutes. A completed upload, restart, sign-out, **Start again** on that preview or reopening the upload form in any tab or vault clears it. If a busy certificate stops confirmation before the file is taken, retry from the same preview within its original 10 minutes once issuance finishes. **Start again** on an outdated preview leaves a newer one alone. Check the current thumbprint before retrying an interrupted upload. Apps pinned to a specific version keep requesting it.
+
+    Tell the verified owner which vault, certificate, version and thumbprint changed. Ask them to check each app's configured version and the certificate it actually serves after reload. **Who used it** can show earlier reads, but cannot tell you which apps still have a cached copy. Keep the old version available until the owner confirms the switch.
 
 ### Change what happens near expiry
 
