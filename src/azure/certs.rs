@@ -395,9 +395,14 @@ impl CertsApi<'_> {
     }
 
     pub async fn list(&self) -> Result<Vec<CertItem>, AzureError> {
-        self.client()
+        let items: Vec<CertItem> = self
+            .client()
             .list_sorted("/certificates", CertItem::name)
-            .await
+            .await?;
+        for item in &items {
+            self.client().check_list_id(&item.id, "certificates")?;
+        }
+        Ok(items)
     }
 
     /// The list with the certificates that have never been issued as well,
@@ -410,13 +415,21 @@ impl CertsApi<'_> {
             self.client().url("/certificates")
         );
         let mut items: Vec<CertItem> = self.client().collect(first).await?;
+        for item in &items {
+            self.client().check_list_id(&item.id, "certificates")?;
+        }
         items.sort_by(|a, b| super::paging::cmp_ascii_ci(a.name(), b.name()));
         Ok(items)
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<CertItem>, AzureError> {
         self.client()
-            .versions("certificates", name, |c: &CertItem| c.attributes.created)
+            .versions(
+                "certificates",
+                name,
+                |c: &CertItem| c.id.as_str(),
+                |c: &CertItem| c.attributes.created,
+            )
             .await
     }
 
@@ -426,14 +439,17 @@ impl CertsApi<'_> {
         name: &str,
         version: Option<&str>,
     ) -> Result<CertBundle, AzureError> {
-        match version {
+        let bundle: CertBundle = match version {
             Some(v) => {
                 self.client()
                     .get(&format!("/certificates/{name}/{v}"))
-                    .await
+                    .await?
             }
-            None => self.client().get(&format!("/certificates/{name}")).await,
-        }
+            None => self.client().get(&format!("/certificates/{name}")).await?,
+        };
+        self.client()
+            .check_item_id(&bundle.id, "certificates", name, version)?;
+        Ok(bundle)
     }
 
     /// A certificate's policy on its own, without the certificate.
@@ -543,13 +559,17 @@ impl CertsApi<'_> {
         version: &str,
         body: &crate::azure::secrets::UpdateProperties,
     ) -> Result<CertBundle, AzureError> {
-        self.client()
+        let bundle: CertBundle = self
+            .client()
             .send(
                 Method::PATCH,
                 &format!("/certificates/{name}/{version}"),
                 body,
             )
-            .await
+            .await?;
+        self.client()
+            .check_item_id(&bundle.id, "certificates", name, Some(version))?;
+        Ok(bundle)
     }
 
     /// Change what Key Vault does near expiry. Only `lifetime_actions` is sent,
@@ -575,9 +595,13 @@ impl CertsApi<'_> {
     }
 
     pub async fn import(&self, name: &str, body: &ImportCert) -> Result<CertBundle, AzureError> {
-        self.client()
+        let bundle: CertBundle = self
+            .client()
             .send(Method::POST, &format!("/certificates/{name}/import"), body)
-            .await
+            .await?;
+        self.client()
+            .check_item_id(&bundle.id, "certificates", name, None)?;
+        Ok(bundle)
     }
 
     pub async fn create(&self, name: &str, body: &CreateCert) -> Result<Operation, AzureError> {

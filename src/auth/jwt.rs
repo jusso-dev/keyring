@@ -268,6 +268,9 @@ pub fn split(token: &str) -> Result<Unverified<'_>, JwtError> {
 pub struct IdTokenCheck<'a> {
     /// The issuer from discovery, matched exactly.
     pub issuer: &'a str,
+    /// When set, any `tid` claim present in the ID token must match
+    /// case-insensitively.
+    pub tenant_id: Option<&'a str>,
     pub client_id: &'a str,
     /// The nonce this sign-in sent.
     pub nonce: &'a str,
@@ -297,6 +300,14 @@ pub fn verify_id_token(
 
 fn check_id_claims(c: &Map<String, Value>, check: &IdTokenCheck<'_>) -> Result<(), JwtError> {
     if c.get("iss").and_then(Value::as_str) != Some(check.issuer) {
+        return Err(JwtError::Issuer);
+    }
+    if let Some(expected_tid) = check.tenant_id
+        && let Some(tid) = c.get("tid")
+        && !tid
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case(expected_tid))
+    {
         return Err(JwtError::Issuer);
     }
     let audiences: Vec<&str> = match c.get("aud") {
@@ -421,6 +432,7 @@ mod tests {
             &keys(),
             &IdTokenCheck {
                 issuer: ISS,
+                tenant_id: Some("00000000-0000-4000-8000-abcdef012345"),
                 client_id: CLIENT,
                 nonce: "the-nonce",
                 now: NOW,
@@ -496,6 +508,42 @@ mod tests {
         assert!(
             with(|c| {
                 c.insert("iat".into(), json!(NOW + CLOCK_SKEW_SECS));
+            })
+            .is_ok()
+        );
+        // Matching tid passes (any case); mismatched, null, or non-string tid is refused.
+        assert!(
+            with(|c| {
+                c.insert("tid".into(), json!("00000000-0000-4000-8000-ABCDEF012345"));
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            with(|c| {
+                c.insert("tid".into(), json!("22222222-2222-4222-8222-222222222222"));
+            })
+            .unwrap_err(),
+            JwtError::Issuer
+        );
+        assert_eq!(
+            with(|c| {
+                c.insert("tid".into(), serde_json::Value::Null);
+            })
+            .unwrap_err(),
+            JwtError::Issuer
+        );
+        assert_eq!(
+            with(|c| {
+                c.insert("tid".into(), json!(42));
+            })
+            .unwrap_err(),
+            JwtError::Issuer
+        );
+        // Entra group-overage claims pass cleanly without being trusted or dereferenced.
+        assert!(
+            with(|c| {
+                c.insert("hasgroups".into(), json!(true));
+                c.insert("_claim_names".into(), json!({"groups": "src1"}));
             })
             .is_ok()
         );

@@ -52,11 +52,11 @@ Each control below maps directly to its implementation in `src/` and automated v
 |---|---|---|---|
 | C1 | Act strictly as the signed-in person (OBO) | `src/azure/token.rs`, `src/azure/client.rs` | `tests/integration/obo.rs`, `tests/integration/vaults.rs`, `tests/integration/secrets_list.rs` |
 | C2 | Least-privilege managed identity & delegated-only app | `src/auth/assertion.rs`, `infra/modules/*.bicep` | `tests/integration/federated.rs`, `tests/federated_logs.rs`, CI Bicep build |
-| C3 | OIDC sign-in with PKCE (S256), state, nonce & JWKS rollover | `src/auth/oidc.rs`, `src/routes/auth.rs` | `tests/integration/auth.rs` |
+| C3 | OIDC sign-in with PKCE (S256), state, nonce, tenant (`iss`/`tid`) & JWKS rollover | `src/auth/oidc.rs`, `src/auth/jwt.rs`, `src/routes/auth.rs` | `tests/integration/auth.rs` |
 | C4 | Session hardening (256-bit ID, `__Host-`, timeouts, memory-only) | `src/auth/session.rs`, `src/auth/cookies.rs`, `src/auth/crypto.rs` | `tests/integration/auth.rs`, `tests/integration/hardening.rs` |
 | C5 | CSRF tokens (constant-time, vault-bound) & Origin check | `src/routes/origin.rs`, `src/routes/vault_ctx.rs` | `tests/audit_events.rs`, `tests/integration/vault_urls.rs`, `tests/integration/hardening.rs` |
 | C6 | Strict CSP (`default-src 'none'`), security headers, Askama escaping, `no-store` | `src/routes/headers.rs`, `templates/`, `static/*.js` | `tests/integration/hardening.rs`, `tests/integration/accessibility.rs`, `tests/js/*.test.mjs` |
-| C7 | Input validation, same-host paging, KQL `let` escaping, CSV formula guard | `src/azure/vaults.rs`, `src/azure/audit.rs`, `src/expiry.rs` | `tests/integration/vault_urls.rs`, `tests/integration/audit.rs`, `tests/integration/used_by.rs`, `tests/integration/expiry.rs` |
+| C7 | Input validation, same-host paging, Key Vault response-identity checks, KQL `let` escaping, CSV formula guard | `src/azure/paging.rs`, `src/azure/vaults.rs`, `src/azure/audit.rs`, `src/expiry.rs` | `tests/integration/vault_urls.rs`, `tests/integration/audit.rs`, `tests/integration/used_by.rs`, `tests/integration/expiry.rs` |
 | C8 | Secret redaction (`[redacted]`), `zeroize`, zero secret logging at TRACE | `src/secret.rs`, `src/telemetry.rs` | `tests/no_secrets_in_logs.rs`, `tests/secrets_reveal_log.rs`, `tests/reason_log.rs` |
 | C9 | Safe destructive actions (typed name, purge off by default, no bulk delete) | `src/routes/confirm.rs`, `src/routes/lifecycle.rs` | `tests/integration/secrets_delete.rs`, `tests/integration/certs_lifecycle.rs`, `tests/integration/keys.rs` |
 | C10 | Conditional Access step-up (`acrs` or max sign-in age) | `src/auth/step_up.rs`, `src/routes/step_up.rs` | `tests/integration/step_up.rs` |

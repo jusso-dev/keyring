@@ -529,12 +529,21 @@ impl KeysApi<'_> {
     }
 
     pub async fn list(&self) -> Result<Vec<KeyItem>, AzureError> {
-        self.client().list_sorted("/keys", KeyItem::name).await
+        let items: Vec<KeyItem> = self.client().list_sorted("/keys", KeyItem::name).await?;
+        for item in &items {
+            self.client().check_list_id(&item.kid, "keys")?;
+        }
+        Ok(items)
     }
 
     pub async fn versions(&self, name: &str) -> Result<Vec<KeyItem>, AzureError> {
         self.client()
-            .versions("keys", name, |k: &KeyItem| k.attributes.created)
+            .versions(
+                "keys",
+                name,
+                |k: &KeyItem| k.kid.as_str(),
+                |k: &KeyItem| k.attributes.created,
+            )
             .await
     }
 
@@ -545,24 +554,35 @@ impl KeysApi<'_> {
             Some(v) => format!("/keys/{name}/{v}"),
             None => format!("/keys/{name}"),
         };
-        self.client().get(&path).await
+        let bundle: KeyBundle = self.client().get(&path).await?;
+        self.client()
+            .check_item_id(bundle.kid(), "keys", name, version)?;
+        Ok(bundle)
     }
 
     pub async fn create(&self, name: &str, body: &CreateKey) -> Result<KeyBundle, AzureError> {
-        self.client()
+        let bundle: KeyBundle = self
+            .client()
             .send(Method::POST, &format!("/keys/{name}/create"), body)
-            .await
+            .await?;
+        self.client()
+            .check_item_id(bundle.kid(), "keys", name, None)?;
+        Ok(bundle)
     }
 
     /// Make a new version now.
     pub async fn rotate(&self, name: &str) -> Result<KeyBundle, AzureError> {
-        self.client()
+        let bundle: KeyBundle = self
+            .client()
             .send(
                 Method::POST,
                 &format!("/keys/{name}/rotate"),
                 &serde_json::json!({}),
             )
-            .await
+            .await?;
+        self.client()
+            .check_item_id(bundle.kid(), "keys", name, None)?;
+        Ok(bundle)
     }
 
     /// Change a key version's properties: only what `body` carries is
@@ -573,9 +593,13 @@ impl KeysApi<'_> {
         version: &str,
         body: &crate::azure::secrets::UpdateProperties,
     ) -> Result<KeyBundle, AzureError> {
-        self.client()
+        let bundle: KeyBundle = self
+            .client()
             .send(Method::PATCH, &format!("/keys/{name}/{version}"), body)
-            .await
+            .await?;
+        self.client()
+            .check_item_id(bundle.kid(), "keys", name, Some(version))?;
+        Ok(bundle)
     }
 
     pub async fn rotation_policy(&self, name: &str) -> Result<RotationPolicy, AzureError> {

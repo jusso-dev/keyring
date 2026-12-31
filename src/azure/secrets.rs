@@ -259,9 +259,12 @@ impl SecretsApi<'_> {
                 if !seen.insert(link.clone()) {
                     return Err(AzureError::Unreadable);
                 }
-                let (rows, more) =
+                let (rows, more): (Vec<SecretItem>, Option<String>) =
                     super::paging::read_page(self.azure, self.session, &self.vault_url, &link)
                         .await?;
+                for row in &rows {
+                    self.client().check_list_id(&row.id, "secrets")?;
+                }
                 items.extend(rows);
                 next = more;
             }
@@ -315,9 +318,14 @@ impl SecretsApi<'_> {
 
     /// Properties of every secret, never values.
     pub async fn list(&self) -> Result<Vec<SecretItem>, AzureError> {
-        self.client()
+        let items: Vec<SecretItem> = self
+            .client()
             .list_sorted("/secrets", SecretItem::name)
-            .await
+            .await?;
+        for item in &items {
+            self.client().check_list_id(&item.id, "secrets")?;
+        }
+        Ok(items)
     }
 
     /// Whether this is a vault of the person's own organisation, going by
@@ -347,7 +355,12 @@ impl SecretsApi<'_> {
     /// Properties of every version of one secret, newest first.
     pub async fn versions(&self, name: &str) -> Result<Vec<SecretItem>, AzureError> {
         self.client()
-            .versions("secrets", name, |s: &SecretItem| s.attributes.created)
+            .versions(
+                "secrets",
+                name,
+                |s: &SecretItem| s.id.as_str(),
+                |s: &SecretItem| s.attributes.created,
+            )
             .await
     }
 
@@ -376,14 +389,21 @@ impl SecretsApi<'_> {
             None => format!("/secrets/{name}"),
         };
         let wire: BundleWire = self.client().get(&path).await?;
-        Ok(wire.into())
+        let bundle: SecretBundle = wire.into();
+        self.client()
+            .check_item_id(&bundle.item.id, "secrets", name, version)?;
+        Ok(bundle)
     }
 
     /// Set a value, which creates a new version.
     pub async fn set(&self, name: &str, body: &SetSecret) -> Result<SecretItem, AzureError> {
-        self.client()
+        let item: SecretItem = self
+            .client()
             .send(Method::PUT, &format!("/secrets/{name}"), body)
-            .await
+            .await?;
+        self.client()
+            .check_item_id(&item.id, "secrets", name, None)?;
+        Ok(item)
     }
 
     /// Change properties of one version without touching its value.
@@ -393,9 +413,13 @@ impl SecretsApi<'_> {
         version: &str,
         body: &impl Serialize,
     ) -> Result<SecretItem, AzureError> {
-        self.client()
+        let item: SecretItem = self
+            .client()
             .send(Method::PATCH, &format!("/secrets/{name}/{version}"), body)
-            .await
+            .await?;
+        self.client()
+            .check_item_id(&item.id, "secrets", name, Some(version))?;
+        Ok(item)
     }
 
     /// Delete, and what can happen after it.

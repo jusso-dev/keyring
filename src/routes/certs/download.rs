@@ -241,6 +241,8 @@ pub(crate) fn is_backing_secret(vault_url: &str, name: &str, sid: &str) -> bool 
 
 #[derive(Deserialize)]
 struct SecretValue {
+    #[serde(deserialize_with = "crate::azure::paging::object_id")]
+    id: String,
     value: crate::secret::Secret,
     #[serde(rename = "contentType", default)]
     content_type: Option<String>,
@@ -301,6 +303,18 @@ pub(crate) async fn pfx(
             ));
         }
     };
+    let want_ver = crate::azure::paging::id_part(&sid, "secrets", 1);
+    let got_ver = crate::azure::paging::id_part(&secret.id, "secrets", 1);
+    if !is_backing_secret(&vault_url, &name, &secret.id) || !got_ver.eq_ignore_ascii_case(want_ver)
+    {
+        drop(secret);
+        return Err(azure_problem(
+            shell,
+            &crate::azure::AzureError::Unreadable,
+            Need::ExportCertificate,
+            &vault_path(&vault, &format!("/certificates/{name}")),
+        ));
+    }
     crate::audit::keep_kv_request();
     // Checked again after the read: the backing secret's own tags, and the
     // certificate's tags read once more, so a limit set in between still

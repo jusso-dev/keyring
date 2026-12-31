@@ -6,7 +6,7 @@
 use serde::Deserialize;
 
 use crate::auth::session::Session;
-use crate::azure::paging::{VaultClient, id_part};
+use crate::azure::paging::{VaultClient, id_part, vault_item_parts};
 use crate::azure::secrets::{Attributes, Timestamp};
 use crate::azure::{AzureClient, AzureError};
 
@@ -95,7 +95,7 @@ impl<'a> SoftDelete<'a> {
             .await?;
         let mut items = raw
             .into_iter()
-            .map(|r| named(r, self.collection))
+            .map(|r| self.validate_raw(r, None))
             .collect::<Result<Vec<_>, _>>()?;
         items.sort_by(|a, b| crate::azure::paging::cmp_ascii_ci(&a.name, &b.name));
         Ok(items)
@@ -103,7 +103,67 @@ impl<'a> SoftDelete<'a> {
 
     pub async fn get(&self, name: &str) -> Result<DeletedItem, AzureError> {
         let path = format!("/deleted{}/{name}", self.collection);
-        named(self.client.get(&path).await?, self.collection)
+        let raw: Raw = self.client.get(&path).await?;
+        self.validate_raw(raw, Some(name))
+    }
+
+    /// Verify every identity URL present on a deleted-item response belongs to
+    /// this vault and collection and agrees on the item's name.
+    fn validate_raw(
+        &self,
+        raw: Raw,
+        expected_name: Option<&str>,
+    ) -> Result<DeletedItem, AzureError> {
+        let deleted_collection = format!("deleted{}", self.collection);
+        let mut agreed_name: Option<&str> = None;
+        let allow_cert_key = self.collection == "certificates";
+        let urls = [
+            (raw.id.as_deref(), false, false),
+            (raw.kid.as_deref(), allow_cert_key, false),
+            (
+                raw.key.as_ref().and_then(|k| k.kid.as_deref()),
+                allow_cert_key,
+                false,
+            ),
+            (raw.recovery_id.as_deref(), false, true),
+        ];
+        for (url, allow_keys, is_recovery) in urls {
+            let Some(url) = url else { continue };
+            let ok =
+                vault_item_parts(self.client.vault_url, url).is_some_and(|(coll, name, ver)| {
+                    let coll_ok = if is_recovery {
+                        coll == deleted_collection && ver.is_none()
+                    } else {
+                        coll == self.collection || (allow_keys && coll == "keys")
+                    };
+                    if !coll_ok || agreed_name.is_some_and(|prev| !prev.eq_ignore_ascii_case(name))
+                    {
+                        return false;
+                    }
+                    agreed_name = Some(name);
+                    true
+                });
+            if !ok {
+                tracing::warn!(
+                    collection = self.collection,
+                    "Key Vault deleted-item response did not match the requested vault or item"
+                );
+                return Err(AzureError::Unreadable);
+            }
+        }
+        let Some(matched) = agreed_name else {
+            return Err(AzureError::Unreadable);
+        };
+        if let Some(want) = expected_name
+            && !matched.eq_ignore_ascii_case(want)
+        {
+            tracing::warn!(
+                collection = self.collection,
+                "Key Vault deleted-item response did not match the requested vault or item"
+            );
+            return Err(AzureError::Unreadable);
+        }
+        named(raw, self.collection)
     }
 
     pub async fn recover(&self, name: &str) -> Result<(), AzureError> {

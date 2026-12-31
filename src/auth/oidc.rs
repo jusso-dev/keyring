@@ -205,6 +205,7 @@ struct MetadataCache {
 
 pub struct Oidc {
     issuer: String,
+    tenant_id: String,
     client_id: String,
     credential: Credential,
     redirect_url: String,
@@ -222,6 +223,7 @@ impl Oidc {
     pub fn new(config: &Config, http: reqwest::Client, credential: Credential) -> Self {
         Self {
             issuer: config.issuer(),
+            tenant_id: config.tenant_id.clone(),
             client_id: config.client_id.clone(),
             credential,
             redirect_url: config.redirect_url(),
@@ -504,6 +506,7 @@ impl Oidc {
                 &m.jwks,
                 &IdTokenCheck {
                     issuer: &m.issuer,
+                    tenant_id: Some(&self.tenant_id),
                     client_id: &self.client_id,
                     nonce: &pending.nonce,
                     now: jwt::now_unix(),
