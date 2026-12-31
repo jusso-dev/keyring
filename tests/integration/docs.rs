@@ -29,7 +29,7 @@ fn first_install_checks_start_at_home_and_open_the_vault_list() {
         .unwrap();
     let sign_in = CHECKLIST
         .lines()
-        .find(|line| line.starts_with("| Sign-in |"))
+        .find(|line| line.starts_with("| Sign-in from `/` |"))
         .unwrap();
     for instructions in [check, sign_in] {
         let (_, next) = instructions
@@ -38,6 +38,11 @@ fn first_install_checks_start_at_home_and_open_the_vault_list() {
         assert!(next.contains("**Vaults**"), "explain how to reach the list");
     }
     has(check, "deploy.md", "Key Vault Reader");
+    let bookmark = CHECKLIST
+        .lines()
+        .find(|line| line.starts_with("| Sign-in from a bookmark |"))
+        .expect("record the bookmarked sign-in separately");
+    has(bookmark, "real-vault-checklist.md", "`/vaults`");
     let issuer_rows: Vec<_> = CHECKLIST
         .lines()
         .filter(|line| line.starts_with("| Issuer list"))
@@ -46,6 +51,15 @@ fn first_install_checks_start_at_home_and_open_the_vault_list() {
         issuer_rows.len(),
         2,
         "check issuer lists with and without rights"
+    );
+    let restricted = issuer_rows
+        .iter()
+        .find(|row| row.starts_with("| Issuer list without rights |"))
+        .expect("give the restricted tester a direct route to the form");
+    has(
+        restricted,
+        "real-vault-checklist.md",
+        "/v/<vault>/certificates/-/new",
     );
     for row in issuer_rows {
         has(row, "real-vault-checklist.md", "**Create a certificate**");

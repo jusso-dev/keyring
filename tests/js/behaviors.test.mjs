@@ -18,8 +18,8 @@ test("native validation can reach a field inside a closed filter panel", () => {
     ]),
   ], { script: "behaviors.js" });
   const panel = main.querySelector("details");
-  // The browser sends invalid to the date input, captured by the panel.
-  panel.dispatch("invalid", { target: main.querySelector("input") });
+  // The input's invalid event does not bubble. Only capture reaches the panel.
+  main.querySelector("input").dispatch("invalid");
   assert.equal(panel.open, true);
 });
 

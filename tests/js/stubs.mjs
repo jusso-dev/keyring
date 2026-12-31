@@ -198,8 +198,9 @@ export class Element {
   querySelector(sel) {
     return this.querySelectorAll(sel)[0] || null;
   }
-  addEventListener(type, fn) {
-    (this.listeners[type] ||= []).push(fn);
+  addEventListener(type, fn, options) {
+    const capture = options === true || options?.capture === true;
+    (this.listeners[type] ||= []).push({ fn, capture });
   }
   dispatch(type, extra = {}) {
     const event = { type, target: this, defaultPrevented: false, ...extra };
@@ -210,7 +211,15 @@ export class Element {
     event.stopImmediatePropagation = () => {
       stopped = true;
     };
-    for (const fn of this.listeners[type] || []) if (!stopped) fn(event);
+    // Capture from the outermost ancestor down to the target. No bubbling.
+    const ancestors = [];
+    for (let node = this.parentNode; node; node = node.parentNode) ancestors.push(node);
+    for (const node of ancestors.reverse()) {
+      for (const { fn, capture } of node.listeners[type] || []) {
+        if (capture && !stopped) fn(event);
+      }
+    }
+    for (const { fn } of this.listeners[type] || []) if (!stopped) fn(event);
     return event;
   }
   click() {
