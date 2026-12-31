@@ -93,14 +93,16 @@ impl Review {
                 .get(1)
                 .is_some_and(|v| v.attributes.created == current.attributes.created);
         let warning = if !is_valid_version(&version)
-            || !items.iter().any(|i| i.version() == version)
+            || !items
+                .iter()
+                .any(|i| i.version().eq_ignore_ascii_case(&version))
         {
             Some("The linked version is not in this history.")
         } else if ambiguous {
             Some(
                 "The newest versions have the same creation time or a date is missing. Keyring cannot tell which came last.",
             )
-        } else if current.version() != version {
+        } else if !current.version().eq_ignore_ascii_case(&version) {
             Some("A different version is current.")
         } else if is_managed(items) {
             Some("This secret belongs to a certificate. Manage it from the certificate.")
@@ -120,7 +122,9 @@ impl VersionsPage {
         !self.row.managed && self.review.as_ref().is_none_or(|r| r.warning.is_none())
     }
     fn marked(&self, version: &str) -> bool {
-        self.review.as_ref().is_some_and(|r| r.version == version)
+        self.review
+            .as_ref()
+            .is_some_and(|r| r.version.eq_ignore_ascii_case(version))
     }
 }
 

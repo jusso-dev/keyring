@@ -741,3 +741,24 @@ async fn import_review_does_not_guess_when_missing_or_tied() {
     }
     assert!(w.kv.state.value_reads().is_empty());
 }
+
+#[tokio::test]
+async fn import_review_matches_version_ids_like_rollback_and_checks_certificate_ownership() {
+    let w = support::world().await;
+    w.kv.state.put("example", "earlier");
+    let version = w.kv.state.put("example", "later").to_ascii_uppercase();
+    let path = format!("/v/kv-test/secrets/example/versions?review={version}");
+    let (_, page) = w.page(&path).await;
+    assert!(page.contains("Version to check") && page.contains("The linked version is current"));
+    w.kv.state
+        .secrets
+        .lock()
+        .unwrap()
+        .get_mut("example")
+        .unwrap()
+        .managed = true;
+    let (_, page) = w.page(&path).await;
+    assert!(page.contains("belongs to a certificate"));
+    assert!(!page.contains("/rollback?") && !page.contains("/reveal"));
+    assert!(w.kv.state.value_reads().is_empty());
+}
