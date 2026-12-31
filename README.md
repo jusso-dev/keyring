@@ -12,6 +12,10 @@ Keyring is written in Rust (Axum and Askama) and ships as a single Docker image.
 
 > **Status.** Release `v1.0.0`. Every automated test in this repository runs against mock Entra ID, Resource Graph, ARM, Key Vault, Log Analytics, audit ingestion and email endpoints. The Key Vault REST calls have been run against real vaults, by hand and with an opt-in test. Real-tenant runs between 17-11-2026 and 19-11-2026 confirmed browser sign-in, MFA claims challenges, secrets, keys, certificates, expiry, age, health, search, audit, sign-out, ACS email delivery (expiry, watched reads, deletes, bulk changes, access requests and shares) and the Event Grid expiry webhook; all findings from those runs ([#250](https://github.com/jusso-dev/keyring/issues/250), [#251](https://github.com/jusso-dev/keyring/issues/251), [#291](https://github.com/jusso-dev/keyring/pull/291), [#295](https://github.com/jusso-dev/keyring/pull/295)) are fixed. Still to confirm on a real tenant: PIM (the test tenant had no PIM licence), Conditional Access step-up, the Sentinel content, audit sink ingestion, private vaults and a screen-reader pass. [docs/real-vault-checklist.md](docs/real-vault-checklist.md) lists each check and what has been confirmed. Work is tracked in [issues](https://github.com/jusso-dev/keyring/issues).
 
+[![Watch the 52-second Keyring overview](docs/film/overview.jpg)](https://films.middler.io/keyring-overview)
+
+[Watch the 52-second overview](https://films.middler.io/keyring-overview) to see how to spot a secret missing from production, check upcoming expiries and trace a change in the audit log. [Demo details and music credit](docs/film/README.md).
+
 ## What it does
 
 Each line links to where it is described in full.
