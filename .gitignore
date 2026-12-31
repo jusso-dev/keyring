@@ -47,3 +47,6 @@ docs/design/reference.docx
 # Python bytecode from helper scripts in tools/.
 __pycache__/
 *.pyc
+
+# Full-quality local render. The web copy is docs/film/keyring.mp4.
+/docs/film/keyring-overview.mp4
