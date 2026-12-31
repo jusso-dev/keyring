@@ -28,6 +28,8 @@ const DEMO_CERT_PEM: &str = include_str!("fixtures/demo-cert.pem");
 /// Another, for the certificate that is about to expire.
 const DEMO_CERT_SOON_PEM: &str = include_str!("fixtures/demo-cert-soon.pem");
 
+const SETTLEMENT_APP: &str = "11111111-aaaa-4aaa-8aaa-111111111111";
+const CHANGE_MINUTES: i64 = 38;
 const PAYMENTS: &str = "kv-payments-prod";
 const PAYMENTS_DEV: &str = "kv-payments-dev";
 const PAYMENTS_TEST: &str = "kv-payments-test";
@@ -64,8 +66,8 @@ fn seed_payments(kv: &KvState) {
         "Server=demo-sql.example;Database=payments;User Id=demo-app;Password=demo-not-a-real-password",
         |v| {
             v.content_type = Some("text/plain".into());
-            v.created = n - 12 * DAY;
-            v.updated = n - 12 * DAY;
+            v.created = n - CHANGE_MINUTES * 60;
+            v.updated = v.created;
             v.exp = Some(n + 18 * DAY);
             v.tags = tags(&[
                 ("owner", OWNER_LONG),
@@ -402,23 +404,9 @@ fn vault_row(name: &str, sub: &str, env: &str, location: &str) -> serde_json::Va
     row
 }
 
-fn audit_row(ago_minutes: i64, who: &str, op: &str, item: &str, result: &str) -> [String; 6] {
-    let t = now() - ago_minutes * 60;
-    let secs = t.rem_euclid(DAY);
-    [
-        format!(
-            "{}T{:02}:{:02}:{:02}Z",
-            keyring::dates::iso_date(t),
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        ),
-        who.into(),
-        op.into(),
-        item.into(),
-        result.into(),
-        "203.0.113.24".into(),
-    ]
+fn audit_row(ago_minutes: i64, who: &str, op: &str, item: &str, status: u16) -> support::RawEvent {
+    let time = keyring::dates::rfc3339(now() - ago_minutes * 60);
+    support::RawEvent::new(PAYMENTS, &time, who, op, item, status)
 }
 
 /// Keyring's own events for the Keyring activity view, with a long
@@ -526,6 +514,145 @@ fn seed_access(arm: &support::ArmState) {
     )];
 }
 
+fn seed_audit(arm: &support::ArmState) {
+    *arm.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    let events = vec![
+        audit_row(1, "", "SecretGet", "db-connection-string", 200).by_app(
+            SETTLEMENT_APP,
+            "22222222-bbbb-4bbb-8bbb-222222222222",
+            false,
+        ),
+        audit_row(
+            2,
+            PERSON_LONG,
+            "SecretGet",
+            "payments-gateway-settlement-reconciliation-db-password",
+            200,
+        ),
+        audit_row(
+            4,
+            "alex.taylor@demo.example",
+            "SecretGet",
+            "db-connection-string",
+            200,
+        ),
+        audit_row(
+            CHANGE_MINUTES,
+            "alex.taylor@demo.example",
+            "SecretSet",
+            "db-connection-string",
+            200,
+        ),
+        audit_row(
+            95,
+            "deploy-pipeline (app)",
+            "SecretGet",
+            "stripe-webhook-secret",
+            200,
+        ),
+        audit_row(
+            160,
+            "sam.nguyen@demo.example",
+            "KeyRotate",
+            "payments-signing",
+            200,
+        ),
+        audit_row(
+            300,
+            "jordan.lee@demo.example",
+            "SecretGet",
+            "legacy-ftp-password",
+            403,
+        ),
+        audit_row(
+            420,
+            "sam.nguyen@demo.example",
+            "CertificatePolicyUpdate",
+            "payments-api-tls",
+            200,
+        ),
+        audit_row(
+            1500,
+            "alex.taylor@demo.example",
+            "SecretDelete",
+            "old-merchant-token",
+            200,
+        ),
+        audit_row(
+            2900,
+            "deploy-pipeline (app)",
+            "KeySign",
+            "webhook-signer",
+            200,
+        ),
+    ];
+
+    *arm.workspace_events.lock().unwrap() = vec![("/workspaces/logs".into(), events)];
+    *arm.keyring_rows.lock().unwrap() = keyring_rows();
+}
+
+async fn incident_demo() -> support::World {
+    let kv = Arc::new(KvState::demo());
+    seed_payments(&kv);
+    let w = support::world_of_vaults_with(
+        vec![(PAYMENTS, kv), (PAYMENTS_DEV, Arc::new(KvState::demo()))],
+        &[],
+    )
+    .await;
+    seed_audit(&w.arm.state);
+    w
+}
+
+#[tokio::test]
+async fn demo_rollback_is_current_on_the_versions_page() {
+    let mut w = incident_demo().await;
+    let name = "db-connection-string";
+    let old = w.kv.state.secrets.lock().unwrap()[name].versions[0]
+        .version
+        .clone();
+    let path = format!("/v/{PAYMENTS}/secrets/{name}");
+    let (_, page) = w.page(&format!("{path}/rollback?version={old}")).await;
+    w.csrf = support::hidden_value(&page, "csrf").unwrap();
+    let res = w
+        .post(&format!("{path}/rollback"), &[("version", &old)])
+        .await;
+    assert_eq!(res.status(), axum::http::StatusCode::SEE_OTHER);
+    let current = w.kv.state.current(name).unwrap().version;
+    assert_eq!(w.kv.state.version_count(name), 3);
+    let (_, html) = w.page(&format!("{path}/versions")).await;
+    let first = html
+        .split("<tbody>")
+        .nth(1)
+        .unwrap()
+        .split("</tr>")
+        .next()
+        .unwrap();
+    assert!(first.contains(&current) && first.contains("Current"));
+}
+
+#[tokio::test]
+async fn demo_audit_finds_the_change_and_the_consumer_of_this_secret() {
+    let w = incident_demo().await;
+    let (_, audit) = w
+        .page(&format!(
+            "/v/{PAYMENTS}/audit?item=db-connection-string&range=31d&from=secret"
+        ))
+        .await;
+    assert!(audit.contains("Set secret value") && audit.contains("alex.taylor@demo.example"));
+    assert!(!audit.contains("stripe-webhook-secret"));
+    let (_, detail) = w
+        .page(&format!("/v/{PAYMENTS}/secrets/db-connection-string"))
+        .await;
+    assert!(detail.contains(SETTLEMENT_APP));
+    let (_, dev) = w
+        .page(&format!(
+            "/v/{PAYMENTS_DEV}/audit?item=db-connection-string&range=31d&from=secret"
+        ))
+        .await;
+    assert!(!dev.contains(SETTLEMENT_APP), "prod reads appeared in dev");
+    assert!(audit.contains("10.0.0.4") && detail.contains("10.0.0.4"));
+}
+
 #[tokio::test]
 #[ignore = "serves a demo for the README screenshots until stopped"]
 async fn serve_demo_for_screenshots() {
@@ -542,7 +669,7 @@ async fn serve_demo_for_screenshots() {
     let vaults: Vec<(&'static str, Arc<KvState>)> =
         [PAYMENTS, PAYMENTS_DEV, PAYMENTS_TEST, PLATFORM, IDENTITY]
             .into_iter()
-            .map(|n| (n, Arc::new(KvState::default())))
+            .map(|n| (n, Arc::new(KvState::demo())))
             .collect();
     seed_payments(&vaults[0].1);
     seed_payments_dev(&vaults[1].1);
@@ -566,74 +693,7 @@ async fn serve_demo_for_screenshots() {
         vault_row(PLATFORM, "sub-b", "dev", "australiaeast"),
     ];
     seed_access(&arm.state);
-    *arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
-    *arm.state.audit_rows.lock().unwrap() = vec![
-        audit_row(
-            2,
-            PERSON_LONG,
-            "SecretGet",
-            "payments-gateway-settlement-reconciliation-db-password",
-            "OK",
-        ),
-        audit_row(
-            4,
-            "alex.taylor@demo.example",
-            "SecretGet",
-            "db-connection-string",
-            "OK",
-        ),
-        audit_row(
-            38,
-            "alex.taylor@demo.example",
-            "SecretSet",
-            "db-connection-string",
-            "OK",
-        ),
-        audit_row(
-            95,
-            "deploy-pipeline (app)",
-            "SecretGet",
-            "stripe-webhook-secret",
-            "OK",
-        ),
-        audit_row(
-            160,
-            "sam.nguyen@demo.example",
-            "KeyRotate",
-            "payments-signing",
-            "OK",
-        ),
-        audit_row(
-            300,
-            "jordan.lee@demo.example",
-            "SecretGet",
-            "legacy-ftp-password",
-            "Forbidden",
-        ),
-        audit_row(
-            420,
-            "sam.nguyen@demo.example",
-            "CertificatePolicyUpdate",
-            "payments-api-tls",
-            "OK",
-        ),
-        audit_row(
-            1500,
-            "alex.taylor@demo.example",
-            "SecretDelete",
-            "old-merchant-token",
-            "OK",
-        ),
-        audit_row(
-            2900,
-            "deploy-pipeline (app)",
-            "KeySign",
-            "webhook-signer",
-            "OK",
-        ),
-    ];
-
-    *arm.state.keyring_rows.lock().unwrap() = keyring_rows();
+    seed_audit(&arm.state);
 
     let mut env: std::collections::HashMap<&str, String> = std::collections::HashMap::from([
         ("KEYRING_AUDIT_WORKSPACE_ID", WORKSPACE.to_owned()),

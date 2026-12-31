@@ -990,7 +990,7 @@ async fn the_review_says_when_the_copy_turns_a_secret_back_on() {
 async fn the_review_says_when_the_copy_turns_a_live_secret_off() {
     let t = two(&[]).await;
     let off = "is enabled now, and this copy turns it off.";
-    let gets_it = "anything that reads it gets the new value";
+    let gets_it = "Apps that request the latest version";
     let unticked = REVIEW.replace("&enabled=on", "");
     let (_, html) = t.w.page(&unticked).await;
     assert!(!html.contains(off), "a new secret: {html}");

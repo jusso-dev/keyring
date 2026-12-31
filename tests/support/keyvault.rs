@@ -106,6 +106,8 @@ pub(crate) struct KvState {
     /// If set, given to the current version of a secret as soon as a value
     /// of it is read, as if someone changed them just after.
     pub tags_after_value_read: Mutex<Option<BTreeMap<String, String>>>,
+    /// Interactive demo writes happen now, after the dated fixtures.
+    live_clock: bool,
     seq: Mutex<i64>,
 }
 
@@ -178,10 +180,21 @@ impl KvState {
         }
     }
 
+    pub(crate) fn demo() -> Self {
+        Self {
+            live_clock: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn tick(&self) -> i64 {
         let mut s = self.seq.lock().unwrap();
         *s += 1;
-        base_time() + *s * 60
+        if self.live_clock {
+            super::now_unix()
+        } else {
+            base_time() + *s * 60
+        }
     }
 
     /// Key Vault versions look random. Spread the counter's bits so the
@@ -895,10 +908,16 @@ async fn versions(
         // Key Vault takes a name in any case, and answers with its own.
         .find(|(n, _)| n.eq_ignore_ascii_case(&name))
         .map(|(name, sec)| {
-            sec.versions
+            let mut versions: Vec<_> = sec
+                .versions
                 .iter()
                 .map(|v| item(&b, name, v, sec.managed, true, r))
-                .collect()
+                .collect();
+            // Demo writes can share a timestamp. Return the latest first on ties.
+            if s.live_clock {
+                versions.reverse();
+            }
+            versions
         })
         .unwrap_or_default();
     page(items, &q, &uri, &b)

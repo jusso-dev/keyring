@@ -126,7 +126,7 @@ async fn a_rollback_of_a_disabled_secret_promises_no_reads() {
     let w = support::world().await;
     let kv = &w.kv.state;
     let old = kv.put("db-password", "a");
-    let picks_up = "Anything using this secret picks up the old value";
+    let picks_up = "Apps that request the latest version";
     let page = format!("/v/kv-test/secrets/db-password/rollback?version={old}");
     kv.put("db-password", "b");
     assert!(w.page(&page).await.1.contains(picks_up));

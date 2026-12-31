@@ -57,17 +57,28 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    - `.env`: one `NAME=value` per line. Lines starting with `#` are skipped, and a value with no quotes ends before a `#` that follows a space: the preview marks such a row **Ends at a #**. Put a value in single quotes to keep it exactly as it is. In double quotes, `\n`, `\r` and `\t` become a line break, a carriage return and a tab. A carriage return straight before a line break is taken out, as on every form.
    - CSV: a first line naming the columns `name,value`, and optionally `content_type`, `expires` (YYYY-MM-DD), `tags` (`env=prod;team=ops`), `description`, `owner` and `notify`. Semicolons or tabs between the columns will do too. From Excel, save the sheet as "CSV UTF-8": a workbook (`.xlsx`) can't be read.
 
-   Names are changed to fit Key Vault: `DB_PASSWORD` becomes `DB-PASSWORD`.
+   Put each vault in a separate file. Only the selected vault receives the file. A vault column is not supported. Finish one preview before opening another, even in another tab.
+
+   Keyring trims names, replaces characters outside ASCII letters, digits and hyphens with hyphens, and removes leading hyphens. For example, `DB_PASSWORD` becomes `DB-PASSWORD`. If two names match after conversion, ignoring case, Keyring stops the whole file. Check the line numbers in the error and resolve the duplicates before continuing. A name that already exists in the vault instead proposes a new version.
 
 8. Select **Check the file**.
 
    The preview, headed **Import** and the count **to** the vault, counts **New secrets**, **New versions of existing secrets** and **Won't be imported**, then lists each row with its name in Key Vault, its name in the file and **What happens**: **New**, **New version**, **Blocked by a deleted secret**, **Managed by a certificate** or **Can't import**, with why. "Nothing has been saved yet, and values aren't shown."
 
+   Check the vault name, the three counts and each converted name. Line numbers on the preview and results count physical lines from 1, including the header, blank lines and line breaks inside quoted fields. A record shows the line where it starts. A spreadsheet row number can differ. Check **Notify** when supplied. It lists the recipients from the file and replaces the stored list on a successful write. The list is stored as a tag. Sending watched-read email is off by default and needs [email configuration](../deploy.md#activity-emails). Blank fields on existing secrets generally keep their current settings. A past expiry in the file blocks that row. Check whether a disabled secret or one whose old expiry has passed needs further attention.
+
 9. Fill in **Reason** if asked, and select **Import** and the count. Or select **Start again** to forget the file.
 
    The results page, headed **Imported** and the count, lists each row with **Created**, **New version**, **Not imported**, **Blocked by a deleted secret**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**. Open a secret marked **Unknown** to see whether it was written before you import it again.
 
-   Keyring keeps the file in memory only, until you import it, start again, or 10 minutes pass. After that, choose the file again.
+   Keyring holds one import per session in memory for up to 10 minutes. Confirming, starting again, opening the import form again in any vault, signing out or a restart clears it. Finish a newer preview before returning to an older file.
+
+### Recover from a partial or wrong import
+
+1. Before leaving the results, record the vault, time, source line, final name and result for each row that needs attention. Keep values out of notes. If interrupted after confirming, check the actual versions and [audit history](11-audit.md) first. Closing the tab does not cancel a write.
+2. Check **Unknown** against the vault and the audit log. If still unclear, ask the operator to reconcile it. Correct just the rows known to be unwritten in a fresh file with its header. Check the preview counts again. Including a successful row creates another version, even with an unchanged value.
+3. There is no batch undo. For **New version**, confirm nobody changed it since the import. Follow [Roll back to an older version](02-secrets.md#roll-back-to-an-older-version) to restore the earlier value and content type. Check owner, notify, tags, dates and enabled state separately. Rollback keeps current metadata subject to expiry and reveal rules.
+4. For **Created**, check **Who used it**, coordinate with the owner and check for later versions. If removal is appropriate, use the individual delete confirmation. Deleting removes every version of that name. Recover a mistaken deletion from **Deleted secrets** within the vault's retention period. Do not purge to undo an import.
 
 ## What Keyring checks
 
@@ -84,7 +95,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 | A row has a Keyring content type | **Can't import**. Typed secrets (Login and the others) are made on the create form only |
 | A deleted secret has the name | **Blocked by a deleted secret**: "A deleted secret with this name can still be recovered. Recover or purge it first, or rename this one." |
 | The file is too big | "That file is over 1024 KB. Split it into smaller files." |
-| The import was started more than 10 minutes ago | **That import has expired**: "Choose the file again." |
+| The preview was replaced or 10 minutes passed | **That import has expired**. Check for a newer preview, then select only the remaining rows |
 
 Importing a name that's already in the vault makes the file's value its new current version. Anything the file leaves blank, such as the owner, a tag or the expiry date, keeps what the secret has now, except an expiry date that has passed. A disabled secret stays disabled. A typed secret, such as a Login, becomes a plain one without its fields.
 

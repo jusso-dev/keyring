@@ -1893,6 +1893,33 @@ async fn arm_fallback(
             .iter()
             .map(|r| json!([r[0], r[1], r[2], r[3], r[4], r[5], null, ""]))
             .collect();
+        // Use the same vault-scoped events as Used by and the cross-vault reports.
+        if let Some(vault) = let_literal(&query, "vaultName")
+            && let Some((_, events)) = s
+                .workspace_events
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(ws, _)| path.ends_with(&format!("{ws}/query")))
+        {
+            let suffix = format!("/vaults/{}", vault.to_ascii_lowercase());
+            for e in events
+                .iter()
+                .filter(|e| e.read_by(&query) && e.vault_id.to_ascii_lowercase().ends_with(&suffix))
+            {
+                let who = if e.who.is_empty() { &e.app_id } else { &e.who };
+                rows.push(json!([
+                    e.time,
+                    who,
+                    e.operation,
+                    e.item,
+                    e.signature(),
+                    e.ip,
+                    e.status,
+                    ""
+                ]));
+            }
+        }
         let resource_specific = query.contains("AZKVAuditLogs\n");
         rows.extend(
             s.audit_raw
@@ -1915,6 +1942,10 @@ async fn arm_fallback(
         // The query's `take`, and its row about all of the vault's events.
         let (oldest, newest) = (rows.iter().map(time).min(), rows.iter().map(time).max());
         let in_log = rows.len();
+        // The coverage summary describes the vault, before filtering to an item.
+        if let Some(item) = let_literal(&query, "itemName").filter(|s| !s.is_empty()) {
+            rows.retain(|r| r[3].as_str().is_some_and(|s| s.eq_ignore_ascii_case(&item)));
+        }
         rows.sort_by_key(|r| std::cmp::Reverse(time(r)));
         rows.truncate(keyring::azure::audit::MAX_ROWS as usize);
         rows.push(json!([

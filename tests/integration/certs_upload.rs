@@ -490,6 +490,7 @@ async fn uploading_onto_an_existing_name_says_so() {
     );
     assert!(html.contains("Current thumbprint"));
     assert!(html.contains("Upload as a new version"));
+    assert!(html.contains("specific version"));
     // A free name gets the usual button.
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[Part::Text("name", "other-tls")]).await;
     assert!(!html.contains("already a certificate"));
@@ -576,6 +577,7 @@ async fn opening_the_form_or_starting_again_forgets_the_file() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::GONE, "GET dropped the file");
+    assert!(body_text(res).await.contains("another tab"));
 
     let (_, html) = preview(&w, PLAIN, "web.pfx", &[]).await;
     let id = hidden_value(&html, "upload_id").unwrap();

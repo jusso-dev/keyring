@@ -114,7 +114,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
     Every value the secret has had is listed, newest first, with **Show value** for each enabled version and **Roll back to this** for each older one that is enabled.
 
-21. Select **Roll back to this** on the version you want.
+21. Select **Roll back to this** on the version you want. Leave **Show value** alone. For an outage, [identify the change and consumers](11-audit.md#investigate-a-failed-application) first. Applications that request a specific version stay on it. Cached values can persist until refreshed.
 
     The page explains that Keyring copies that version's value into a new version, which becomes current, and that nothing is deleted. Only the value and content type come from the old version. The tags and dates stay as the current version has them, except an expiry date that has passed. The page gives the expiry date that stays, so check it when you are undoing a mistake: **Edit details** changes it afterwards. If the secret is disabled now, the new version is too: enable it afterwards.
 

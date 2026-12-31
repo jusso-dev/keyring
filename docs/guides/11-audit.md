@@ -43,6 +43,13 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    It lists the people, apps and managed identities that read or used the item, with their object ID, when they last did, how many times and from where. "Anything listed may break if the" item "changes, is disabled or is deleted." It's advice: whatever it says, the form below it works. An empty list never means the change is safe: the panel says what it looked at and what the log can't show.
 
+### Investigate a failed application
+
+1. Confirm the vault, secret name and incident time in UTC. In **Who used it**, look for an allowed **Set secret value** near that time. Check changes to details, disablement and expiry too. Record the actor or app ID and time. A refused change does not establish that a version was written.
+2. Match the event to **Versions** using the creation time and, when available, the full version in **Keyring activity**. Check the reason and ticket. Do not guess between writes close together. Changes made outside Keyring may appear only in Key Vault's log.
+3. Compare **Used by in the last 30 days** with the application's configured identity and secret reference. Confirm the app or object ID with its owner. Cached reads, delayed logs and incomplete coverage can hide consumers. An app requesting a specific version will keep requesting it.
+4. With Key Vault Secrets Officer, use [Roll back to this](02-secrets.md#roll-back-to-an-older-version) on the last known working enabled version. Check the target vault, expiry, enabled state and any stricter reveal limit before confirming. No reveal is needed. Confirm the new **Current** version and check application health after it refreshes. If it still fails, check the version reference, cache and whether the downstream service still accepts the old credential.
+
 ### Run a report across every vault
 
 6. Select **Audit** with no vault chosen, or **Reports across every vault** on a vault's audit page.

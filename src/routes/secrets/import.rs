@@ -74,6 +74,7 @@ pub(crate) enum Plan {
 }
 
 pub(crate) struct PreviewRow {
+    pub line: usize,
     pub original: String,
     pub name: String,
     pub plan: Plan,
@@ -84,6 +85,7 @@ pub(crate) struct PreviewRow {
     pub tags: Vec<(String, String)>,
     pub description: String,
     pub owner: crate::owner::Display,
+    pub notify: crate::owner::Display,
     /// It would be written without what follows a # on its line.
     pub cut: bool,
     /// The file's own row has a problem, so what looks blank may not be.
@@ -114,6 +116,10 @@ struct PreviewPage {
 }
 
 impl PreviewPage {
+    fn show_notify(&self) -> bool {
+        self.rows.iter().any(|r| !r.notify.is_empty())
+    }
+
     fn writes(&self) -> usize {
         self.new + self.versions
     }
@@ -142,6 +148,7 @@ impl Written {
 }
 
 pub(crate) struct ResultRow {
+    pub line: usize,
     pub original: String,
     pub name: String,
     pub result: Written,
@@ -472,6 +479,7 @@ pub(crate) async fn preview(
             None => (plan, why),
         };
         shown.push(PreviewRow {
+            line: row.line,
             original: row.original.clone(),
             name: row.name.clone(),
             plan,
@@ -487,11 +495,15 @@ pub(crate) async fn preview(
             owner: crate::owner::Display::of_owner(
                 crate::owner::owner_of(&row.tags).unwrap_or_default(),
             ),
+            notify: crate::owner::Display::of(
+                crate::owner::notify_of(&row.tags).unwrap_or_default(),
+            ),
             cut: row.cut && matches!(plan, Plan::New | Plan::NewVersion),
             unread: row.problem.is_some(),
         });
         if matches!(plan, Plan::New | Plan::NewVersion) {
             pending.push(PendingSecret {
+                line: row.line,
                 original: row.original,
                 name: row.name,
                 value: row.value,
@@ -502,6 +514,7 @@ pub(crate) async fn preview(
             });
         } else {
             skipped.push(SkippedSecret {
+                line: row.line,
                 original: row.original,
                 name: row.name,
                 reason: why,
@@ -708,7 +721,7 @@ pub(crate) async fn confirm(
             Problem::new(
                 StatusCode::GONE,
                 "That import has expired",
-                "Keyring only holds a file of secrets for 10 minutes, and only for one import. Choose the file again.",
+                "Keyring keeps one import for up to 10 minutes. Opening Import secrets again, even in another tab or vault, clears the previous file. Finish any newer import first. Check what was written before trying again.",
             )
             .returning_to(&vault_path(&vault, IMPORT_PATH)),
         )
@@ -724,9 +737,9 @@ pub(crate) async fn confirm(
             events.refused(&s.name, r);
         }
     }
-    let names: Vec<(String, String)> = rows
+    let names: Vec<_> = rows
         .iter()
-        .map(|r| (r.original.clone(), r.name.clone()))
+        .map(|r| (r.line, r.original.clone(), r.name.clone()))
         .collect();
     let azure = state.azure.clone();
     let session_arc = session.0.clone();
@@ -828,7 +841,8 @@ pub(crate) async fn confirm(
     let mut out: Vec<ResultRow> = names
         .into_iter()
         .zip(results)
-        .map(|((original, name), (result, why))| ResultRow {
+        .map(|((line, original, name), (result, why))| ResultRow {
+            line,
             original,
             name,
             result,
@@ -838,6 +852,7 @@ pub(crate) async fn confirm(
     let written = out.iter().filter(|r| r.result.ok()).count();
     let tried = out.len();
     out.extend(skipped.into_iter().map(|s| ResultRow {
+        line: s.line,
         original: s.original,
         name: s.name,
         result: Written::Skipped,
@@ -890,6 +905,7 @@ mod tests {
 
     fn row(name: &str) -> PendingSecret {
         PendingSecret {
+            line: 1,
             original: name.into(),
             name: name.into(),
             value: crate::secret::Secret::new("v"),

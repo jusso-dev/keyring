@@ -42,6 +42,7 @@ async fn env_file_previews_names_then_imports() {
     assert!(html.contains("DB-PASSWORD") && html.contains("DB_PASSWORD"));
     assert!(html.contains(">New<"), "{html}");
     assert!(html.contains(">New version<"));
+    assert!(html.contains("specific version"));
     assert!(html.contains("Blocked by a deleted secret"));
     assert!(html.contains("no value"));
     assert!(html.contains("Import 2 secrets"));
@@ -88,6 +89,50 @@ async fn env_file_previews_names_then_imports() {
         .post("/v/kv-test/secrets/-/import/confirm", &[("import_id", id)])
         .await;
     assert_eq!(res.status(), StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn partial_import_keeps_source_lines_and_explains_a_safe_retry() {
+    let w = support::world().await;
+    let csv = b"name,value\r\nfirst,\"two\r\nlines\"\r\n,missing\r\n,unwritten-sentinel-73\r\n";
+    let (_, preview) = preview(&w, csv, "sheet.csv").await;
+    let (_, results) = confirm(&w, &preview).await;
+    for (page, order) in [(&preview, [2, 4, 5]), (&results, [4, 5, 2])] {
+        let rows: Vec<_> = page
+            .split("<tbody>")
+            .nth(1)
+            .unwrap()
+            .split("<tr>")
+            .skip(1)
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for (row, line) in rows.iter().zip(order) {
+            assert!(
+                row.contains(&format!("Line {line}<")),
+                "missing file line {line}"
+            );
+        }
+        assert!(!page.contains("unwritten-sentinel-73"));
+    }
+    assert!(results.contains("only the rows that weren't written"));
+    assert!(!results.contains("fix it and import it again"));
+}
+
+#[tokio::test]
+async fn preview_shows_the_notify_list_that_will_be_saved() {
+    let w = support::world().await;
+    let csv = b"name,value,notify\na,hidden-a,\"one@example.com,two@example.com\"\nb,hidden-b,\n";
+    let (_, page) = preview(&w, csv, "sheet.csv").await;
+    let mut rows = page.split("<tbody>").nth(1).unwrap().split("<tr>").skip(1);
+    let first = rows.next().unwrap();
+    let next = rows.next().unwrap();
+    for address in ["one@example.com", "two@example.com"] {
+        assert!(first.contains(address), "missing recipient");
+        assert!(!next.contains(address));
+    }
+    assert!(!page.contains("hidden-a"));
+    assert!(confirm(&w, &page).await.0.is_success());
+    assert!(w.kv.state.current("a").unwrap().tags["notify"].contains("two@example.com"));
 }
 
 #[tokio::test]
@@ -286,7 +331,8 @@ async fn an_older_preview_form_leaves_the_newer_import_waiting() {
     let w = support::world().await;
     let (_, old) = preview(&w, b"A=1\n", ".env").await;
     let (_, new) = preview(&w, b"B=2\n", ".env").await;
-    let (status, _) = confirm(&w, &old).await;
+    let (status, expired) = confirm(&w, &old).await;
+    assert!(expired.contains("another tab"));
     assert_eq!(status, StatusCode::GONE);
     let (status, html) = confirm(&w, &new).await;
     assert_eq!(status, StatusCode::OK, "{html}");

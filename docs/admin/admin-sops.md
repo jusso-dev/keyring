@@ -13,6 +13,22 @@ Settings and template parameters are described once, in the README (Configuratio
 - Run commands from a shell that doesn't save history, or clear it afterwards.
 - Every test in Keyring runs against mock Azure services. Where a step has only been confirmed against those mocks, the SOP says "Not yet confirmed on a real tenant" and names the row in [real-vault-checklist.md](../real-vault-checklist.md). Record what you see in that row when you run it.
 
+## Hand over a running installation
+
+Record the following in the operations inventory. Use resource IDs and references to the protected parameter files. Leave credentials and secret values out.
+
+- Record the tenant, subscription, resource groups, public or private address, DNS and proxy owner, and sign-in redirect URI. Identify the App Service plan and app, Container Apps environment and active revision, or VM and gallery image. Record the exact deployed digest or image version, source revision, deployment tool, replica count and last working configuration.
+- Identify the Entra app registration and its client authentication method (SOP 3). The [delegated permissions](../../README.md#4-add-api-permissions) let people act as themselves. Check the incoming operator's own Reader and workspace access using SOPs 1 and 2. A user vault's roles determine the operations each person can perform.
+- Match the runtime identity to its role assignments. The templates grant Key Vault Secrets User on the config vault for startup. Check only the extras in use against the table below. Record the workspace and diagnostic settings for both vault logs and Keyring's own activity, and who receives alerts.
+- Have the new operator run SOP 11, locate the previous working build and talk through SOP 12 before taking over. If a resource or permission is missing, compare the actual deployment with its saved parameters and [deployment guide](../deploy.md) before changing access.
+
+| Optional feature | Runtime identity access and purpose |
+| --- | --- |
+| Private registry | AcrPull on the registry to fetch the image |
+| [Shared write claims](../deploy.md#concurrent-writes) | Storage Blob Data Contributor on the private `keyring-write-locks` container to coordinate writers. `writeLockAccount` defaults to empty and `replicas` to 1. Set the same account on every writer before scaling out |
+| [Audit sink](../deploy.md#audit-sink) | Monitoring Metrics Publisher on the data collection rule to send events. Operators need their own Log Analytics Reader access to query them |
+| [Email](../deploy.md#email) | The custom Keyring email sender role on the configured Communication Services resource to send notifications |
+
 ## Document control
 
 | Item | Value |
@@ -524,8 +540,8 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 **Before you start.**
 
 - Read [CHANGELOG.md](../../CHANGELOG.md) (especially **Upgrading from 1.0.0** if upgrading from `v1.0.0`) for breaking template guards (such as mandatory `allowedIpRanges` or private ingress), changed settings, and anything that needs a Sentinel or template rerun.
-- Record the currently deployed image digest (or VM Compute Gallery image version) and keep a copy of the working parameter file so rollback is one command.
-- Pick a quiet time: the restart signs everyone out, and anyone with an edit form open from before the upgrade must reload it before saving.
+- Record the currently deployed image digest (or VM Compute Gallery image version) and keep a copy of the working parameter file together with its matching template revision and audit retention settings. Record the current health counters for comparison.
+- Pick a quiet time. Finish imports and certificate uploads first. A restart signs everyone out, discards previews, and can lose queued audit events or notices still waiting after the 10-second shutdown flush. Reload edit forms and check the outcome of interrupted writes before retrying.
 - If `writeLockAccount` is configured for multiple replicas, drain old revisions/replicas before enabling the new version so overlapping writers do not share different build versions.
 
 **Upgrade steps.**
@@ -554,18 +570,19 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 
 Keyring is stateless and writes no schema migrations to user vaults, so rolling back the application never loses vault data:
 
-1. Restore `image` (or `galleryImageId` on an Azure VM) and any parameters changed in the upgrade to the previous known-good values.
-2. Redeploy:
-   - **App Service / Container Apps:** run `az deployment group create` with the previous parameter file (or in Terraform, revert the commit and run `terraform apply`).
+1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for other settings the old image ignores. Keep required network restrictions and current audit retention in place throughout.
+2. Restore the previous `image` (or `galleryImageId` on an Azure VM) and compatible parameters, retaining the safeguards above.
+3. Preview the rollback with the matching template and adjusted parameters. Stop if the preview would remove network restrictions, lower retention or replace an unexpected resource.
+   - **App Service / Container Apps:** use the same what-if and create steps as above. In Terraform, review the plan for the previous configuration with these safeguards before applying it.
    - **Azure VM:** replace the VM with the previous Compute Gallery image version (`galleryImageId`), keeping the existing config vault and managed identity intact.
-3. If `KeyringAudit_CL` gained new columns during the upgrade, leave the table schema as-is; older Keyring builds simply omit the newer columns and Log Analytics accepts the rows. Do not lower `auditTotalRetentionInDays` during a rollback, or Azure deletes archived rows beyond the lower retention window.
-4. Check `/healthz`, `/healthz/audit`, and `/healthz/notify`, sign in, and verify a vault list and secret detail page load cleanly.
+4. If `KeyringAudit_CL` gained new columns during the upgrade, leave the table schema as-is; older Keyring builds simply omit the newer columns and Log Analytics accepts the rows. Do not lower `auditTotalRetentionInDays` during a rollback, or Azure deletes archived rows beyond the lower retention window.
+5. Check `/healthz`, `/healthz/audit`, and `/healthz/notify`, sign in, and verify a vault list and secret detail page load cleanly.
 
 **Verification.**
 
 - `/healthz` says `ok`; sign in and open a vault.
 - The running image's `org.opencontainers.image.revision` label is the commit you expected.
-- `/healthz/audit` and `/healthz/notify` are `status=ok` (or `status=off` where unused), with `failed_attempts=0`.
+- Check `/healthz/audit` and `/healthz/notify` on each copy. An intentionally unused service returns only `status=off`. Unexpectedly off means check the deployed settings. For an enabled service expect `status=ok` and confirm delivery using SOP 5 or 7. `failed_attempts` counts failures since the process started and can stay nonzero after recovery. Investigate increases or a 503 response with SOP 11.
 
 ---
 

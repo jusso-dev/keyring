@@ -126,7 +126,7 @@ Keyring enforces its core rules in automated tests so regressions fail CI immedi
 
 ## 5. Running the local end-to-end demo and Playwright screenshots
 
-`tests/screenshots.rs` launches the real Keyring binary server on `http://127.0.0.1:3999` backed by realistic mock Azure vaults (`kv-payments-dev`, `kv-payments-test`, `kv-payments-prod`, `kv-platform-dev`, `kv-identity-test`), Audit logs, Keyring activity rows, PIM roles and a pre-authenticated session cookie.
+`tests/screenshots.rs` launches the real Keyring binary server on `http://127.0.0.1:3999` backed by realistic mock Azure vaults (`kv-payments-dev`, `kv-payments-test`, `kv-payments-prod`, `kv-platform-dev`, `kv-identity-test`), Audit logs, Keyring activity rows, PIM roles and a pre-authenticated session cookie. The interactive vault clock uses the current time for new writes. For an incident walkthrough, open `db-connection-string` in `kv-payments-prod`. Compare the latest version with the seeded change and the application ID in **Who used it** and **Used by in the last 30 days**. Roll back without revealing a value and verify the new current version. The audit fixtures are static and do not ingest your demo actions or execute full Log Analytics queries. Restart the demo to reset all changes.
 
 Start the local server in one terminal:
 

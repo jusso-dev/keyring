@@ -133,6 +133,8 @@ pub fn challenge_tag(claims: &str) -> String {
 /// A row of an import that won't be written. Never holds the value.
 #[derive(Debug, Clone)]
 pub struct SkippedSecret {
+    /// First physical line of this record in the source file.
+    pub line: usize,
     pub original: String,
     pub name: String,
     pub reason: String,
@@ -191,6 +193,8 @@ impl<T> Slot<T> {
 
 /// One secret in a [`PendingImport`].
 pub struct PendingSecret {
+    /// First physical line of this record in the source file.
+    pub line: usize,
     /// The name as written in the file.
     pub original: String,
     /// The Key Vault name it becomes.
@@ -1882,6 +1886,7 @@ pub(crate) mod tests {
             id: "im-1".into(),
             vault: "kv-a".into(),
             rows: vec![PendingSecret {
+                line: 1,
                 original: "DB_PASSWORD".into(),
                 name: "DB-PASSWORD".into(),
                 value: Secret::new("v"),

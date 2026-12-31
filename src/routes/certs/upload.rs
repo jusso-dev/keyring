@@ -995,7 +995,7 @@ pub(crate) async fn confirm(
             Problem::new(
                 StatusCode::GONE,
                 "That upload has expired",
-                "Keyring only holds an uploaded file for 10 minutes, and only for one upload. Upload it again.",
+                "Keyring keeps one certificate upload for up to 10 minutes. Opening the upload form again, even in another tab or vault, clears the previous file. Finish any newer upload first. Check what was written before trying again.",
             )
             .returning_to(&vault_path(&vault, "/certificates/-/upload")),
         )

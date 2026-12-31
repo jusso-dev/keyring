@@ -19,6 +19,33 @@ fn has(doc: &str, name: &str, text: &str) {
 }
 
 #[test]
+fn upgrade_instructions_match_the_deployment_and_health_checks() {
+    let changes = include_str!("../../CHANGELOG.md");
+    let sop = include_str!("../../docs/admin/admin-sops.md");
+    let upgrade = sop
+        .split("## 12. Upgrade")
+        .nth(1)
+        .unwrap()
+        .split("## 13.")
+        .next()
+        .unwrap();
+    let locks = DEPLOY
+        .split_once("--container-name ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    has(changes, "CHANGELOG.md", &format!("`{locks}`"));
+    has(upgrade, "admin-sops.md", "one replica");
+    has(upgrade, "admin-sops.md", "status=off");
+    assert!(
+        !upgrade.contains("failed_attempts=0"),
+        "counters are cumulative and absent when off"
+    );
+}
+
+#[test]
 fn server_limits_match_the_architecture_doc() {
     use keyring::serve::{CLOSE_GRACE, HEADER_READ_TIMEOUT, MAX_CONNECTION_AGE, MAX_CONNECTIONS};
     has(
@@ -401,6 +428,7 @@ const BOLD_NOT_IN_TEMPLATES: &[(&str, &str)] = &[
     ("Private endpoint", "src/health.rs"),
     ("Secret expiry", "src/health.rs"),
     ("Key rotation", "src/health.rs"),
+    ("Set secret value", "src/azure/audit.rs"),
     ("Last hour", "src/azure/audit.rs"),
     ("Last 24 hours", "src/azure/audit.rs"),
     ("Last 7 days", "src/azure/audit.rs"),

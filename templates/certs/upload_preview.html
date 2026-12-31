@@ -9,7 +9,7 @@
   <div class="notice notice-warn">
     {% if x.under_way %}<p><strong>{{ name }} is only a request so far: no certificate has been issued for it.</strong> Key Vault takes no upload while a request is under way. Its page says how the request is going, and can cancel it.</p>
     {% elif x.unissued %}<p><strong>No certificate was ever issued for {{ name }}.</strong> Its request failed or was cancelled, so this upload is its first.</p>
-    {% else %}<p><strong>There's already a certificate called {{ name }}.</strong> Uploading makes this file its new current version. Anything that reads {{ name }} gets the new one from its next read. Anything left blank below, such as the owner or a tag, keeps what it has now. The older versions stay.</p>
+    {% else %}<p><strong>There's already a certificate called {{ name }}.</strong> Uploading makes this file its new current version. Apps that request a specific version stay on it. Only requests for the latest version follow the change. Anything left blank below, such as the owner or a tag, keeps what it has now. The older versions stay.</p>
     {% if !x.enabled && enabled %}<p><strong>{{ name }} is disabled now, and this upload turns it back on.</strong> To keep it disabled, start again and untick Enabled.</p>{% endif %}
     {% if x.renews %}<p><strong>{{ name }} renews automatically now, and this upload ends that.</strong> Key Vault can't renew a certificate that came from a file, so someone has to replace this one before it expires.</p>{% endif %}
     {% if x.exportable == Some(false) && exportable %}<p><strong>The private key of {{ name }} can't leave Key Vault now, and after this upload it can.</strong> To keep it inside, start again and untick Allow the private key to be downloaded later.</p>{% endif %}
