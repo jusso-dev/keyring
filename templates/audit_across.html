@@ -20,7 +20,10 @@
 </nav>
 
 {% if let Some(r) = report %}
-<h2>{{ r.title() }}</h2>
+<div class="title-row">
+  <h2>{{ r.title() }}</h2>
+  {% if ran %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
+</div>
 <p>{{ r.about() }}</p>
 
 {% call ui::error_summary(errors) %}{% endcall %}
@@ -37,7 +40,6 @@
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Run report</button>
   </div>
-  {% if ran %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
 </form>
 
 {% if ran %}
@@ -103,7 +105,7 @@
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="report-caption">{{ r.title() }} across vaults</caption>
-  <thead><tr><th scope="col">When (UTC)</th><th scope="col">Vault</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Item</th><th scope="col">Result</th><th scope="col">From</th><th scope="col"><span class="visually-hidden">Detail</span></th></tr></thead>
+  <thead><tr><th scope="col">When (UTC)</th><th scope="col">Vault</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Result</th><th scope="col">Item</th><th scope="col">From</th><th scope="col"><span class="visually-hidden">Detail</span></th></tr></thead>
   <tbody>
     {% for x in rows %}
     <tr>
@@ -111,8 +113,8 @@
       <td class="item-name nowrap">{{ ui::or_none(x.vault) }}</td>
       <td class="cell-fluid">{% call ui::clip_more(x.event.who, "lg", 14, "name") %}{% endcall %}</td>
       <th scope="row"><span class="clip clip-lg">{{ x.event.what }}</span>{% if x.event.operation != x.event.what %}<span class="visually-hidden"> ({{ x.event.operation }})</span>{% endif %}</th>
-      <td class="item-name cell-fluid">{% if x.event.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(x.event.item, "lg", 14, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(x.event) %}{% endcall %}</td>
+      <td class="item-name cell-fluid">{% if x.event.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(x.event.item, "lg", 14, "name") %}{% endcall %}{% endif %}</td>
       <td class="mono small nowrap">{{ ui::or_none(x.event.client_ip) }}</td>
       <td class="nowrap">{% if !x.detail_url.is_empty() %}<a href="{{ x.detail_url }}">Vault audit<span class="visually-hidden"> for {{ x.event.item }} in {{ x.vault }}</span></a>{% endif %}</td>
     </tr>

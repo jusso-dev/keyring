@@ -20,7 +20,10 @@
 {% endcall %}
 </div>
 {% endif %}
-{% if keyring_activity %}<nav aria-label="Audit views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/audit" aria-current="page">Key Vault's log</a> <a href="{{ keyring_url }}">Keyring activity</a></p></nav>{% endif %}
+<div class="audit-actions">
+  {% if keyring_activity %}<nav aria-label="Audit views"><p class="view-switch"><a href="{{ shell.vault_prefix() }}/audit" aria-current="page">Key Vault's log</a> <a href="{{ keyring_url }}">Keyring activity</a></p></nav>{% endif %}
+  {% if unavailable.is_none() && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
+</div>
 
 {% call ui::error_summary(errors) %}{% endcall %}
 
@@ -49,7 +52,6 @@
   <div class="filters-submit">
     <button type="submit" class="button-secondary">Apply</button>
   </div>
-  {% if unavailable.is_none() && errors.is_empty() %}<div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>{% endif %}
 </form>
 
 {% if let Some(p) = partial %}<p class="notice notice-warn">{{ p }}</p>{% endif %}
@@ -91,15 +93,15 @@
 {% call ui::table_wrap("audit-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="audit-caption">Audit events for {{ vault }}</caption>
-  <thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Item</th><th scope="col">Result</th><th scope="col">From</th></tr></thead>
+  <thead><tr><th scope="col">When (UTC)</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Result</th><th scope="col">Item</th><th scope="col">From</th></tr></thead>
   <tbody>
     {% for r in rows %}
     <tr>
       <td class="cell-time">{{ ui::when(r.when) }}</td>
       <td class="cell-fluid cell-wide">{% call ui::clip_more(r.who, "lg", 18, "name") %}{% endcall %}</td>
       <th scope="row"><span class="clip clip-lg">{{ r.what }}</span>{% if r.operation != r.what %}<span class="visually-hidden"> ({{ r.operation }})</span>{% endif %}</th>
-      <td class="item-name cell-fluid cell-wide">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "lg", 18, "name") %}{% endcall %}{% endif %}</td>
       <td class="nowrap">{% call ui::audit_result(r) %}{% endcall %}</td>
+      <td class="item-name cell-fluid cell-wide">{% if r.item.is_empty() %}<span class="muted">None</span>{% else %}{% call ui::clip_more(r.item, "lg", 18, "name") %}{% endcall %}{% endif %}</td>
       <td class="mono small nowrap">{{ ui::or_none(r.client_ip) }}</td>
     </tr>
     {% endfor %}

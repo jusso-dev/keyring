@@ -399,6 +399,8 @@ fn common_controls_and_statuses_keep_their_shape() {
     let all = declarations(&css);
     for (selector, property, expected) in [
         (".badge", "border", "0"),
+        (".badge-none", "padding-inline", "0"),
+        (".filter-search", "min-width", "min(100%, 12rem)"),
         (".badge", "font-weight", "500"),
         (".score strong", "font-size", "var(--text-metric)"),
         ("tbody tr", "height", "2.75rem"),

@@ -11,7 +11,7 @@ Use 4, 6, 8, 12, 16, 20, 24 and 32 px at the default text size. Keep
 6 px inside a field, 16 px between fields and 32 px between sections.
 A page has 24 px gutters, reduced to 16 px on a phone. The header is at
 least 56 px high. The 224 px rail becomes one horizontally scrollable row
-below 900 px. Keep every navigation link, its accessible name and current
+at 992 px and below. Keep every navigation link, its accessible name and current
 state. Long identifiers may wrap. Only a table or the navigation row should
 scroll horizontally.
 
@@ -100,7 +100,8 @@ Give one primary action a solid fill. Use text and an icon for adjacent commands
 Use a soft fill for the current tab or view. Respect disabled and permission
 states. Keep warnings visible before destructive actions.
 
-Search sits on a filled surface and has a persistent accessible label.
+Search sits on a filled surface at least 12 rem wide when space allows.
+Keep its accessible label.
 Only search fields may use a placeholder. Keep common choices beside search.
 Filter opens the remaining fields in the same GET form. Its count and removal
 links describe the applied secondary filters. Removing one preserves the other
@@ -215,9 +216,9 @@ out. Cards have 12 px corners, summary cards 16 px, fields 8 px and buttons
 ### Audit
 
 - Both views of a vault's audit open the same way, so the tabs don't move:
-  the description with a link to the reports across every vault, the tabs,
-  the filters with Download CSV at their right, then the count.
-- One table. When (UTC), Who, What, Item, Result, From. Times are
+  the description with a link to the reports across every vault, the tabs
+  with Download CSV alongside, then the filters and the count.
+- One table. When (UTC), Who, What, Result, Item, From. Times are
   compact, tabular and don't wrap. Every cell is one line: What shows
   Azure's operation in plain words (the raw operation is in the CSV). Allowed and Accepted (202, queued by Key Vault) are ok-coloured
   text with a check glyph, Accepted with the status muted after it; Refused
@@ -227,7 +228,7 @@ out. Cards have 12 px corners, summary cards 16 px, fields 8 px and buttons
 - With `KEYRING_AUDIT_WORKSPACE_ID`, a `.view-switch` under the heading:
   "Key Vault's log" and "Keyring activity", the open one with
   `aria-current="page"`, as on the expiry views. Keyring activity is the
-  same ledger with When (UTC), Who, What, Item, Result, Why, Ticket,
+  same ledger with When (UTC), Who, What, Result, Item, Why, Ticket,
   From (From gives way in a narrow table, `col-p3`). What is the action's plain label ("Bulk change secrets", "Send
   email", "Revoke share") from `Action::label` in `src/audit/mod.rs`, the
   one place labels live; a test fails if an action has none. Labels name
@@ -251,7 +252,7 @@ out. Cards have 12 px corners, summary cards 16 px, fields 8 px and buttons
   one is muted "Not given".
 - Across vaults (`/audit`): the fixed reports first, as a `.card-list` of
   links. The open one has `aria-current="page"`, the accent tint, an accent
-  border and an underline, so it isn't colour alone. Then the same ledger
+  border and an underline, so it isn't colour alone. Put Download CSV beside the report heading. Then the same ledger
   table with a Vault column and a "Vault audit" link per row to that
   vault's own page. The refused report counts by person and vault, with the
   count in an error badge. Vaults and workspaces left out are warn notices

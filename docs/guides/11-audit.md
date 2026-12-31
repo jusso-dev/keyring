@@ -31,7 +31,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    With more than 500 events, **Older events** leads to the ones before those shown, and **Newest events** back.
 
-3. Select **Download CSV** for the events shown. Its last line says which vault, time and filters it is of.
+3. Select **Download CSV** above the filters for the events shown. Its last line says which vault, time and filters it is of.
 
 ### See who used one item
 
@@ -64,7 +64,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
    | **Refused requests** | Requests Key Vault refused, counted by person and vault |
    | **Activity by one person** | Everything one person did. Fill in **Person** |
 
-8. Pick **When**, and **Up to** for a time that has gone by, and select **Run report**. Select **Download CSV** to save it.
+8. Pick **When**, and **Up to** for a time that has gone by, and select **Run report**. Select **Download CSV** beside the report heading to save it.
 
    A report reads every vault you can see, up to the first 100 by name (naming how many vaults were not covered when you can see more than 100), and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. A vault whose first event is more than a day into that time is named with the day: before it, either nobody used the vault or its log isn't there. A vault's own audit page and **Keyring activity** say the same of their logs, and each CSV has it as a `FIRST EVENT` line. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days. For a 90-day review when someone leaves the company, see [15 For auditors](15-auditors.md).
 
@@ -78,7 +78,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 ### Read an audit row and check it against Key Vault's log
 
-10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Item**, **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status beside any but **Allowed**) and **From** (the caller's IP address).
+10. On **Key Vault's log**, read a row: **When** (UTC), **Who** (sign-in name, or an app's ID), **What** (Key Vault's operation in plain words, such as "Viewed secret value"; **Download CSV** gives the exact operation name, such as `SecretGet`), **Result** (**Allowed**, **Accepted**, **Refused**, **Failed** or **Unknown**, with Azure's status beside any but **Allowed**), **Item** and **From** (the caller's IP address).
 
 11. To check a Keyring action against Key Vault, find the action's Keyring event in Keyring's own log or in the `KeyringAudit_CL` table, and note its `kv_request_id` (`KvRequestId` in the table). **Keyring activity** doesn't show it. Key Vault records the same ID as the `CorrelationId` of its own row. Whoever runs Keyring can run the join query in `docs/deploy.md` (Example queries).
 

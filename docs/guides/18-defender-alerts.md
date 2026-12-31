@@ -37,7 +37,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 4. Choose **Vault** and **Status**. Open **Filter** for **Severity**, then select **Apply**. Pick **Open, resolved and dismissed** in **Status** to see closed alerts as well, if they were raised in the last 90 days.
 
-5. Select **Download CSV** for a spreadsheet of the alerts you're looking at.
+5. Select **Download CSV** beside **Alerts** for a spreadsheet of the alerts you're looking at.
 
 6. Select **Open in Azure** on an alert to investigate it, and dismiss or resolve it there once you know what happened. For an alert on a vault you can see, open the vault's **Audit** page (and **Keyring activity** where enabled) for the alert's time window to see which items were read and by whom, rotate any exposed secrets or certificates (set a new value or upload a new version), and select **Download CSV** on both **Defender alerts** (with **Open, resolved and dismissed** selected if you want closed false alarms recorded too) and **Audit** to keep a record of what happened. For an alert naming a vault you can't see, Keyring shows the vault name as plain text without a link; use **Open in Azure** or escalate to the subscription's owners.
 
