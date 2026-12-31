@@ -28,6 +28,12 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 2. Use **Search** for a name, tag, owner, description or content type. Choose **Status** beside it. Open **Filter** for **Tag**, **Not changed in over** (days) and **Owned by me**, then press Enter or select **Apply**. The number beside **Filter** counts those extra filters. Select the × beside one to remove it, or **Clear** to start over.
 
+   **Apply** saves the filters in the address. Use it before opening an item if you want to come back to the same search or share a bookmark. Typing alone narrows the current page while JavaScript is on. Anyone opening the address sees only what they have permission to list. Check the address for names, tags and email addresses before sharing it.
+
+   Removing a filter moves keyboard focus back to **Filter**. Press Enter to reopen it. If nothing matches, remove one filter at a time. A combination can exclude all rows even when each filter matches some rows on its own. For **Not changed in over**, leave the box blank or enter 1 to 36500 whole days. If the entry is invalid, **Apply** opens the panel and focuses the field. The other filters still apply, even with JavaScript off.
+
+   ![An invalid day count reopens Filter. The tag still applies.](../images/guides/02-secret-filters.png)
+
 3. Select a secret's name to open it.
 
    ![A secret's page.](../images/screenshots/secret-detail.png)

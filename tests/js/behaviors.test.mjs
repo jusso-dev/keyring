@@ -10,6 +10,19 @@ const key = (el, k, extra = {}) => el.dispatch("keydown", { key: k, ...extra });
 // the item as its target, as it would arrive there in a browser.
 const menuKey = (box) => (el, k) => box.dispatch("keydown", { key: k, target: el });
 
+test("native validation can reach a field inside a closed filter panel", () => {
+  const { main } = page((h) => [
+    h("details", { class: "filter-more" }, [
+      h("summary", { text: "Filter" }),
+      h("input", { type: "date", name: "until" }),
+    ]),
+  ], { script: "behaviors.js" });
+  const panel = main.querySelector("details");
+  // The browser sends invalid to the date input, captured by the panel.
+  panel.dispatch("invalid", { target: main.querySelector("input") });
+  assert.equal(panel.open, true);
+});
+
 // A command bar's More menu, as templates/secrets/detail.html renders it,
 // with a disabled item that must be skipped.
 function menuPage() {

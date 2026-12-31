@@ -191,7 +191,7 @@ App Service (`infra/app-service/main.bicep`):
 | `requireOwner` | Sets `KEYRING_REQUIRE_OWNER=true`: no item created or edited without an owner (see Owners) | `false` |
 | `sharing` | Sets `KEYRING_SHARING=true`: Share on a secret's page. Needs the Microsoft Graph permissions in the README's app registration step 4 | `false` |
 | `shareMaxDays` | Sets `KEYRING_SHARE_MAX_DAYS`, the longest a share may last (1 to 365). `0` keeps Keyring's default of 30 | `0` |
-| `eventGridAudience`, `eventGridSubscriptions` | No effect: they are for `expiry` in `notifyTypes`, which this template refuses. On a Keyring you host another way, set `KEYRING_EVENTGRID_AUDIENCE` and `KEYRING_EVENTGRID_SUBSCRIPTIONS` yourself (see [alerts.md](alerts.md#expiry-emails-from-keyring)) | Empty |
+| `eventGridAudience`, `eventGridSubscriptions` | No effect: they are for `expiry` in `notifyTypes`, which this template refuses. On a Keyring you host another way, set `KEYRING_EVENTGRID_AUDIENCE` and `KEYRING_EVENTGRID_SUBSCRIPTIONS` yourself (see [alerts.md](alerts.md#expiry-emails-from-keyring)) | Audience empty, subscriptions default to the deployment subscription |
 | `staleAfterDays` | Sets `KEYRING_STALE_AFTER_DAYS`, the days before the "Not changed in over a year" badge. `0` leaves it unset | `0` (365 days) |
 | `expiryWarnDays` | Sets `KEYRING_EXPIRY_WARN_DAYS`, the days before expiry when an item counts as expiring soon. `0` leaves it unset | `0` (30 days) |
 | `logAnalyticsWorkspaceId` | Send the container's output to this workspace (see Logs) | None (7 days on the app's own storage) |
@@ -230,7 +230,7 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `eventGridSubscriptions`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
 
@@ -274,8 +274,11 @@ If a reverse proxy or gateway sits in front, `appBaseUrl` must be the address th
 ## 6. Check it
 
 1. Open `https://<your-host>/healthz`. It should say `ok`.
-2. Open `https://<your-host>/` and sign in.
-3. The vault list should show vaults you have Reader on. Open one and check you can see its secrets.
+2. Open `https://<your-host>/` and sign in. Check your name on **Home**. A bookmark can return you directly to the page you requested.
+3. Select **Vaults**. Check that a test vault appears. Reader on the vault, resource group or subscription lets you find it.
+4. Select **Open** beside that vault. Check the **Secrets** list. Reading metadata also needs data access, such as Key Vault Reader on an RBAC vault. If the vault appears but the list is refused, check the signed-in user's role and the vault network settings. You do not need to reveal a value.
+
+See [Getting started](guides/01-getting-started.md#find-your-way-around) for pictures of Home and the vault list.
 
 If something's wrong, see [troubleshooting.md](troubleshooting.md).
 
@@ -386,7 +389,7 @@ and sets `KEYRING_MANAGED_IDENTITY_CLIENT_ID`, `KEYRING_AUDIT_INGESTION_ENDPOINT
 
 **Sending.** One background task sends a batch every 5 seconds, or as soon as 500 events are waiting, gzipped and under the API's 1 MB a call. A 429 or 5xx is retried with backoff, honouring `Retry-After`. A 401 or 403 (the identity lost its role) gets a fresh token and is retried. So does a web page in place of an answer, even with a 200: a proxy that blocks the endpoint hasn't kept the events. Any other refusal drops that batch and counts it. Up to 10,000 events wait in memory; past that the oldest is dropped and counted, or the new one when the oldest is a reveal, copy, share or download that `KEYRING_AUDIT_REQUIRED` let through on the promise of its event. Events with nobody signed in are dropped from 9,000, so a flood of them can't push out the rest. On shutdown (SIGTERM), Keyring sends what is left for up to 10 seconds, straight away even if it was waiting to retry, unless Azure's own `Retry-After` hasn't passed; anything it couldn't send is counted and logged. Every event is also on standard output, so nothing is lost from the console log while the sink is down. Only status codes and counts are logged, never a row or token.
 
-**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Probe it from inside your network: the templates never let Azure Monitor's availability tests in, as those come from the internet. Or alert on Keyring's logs and turn on the [health emails](#health-notices). `/healthz` stays a liveness check and doesn't change.
+**Health.** `/healthz/audit` needs no sign-in and shows only `status=ok`, `status=degraded` or `status=off`. Only an enabled integration includes counts since start (`queued`, `sent`, `dropped_queue_full`, `dropped_rejected`, `dropped_at_shutdown`, `failed_attempts`). It answers 503 while degraded: the sink has been failing for over a minute with no success, or its queue is full. A batch Azure refuses outright (a 400, such as after the table's columns were changed) is dropped and counted in `dropped_rejected`, and counts as a failure too, so refusals one after another with nothing accepted in between also mean degraded. Probe it from inside your network: the templates never let Azure Monitor's availability tests in, as those come from the internet. Or alert on Keyring's logs and turn on the [health emails](#health-notices). `/healthz` stays a liveness check and doesn't change.
 
 **Requiring it.** With `auditRequired` (`KEYRING_AUDIT_REQUIRED=true`), Keyring refuses reveals, private key downloads, copies to another vault, sharing or revoking a share, loosening a reveal limit, and permanent deletes while the sink is degraded, with a page that says auditing is unavailable. Revoke in Azure if you can't wait. A rollback goes ahead, since it shows the old value to nobody. The refusal is itself an audit event (`reason_code` `audit_unavailable`). Off by default.
 
@@ -529,7 +532,7 @@ Each address is parsed strictly: one `name@domain`, no display name, quotes, spa
 
 **Audit.** Each email gets one audit event: `notify.sent` (`success`, or `status_unknown` when its result wasn't known after three checks) or `notify.failed` (`delivery_failed` or `delivery_canceled` from ACS, `rejected`, `gave_up`, `gave_up_maybe_sent` when a try may have reached ACS, even if a later one was refused, `queue_full`, `recipient_rate_limited` once an hour for each person over their limit, or `shutdown`), with `notify_type`, `notify_recipient_count` and the item. A failed result's message from Azure is never read into an event, email or log line: only the status.
 
-**Health.** `/healthz/notify` needs no sign-in and shows `status=ok`, `status=degraded` or `status=off` and counts since start (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`). No addresses. It answers 503 while degraded: sending has been failing for over a minute with no success. With nothing to send there is no success to clear it, so it also ends once nothing has failed for an hour.
+**Health.** `/healthz/notify` needs no sign-in and shows `status=ok`, `status=degraded` or `status=off`. Only an enabled integration includes counts since start (`queued`, `delivered`, `failed`, `unknown`, `dropped_queue_full`, `dropped_at_shutdown`, `rate_limited`, `not_allowed`, `invalid`, `failed_attempts`). No addresses. It answers 503 while degraded: sending has been failing for over a minute with no success. With nothing to send there is no success to clear it, so it also ends once nothing has failed for an hour.
 
 ### Access requests
 

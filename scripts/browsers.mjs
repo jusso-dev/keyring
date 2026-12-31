@@ -42,6 +42,39 @@ const readable = (page) =>
 const focused = (page) => page.evaluate(() => document.activeElement.textContent.trim() || document.activeElement.id);
 
 const checks = {
+  async "filters and form errors keep keyboard focus without scripts"(page) {
+    const context = await page.context().browser().newContext({
+      javaScriptEnabled: false,
+      storageState: await page.context().storageState(),
+      viewport: { width: 375, height: 667 },
+    });
+    try {
+      const tab = await context.newPage();
+      tab.setDefaultTimeout(5000);
+      await tab.goto(`${base}${vault}/secrets?tag=owner&older=1`);
+      const toggle = tab.locator(".filter-more summary");
+      await toggle.press("Enter");
+      await tab.locator("#older").fill("7d");
+      await toggle.press("Enter");
+      await tab.getByRole("button", { name: "Apply", exact: true }).press("Enter");
+      await tab.locator("#older:focus").waitFor();
+      assert.ok(await tab.locator("#older-error").isVisible());
+      await tab.locator("#older").fill(" 2 ");
+      await tab.locator("#older").press("Enter");
+      await tab.getByRole("link", { name: /Remove filter Tag/ }).press("Enter");
+      await tab.locator(".filter-more summary:focus").waitFor();
+      assert.match(await tab.locator(".filter-chips").innerText(), /2 days/);
+
+      await tab.goto(`${base}${vault}/secrets/-/new`);
+      await tab.locator("#name").fill("bad name");
+      await tab.getByRole("button", { name: "Create secret" }).press("Enter");
+      await tab.locator("[data-error-summary]:focus").waitFor();
+      assert.ok(await tab.locator('[aria-invalid="true"]').count() >= 2);
+    } finally {
+      await context.close();
+    }
+  },
+
   async "a list is filtered as you type"(page) {
     await page.goto(`${base}${vault}/secrets`);
     const rows = page.locator("tbody tr:visible");

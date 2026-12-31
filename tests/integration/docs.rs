@@ -19,6 +19,34 @@ fn has(doc: &str, name: &str, text: &str) {
 }
 
 #[test]
+fn first_install_checks_start_at_home_and_open_the_vault_list() {
+    let check = DEPLOY
+        .split_once("## 6. Check it")
+        .unwrap()
+        .1
+        .split("## Logs")
+        .next()
+        .unwrap();
+    let sign_in = CHECKLIST
+        .lines()
+        .find(|line| line.starts_with("| Sign-in |"))
+        .unwrap();
+    for instructions in [check, sign_in] {
+        let (_, next) = instructions
+            .split_once("**Home**")
+            .expect("signing in from / opens Home");
+        assert!(next.contains("**Vaults**"), "explain how to reach the list");
+    }
+    has(check, "deploy.md", "Key Vault Reader");
+    for row in CHECKLIST
+        .lines()
+        .filter(|line| line.starts_with("| Issuer list"))
+    {
+        has(row, "real-vault-checklist.md", "**Create a certificate**");
+    }
+}
+
+#[test]
 fn upgrade_instructions_match_the_deployment_and_health_checks() {
     let changes = include_str!("../../CHANGELOG.md");
     let sop = include_str!("../../docs/admin/admin-sops.md");

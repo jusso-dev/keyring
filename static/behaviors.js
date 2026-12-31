@@ -288,6 +288,11 @@
   window.KeyringBehaviors = { recover: recover, combobox: combobox, menu: menu };
 
   try {
+    // A partial date can block Apply even after Filter has been closed.
+    // Open it before the browser tries to focus the invalid control.
+    list(document.querySelectorAll("details.filter-more")).forEach(function (panel) {
+      panel.addEventListener("invalid", function () { panel.open = true; }, true);
+    });
     list(document.querySelectorAll("details[data-behavior=\"menu\"]")).forEach(menu);
     tableStops(list(document.querySelectorAll("[data-table-wrap]")));
     list(document.querySelectorAll("form[method=\"post\"]")).forEach(sendOnce);

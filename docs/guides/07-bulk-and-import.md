@@ -32,7 +32,7 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    | **Set expiry date** (secrets and keys) | **Expiry date**. "A date in UTC: each one expires at the end of that day. Key Vault can't remove an expiry date." |
    | **Enable**, **Disable** | Nothing |
 
-3. Select **Review changes**.
+3. Check the new address in **Owner** or **Notify** before selecting **Review changes**. The review shows which items will change and any old addresses being replaced. It does not repeat the new address. If unsure, select **Cancel** and enter the change again.
 
    The review page lists each ticked item with **Will change**, **No change**, **Can't change** or **Not found**, and why. "Nothing has been changed yet."
 
@@ -47,6 +47,8 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    The results page lists each item with **Done**, **No change needed**, **Refused by Keyring**, **Not found**, **Refused by Azure**, **Failed**, **Not sent** or **Unknown**, and why. "Every secret was changed." when all went through. **Unknown** means Key Vault gave no clear answer or Keyring stopped waiting, so the change may have been made: open the item to check before you try again. If somebody else changed an item after the review page showed its old value, Keyring leaves that item alone and marks it **Refused by Keyring**.
 
    **Download what was there (CSV)** has each item that changed, or may have, with what it had before (`name`, `field`, `was`). Keyring keeps nothing on the server, so download it before you open an item or leave the page: the link is a `data:` link embedded in the page, which your browser reads directly (nothing is sent over the network, and it still works if your session expires while the page is open). Because it is a `data:` link, any email addresses from replaced or removed **Owner** or **Notify** tags can stay in your browser's download history as well as in the CSV file you save on disk; clear your download history and delete the file once you no longer need it. Aside from `mailto:` links on pages that already show an address, this is the one exception to Keyring's rule of never putting email addresses in a URL it builds. To put a mistake right, tick the items that had the same value and set it again. An empty `was` means there was none. A value that a spreadsheet could read as a formula has an apostrophe in front, which you take off. An expiry date can be set again only while it is still ahead, then to the end of that day, and it can't be removed.
+
+   To correct a wrong owner, reopen the list, clear any filters that now hide the item and tick only the affected rows. Choose **Set the owner** with the correct address, or **Remove the owner** if the field was blank and your organisation allows it. Review and confirm again. If the previous addresses differed, do this separately for each address. Check the item pages before sending out a new CSV.
 
 ### Import secrets from a file
 

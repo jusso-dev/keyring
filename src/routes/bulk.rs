@@ -511,8 +511,8 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             body.tags = Some(tags);
             words
         }
-        // Key Vault keeps no earlier tags, so each row names what goes: it is
-        // the only place to find it again. The new one is in the heading.
+        // Key Vault keeps no earlier tags, so each row names what goes.
+        // The proposed address stays in the hidden fields on review.
         Op::SetOwner(v) | Op::SetNotify(v) => {
             let (tag, noun) = match op {
                 Op::SetOwner(_) => (crate::owner::OWNER_TAG, "owner"),

@@ -98,6 +98,32 @@ fn body_of(pairs: &[(&str, &str)]) -> String {
 }
 
 #[tokio::test]
+async fn closed_filters_let_the_server_validate_days_and_focus_the_error() {
+    let w = support::world().await;
+    w.kv.state.put("example", "demo");
+    for (days, invalid) in [("++2+", false), ("7d", true), ("0", true)] {
+        let (_, html) = w.page(&format!("/v/kv-test/secrets?older={days}")).await;
+        let element = |marker: &str| {
+            html.split('<')
+                .find(|e| e.contains(marker))
+                .unwrap()
+                .split('>')
+                .next()
+                .unwrap()
+        };
+        let form = element("data-live-filter=\"secret-table\"");
+        assert!(
+            form.contains("novalidate"),
+            "a hidden field can block Apply"
+        );
+        let field = element("id=\"older\"");
+        assert_eq!(field.contains("autofocus"), invalid);
+        assert_eq!(html.contains("id=\"older-error\""), invalid);
+        assert_eq!(html.contains("Not changed in over 2 days"), !invalid);
+    }
+}
+
+#[tokio::test]
 async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
     let w = support::world().await;
     w.kv.state.put("example", "demo");
@@ -127,7 +153,11 @@ async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
             .map(|a| a.split('"').next().unwrap().replace("&#38;", "&"))
             .collect();
         assert_eq!(queries.len(), count);
+        assert!(html.contains("<summary id=\"filter-options\">"));
         for q in &queries {
+            let q = q
+                .strip_suffix("#filter-options")
+                .expect("return focus to Filter");
             assert!(q.starts_with("q=example&show=disabled&"));
             assert!(!q.contains("older=") || (count == 3 && q.contains(&format!("older={days}"))));
         }

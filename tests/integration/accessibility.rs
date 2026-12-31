@@ -553,7 +553,7 @@ async fn error_summaries_take_focus_and_link_to_fields() {
     for (path, fields) in cases {
         let html = support::body_text(w.post(path, &fields).await).await;
         assert!(
-            html.contains("tabindex=\"-1\" data-error-summary"),
+            html.contains("autofocus tabindex=\"-1\" data-error-summary"),
             "{path}"
         );
         let mut rest = html.as_str();

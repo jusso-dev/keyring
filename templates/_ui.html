@@ -13,12 +13,12 @@
 {%- endif -%}
 {%- endmacro -%}
 
-{#- The list of problems at the top of a form. The script focuses it, so it
-    takes focus and has no live role (it is there when the page loads).
+{#- The list of problems at the top of a form. Focus it even without scripts.
+    It has no live role because it is there when the page loads.
     Fields with an empty name are listed without a link. -#}
 {%- macro error_summary(errors) -%}
 {%- if !errors.is_empty() %}
-<div class="notice notice-error" tabindex="-1" data-error-summary>
+<div class="notice notice-error" autofocus tabindex="-1" data-error-summary>
   <p><strong>Please fix {% if errors.len() == 1 %}this{% else %}these {{ errors.len() }} things{% endif %}:</strong></p>
   <ul>{% for e in errors %}<li>{% if e.field.is_empty() %}{{ e.message }}{% else %}<a href="#{{ e.field }}">{{ e.message }}</a>{% endif %}</li>{% endfor %}</ul>
   {{- caller() }}
@@ -136,12 +136,12 @@
     stay in the list's GET form when the disclosure is closed. -#}
 {%- macro extra_filters(chips, invalid = false) -%}
 <details class="filter-more"{% if invalid %} open{% endif %}>
-  <summary>{{ icon("filter") }}Filter{% if !chips.is_empty() %} <span class="filter-count">{{ chips.len() }}</span>{% endif %}</summary>
+  <summary id="filter-options">{{ icon("filter") }}Filter{% if !chips.is_empty() %} <span class="filter-count">{{ chips.len() }}</span>{% endif %}<span class="filter-date-error">Check date</span></summary>
   <div class="filter-fields">{{ caller() }}</div>
 </details>
 {% if !chips.is_empty() %}
 <div class="filter-chips">
-  {% for chip in chips %}<a href="?{{ chip.query }}"><span class="visually-hidden">Remove filter </span>{{ chip.label }} <span aria-hidden="true">×</span></a>{% endfor %}
+  {% for chip in chips %}<a href="?{{ chip.query }}#filter-options"><span class="visually-hidden">Remove filter </span>{{ chip.label }} <span aria-hidden="true">×</span></a>{% endfor %}
 </div>
 {% endif %}
 {%- endmacro -%}

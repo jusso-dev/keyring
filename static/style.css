@@ -970,6 +970,9 @@ a.button-danger:hover {
   font-size: var(--text-control);
   font-weight: 500;
 }
+/* With scripts off, a partial date still needs a visible way back in. */
+.filter-date-error { display: none; }
+.filter-more:not([open]):has(input[type="date"]:invalid) .filter-date-error { display: inline; }
 .filter-more > summary::-webkit-details-marker { display: none; }
 .filter-more[open] > summary, .filter-more > summary:hover { background: var(--color-paper-2); }
 .filter-more[open] { flex-basis: 100%; }

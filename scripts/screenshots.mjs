@@ -88,6 +88,7 @@ const page = await desktop.newPage();
 // README's own pictures don't already show it.
 if (guides) {
   await visit(page, "/search?q=payments", "01-search", 900);
+  await visit(page, "/v/kv-payments-dev/secrets?q=db&tag=env%3Ddev&older=7d", "02-secret-filters", 900);
   await visit(page, `${vault}/secrets/-/new?type=login`, "02-create-login");
   await visit(page, `${vault}/secrets/jwt-signing-config/edit`, "03-edit-details");
   await visit(

@@ -110,8 +110,10 @@ Search keeps its fill, accessible label and 12 rem minimum where space allows.
 Only search fields may use a placeholder. Keep common choices beside search.
 Filter opens the remaining fields in the same GET form. Its count and removal
 links describe the applied secondary filters. Removing one preserves the other
-form parameters. Keep Apply, Clear where available, and server-side validation
+form parameters and returns focus to Filter. Keep Apply, Clear where available, and server-side validation
 usable without scripts. Open the disclosure when a field inside has an error.
+Let the server check days even when the panel is closed. Focus invalid days
+or the form error summary on return, including when scripts are off.
 
 Inputs, selects and toolbar buttons measure at least 38 px high. Inset select
 arrows from the right edge. Put the label, help and error in the same column
