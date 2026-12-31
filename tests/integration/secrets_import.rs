@@ -363,20 +363,14 @@ async fn stale_start_again_preserves_the_newer_import() {
     assert_eq!(confirm(&w, &first).await.0, StatusCode::OK);
     let (_, next) = preview(&w, b"B=2\n", ".env").await;
     let res = w
-        .post("/v/kv-test/secrets/-/import/cancel", &[("import_id", &id)])
+        .post("/v/kv-test/secrets/-/import/cancel", &[("cancel_id", &id)])
         .await;
     let page = w.landed(res).await;
     assert!(!page.contains("Nothing was imported."));
     assert_eq!(confirm(&w, &next).await.0, StatusCode::OK);
     assert_eq!(w.kv.state.version_count("A"), 1);
     assert_eq!(w.kv.state.version_count("B"), 1);
-    assert_eq!(
-        hidden_value(
-            first.split("id=\"start-again\"").nth(1).unwrap(),
-            "import_id"
-        ),
-        Some(id)
-    );
+    assert_eq!(hidden_value(&first, "cancel_id"), Some(id));
 }
 
 #[tokio::test]

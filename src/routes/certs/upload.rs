@@ -345,7 +345,7 @@ async fn as_it_is(state: &AppState, session: &CurrentSession, vault: &str, view:
 #[derive(Deserialize)]
 pub(crate) struct StartAgain {
     #[serde(default)]
-    upload_id: String,
+    cancel_id: String,
     #[serde(default)]
     csrf: String,
     /// The name the preview was for, to fill it in again.
@@ -368,12 +368,12 @@ pub(crate) async fn cancel(
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
     // A reset during a preview has no ID yet. Once shown, cancel only that file.
-    let cleared = if f.upload_id.is_empty() {
+    let cleared = if f.cancel_id.is_empty() {
         session.0.forget_pending_upload()
     } else {
         session
             .0
-            .take_pending_upload(&vault, &f.upload_id)
+            .take_pending_upload(&vault, &f.cancel_id)
             .is_some()
     };
     if !cleared {

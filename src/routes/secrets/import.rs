@@ -206,25 +206,33 @@ pub(crate) async fn form(
     Ok(import_page(shell, vault, FieldErrors::new()))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct StartAgain {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    cancel_id: String,
+}
+
 /// "Start again" on the preview: drop the waiting secrets and go back.
 pub(crate) async fn cancel(
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
     Path(vault): Path<String>,
-    Form(f): Form<ConfirmForm>,
+    Form(f): Form<StartAgain>,
 ) -> PageResult {
     let (vault, shell) = current_vault(&session, shell, &vault)?;
     if !session.0.csrf_matches_any(&f.csrf) {
         return Err(PageError::new(shell, Problem::stale_form()).into());
     }
     // A reset during a preview has no ID yet. Once shown, cancel only that file.
-    let cleared = if f.import_id.is_empty() {
+    let cleared = if f.cancel_id.is_empty() {
         session.0.forget_pending_import()
     } else {
         session
             .0
-            .take_pending_import(&vault, &f.import_id)
+            .take_pending_import(&vault, &f.cancel_id)
             .is_some()
     };
     if !cleared {

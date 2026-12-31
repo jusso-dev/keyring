@@ -642,7 +642,7 @@ async fn stale_start_again_preserves_the_newer_upload() {
     let res = w
         .post(
             "/v/kv-test/certificates/-/upload/cancel",
-            &[("upload_id", &id)],
+            &[("cancel_id", &id)],
         )
         .await;
     let page = w.landed(res).await;
@@ -653,13 +653,7 @@ async fn stale_start_again_preserves_the_newer_upload() {
         StatusCode::SEE_OTHER
     );
     assert_eq!(w.kv.state.imports.lock().unwrap().len(), 2);
-    assert_eq!(
-        hidden_value(
-            first.split("id=\"start-again\"").nth(1).unwrap(),
-            "upload_id"
-        ),
-        Some(id)
-    );
+    assert_eq!(hidden_value(&first, "cancel_id"), Some(id));
 }
 
 /// What a certificate from a file takes away from the one it follows: Key

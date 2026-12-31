@@ -77,7 +77,7 @@
     </div>
   </form>
   <form id="start-again" method="post" action="{{ shell.vault_prefix() }}/certificates/-/upload/cancel">
-    <input type="hidden" name="upload_id" value="{{ upload_id }}">
+    <input type="hidden" name="cancel_id" value="{{ upload_id }}">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
     <input type="hidden" name="name" value="{{ name }}">
     {% if let Some(f) = from %}<input type="hidden" name="from" value="{{ f }}">{% endif %}

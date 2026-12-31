@@ -623,7 +623,7 @@ const TOLD: [(&str, &str); 25] = [
     ("/secrets/-/new", "Created new-item."),
     (
         "/secrets/-/import/cancel",
-        "Keyring had no file waiting. If you pressed Import before this, look for the secrets in the list before you import them again.",
+        "This import preview is no longer waiting. Any newer preview is unchanged. If you pressed Import before this, look for the secrets in the list before trying again.",
     ),
     (
         "/secrets/-/deleted/{name}/recover",
@@ -649,7 +649,7 @@ const TOLD: [(&str, &str); 25] = [
     ),
     (
         "/certificates/-/upload/cancel",
-        "Keyring had no file waiting. If you pressed Upload before this, look for the certificate in the list before you upload it again.",
+        "This upload preview is no longer waiting. Any newer preview is unchanged. If you pressed Upload before this, look for the certificate in the list before trying again.",
     ),
     (
         "/certificates/-/new",
