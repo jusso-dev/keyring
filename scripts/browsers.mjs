@@ -46,13 +46,15 @@ const checks = {
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const path of [`${vault}/access/review`, "/environments?group=payments"]) {
       await page.goto(base + path);
-      const centres = await page.locator(".page-head").evaluate(async (head) => {
-        await document.fonts.ready;
-        return [".page-desc", ".page-desc + *", "details.about summary"].map((selector) => {
-          const box = head.querySelector(selector).getBoundingClientRect();
+      const head = page.locator(".page-head");
+      const parts = [head.locator(".page-desc"), head.getByText(/^Page generated /), head.locator("details.about summary")];
+      const centres = await Promise.all(
+        parts.map((part) => part.evaluate(async (element) => {
+          await document.fonts.ready;
+          const box = element.getBoundingClientRect();
           return box.top + box.height / 2;
-        });
-      });
+        })),
+      );
       assert.ok(Math.max(...centres) - Math.min(...centres) <= 1, `${path}: row centres ${centres}`);
     }
   },
