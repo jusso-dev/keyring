@@ -19,3 +19,7 @@ package.json
 package-lock.json
 vitest.config.mts
 eslint.oracle.config.mjs
+
+# Local build products for the macOS film renderer.
+.build
+.swiftpm

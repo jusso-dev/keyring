@@ -137,6 +137,15 @@ export CARGO_TARGET_DIR="${TMP_WORK}/target"
 export CARGO_INCREMENTAL="0"
 export RUSTFLAGS="-D warnings"
 
+# Build the same SwiftPM target that CodeQL discovers. Never run the film.
+if [ "$(uname -s)" = Darwin ]; then
+  step "Build the Swift film renderer for CodeQL"
+  swift build --scratch-path "${TMP_WORK}/swift"
+  PASSED+=("swift-build")
+else
+  SKIPPED+=("Swift film renderer requires macOS with AppKit and Metal")
+fi
+
 step "1. Docs point at real source files"
 rc=0
 tick='`'
