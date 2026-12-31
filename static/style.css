@@ -114,6 +114,7 @@ body {
 strong, b { font-weight: 600; }
 /* An address or a name with nowhere to break stays on the page. */
 main { overflow-wrap: break-word; }
+main:focus:not(:focus-visible) { outline: none; }
 
 a {
   color: var(--color-accent);

@@ -69,6 +69,11 @@ pub const MAX_POLLS: u32 = 3;
 /// the sender, so one slow answer doesn't hold up the emails behind it.
 pub const MAX_POLLING: usize = 8;
 
+/// Most consecutive priority alerts sent before one waiting routine notice
+/// gets a turn, so a steady stream of critical alerts cannot starve expiry
+/// warnings indefinitely.
+pub const MAX_CONSECUTIVE_PRIORITY: usize = 8;
+
 /// Timings and sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
@@ -257,8 +262,10 @@ impl Ending {
 }
 
 /// Queued notifications and whether the sender has stopped taking new ones.
-/// Security-critical alerts (`high`) are always drained before routine notices
-/// (`normal`), and can evict the oldest routine notice when full.
+/// Security-critical alerts (`high`) drain ahead of routine notices (`normal`)
+/// with bounded fairness ([`MAX_CONSECUTIVE_PRIORITY`]) so routine expiry
+/// warnings cannot be starved indefinitely, and can evict a routine notice
+/// (preferring non-expiry notices first) when full.
 #[derive(Default)]
 struct Queue {
     high: VecDeque<Job>,
@@ -536,7 +543,14 @@ impl Notifier {
             let mut evicted = None;
             if q.len() >= cap {
                 if n.kind.is_priority() && cap > 0 && !q.normal.is_empty() {
-                    evicted = q.normal.pop_front();
+                    // Prefer keeping Expiry warnings over other routine notices when a
+                    // full queue has to evict a routine item for a priority alert.
+                    let evict_at = q
+                        .normal
+                        .iter()
+                        .position(|j| j.kind != NotifyType::Expiry)
+                        .unwrap_or(0);
+                    evicted = q.normal.remove(evict_at);
                 } else {
                     drop(q);
                     // Never sent, so it costs nobody their count.
@@ -698,11 +712,29 @@ impl Notifier {
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
         // Dropped with this task, which aborts the checks still running.
         let mut checks = tokio::task::JoinSet::new();
+        let mut consecutive_priority: usize = 0;
         loop {
             while checks.try_join_next().is_some() {}
             let job = {
                 let mut q = lock(&self.queue);
-                match q.high.pop_front().or_else(|| q.normal.pop_front()) {
+                let next =
+                    if consecutive_priority >= MAX_CONSECUTIVE_PRIORITY && !q.normal.is_empty() {
+                        consecutive_priority = 0;
+                        // Give Expiry warnings first call on the anti-starvation turn.
+                        let pick = q
+                            .normal
+                            .iter()
+                            .position(|j| j.kind == NotifyType::Expiry)
+                            .unwrap_or(0);
+                        q.normal.remove(pick)
+                    } else if let Some(j) = q.high.pop_front() {
+                        consecutive_priority += 1;
+                        Some(j)
+                    } else {
+                        consecutive_priority = 0;
+                        q.normal.pop_front()
+                    };
+                match next {
                     Some(j) => Some(j),
                     None if *stop.borrow() => {
                         q.closed = true;
@@ -729,22 +761,41 @@ impl Notifier {
                 SubmitOutcome::Accepted(op) => Ok(op),
                 SubmitOutcome::Failed(ending) => Err(ending),
                 SubmitOutcome::Yielded => {
-                    let drop_kind = {
+                    enum AfterYield {
+                        Requeued,
+                        Evicted(Job),
+                        DropShutdown(Job),
+                        DropFull(Job),
+                    }
+                    let outcome = {
                         let mut q = lock(&self.queue);
                         if q.closed {
-                            Some(Ending::Shutdown)
+                            AfterYield::DropShutdown(job)
                         } else if q.len() >= self.settings.tuning.queue_capacity {
-                            Some(Ending::GaveUp)
+                            // Keep a yielded Expiry notice if a non-Expiry routine
+                            // notice can be evicted to make room for it.
+                            if job.kind == NotifyType::Expiry
+                                && let Some(pos) =
+                                    q.normal.iter().position(|j| j.kind != NotifyType::Expiry)
+                            {
+                                let evicted = q.normal.remove(pos).expect("position in bounds");
+                                q.normal.push_front(job);
+                                AfterYield::Evicted(evicted)
+                            } else {
+                                AfterYield::DropFull(job)
+                            }
                         } else {
                             q.normal.push_front(job);
-                            continue;
+                            AfterYield::Requeued
                         }
                     };
-                    match drop_kind {
-                        Some(Ending::Shutdown) => {
+                    match outcome {
+                        AfterYield::Requeued => {}
+                        AfterYield::Evicted(evicted) => self.drop_evicted(evicted),
+                        AfterYield::DropShutdown(job) => {
                             self.finish(job.kind, job.item.as_ref(), &job.to, Ending::Shutdown);
                         }
-                        _ => self.drop_evicted(job),
+                        AfterYield::DropFull(job) => self.drop_evicted(job),
                     }
                     continue;
                 }

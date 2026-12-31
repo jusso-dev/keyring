@@ -81,7 +81,7 @@
       </div>
     </nav>
     {% endif %}
-    <main id="main" class="content">
+    <main id="main" class="content" tabindex="-1">
       {%- block sign_in_again %}{% if let Some(url) = shell.sign_in_again() %}
       <p class="notice notice-warn">Your organisation wants a fresh sign-in before Keyring can reach everything on this page. <a href="{{ url }}">Sign in again</a></p>
       {% endif %}{% endblock %}

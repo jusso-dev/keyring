@@ -39,12 +39,14 @@
   </dl>
   {% if !chain.is_empty() %}
   <p><strong>Also in the file</strong></p>
-  <ul>{% for ch in chain %}<li><span class="mono">{{ ch.subject }}</span>, valid until {{ ch.valid_to }}</li>{% endfor %}</ul>
+  {% if self.chain_has_expired() %}<p class="notice notice-warn">One or more certificates in the chain have already expired. Check that you don't have an old intermediate or cross-signed CA in the bundle; clients that rely on it may fail to trust this certificate.</p>{% endif %}
+  {% if self.chain_has_early() %}<p class="notice notice-warn">One or more certificates in the chain aren't valid yet. Clients may reject this certificate until then.</p>{% endif %}
+  <ul>{% for ch in chain %}<li><span class="mono">{{ ch.subject }}</span>, valid until {{ ch.valid_to }}{% if ch.expired %} <span class="badge badge-error">Expired</span>{% elif ch.early %} <span class="badge badge-warn">Not valid yet</span> (from {{ ch.valid_from }}){% endif %}</li>{% endfor %}</ul>
   {% endif %}
   {% if !extra_certs.is_empty() %}
   <div class="notice notice-warn">
     <p>This file also contains {{ crate::text::count(extra_certs.len(), "certificate") }} that {% if extra_certs.len() == 1 %}is{% else %}are{% endif %} not part of this certificate's issuer chain. Check that you uploaded the right file; {% if extra_certs.len() == 1 %}it is{% else %}they are{% endif %} still included {% if kind == ".pem" %}at the end of {% else %}in {% endif %}the upload.</p>
-    <ul>{% for ch in extra_certs %}<li><span class="mono">{{ ch.subject }}</span>, valid until {{ ch.valid_to }}</li>{% endfor %}</ul>
+    <ul>{% for ch in extra_certs %}<li><span class="mono">{{ ch.subject }}</span>, valid until {{ ch.valid_to }}{% if ch.expired %} <span class="badge badge-error">Expired</span>{% elif ch.early %} <span class="badge badge-warn">Not valid yet</span> (from {{ ch.valid_from }}){% endif %}</li>{% endfor %}</ul>
   </div>
   {% endif %}
   {% if duplicates_dropped > 0 %}

@@ -366,3 +366,40 @@ async fn deleted_secret_page_keeps_its_content_type_and_retention() {
     assert!(html.contains("Deleted secrets <span class=\"muted\">in"));
     assert!(html.contains("action=\"/v/kv-test/secrets/-/deleted/db-password/recover\""));
 }
+
+#[tokio::test]
+async fn deleted_detail_warns_when_purge_protection_off_and_links_to_audit() {
+    let w = support::world().await;
+    *w.kv.state.retention.lock().unwrap() = Some(("Recoverable+Purgeable", 90));
+    w.kv.state.put("db-password", "x");
+    let (_, del_form) = w.page("/v/kv-test/secrets/db-password/delete").await;
+    assert!(
+        del_form.contains("Purge protection is off"),
+        "delete confirmation should warn when purge protection is off: {del_form}"
+    );
+    w.kv.state.soft_delete("db-password");
+    let (status, html) = w.page("/v/kv-test/secrets/-/deleted/db-password").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Purge protection is off"),
+        "deleted detail should warn when purge protection is off: {html}"
+    );
+    assert!(
+        html.contains("href=\"/v/kv-test/audit?item=db-password&#38;range=31d\"")
+            || html.contains("href=\"/v/kv-test/audit?item=db-password&amp;range=31d\""),
+        "deleted detail should link to the 31-day vault audit log for this item: {html}"
+    );
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    *w.arm.state.diagnostics.lock().unwrap() = Some(support::audit_settings(true));
+    let (audit_status, audit_html) = w.page("/v/kv-test/audit?item=db-password&range=31d").await;
+    assert_eq!(audit_status, StatusCode::OK);
+    assert!(audit_html.contains("Who used"), "{audit_html}");
+    assert!(
+        audit_html.contains("value=\"31d\" selected"),
+        "deleted item audit link should default to 31 days: {audit_html}"
+    );
+    assert!(
+        !audit_html.contains("/v/kv-test/secrets/db-password/versions"),
+        "deleted item audit page must not render broken live-item tabs: {audit_html}"
+    );
+}

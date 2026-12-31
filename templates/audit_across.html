@@ -47,7 +47,7 @@
 {% if !silent.is_empty() && !heard_nothing() %}<p class="notice">The log Keyring read has no event of any kind from <span class="item-name">{{ silent_vaults() }}</span> in this time range. {{ silent_note() }}</p>{% endif %}
 {% if !late.is_empty() %}<p class="notice">Some vaults have no events from the start of this time range. Their first are from later: <span class="item-name">{{ late_vaults() }}</span>. {{ late_note() }}</p>{% endif %}
 
-{% if capped_vaults %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so this covers the first {{ max_vaults }} by name. Open a vault's own audit page to see others.</p>{% endif %}
+{% if capped_vaults %}{% let omitted = vaults_total.saturating_sub(*max_vaults) %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so this covers the first {{ max_vaults }} by name ({{ crate::text::count(omitted, "vault") }} {% if omitted == 1 %}was{% else %}were{% endif %} not covered). Open a vault's own audit page to see others.</p>{% endif %}
 
 {% if !workspaces_not_read.is_empty() %}
 <div class="notice notice-warn">

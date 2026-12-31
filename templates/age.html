@@ -32,7 +32,7 @@
   <div class="filters-end"><span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span></div>
 </form>
 
-{% if capped %}<p class="notice notice-warn">You can see more than {{ max_vaults }} vaults, so this shows the first {{ max_vaults }} by name. Pick a vault to see others.</p>{% endif %}
+{% if capped %}{% let omitted = vault_names.len().saturating_sub(*max_vaults) %}<p class="notice notice-warn">You can see {{ vault_names.len() }} vaults, so this shows the first {{ max_vaults }} by name ({{ crate::text::count(omitted, "vault") }} {% if omitted == 1 %}was{% else %}were{% endif %} not included{% if let Some(first_omitted) = vault_names.get(*max_vaults) %}, starting at <span class="item-name">{{ first_omitted }}</span>{% endif %}). Pick a vault in the Vault filter above to see others.</p>{% endif %}
 
 {% if !skipped.is_empty() %}
 <div class="notice notice-warn">

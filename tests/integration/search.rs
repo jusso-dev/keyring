@@ -292,3 +292,27 @@ async fn a_filter_nobody_can_pick_is_ignored() {
         assert!(form.contains(&input), "{path}: {form}");
     }
 }
+
+/// With more than 100 vaults, Search and Expiry state the exact total, how many
+/// vaults were not searched/included, and where the cut starts.
+#[tokio::test]
+async fn capped_vault_banner_states_how_many_vaults_were_not_searched() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = (1..=105)
+        .map(|i| support::vault_row(&format!("kv-cap-{i:03}"), "sub-a", true))
+        .collect();
+    let (status, html) = w.page("/search?q=db").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("105 vaults"), "{html}");
+    assert!(html.contains("5 vaults were not searched"), "{html}");
+    assert!(html.contains("kv-cap-101"), "{html}");
+
+    let (status, exp_html) = w.page("/expiry").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(exp_html.contains("105 vaults"), "{exp_html}");
+    assert!(
+        exp_html.contains("5 vaults were not included"),
+        "{exp_html}"
+    );
+    assert!(exp_html.contains("kv-cap-101"), "{exp_html}");
+}

@@ -251,6 +251,8 @@ pub(crate) struct Recovery {
     pub days: Option<u32>,
     /// True when the vault has purge protection.
     pub purge_protected: bool,
+    /// True when Key Vault reported a purgeable recovery level (purge protection is off).
+    pub purgeable: bool,
 }
 
 impl Recovery {
@@ -260,18 +262,21 @@ impl Recovery {
     /// possible: `Recoverable` and `CustomizedRecoverable` (with or without
     /// `+ProtectedSubscription`) mean purge protection is on. See
     /// <https://learn.microsoft.com/rest/api/keyvault/secrets/get-secret/get-secret#deletionrecoverylevel>.
-    /// An unknown level is treated as purgeable, and Key Vault has the final
-    /// say.
+    /// An unknown level is treated as purgeable for showing the purge option,
+    /// and Key Vault has the final say.
     pub(crate) fn of(a: &Attributes) -> Self {
         Self::new(a.recovery_level.as_deref(), a.recoverable_days)
     }
 
     fn new(level: Option<&str>, days: Option<u32>) -> Self {
+        let purge_protected = level.is_some_and(|l| !l.is_empty() && !l.contains("Purgeable"));
+        let purgeable = level.is_some_and(|l| l.contains("Purgeable"));
         Self {
             // 0 means soft delete is off, which Key Vault no longer allows.
             // Don't promise a figure we can't trust.
             days: days.filter(|d| *d > 0),
-            purge_protected: level.is_some_and(|l| !l.is_empty() && !l.contains("Purgeable")),
+            purge_protected,
+            purgeable,
         }
     }
 
@@ -311,6 +316,10 @@ impl Recovery {
         if self.purge_protected {
             s.push_str(
                 " The vault has purge protection, so nobody can permanently delete one before then.",
+            );
+        } else if self.purgeable {
+            s.push_str(
+                " Purge protection is off on this vault, so someone with the Officer role can permanently delete one before then.",
             );
         }
         s
@@ -353,11 +362,16 @@ impl Checked {
 /// The delete confirmation, with what the item says of itself and the vault's
 /// real retention period.
 pub(crate) fn delete_view(kind: Kind, vault: &str, name: &str, found: Checked) -> ConfirmView {
+    let purge_note = if found.recovery.purgeable {
+        " Purge protection is off on this vault, so someone with the Officer role can permanently delete it before then."
+    } else {
+        ""
+    };
     ConfirmView {
         heading: format!("Delete {name} in {vault}?"),
         about: found.about,
         warning: format!(
-            "{name} will move to deleted {}. {} You can recover it {}.",
+            "{name} will move to deleted {}. {} You can recover it {}.{purge_note}",
             kind.plural(),
             kind.delete_effect(),
             found.recovery.period()
@@ -618,6 +632,17 @@ impl DeletedDetail<'_> {
             Kind::Certificate | Kind::Key => "with every version",
         }
     }
+
+    /// Link to this vault's audit log for the deleted item over the last 31
+    /// days. Omits `from` so the audit page doesn't link back to the live
+    /// item URLs (which 404 while the item is deleted).
+    fn audit_url(&self) -> String {
+        let item: String = url::form_urlencoded::byte_serialize(self.row.name.as_bytes()).collect();
+        format!(
+            "{}/audit?item={item}&range=31d",
+            vault_path(&self.vault, "")
+        )
+    }
 }
 
 pub(crate) fn deleted_detail(
@@ -769,22 +794,24 @@ mod tests {
 
     #[test]
     fn recovery_levels() {
-        for (level, protected) in [
-            (Some("Recoverable+Purgeable"), false),
-            (Some("CustomizedRecoverable+Purgeable"), false),
-            (Some("Purgeable"), false),
-            (Some("Recoverable"), true),
-            (Some("Recoverable+ProtectedSubscription"), true),
-            (Some("CustomizedRecoverable"), true),
-            (Some("CustomizedRecoverable+ProtectedSubscription"), true),
-            (Some(""), false),
-            (None, false),
+        for (level, protected, purgeable) in [
+            (Some("Recoverable+Purgeable"), false, true),
+            (Some("CustomizedRecoverable+Purgeable"), false, true),
+            (Some("Purgeable"), false, true),
+            (Some("Recoverable"), true, false),
+            (Some("Recoverable+ProtectedSubscription"), true, false),
+            (Some("CustomizedRecoverable"), true, false),
+            (
+                Some("CustomizedRecoverable+ProtectedSubscription"),
+                true,
+                false,
+            ),
+            (Some(""), false, false),
+            (None, false, false),
         ] {
-            assert_eq!(
-                Recovery::new(level, None).purge_protected,
-                protected,
-                "{level:?}"
-            );
+            let r = Recovery::new(level, None);
+            assert_eq!(r.purge_protected, protected, "{level:?}");
+            assert_eq!(r.purgeable, purgeable, "{level:?}");
         }
     }
 

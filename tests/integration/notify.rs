@@ -820,7 +820,7 @@ async fn priority_alerts_preempt_and_survive_normal_flood() {
             .unwrap()
             .push_back(Answer::Status(503, Some(1)));
     }
-    let of = |kind, addr| Notification {
+    let of = |kind, addr: &str| Notification {
         kind,
         to: vec![Address::parse(addr).unwrap()],
         item: None,
@@ -887,7 +887,7 @@ async fn acs_429_on_normal_notice_yields_to_waiting_priority_alert() {
         .lock()
         .unwrap()
         .push_back(Answer::Status(429, None));
-    let of = |kind, addr| Notification {
+    let of = |kind, addr: &str| Notification {
         kind,
         to: vec![Address::parse(addr).unwrap()],
         item: None,
@@ -917,6 +917,144 @@ async fn acs_429_on_normal_notice_yields_to_waiting_priority_alert() {
     assert_eq!(
         attempts[2].body["recipients"]["to"][0]["address"],
         "req@example.com"
+    );
+}
+
+#[tokio::test]
+async fn steady_priority_stream_does_not_starve_expiry_warning() {
+    let r = rig_with(|s| {
+        s.types = keyring::notify::NotifyType::ALL.to_vec();
+        s.tuning.queue_capacity = 32;
+    })
+    .await;
+    // Hold the sender on one in-flight job so the queue fills cleanly before draining.
+    for _ in 0..40 {
+        r.acs
+            .state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Answer::Status(503, Some(1)));
+    }
+    let of = |kind, addr: &str| Notification {
+        kind,
+        to: vec![Address::parse(addr).unwrap()],
+        item: None,
+        data: Notice::new("notice").line("body"),
+    };
+    assert!(
+        r.n.enqueue(of(NotifyType::Destructive, "seed@example.com"))
+            .is_queued()
+    );
+    until("seed in flight", || !r.acs.state.attempts().is_empty()).await;
+    // Queue 12 priority notices, a non-expiry routine notice ahead of expiry,
+    // and 1 expiry warning.
+    for i in 0..12 {
+        let addr = format!("p{i}@example.com");
+        assert!(r.n.enqueue(of(NotifyType::Destructive, &addr)).is_queued());
+    }
+    assert!(
+        r.n.enqueue(of(NotifyType::WatchedReads, "watched@example.com"))
+            .is_queued()
+    );
+    assert!(
+        r.n.enqueue(of(NotifyType::Expiry, "expiry@example.com"))
+            .is_queued()
+    );
+    // Release ACS: the expiry warning must be sent via anti-starvation fairness
+    // before all 12 priority alerts finish and ahead of the non-expiry routine
+    // notice queued before it.
+    r.acs.state.script.lock().unwrap().clear();
+    until("all 15 sent", || {
+        r.n.health().delivered + r.n.health().unknown >= 15
+    })
+    .await;
+    let order: Vec<String> = r
+        .acs
+        .state
+        .attempts()
+        .into_iter()
+        .filter_map(|a| {
+            a.body["recipients"]["to"][0]["address"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    let exp_pos = order
+        .iter()
+        .position(|a| a == "expiry@example.com")
+        .expect("expiry delivered");
+    let watched_pos = order
+        .iter()
+        .position(|a| a == "watched@example.com")
+        .expect("watched delivered");
+    let last_p_pos = order
+        .iter()
+        .rposition(|a| a.starts_with("p"))
+        .expect("priority delivered");
+    assert!(
+        exp_pos < last_p_pos && exp_pos < watched_pos,
+        "expiry warning should run on fairness turn before remaining priority and watched notices: {order:?}"
+    );
+}
+
+#[tokio::test]
+async fn full_queue_evicts_non_expiry_routine_before_expiry() {
+    let r = rig_with(|s| {
+        s.types = keyring::notify::NotifyType::ALL.to_vec();
+        s.tuning.queue_capacity = 2;
+    })
+    .await;
+    for _ in 0..40 {
+        r.acs
+            .state
+            .script
+            .lock()
+            .unwrap()
+            .push_back(Answer::Status(503, Some(1)));
+    }
+    let of = |kind, addr: &str| Notification {
+        kind,
+        to: vec![Address::parse(addr).unwrap()],
+        item: None,
+        data: Notice::new("notice").line("body"),
+    };
+    assert!(
+        r.n.enqueue(of(NotifyType::WatchedReads, "seed@example.com"))
+            .is_queued()
+    );
+    until("seed in flight", || !r.acs.state.attempts().is_empty()).await;
+    // Queue [Expiry, WatchedReads] to fill capacity = 2.
+    assert!(
+        r.n.enqueue(of(NotifyType::Expiry, "expiry@example.com"))
+            .is_queued()
+    );
+    assert!(
+        r.n.enqueue(of(NotifyType::WatchedReads, "watch@example.com"))
+            .is_queued()
+    );
+    // A priority Health alert must evict WatchedReads rather than Expiry.
+    assert!(
+        r.n.enqueue(of(NotifyType::Health, "admin@example.com"))
+            .is_queued()
+    );
+    r.acs.state.script.lock().unwrap().clear();
+    until("health and expiry delivered", || {
+        let attempts = r.acs.state.attempts();
+        let has = |addr: &str| {
+            attempts
+                .iter()
+                .any(|a| a.body["recipients"]["to"][0]["address"] == addr)
+        };
+        has("admin@example.com") && has("expiry@example.com")
+    })
+    .await;
+    let attempts = r.acs.state.attempts();
+    assert!(
+        !attempts
+            .iter()
+            .any(|a| a.body["recipients"]["to"][0]["address"] == "watch@example.com"),
+        "watched-read notice should have been evicted instead of expiry"
     );
 }
 

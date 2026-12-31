@@ -15,12 +15,13 @@
 {% if row.managed %}
 <p>This {{ kind.noun() }} belongs to the certificate <a href="{{ Kind::Certificate.deleted_url(vault, row.name) }}">{{ row.name }}</a> and was deleted with it. Recover the certificate, and Key Vault brings this {{ kind.noun() }} back too.</p>
 {% else %}
-<p>Recovering brings back the {{ kind.noun() }} {{ restores() }}.{% if row.recovery.purge_protected %} The vault has purge protection, so nobody can permanently delete it sooner.{% endif %}</p>
+<p>Recovering brings back the {{ kind.noun() }} {{ restores() }}.{% if row.recovery.purge_protected %} The vault has purge protection, so nobody can permanently delete it sooner.{% elif row.recovery.purgeable %} Purge protection is off on this vault, so someone with the Officer role can permanently delete it early; once permanently deleted, neither Keyring nor Microsoft can bring it back.{% endif %}</p>
 <div class="actions">
   <form method="post" action="{{ kind.deleted_url(vault, row.name) }}/recover">
     <input type="hidden" name="csrf" value="{{ shell.csrf() }}">
     <button type="submit"{{ ui::needs_attrs(hints.needs(Action::recover(*kind)), "recover") }}>Recover {{ row.name }}</button>{{ ui::needs_note(hints.needs(Action::recover(*kind)), "recover") }}
   </form>
+  <a class="button button-secondary" href="{{ self.audit_url() }}">See audit history</a>
   {% if allow_purge && !row.recovery.purge_protected %}
   {{ ui::link_button(hints.needs(Action::purge(*kind)), "purge", "{}/purge"|format(kind.deleted_url(vault, row.name)), "button button-danger", "Permanently delete") }}
   {% endif %}

@@ -132,7 +132,7 @@ This walkthrough covers everything you do with one secret: create it (a plain va
 
 25. Open **More** and select **Delete**.
 
-    The page says the secret will move to deleted secrets, apps using it will stop being able to read it straight away, and how long it can be recovered for.
+    The page says the secret will move to deleted secrets, apps using it will stop being able to read it straight away, how long it can be recovered for, and whether purge protection is off (which lets someone with the Officer role permanently delete it early).
 
 26. Type the secret's name in the box labelled **Type** and the name **to confirm**, then select the delete button.
 
@@ -143,6 +143,8 @@ This walkthrough covers everything you do with one secret: create it (a plain va
     ![Deleted secrets.](../images/screenshots/deleted.png)
 
 28. Select **Recover** on its row, or its name and then **Recover** and the name.
+
+    On a deleted secret's page, select **See audit history** to open the vault's audit log filtered to that secret and see who deleted it. If purge protection is off on the vault, the page warns that an Officer can permanently delete it early and that neither Keyring nor Microsoft can recover it afterwards. Items that were permanently deleted (purged) or passed their retention period don't appear in **Deleted secrets** and can't be recovered.
 
     Keyring says "Recovering" and the name: "It can take a few seconds to show". It comes back with every version and its value.
 

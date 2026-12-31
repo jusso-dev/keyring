@@ -106,7 +106,7 @@ Confirmed on a real tenant on 18-11-2026: the access request, watched read, dele
 
 - Every recipient must be in your organisation's allowed email domains, when Keyring is set to limit them.
 - Each recipient gets at most a set number of emails an hour for each kind (20 unless set otherwise). The last one says "This may be the last of these emails you get for up to an hour". The first one held back is a `notify.failed` event with `reason_code` `recipient_rate_limited`.
-- Security-critical notices (`health`, `destructive` and `role-use`) take priority over routine notices (`expiry`, `access-requests`, `watched-reads` and `shares`): they are sent first, keep their own rate-limit table, and evict the oldest queued routine notice rather than being dropped if the queue fills.
+- Security-critical notices (`health`, `destructive` and `role-use`) take priority over routine notices (`expiry`, `access-requests`, `watched-reads` and `shares`): they are sent first (with at most 8 priority alerts in a row before a waiting routine notice — preferring `expiry` — gets a turn, so a burst of critical alerts cannot starve expiry warnings), keep their own rate-limit table, and evict the oldest non-`expiry` routine notice first (falling back to `expiry` only when nothing else routine is queued) rather than being dropped if the queue fills. Every dropped email is logged as a warning, counted under `dropped_queue_full` on `/healthz/notify`, and written as a `notify.failed` audit event with `reason_code` `queue_full`. Event Grid retries evicted `expiry` notices for up to 24 hours; other routine notices are not retried automatically.
 - Addresses are never logged or put in an audit event unless whoever runs Keyring turns that on.
 
 ## What is recorded
@@ -123,6 +123,7 @@ Each email writes one Keyring audit event: `notify.sent` or `notify.failed`, wit
 | A watched-read email for a read you didn't expect | Open the item's activity from the link and check who read it. If it wasn't expected, tell the vault's owners |
 | Watched-read emails stopped | After 4 in an hour for one item, Keyring stops for up to an hour. The reads are still in the audit log |
 | An access request shows "Given, but not shown here" | The reason held something like a web address. Read it on the `access.request` event in Keyring's audit log |
+| Emails dropped when the queue was full | Check `/healthz/notify` (`dropped_queue_full`) and Keyring's audit log (`notify.failed` with `queue_full`). Event Grid retries evicted expiry warnings for up to 24 hours; check the Expiry page if an outage lasted longer |
 
 ## Related walkthroughs
 

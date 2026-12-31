@@ -1347,3 +1347,33 @@ async fn duplicate_pem_certs_deduplicated_and_unrelated_cert_flagged() {
     );
     assert!(!bad_html.contains("may be damaged"), "{bad_html}");
 }
+
+/// An expired (or not-yet-valid) intermediate or cross-signed CA certificate in
+/// the uploaded chain is flagged on the preview page so operators don't upload
+/// an expired chain silently.
+#[tokio::test]
+async fn expired_chain_certificate_is_warned_on_preview() {
+    const DAY: i64 = 86_400;
+    let now = support::now_unix();
+    let w = support::world().await;
+    let key_pem = keyring::x509::to_pem(
+        "PRIVATE KEY",
+        &keyring::x509::pem_blocks(BUNDLE, "PRIVATE KEY")[0],
+    );
+    let ca_blocks = keyring::x509::pem_blocks(CHAIN, "CERTIFICATE");
+    let ca_pem = keyring::x509::to_pem("CERTIFICATE", &ca_blocks[0]);
+    let leaf_pem = keyring::x509::to_pem("CERTIFICATE", &ca_blocks[1]);
+    let expired_ca_der = support::dated_cert(&ca_pem, now - 30 * DAY, now - DAY).unwrap();
+    let expired_ca_pem = keyring::x509::to_pem("CERTIFICATE", &expired_ca_der);
+    let pem = format!("{leaf_pem}{expired_ca_pem}{key_pem}");
+    let (status, html) = preview(&w, pem.as_bytes(), "expired-ca.pem", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains("badge badge-error\">Expired</span>"),
+        "expired chain cert should show Expired badge: {html}"
+    );
+    assert!(
+        html.contains("in the chain") && html.contains("expired"),
+        "preview should warn when a chain cert has expired: {html}"
+    );
+}

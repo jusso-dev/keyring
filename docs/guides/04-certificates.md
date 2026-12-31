@@ -57,7 +57,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 11. Select **Check the file**.
 
-    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file (for `.pem` files with a chain, Keyring puts the leaf certificate first and follows its issuer chain before uploading to Key Vault, preferring an intermediate whose issuer is also in the file when cross-signed intermediates are present, treating cross-signed alternate CA certificates whose subject matches an issuer in the chain as part of the chain without warning, removing byte-identical duplicate certificate copies, and warning if the file also holds unrelated certificates outside the leaf's issuer chain — noting that they are still included in the upload). "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. Anything you left blank, such as the owner or a tag, keeps what the certificate has now, and the page names each one that the upload replaces, with what it was. It also says when the upload turns a disabled certificate back on, ends automatic renewal, or changes whether apps can read the private key.
+    The preview, headed **Upload** the name **to** the vault, shows the subject, other names, issuer and validity, and any other certificates in the file (for `.pem` files with a chain, Keyring puts the leaf certificate first and follows its issuer chain before uploading to Key Vault, preferring an intermediate whose issuer is also in the file when cross-signed intermediates are present, treating cross-signed alternate CA certificates whose subject matches an issuer in the chain as part of the chain without warning, removing byte-identical duplicate certificate copies, flagging any certificate in the chain or extra list that has already expired or isn't valid yet, and warning if the file also holds unrelated certificates outside the leaf's issuer chain — noting that they are still included in the upload). "Nothing has been saved yet." If a certificate with that name exists, it says the file becomes its new current version and shows the current subject, thumbprint and expiry. Anything you left blank, such as the owner or a tag, keeps what the certificate has now, and the page names each one that the upload replaces, with what it was. It also says when the upload turns a disabled certificate back on, ends automatic renewal, or changes whether apps can read the private key.
 
 12. Select **Upload to** the vault, or **Upload as a new version**. Or select **Start again**.
 
@@ -88,7 +88,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 
 17. Select **Edit details** to change the description, owner, notify, reveal limit and tags of the current version, then **Save changes**. Nothing else about the certificate changes and no new version is made.
 
-18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it. **Deleted secrets** and **Deleted keys** show them as **Managed by a certificate**, with no **Recover**: recover the certificate, and both come back.
+18. **Disable**, **Enable** and **Delete**, under **More**, and **Deleted certificates** and **Recover** work as for secrets (see [02 Secrets](02-secrets.md)). Deleting a certificate takes its key and backing secret with it. **Deleted secrets** and **Deleted keys** show them as **Managed by a certificate**, with no **Recover**: recover the certificate, and both come back. A deleted certificate's page also offers **See audit history** to check who deleted it, and warns when purge protection is off on the vault.
 
 ## What Keyring checks
 
@@ -103,6 +103,7 @@ This walkthrough covers certificates: create one in Key Vault, upload one you al
 | The `.pfx` has a password | "This .pfx is protected by its password, so Keyring can't show what's inside without opening it." Key Vault says if the password is wrong |
 | The certificate has already expired | "This certificate has already expired." on the preview |
 | The certificate starts later | "This certificate isn't valid yet", and from when, on the preview. Until then its page says **Not active yet** |
+| A chain certificate has expired or starts later | Marked **Expired** or **Not valid yet** under **Also in the file** on the preview, with a warning to check the bundle |
 | The key stays in Key Vault | **The private key can't be downloaded**: "You can still download the public certificate." |
 | Not issued yet | **No certificate yet**: "Check the pending request on its page." |
 | A request for the name hasn't finished | "A request for" the name "hasn't finished, and Key Vault takes nothing else for that name until it has." Wait for it, or cancel it on the certificate's page |

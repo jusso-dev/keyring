@@ -132,7 +132,11 @@ impl PreviewCert {
 /// The rest of the chain in the file, under the main certificate.
 pub(crate) struct ChainCert {
     pub subject: String,
+    pub valid_from: String,
     pub valid_to: String,
+    pub expired: bool,
+    /// It is valid only from a day still to come.
+    pub early: bool,
 }
 
 /// The version, enabled state, dates and tags the check page describes, so a
@@ -235,6 +239,16 @@ struct PreviewPage {
     enabled: bool,
     exportable: bool,
     from: Option<String>,
+}
+
+impl PreviewPage {
+    fn chain_has_expired(&self) -> bool {
+        self.chain.iter().any(|c| c.expired)
+    }
+
+    fn chain_has_early(&self) -> bool {
+        self.chain.iter().any(|c| c.early)
+    }
 }
 
 /// The form, with tag suggestions from the vault's lists when `reader` is
@@ -585,9 +599,21 @@ fn describe(certs: &[Vec<u8>], key: Option<&[u8]>, now: i64) -> (Described, Vec<
             .iter()
             .map(|&i| {
                 let s = &indexed[i].1;
+                let expired = s.not_after <= now;
+                let early = s.not_before > now;
+                let fmt = |ts| {
+                    if expired || early {
+                        dates::format_datetime(ts)
+                    } else {
+                        dates::format_date(ts)
+                    }
+                };
                 ChainCert {
                     subject: s.subject.clone(),
-                    valid_to: dates::format_date(s.not_after),
+                    valid_from: fmt(s.not_before),
+                    valid_to: fmt(s.not_after),
+                    expired,
+                    early,
                 }
             })
             .collect()
