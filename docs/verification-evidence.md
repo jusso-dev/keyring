@@ -6,9 +6,9 @@ Summary of what has been tested, on which commit, what passed, and what remains 
 
 | Item | Value |
 | --- | --- |
-| Date | 31-12-2026 |
-| Application commit tested | Live Azure E2E on `5ea2c82`; full local CI gate verified on `883572a9` and each batch thereafter |
-| Toolchain | Rust `1.100.1`, Bicep `0.49.2`, Terraform `1.17.2`, Azure CLI, Node, `gitleaks`, `syft`, local Docker (`colima`) / ACR `linux/amd64` |
+| Date | 31 December 2026, with follow-up checks on 1 January 2027 |
+| Application commit tested | Live Azure E2E on `5ea2c82`. Full local CI gate verified on `883572a9` and again on `2394190` |
+| Toolchain | Rust `1.100.1` on `2394190` (updated to `1.101.0` in `34e1de3`), Bicep `0.49.2`, Terraform `1.17.2`, Azure CLI, Node, `gitleaks`, `syft`, local Docker (`colima`) / ACR `linux/amd64` |
 
 ## Automated and stand-in verification
 
@@ -271,6 +271,13 @@ Started at `152361f`. Used the running screenshot demo on loopback, a temporary 
 - **Review follow-up.** With all older versions disabled, the page pointed to an unavailable action. It now directs the user to the owner. The confirmation link also lost the reviewed ID, including on return from extra sign-in. Four regression tests failed before the fixes. In the browser, follow a review to confirmation, compare both full IDs and complete the rollback. Reopen the original confirmation URL. Keyring reports that the secret changed and offers no submit button. Tests also cover a write between confirmation and submission.
 
 Regression tests are in `tests/integration/secrets_import.rs`, `secrets_versions.rs`, `step_up.rs`, `audit_keyring.rs`, `access_request.rs` and `expiry.rs`. Those six suites passed 123 tests. No configuration or migration change is needed.
+
+## Web layout, input contrast and Swift build (1 January 2027)
+
+- **Redesign at `2394190`.** All 17 local checks passed on a clean checkout with Rust 1.100.1. The layout sweep used synthetic data for 44 page types at seven widths from 320 to 1440 px. No page overflow was found. Filter checks covered keyboard use and operation with JavaScript disabled in Chromium, Firefox and WebKit.
+- **Input edges at `727ff30`.** All ten design checks passed. Chromium and WebKit measured 3.42:1 against filled search fields and 3.80:1 against white fields under light and dark system preferences. Chromium also passed in forced colours. All 33 refreshed guide images show the changed header search field.
+- **Swift at `8d6479b`.** On Apple silicon, `swift build` compiled the film renderer through the new package manifest. The renderer was not run. A local build does not establish that GitHub scanned Swift. See [the CodeQL configuration notes](architecture.md#supply-chain).
+- **Merge at `34e1de3`.** Review covered the layout changes, the Swift build and the paired Rust 1.101.0 toolchain and container pins from GitHub. The earlier gate used Rust 1.100.1. Check the final commit's CI run for the merged build. This batch did not exercise a live tenant, physical devices or assistive technology.
 
 ## Unproven / untested
 
