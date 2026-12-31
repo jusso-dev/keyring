@@ -512,7 +512,7 @@ pub(crate) fn plan(kind: Kind, op: &Op, cur: &Current) -> Plan {
             words
         }
         // Key Vault keeps no earlier tags, so each row names what goes.
-        // The proposed address stays in the hidden fields on review.
+        // Review shows the checked replacement once above the rows.
         Op::SetOwner(v) | Op::SetNotify(v) => {
             let (tag, noun) = match op {
                 Op::SetOwner(_) => (crate::owner::OWNER_TAG, "owner"),
@@ -945,6 +945,7 @@ struct ReviewPage {
     vault: String,
     kind: Kind,
     change: String,
+    proposed: Option<(&'static str, String)>,
     rows: Vec<ReviewRow>,
     /// Names that will be changed, each with its [`stamp`], in the form's
     /// hidden fields.
@@ -1057,6 +1058,13 @@ pub(crate) async fn review<K: Which>(
         rows,
         changing,
         disable: op == Op::Disable,
+        // Show what validation will save, separately from the heading and button.
+        proposed: match op {
+            Op::SetOwner(value) => Some(("New owner", value)),
+            Op::SetNotify(value) => Some(("New notify list", value)),
+            Op::SetNote(value) => Some(("New description", value)),
+            _ => None,
+        },
         before: kept,
         op: p.op,
         tag_name: p.tag_name,

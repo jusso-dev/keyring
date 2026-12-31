@@ -32,13 +32,13 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
    | **Set expiry date** (secrets and keys) | **Expiry date**. "A date in UTC: each one expires at the end of that day. Key Vault can't remove an expiry date." |
    | **Enable**, **Disable** | Nothing |
 
-3. Check the new address in **Owner** or **Notify** before selecting **Review changes**. The review shows which items will change and any old addresses being replaced. It does not repeat the new address. If unsure, select **Cancel** and enter the change again.
+3. Select **Review changes**. When setting an owner, notify list or description, check **New owner**, **New notify list** or **New description** above the table. This is the value Keyring will use for every row marked **Will change**. Check each email address, especially if your team sends notifications. The list removes duplicate addresses. If anything is wrong, select **Cancel** and enter the change again.
 
    The review page lists each ticked item with **Will change**, **No change**, **Can't change** or **Not found**, and why. "Nothing has been changed yet."
 
    Where a value is replaced or removed, the row names the one that goes. Key Vault keeps no earlier tags, so **Download what is there now (CSV)** if you may want them back. That download (like **Download what was there (CSV)** on the results page) is a client-side `data:` link embedded in the page, so Keyring keeps nothing on the server and it still works if your session expires; any replaced or removed **Owner** or **Notify** email addresses in that CSV can stay in your browser's download history as well as in the saved file on disk.
 
-   ![Reviewing a bulk change.](../images/guides/07-bulk-review.png)
+   ![New owner above the two secrets, with one owner being added and one replaced.](../images/guides/07-bulk-review.png)
 
 4. For **Disable**, type the number of items to disable in the box, as the page asks. Only the current versions are disabled: an app that asks for an older one by its version still gets it, unless that one is disabled too. Fill in **Reason** if your Keyring asks for one.
 

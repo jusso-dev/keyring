@@ -400,7 +400,9 @@ Read as "make a new version". The primary button is the accent, never danger.
   with the role as text when the hint says so.
 - The review page is a table of names with a badge each (Will
   change, No change, Can't change, Not found) and a muted sentence saying
-  exactly what happens. The button is primary, or danger for disable, which
+  exactly what happens. Show the checked new owner, notify list or description
+  once above the table. Keep it out of the heading and button.
+  The button is primary, or danger for disable, which
   also asks for the count typed. Cancel is a text link back to the list.
 - The results page follows the import results: a count heading, an ok or
   warn notice, and a badge and reason per item. Results across

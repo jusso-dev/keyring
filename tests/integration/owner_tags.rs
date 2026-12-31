@@ -825,9 +825,15 @@ async fn bulk_sets_and_removes_owner_and_notify() {
     let html = body_text(review).await;
     assert!(html.contains("Set the owner on 2 secrets"));
     assert!(html.contains("Adds the owner."));
-    // The address rides in the hidden field only, never in the words.
-    let words = html.replace("value=\"ops@example.com\"", "");
-    assert!(!words.contains("ops@example.com"));
+    // Check the destination once, however many items are selected.
+    assert_eq!(html.matches("value=\"ops@example.com\"").count(), 1);
+    assert_eq!(html.matches("ops@example.com").count(), 2);
+    assert!(
+        html.split_once("<table")
+            .unwrap()
+            .0
+            .contains("ops@example.com")
+    );
     for op in [
         vec![("op", "owner_set"), ("owner", "ops@example.com")],
         vec![

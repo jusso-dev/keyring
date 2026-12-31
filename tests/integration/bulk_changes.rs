@@ -604,6 +604,52 @@ async fn a_hundred_items_and_no_more() {
     }
 }
 
+/// Review the normalised value that would be written, including line breaks.
+#[tokio::test]
+async fn review_shows_the_checked_value_once_before_the_table() {
+    let w = support::world().await;
+    let s = &w.kv.state;
+    s.put("db-password", VALUE);
+    s.add_key_with("app-key", "RSA", |_| {});
+    s.add_cert("web-tls", true, "UEZY");
+    let _guard = s.no_value_reads();
+    for (kind, name) in [
+        ("secrets", "db-password"),
+        ("keys", "app-key"),
+        ("certificates", "web-tls"),
+    ] {
+        let path = format!("/v/kv-test/{kind}/-/bulk");
+        for (field, raw, label, expected) in [
+            ("owner", " Ops@Example.COM ", "New owner", "Ops@example.com"),
+            (
+                "notify",
+                "a@example.com,B@Example.com,a@example.com",
+                "New notify list",
+                "a@example.com, B@example.com",
+            ),
+            (
+                "description",
+                " Pay <weekly>\r\nonly ",
+                "New description",
+                "Pay &#60;weekly&#62;\nonly",
+            ),
+        ] {
+            let op = format!("{field}_set");
+            let fields = [("item", name), ("op", op.as_str()), (field, raw)];
+            let (status, html) = post(&w, &path, &fields).await;
+            assert_eq!(status, StatusCode::OK);
+            let (heading, rest) = html.split_once("</h1>").unwrap();
+            let (intro, table) = rest.split_once("<table").unwrap();
+            assert!(!heading.contains(expected));
+            assert!(intro.contains(label), "{kind} {field}: {intro}");
+            assert_eq!(intro.matches(expected).count(), 1, "{kind} {field}");
+            assert!(!table.split_once("</table>").unwrap().0.contains(expected));
+            assert!(!html.contains(VALUE));
+        }
+    }
+    assert_eq!(patches(&w), 0);
+}
+
 /// The question, its button and the page when nothing would change.
 #[tokio::test]
 async fn the_review_asks_in_plain_words() {

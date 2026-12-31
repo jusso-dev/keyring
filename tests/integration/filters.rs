@@ -154,6 +154,7 @@ async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
             .collect();
         assert_eq!(queries.len(), count);
         assert!(html.contains("<summary id=\"filter-options\">"));
+        assert!(html.contains("</span> <span class=\"filter-date-error\">Check date"));
         for q in &queries {
             let q = q
                 .strip_suffix("#filter-options")

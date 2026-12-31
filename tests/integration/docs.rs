@@ -38,10 +38,16 @@ fn first_install_checks_start_at_home_and_open_the_vault_list() {
         assert!(next.contains("**Vaults**"), "explain how to reach the list");
     }
     has(check, "deploy.md", "Key Vault Reader");
-    for row in CHECKLIST
+    let issuer_rows: Vec<_> = CHECKLIST
         .lines()
         .filter(|line| line.starts_with("| Issuer list"))
-    {
+        .collect();
+    assert_eq!(
+        issuer_rows.len(),
+        2,
+        "check issuer lists with and without rights"
+    );
+    for row in issuer_rows {
         has(row, "real-vault-checklist.md", "**Create a certificate**");
     }
 }

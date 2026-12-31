@@ -136,7 +136,7 @@
     stay in the list's GET form when the disclosure is closed. -#}
 {%- macro extra_filters(chips, invalid = false) -%}
 <details class="filter-more"{% if invalid %} open{% endif %}>
-  <summary id="filter-options">{{ icon("filter") }}Filter{% if !chips.is_empty() %} <span class="filter-count">{{ chips.len() }}</span>{% endif %}<span class="filter-date-error">Check date</span></summary>
+  <summary id="filter-options">{{ icon("filter") }}Filter{% if !chips.is_empty() %} <span class="filter-count">{{ chips.len() }}</span>{% endif %} <span class="filter-date-error">Check date</span></summary>
   <div class="filter-fields">{{ caller() }}</div>
 </details>
 {% if !chips.is_empty() %}
