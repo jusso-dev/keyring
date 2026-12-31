@@ -44,7 +44,12 @@ pub(crate) fn filter_chips(fields: &[(&str, &str, &str)]) -> Vec<FilterChip> {
         }
         let label = match name {
             "mine" => label.to_owned(),
-            "older" => format!("{label} {value} days"),
+            "older" => {
+                let Ok(days) = value.trim().parse::<u32>() else {
+                    continue;
+                };
+                format!("{label} {}", crate::text::days(days))
+            }
             _ => format!("{label}: {value}"),
         };
         chips.push(FilterChip {

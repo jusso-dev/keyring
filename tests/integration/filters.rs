@@ -104,7 +104,7 @@ async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
     let path = "/v/kv-test/secrets";
     let page =
         |days: &str| format!("{path}?q=example&show=disabled&tag=team%3Da%26b&mine=1&older={days}");
-    for (days, count) in [("30", 3), ("0", 2), ("abc", 2)] {
+    for (days, count) in [("1", 3), ("01", 3), ("30", 3), ("0", 2), ("abc", 2)] {
         let (status, html) = w.page(&page(days)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains(&format!("class=\"filter-count\">{count}</span>")));
@@ -117,6 +117,10 @@ async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
             .split_once("</div>")
             .unwrap()
             .0;
+        if count == 3 {
+            let elapsed = if days == "30" { "30 days" } else { "1 day" };
+            assert!(links.contains(&format!("Not changed in over {elapsed} ")));
+        }
         let queries: Vec<_> = links
             .split("href=\"?")
             .skip(1)
@@ -125,7 +129,7 @@ async fn secondary_filter_links_keep_the_other_fields_and_drop_invalid_days() {
         assert_eq!(queries.len(), count);
         for q in &queries {
             assert!(q.starts_with("q=example&show=disabled&"));
-            assert!(!q.contains("older=") || (count == 3 && q.contains("older=30")));
+            assert!(!q.contains("older=") || (count == 3 && q.contains(&format!("older={days}"))));
         }
         assert_eq!(
             queries

@@ -253,9 +253,8 @@
     return { refresh: refresh, close: close };
   }
 
-  // A table wrapper is a tab stop, for keyboard scrolling, only while its
-  // table is wider than the box; without this script every one is. The style
-  // sheet fades the right edge while there is more past it (data-more).
+  // Only overflowing tables need a tab stop. Fade the right edge while
+  // there is more to scroll. Recheck widths when web fonts load.
   function tableStops(wraps) {
     var resizing = null;
     function mark(w, name, value, on) { if (on) w.setAttribute(name, value); else w.removeAttribute(name); }
@@ -267,7 +266,6 @@
       });
     }
     fit();
-    // A web font can change column widths without a window resize.
     if (document.fonts) document.fonts.ready.then(fit);
     wraps.forEach(function (w) { w.addEventListener("scroll", function () { edge(w); }, { passive: true }); });
     window.addEventListener("resize", function () {
