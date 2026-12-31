@@ -44,10 +44,7 @@ pub fn clean(raw: &str) -> Result<Option<String>, String> {
     if text.is_empty() {
         return Ok(None);
     }
-    if text
-        .chars()
-        .any(|c| c != '\n' && crate::reason::is_unsafe(c))
-    {
+    if text.split('\n').any(crate::text::has_unsafe_display) {
         return Err("The description has a hidden character in it, such as a tab, a control character or an invisible formatting mark. Remove it and try again.".into());
     }
     let n = text.encode_utf16().count();
@@ -132,7 +129,9 @@ pub fn short(note: &str) -> String {
         return flat;
     }
     let cut: String = flat.chars().take(SHORT_CHARS - 1).collect();
-    format!("{}…", cut.trim_end())
+    let cut =
+        cut.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200C}' | '\u{200D}'));
+    format!("{cut}…")
 }
 
 /// True when [`short`] would cut the note.
@@ -246,5 +245,14 @@ mod tests {
         let s = short(&long);
         assert_eq!(s.chars().count(), SHORT_CHARS);
         assert!(s.ends_with('…'));
+    }
+
+    #[test]
+    fn clean_allows_persian_hindi_and_multipart_emoji_while_refusing_spoofs() {
+        let note = "تیم می‌خواهم | Hindi क्\u{200D}ष क्\u{200C}ष | 👨‍👩‍👧‍👦 👩‍💻 🏳️‍🌈 ❤️";
+        assert_eq!(clean(note).unwrap().as_deref(), Some(note));
+        for bad in ["a\u{202E}b", "a\u{200B}b", "admin\u{200D}prod", "a\tb"] {
+            assert!(clean(bad).is_err(), "{bad:?}");
+        }
     }
 }

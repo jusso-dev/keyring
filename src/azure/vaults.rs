@@ -194,20 +194,32 @@ struct SubscriptionRow {
 }
 
 fn stringify_tags(raw: Option<BTreeMap<String, serde_json::Value>>) -> BTreeMap<String, String> {
-    raw.unwrap_or_default()
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let k = crate::text::one_line(&k);
-            if k.is_empty() {
-                return None;
-            }
-            let v = match v {
-                serde_json::Value::String(s) => crate::text::one_line(&s),
-                other => crate::text::one_line(&other.to_string()),
-            };
-            Some((k, v))
-        })
-        .collect()
+    let mut out = BTreeMap::new();
+    let mut dirty = Vec::new();
+    for (raw_k, raw_v) in raw.unwrap_or_default() {
+        let k = crate::text::one_line(&raw_k);
+        if k.is_empty() {
+            continue;
+        }
+        let v = match raw_v {
+            serde_json::Value::String(s) => crate::text::one_line(&s),
+            other => crate::text::one_line(&other.to_string()),
+        };
+        if k == raw_k {
+            out.insert(k, v);
+        } else {
+            dirty.push((k, v));
+        }
+    }
+    // Never let a tag key whose hidden/control characters were stripped
+    // overwrite an existing clean key (case-insensitively, as environment and
+    // owner lookups match vault tag names without case).
+    for (k, v) in dirty {
+        if !out.keys().any(|existing| existing.eq_ignore_ascii_case(&k)) {
+            out.insert(k, v);
+        }
+    }
+    out
 }
 
 /// Turn raw rows into vaults, filling in subscription names. Missing flags
@@ -589,14 +601,26 @@ mod tests {
             "resourceGroup": "rg-\u{202E}fake\u{200B}",
             "subscriptionId": "s1",
             "location": "australia\x1beast",
-            "tags": {"env\u{202E}": "prod\u{202E}ved\u{200B}"}
+            "tags": {
+                "env": "prod",
+                "env\u{202E}": "staging",
+                "ENV\u{200B}": "dev",
+                "team\u{202E}": "ops\u{202E}ved\u{200B}",
+                "fa": "می‌خواهم 👩‍💻"
+            }
         }]))
         .unwrap();
-        let subs = HashMap::from([("s1".to_owned(), "Prod\u{202E}ved\nSub".to_owned())]);
+        let subs = HashMap::from([("s1".to_owned(), "Prod\u{202E}ved\nمی‌خواهم 👨‍👩‍👧‍👦".to_owned())]);
         let v = map_vaults(rows, &subs);
-        assert_eq!(v[0].subscription_name, "Prod ved Sub");
+        assert_eq!(v[0].subscription_name, "Prod ved می‌خواهم 👨‍👩‍👧‍👦");
         assert_eq!(v[0].resource_group, "rg- fake");
         assert_eq!(v[0].location, "australia east");
-        assert_eq!(v[0].tags.get("env").map(String::as_str), Some("prod ved"));
+        assert_eq!(
+            v[0].tags.get("env").map(String::as_str),
+            Some("prod"),
+            "dirty tag keys must not overwrite an existing clean key"
+        );
+        assert_eq!(v[0].tags.get("team").map(String::as_str), Some("ops ved"));
+        assert_eq!(v[0].tags.get("fa").map(String::as_str), Some("می‌خواهم 👩‍💻"));
     }
 }

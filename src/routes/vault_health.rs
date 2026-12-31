@@ -146,11 +146,14 @@ async fn read_vault(
     fresh: bool,
     thresholds: Thresholds,
     longest: Duration,
-) -> (Reads, Option<String>) {
+) -> ((Reads, Option<Duration>), Option<String>) {
     let deadline = Instant::now() + ITEM_DEADLINE;
     let (management_url, vault_url, vault_id) = urls;
     let generation = session.list_generation();
-    let cached = (!fresh).then(|| session.cached_list(&vault)).flatten();
+    let cached = (!fresh)
+        .then(|| session.cached_list_with_age(&vault))
+        .flatten();
+    let cache_age = cached.as_ref().map(|(_, age)| *age);
     let settings = audit::audit_sinks(&azure, &session, &management_url, &vault_id);
     let (sinks, lists) = if cached.is_some() {
         (settings.await, None)
@@ -177,75 +180,76 @@ async fn read_vault(
         (sinks, lists.ok().and_then(Result::ok).and_then(Result::ok))
     };
     let audit = sinks.map_err(|e| arm_reason(&e));
-    let (secrets_without_expiry, lifecycle, cert_names, key_names) = if let Some(items) = cached {
-        let no_exp = items
-            .iter()
-            .filter(|i| {
-                i.kind == crate::expiry::ItemType::Secret
-                    && !i.managed
-                    && i.enabled
-                    && i.expires.is_none()
-            })
-            .count();
-        let lifecycle = Ok(Lifecycle::of(&items, thresholds, None, now_ts()));
-        let certs = Ok(items
-            .iter()
-            .filter(|i| i.kind == crate::expiry::ItemType::Certificate && i.enabled)
-            .map(|i| i.name.clone())
-            .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-            .collect::<Vec<_>>());
-        let keys = Ok(items
-            .iter()
-            .filter(|i| i.kind == crate::expiry::ItemType::Key && !i.managed && i.enabled)
-            .map(|i| (i.name.clone(), i.expires.is_some()))
-            .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
-            .collect::<HashMap<_, _>>());
-        (Count::all_read(no_exp), lifecycle, certs, keys)
-    } else if let Some(lists) = lists {
-        let secrets_without_expiry = match &lists.secrets {
-            Ok(list) => Count::all_read(
-                list.iter()
-                    .filter(|s| !s.managed.unwrap_or(false))
-                    .filter(|s| s.attributes.is_enabled() && s.attributes.expires.is_none())
-                    .count(),
-            ),
-            Err(e) => Count::Failed(reason(e)),
-        };
-        let (items, failed) = every_vault::items_of(&vault, &lists);
-        let lifecycle = if failed.len() == 3 {
-            Err(reason(failed[0].1))
+    let (secrets_without_expiry, lifecycle, cert_names, key_names) =
+        if let Some((items, _)) = cached {
+            let no_exp = items
+                .iter()
+                .filter(|i| {
+                    i.kind == crate::expiry::ItemType::Secret
+                        && !i.managed
+                        && i.enabled
+                        && i.expires.is_none()
+                })
+                .count();
+            let lifecycle = Ok(Lifecycle::of(&items, thresholds, None, now_ts()));
+            let certs = Ok(items
+                .iter()
+                .filter(|i| i.kind == crate::expiry::ItemType::Certificate && i.enabled)
+                .map(|i| i.name.clone())
+                .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+                .collect::<Vec<_>>());
+            let keys = Ok(items
+                .iter()
+                .filter(|i| i.kind == crate::expiry::ItemType::Key && !i.managed && i.enabled)
+                .map(|i| (i.name.clone(), i.expires.is_some()))
+                .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+                .collect::<HashMap<_, _>>());
+            (Count::all_read(no_exp), lifecycle, certs, keys)
+        } else if let Some(lists) = lists {
+            let secrets_without_expiry = match &lists.secrets {
+                Ok(list) => Count::all_read(
+                    list.iter()
+                        .filter(|s| !s.managed.unwrap_or(false))
+                        .filter(|s| s.attributes.is_enabled() && s.attributes.expires.is_none())
+                        .count(),
+                ),
+                Err(e) => Count::Failed(reason(e)),
+            };
+            let (items, failed) = every_vault::items_of(&vault, &lists);
+            let lifecycle = if failed.len() == 3 {
+                Err(reason(failed[0].1))
+            } else {
+                let partly = (!failed.is_empty())
+                    .then(|| every_vault::partly_read(&failed, |why| format!(": {why}")));
+                Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
+            };
+            let cert_names = lists
+                .certs
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter(|c| c.attributes.is_enabled())
+                        .map(|c| c.name().to_owned())
+                        .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
+                        .collect::<Vec<_>>()
+                })
+                .map_err(reason);
+            let key_names = lists
+                .keys
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
+                        .map(|k| (k.name().to_owned(), k.attributes.expires.is_some()))
+                        .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
+                        .collect::<HashMap<_, _>>()
+                })
+                .map_err(reason);
+            (secrets_without_expiry, lifecycle, cert_names, key_names)
         } else {
-            let partly = (!failed.is_empty())
-                .then(|| every_vault::partly_read(&failed, |why| format!(": {why}")));
-            Ok(Lifecycle::of(&items, thresholds, partly, now_ts()))
+            let slow = || fanout::TOO_SLOW.to_owned();
+            (Count::Failed(slow()), Err(slow()), Err(slow()), Err(slow()))
         };
-        let cert_names = lists
-            .certs
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .filter(|c| c.attributes.is_enabled())
-                    .map(|c| c.name().to_owned())
-                    .filter(|n| crate::routes::vault_ctx::is_valid_object_name(n))
-                    .collect::<Vec<_>>()
-            })
-            .map_err(reason);
-        let key_names = lists
-            .keys
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .filter(|k| !k.managed.unwrap_or(false) && k.attributes.is_enabled())
-                    .map(|k| (k.name().to_owned(), k.attributes.expires.is_some()))
-                    .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
-                    .collect::<HashMap<_, _>>()
-            })
-            .map_err(reason);
-        (secrets_without_expiry, lifecycle, cert_names, key_names)
-    } else {
-        let slow = || fanout::TOO_SLOW.to_owned();
-        (Count::Failed(slow()), Err(slow()), Err(slow()), Err(slow()))
-    };
     let (certs_not_renewing, keys_without_rotation) = if per_item_checks {
         tokio::join!(
             certs_not_renewing(
@@ -267,16 +271,19 @@ async fn read_vault(
         (Count::Deferred, Count::Deferred)
     };
     (
-        Reads {
-            audit,
-            secrets_without_expiry,
-            certs_not_renewing,
-            keys_without_rotation,
-            lifecycle,
-            // Filled in from the one Resource Graph read for every vault.
-            defender: VaultDefender::default(),
-            not_read: None,
-        },
+        (
+            Reads {
+                audit,
+                secrets_without_expiry,
+                certs_not_renewing,
+                keys_without_rotation,
+                lifecycle,
+                // Filled in from the one Resource Graph read for every vault.
+                defender: VaultDefender::default(),
+                not_read: None,
+            },
+            cache_age,
+        ),
         None,
     )
 }
@@ -346,6 +353,8 @@ struct Loaded {
     capped: bool,
     unknown_vault: bool,
     per_item_checks: bool,
+    cached_vaults: usize,
+    oldest_cache_secs: Option<u64>,
 }
 
 enum LoadError {
@@ -431,7 +440,19 @@ async fn load(
         ),
         azure_defender::read(&state.azure, &session.0, &state.config.management_url),
     );
-    let mut reads: HashMap<String, Reads> = read.read.into_iter().collect();
+    let mut cached_vaults = 0usize;
+    let mut oldest_cache: Option<Duration> = None;
+    let mut reads: HashMap<String, Reads> = read
+        .read
+        .into_iter()
+        .map(|(vault, (r, age))| {
+            if let Some(a) = age {
+                cached_vaults += 1;
+                oldest_cache = Some(oldest_cache.map_or(a, |prev| prev.max(a)));
+            }
+            (vault, r)
+        })
+        .collect();
     for s in read.skipped {
         reads.insert(s.vault.clone(), Reads::none(&s.reason));
     }
@@ -458,6 +479,8 @@ async fn load(
         capped,
         unknown_vault,
         per_item_checks,
+        cached_vaults,
+        oldest_cache_secs: oldest_cache.map(|d| d.as_secs()),
     })
 }
 
@@ -480,6 +503,8 @@ struct HealthPage {
     max_item_checks: usize,
     expiry_warn_days: u32,
     stale_after_days: u32,
+    cached_vaults: usize,
+    oldest_cache_secs: Option<u64>,
 }
 
 /// What to do about one check.
@@ -594,6 +619,14 @@ impl HealthPage {
         let vaults = *vaults.borrow();
         vaults > 1 && vaults == self.rows.len()
     }
+
+    fn cache_age_phrase(&self) -> String {
+        match self.oldest_cache_secs {
+            Some(0) => "just now".to_owned(),
+            Some(s) => format!("{} ago", crate::text::count(s as usize, "second")),
+            None => String::new(),
+        }
+    }
 }
 
 fn csv_url(filter: &HealthFilter) -> String {
@@ -628,10 +661,14 @@ fn normal_url(filter: &HealthFilter) -> String {
 fn refresh_busy(shell: Shell, filter: &HealthFilter, wait: u64) -> axum::response::Response {
     crate::audit::set_action(crate::audit::Action::RequestRefused);
     crate::audit::refuse(crate::audit::Refusal::RateLimited);
+    let wait = wait.max(1);
+    let wait_words = crate::text::count(wait as usize, "second");
     let problem = Problem::new(
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         "Wait a moment before refreshing again",
-        "Vault health is already refreshing, or was refreshed a moment ago. Wait a few seconds before asking Azure again, or open the page without refreshing.",
+        format!(
+            "Vault health is already refreshing, or was refreshed a moment ago. Wait up to {wait_words} before asking Azure again, or open the page without refreshing to view cached item lists."
+        ),
     )
     .leading_to(&normal_url(filter), "Open Vault health");
     let mut res = PageError::new(shell, problem).into_response();
@@ -680,6 +717,8 @@ pub(super) async fn page(
         max_item_checks: MAX_ITEM_CHECKS,
         expiry_warn_days: state.config.expiry_warn_days,
         stale_after_days: state.config.stale_after_days,
+        cached_vaults: loaded.cached_vaults,
+        oldest_cache_secs: loaded.oldest_cache_secs,
     })
     .into_response())
 }

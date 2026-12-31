@@ -39,6 +39,9 @@
 </div>
 {% else %}
 <p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.</p>
+{% if cached_vaults > 0 %}
+<p class="muted">Item lists for {% if rows.len() == 1 %}this vault{% elif cached_vaults == rows.len() %}these vaults{% else %}{{ crate::text::count(cached_vaults, "vault") }}{% endif %} came from cache ({{ self.cache_age_phrase() }}; kept for up to 1 minute). Select <strong>Refresh</strong> to re-read from Azure now.</p>
+{% endif %}
 
 {% call ui::table_wrap("health-caption") %}
 <table class="ledger one-line check-grid">

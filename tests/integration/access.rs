@@ -831,3 +831,70 @@ async fn azure_display_names_and_tags_strip_bidi_and_control_characters() {
     let (_, detail_html) = w.page("/v/kv-test/secrets/db-prod").await;
     assert!(detail_html.contains("Größe"), "{detail_html}");
 }
+
+#[tokio::test]
+async fn persian_hindi_and_multipart_emoji_stay_intact_and_dirty_vault_tags_cannot_overwrite_clean_ones()
+ {
+    let w = world(true).await;
+    const RLO: char = '\u{202E}';
+    let sub_id = {
+        let mut vaults = w.arm.state.vaults.lock().unwrap();
+        vaults[0]["tags"] = json!({
+            "env": "prod",
+            format!("env{RLO}"): "staging",
+            "team": "می‌خواهم 🏳️‍🌈",
+        });
+        vaults[0]["subscriptionId"].clone()
+    };
+    *w.arm.state.subscriptions.lock().unwrap() = vec![json!({
+        "subscriptionId": sub_id,
+        "name": "تیم فارسی می‌خواهم 👨‍👩‍👧‍👦"
+    })];
+    w.kv.state.put_with("intl-secret", "secret-val", |v| {
+        v.tags.insert(
+            "description".into(),
+            "می‌خواهم | क्\u{200D}ष क्\u{200C}ष | العربية | עברית | 👨‍👩‍👧‍👦 👩‍💻 🏳️‍🌈 ❤️".into(),
+        );
+        v.tags.insert("team-fa".into(), "می‌خواهم".into());
+        v.tags.insert("squad".into(), "👩‍💻".into());
+        v.tags.insert(format!("env{RLO}"), "staging".into());
+    });
+
+    let (_, vaults_html) = w.page("/vaults").await;
+    assert!(
+        vaults_html.contains("تیم فارسی می‌خواهم 👨‍👩‍👧‍👦"),
+        "{vaults_html}"
+    );
+    assert!(
+        vaults_html.contains("prod") && !vaults_html.contains("staging"),
+        "dirty env tag must not overwrite clean env=prod: {vaults_html}"
+    );
+
+    let (_, detail_html) = w.page("/v/kv-test/secrets/intl-secret").await;
+    for want in [
+        "می‌خواهم",
+        "क्\u{200D}ष",
+        "क्\u{200C}ष",
+        "العربية",
+        "עברית",
+        "👨‍👩‍👧‍👦",
+        "👩‍💻",
+        "🏳️‍🌈",
+        "❤️",
+    ] {
+        assert!(
+            detail_html.contains(want),
+            "missing {want:?} in {detail_html}"
+        );
+    }
+    assert!(!detail_html.contains(RLO), "{detail_html}");
+
+    // Legitimate Persian and multi-part emoji tags stay editable in tag rows,
+    // while the BiDi-tainted tag stays locked.
+    let (_, edit_html) = w.page("/v/kv-test/secrets/intl-secret/edit").await;
+    assert!(edit_html.contains("value=\"team-fa\""), "{edit_html}");
+    assert!(edit_html.contains("value=\"می‌خواهم\""), "{edit_html}");
+    assert!(edit_html.contains("value=\"squad\""), "{edit_html}");
+    assert!(edit_html.contains("value=\"👩‍💻\""), "{edit_html}");
+    assert!(edit_html.contains("kept as they are"), "{edit_html}");
+}

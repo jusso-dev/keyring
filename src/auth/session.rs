@@ -727,6 +727,19 @@ impl Session {
         self.cached_list_at(vault, Instant::now())
     }
 
+    /// Like [`Self::cached_list`], also returning how long ago it was read.
+    pub(crate) fn cached_list_with_age(
+        &self,
+        vault: &str,
+    ) -> Option<(Arc<Vec<crate::expiry::Item>>, Duration)> {
+        let now = Instant::now();
+        let key = vault.to_ascii_lowercase();
+        lock(&self.lists).map.get(&key).and_then(|c| {
+            let age = now.saturating_duration_since(c.read_at);
+            (age < LIST_TTL).then(|| (c.items.clone(), age))
+        })
+    }
+
     pub(crate) fn cached_list_at(
         &self,
         vault: &str,

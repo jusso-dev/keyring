@@ -38,25 +38,97 @@ pub(crate) fn upper_first(s: &str) -> String {
     }
 }
 
-/// `raw` on one line: each run of white space and control, format or other
-/// invisible characters ([`crate::reason::is_unsafe`]) is one space, and
-/// there is none at the ends.
+fn is_visible_non_ascii(c: char) -> bool {
+    !c.is_ascii() && !c.is_whitespace() && !crate::reason::is_unsafe(c)
+}
+
+fn is_variation_selector(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}')
+}
+
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// True when `chars[i]` is safe to keep in display text, descriptions, and
+/// editable tags. Strips every control, bidi, zero-width and invisible
+/// character in [`crate::reason::is_unsafe`] except:
+/// - text/emoji variation selectors (`U+FE0E`, `U+FE0F`) immediately after a
+///   visible non-ASCII character (or before `U+20E3` keycap after ASCII
+///   `0`–`9`, `#`, or `*`), and
+/// - `U+200C` (ZWNJ) and `U+200D` (ZWJ) directly joining two visible non-ASCII
+///   characters (with an optional variation selector before the joiner, as in
+///   `🏳️‍🌈`), so Persian, Hindi/Indic scripts and multi-part emoji render intact
+///   while ASCII, edge, and standalone invisible spoofs stay stripped.
+fn is_safe_display_at(chars: &[char], i: usize) -> bool {
+    let c = chars[i];
+    if !crate::reason::is_unsafe(c) {
+        return true;
+    }
+    if is_variation_selector(c) {
+        let prev = i.checked_sub(1).and_then(|p| chars.get(p)).copied();
+        let next = chars.get(i + 1).copied();
+        if prev.is_some_and(is_visible_non_ascii) {
+            return true;
+        }
+        return next == Some('\u{20E3}')
+            && prev.is_some_and(|p| p.is_ascii_digit() || p == '#' || p == '*');
+    }
+    if is_joiner(c) {
+        let prev_ok = i.checked_sub(1).is_some_and(|p| {
+            is_visible_non_ascii(chars[p])
+                || (is_variation_selector(chars[p])
+                    && p.checked_sub(1)
+                        .is_some_and(|pp| is_visible_non_ascii(chars[pp])))
+        });
+        let next_ok = chars.get(i + 1).copied().is_some_and(is_visible_non_ascii);
+        return prev_ok && next_ok;
+    }
+    false
+}
+
+/// True when `raw` contains any hidden control, bidi, or unsafe invisible
+/// character that display sanitization would strip.
+pub(crate) fn has_unsafe_display(raw: &str) -> bool {
+    let chars: Vec<char> = raw.chars().collect();
+    (0..chars.len()).any(|i| !is_safe_display_at(&chars, i))
+}
+
+/// `raw` on one line: each run of white space and unsafe control, format or
+/// invisible characters is one space, and there is none at the ends, while
+/// preserving legitimate non-ASCII script joiners (ZWNJ/ZWJ) and emoji
+/// variation selectors.
 pub(crate) fn one_line(raw: &str) -> String {
-    let gap = |c: char| c.is_whitespace() || crate::reason::is_unsafe(c);
-    let words = raw.split(gap).filter(|w| !w.is_empty());
-    words.collect::<Vec<_>>().join(" ")
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut gap = false;
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() || !is_safe_display_at(&chars, i) {
+            gap = true;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push(' ');
+        }
+        gap = false;
+        out.push(c);
+    }
+    out
 }
 
 /// `raw` with hidden control, zero-width and bidirectional formatting
-/// characters ([`crate::reason::is_unsafe`]) removed while preserving line
-/// breaks (`\n`) and ordinary Unicode scripts.
+/// characters removed while preserving line breaks (`\n`), ordinary Unicode
+/// scripts (including Persian/Indic joiners), and multi-part emoji.
 pub(crate) fn clean_multiline(raw: &str) -> String {
     raw.replace("\r\n", "\n")
         .replace('\r', "\n")
         .split('\n')
         .map(|line| {
-            line.chars()
-                .filter(|&c| !crate::reason::is_unsafe(c))
+            let chars: Vec<char> = line.chars().collect();
+            (0..chars.len())
+                .filter(|&i| is_safe_display_at(&chars, i))
+                .map(|i| chars[i])
                 .collect::<String>()
         })
         .collect::<Vec<_>>()
@@ -91,5 +163,35 @@ mod tests {
             clean_multiline("Prod\u{202E}ved\u{200B}\r\nLine 2 \x1bمرحبا Größe 日本語"),
             "Prodved\nLine 2 مرحبا Größe 日本語"
         );
+    }
+
+    #[test]
+    fn display_sanitization_preserves_persian_hindi_and_multipart_emoji_while_stripping_spoofs() {
+        for kept in [
+            "می‌خواهم",
+            "خانه‌ها",
+            "क्\u{200D}ष",
+            "क्\u{200C}ष",
+            "مرحبا بالعالم",
+            "צוות אבטחה",
+            "👨‍👩‍👧‍👦",
+            "👩‍💻",
+            "🏳️‍🌈",
+            "❤️",
+            "1️⃣",
+        ] {
+            assert_eq!(one_line(kept), kept, "one_line({kept:?})");
+            assert_eq!(clean_multiline(kept), kept, "clean_multiline({kept:?})");
+            assert!(!has_unsafe_display(kept), "has_unsafe_display({kept:?})");
+        }
+        // Spoofed/edge/ASCII joiners, variation selectors, ZWSP and BiDi are still stripped.
+        assert_eq!(one_line("admin\u{200D}prod"), "admin prod");
+        assert_eq!(one_line("env\u{200C}"), "env");
+        assert_eq!(one_line("\u{200D}\u{200D}"), "");
+        assert_eq!(one_line("a\u{FE0F}b"), "a b");
+        assert_eq!(clean_multiline("env\u{202E}prod\u{200B}"), "envprod");
+        assert!(has_unsafe_display("admin\u{200D}prod"));
+        assert!(has_unsafe_display("env\u{202E}"));
+        assert!(has_unsafe_display("env\u{200B}"));
     }
 }

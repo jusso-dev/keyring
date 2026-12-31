@@ -254,7 +254,9 @@ struct GroupRow {
 }
 
 fn name_of(raw: Option<&str>) -> String {
-    raw.and_then(|n| crate::azure::pim::clean_line(n, MAX_NAME_CHARS))
+    raw.filter(|n| n.len() <= MAX_NAME_CHARS * 16)
+        .map(crate::text::one_line)
+        .filter(|s| (1..=MAX_NAME_CHARS).contains(&s.chars().count()))
         .unwrap_or_default()
 }
 

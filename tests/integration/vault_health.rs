@@ -596,7 +596,9 @@ async fn kept_lists_and_fresh_ones_come_to_the_same_findings() {
         let main = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
         main.lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.contains("name=\"csrf\""))
+            .filter(|l| {
+                !l.is_empty() && !l.contains("name=\"csrf\"") && !l.contains("came from cache")
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -611,6 +613,10 @@ async fn kept_lists_and_fresh_ones_come_to_the_same_findings() {
     let before = lists(&kept);
     let (_, from_kept) = page(&kept, "/vault-health?vault=kv-test").await;
     assert_eq!(lists(&kept), before, "it worked from what was kept");
+    assert!(
+        from_kept.contains("came from cache") && !read_now.contains("came from cache"),
+        "cached load should show the cache notice and fresh load should not"
+    );
     assert_eq!(findings(&from_kept), findings(&read_now));
     // And they are what's there: one enabled secret with no expiry besides
     // the old one, and one key of its own to rotate.
@@ -639,15 +645,24 @@ async fn refresh_bypasses_cached_item_list_after_portal_fix() {
     let future = keyring::azure::secrets::now_ts() + 180 * 86_400;
     w.kv.state
         .put_with("no-expiry", "x", |v| v.exp = Some(future));
-    // A plain reload within 60 seconds still sees the cached list.
+    // A plain reload within 60 seconds still sees the cached list and says so plainly.
     let (_, cached_reload) = page(&w, "/vault-health").await;
     assert!(cached_reload.contains("no expiry date"), "{cached_reload}");
+    assert!(
+        cached_reload.contains("came from cache")
+            && cached_reload.contains("kept for up to 1 minute"),
+        "cached load should show a visible cache-age notice: {cached_reload}"
+    );
     // Refresh bypasses the 60-second item cache, updates it, and immediately reflects the fix.
     let (status, refreshed) = page(&w, "/vault-health?fresh=1").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         !refreshed.contains("no expiry date"),
         "Refresh should re-read Key Vault live instead of showing stale cache: {refreshed}"
+    );
+    assert!(
+        !refreshed.contains("came from cache"),
+        "fresh load must not claim item lists came from cache: {refreshed}"
     );
     // Subsequent CSV download uses the refreshed cache.
     let (csv_status, csv_body) = page(&w, "/vault-health.csv").await;
@@ -677,7 +692,10 @@ async fn refresh_bypasses_cached_item_list_after_portal_fix() {
     assert!(burst.headers().contains_key("retry-after"));
     let burst_html = body_text(burst).await;
     assert!(
-        burst_html.contains("Wait a moment before refreshing again"),
+        burst_html.contains("Wait a moment before refreshing again")
+            && burst_html.contains("Wait up to")
+            && burst_html.contains("second")
+            && burst_html.contains("cached item lists"),
         "{burst_html}"
     );
     assert!(

@@ -90,8 +90,8 @@ pub(crate) fn fits(name: &str, value: &str) -> bool {
     !name.trim().is_empty()
         && !breaks(name)
         && !breaks(value)
-        && !name.chars().any(crate::reason::is_unsafe)
-        && !value.chars().any(crate::reason::is_unsafe)
+        && !crate::text::has_unsafe_display(name)
+        && !crate::text::has_unsafe_display(value)
 }
 
 /// The tags a row can't show, without the ones that have their own field.
@@ -487,7 +487,7 @@ pub(crate) struct Suggestions {
 fn usable(s: &str) -> bool {
     !s.is_empty()
         && s.chars().count() <= MAX_SUGGESTION_CHARS
-        && !s.chars().any(crate::reason::is_unsafe)
+        && !crate::text::has_unsafe_display(s)
 }
 
 /// Most used first, then in order; at most `max`.

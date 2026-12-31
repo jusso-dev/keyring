@@ -919,7 +919,12 @@ pub fn clean_line(raw: &str, max: usize) -> Option<String> {
     if raw.len() > max * 16 {
         return None;
     }
-    let out = crate::text::one_line(raw);
+    let gap = |c: char| c.is_whitespace() || crate::reason::is_unsafe(c);
+    let out = raw
+        .split(gap)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     (1..=max).contains(&out.chars().count()).then_some(out)
 }
 
@@ -1177,6 +1182,12 @@ mod tests {
         assert_eq!(
             clean_line("a\u{202E}b\u{200B}c", 10).as_deref(),
             Some("a b c")
+        );
+        // Invisible joiners and variation selectors can't pad a PIM reason or
+        // reach audit logs.
+        assert_eq!(
+            clean_line("é\u{FE0F}\u{200D}é\u{FE0F}", 10).as_deref(),
+            Some("é é")
         );
         assert_eq!(clean_line("\u{0007}", 10), None);
         assert_eq!(clean_line("", 10), None);
