@@ -227,7 +227,7 @@ With `KEYRING_SHARING=true`, on a throwaway RBAC vault, signed in as someone wit
 
 | Check | Do this | Expected | Code | Result |
 | --- | --- | --- | --- | --- |
-| Request access on a tenant without PIM | With `access-requests` on, open a secret you have no role for in a tenant without Entra ID P2 | The 403 page offers Request access, not Activate. Sending it shows "Your request was sent" | `src/routes/pim.rs` (`offer_layer`), `src/routes/access_request.rs` | |
+| Request access on a tenant without PIM | With `access-requests` on, open a secret you have no role for in a tenant without Entra ID P2 | The 403 page offers Request access, not Activate. Sending it shows "Access request submitted" | `src/routes/pim.rs` (`offer_layer`), `src/routes/access_request.rs` | |
 | Owners from the vault tag | Set `keyring-owners` on the vault to a test mailbox, send a request as someone with Reader on the vault (without it Keyring can't read the tag, and asks the admins) | The test mailbox and you each get your own email, naming you, the role, the scope and the reason | `src/routes/access_request.rs`, `src/notify/access.rs` | |
 | Portal links | Ask for the whole vault and open the portal link in the email, then ask for one secret and open that one | The first opens the vault's Access control (IAM) blade, the second the vault's secrets | `src/notify/access.rs` (`notice`) | |
 | A linkable reason in a real mail client | Send a request whose reason holds `example.com` | The email says a reason was given and is in the audit log; nothing in it is a link except Keyring's two | `src/notify/access.rs` (`is_quotable`) | |

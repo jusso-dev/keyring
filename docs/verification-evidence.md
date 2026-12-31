@@ -259,6 +259,17 @@ Ran the interactive demo in a browser with made-up data, starting at `7fe63bd`. 
 
 Regression checks live in `tests/integration/secrets_import.rs`, `secrets_versions.rs`, `secrets_copy.rs`, `certs_upload.rs`, `docs.rs` and `tests/screenshots.rs`. Run the interactive walkthrough as described in the [developer guide](admin/developer-guide.md).
 
+## Round 14 usability (31-12-2026, local stand-ins)
+
+Started at `152361f`. Used the running screenshot demo on loopback, a temporary test fixture with the repository’s mock identity, mail and Key Vault services, and a browser. All contacts, histories, permissions and file contents were synthetic. No tenant, external email, Azure resource or release was involved.
+
+- **Import recovery.** Import one existing and one new name. Before the change neither successful result identified its written version. After the change both link to it. Import a second file containing 50 new names. All 50 links matched the exact version IDs and all 50 displayed the single-version guidance without reveal controls. On the earlier replacement, review and confirm the previous version. History grew to four versions. Reopen the original link after the interruption. It flags the different current version and offers neither rollback nor reveal. Tests cover the audit shortcut, omitted rows, unknown IDs and same-second timestamps. Keyring activity uses stand-in events, not live ingestion.
+- **Limits.** An [individual review](guides/07-bulk-and-import.md#recover-from-a-partial-or-wrong-import) cannot lock out another writer. Azure delete acts on the whole name and neither delete nor set accepts an expected current version. A rollback needs read access to the old value. No automatic reversal, batch audit event or new permission was added. A matching version does not establish unchanged metadata.
+- **First-day access.** Search for ` db-connection ` with surrounding spaces. Three environments matched. Open production and request access after the mock refuses the value read. Switch to the whole vault, enter a reason containing `10:30` and an invalid ticket with a space. The form retained the scope and reason. Correct the ticket and switch back to one item. Both mock messages identified just that secret and the corrected ticket. The owner received item-specific instructions. The reason was withheld under the existing mail rules. The prior page omitted scope and promised delivery. The [new receipt](guides/10-access.md) matched both messages. After simulating a grant by removing the mock refusal, **Back** and **Show value** worked. This does not test actual role propagation.
+- **Handover.** Seed secrets expiring in 60 and 61 days, one tagged with a former colleague’s address and the other untagged. Both fell in **31 to 90 days**. The CSV had distinct dates and preserved the separate owner fields. The [60-day method](guides/08-expiry.md#prepare-a-60-day-handover) includes only the first. No date export error was found. The page now explains the unverified contact source. Only a team directory or an owner can confirm a departure.
+
+Regression tests are in `tests/integration/secrets_import.rs`, `audit_keyring.rs`, `access_request.rs` and `expiry.rs`. The focused suite including version history passed 108 tests. No configuration or migration change is needed.
+
 ## Unproven / untested
 
 The following items have not yet been verified against live Azure or real devices and remain tracked in [real-vault-checklist.md](real-vault-checklist.md):

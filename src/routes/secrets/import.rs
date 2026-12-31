@@ -152,6 +152,7 @@ pub(crate) struct ResultRow {
     pub original: String,
     pub name: String,
     pub result: Written,
+    pub version: String,
     pub why: String,
 }
 
@@ -602,30 +603,56 @@ pub(crate) async fn write_rows<F, Fut>(
     deadlines: Deadlines,
     stopping: &crate::serve::Stopping,
     write: F,
-) -> Vec<(Written, String)>
+) -> Vec<ResultRow>
 where
     F: Fn(PendingSecret) -> Fut + Clone + Send + 'static,
-    Fut: std::future::Future<Output = Result<(), Failure>> + Send + 'static,
+    Fut: std::future::Future<Output = Result<String, Failure>> + Send + 'static,
 {
     let rows_as_given: Vec<_> = rows
         .iter()
-        .map(|r| (r.name.clone(), r.expected.is_some()))
+        .map(|r| {
+            (
+                r.line,
+                r.original.clone(),
+                r.name.clone(),
+                r.expected.is_some(),
+            )
+        })
         .collect();
     let items = rows.into_iter().map(|r| (r.name.clone(), r)).collect();
     batch::run_each(items, events, deadlines, stopping, write)
         .await
         .into_iter()
         .zip(rows_as_given)
-        .map(|(ran, (name, exists))| match ran {
-            Ran::Done(res) => outcome_of(&name, &res, exists),
-            Ran::Unknown => (
-                Written::Unknown,
-                "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written.".into(),
-            ),
-            Ran::NotStarted => (
-                Written::NotStarted,
-                "Not sent: the import ran out of time, or Keyring is restarting. Import the rest in a smaller file.".into(),
-            ),
+        .map(|(ran, (line, original, name, exists))| {
+            let mut version = String::new();
+            let (result, why) = match ran {
+                Ran::Done(res) => {
+                    let outcome = outcome_of(&name, &res, exists);
+                    if let Ok(id) = res
+                        && crate::azure::secrets::is_valid_version(&id)
+                    {
+                        version = id;
+                    }
+                    outcome
+                }
+                Ran::Unknown => (
+                    Written::Unknown,
+                    "Keyring stopped waiting for Key Vault. Open the secret to see whether it was written.".into(),
+                ),
+                Ran::NotStarted => (
+                    Written::NotStarted,
+                    "Not sent: the import ran out of time, or Keyring is restarting. Import the rest in a smaller file.".into(),
+                ),
+            };
+            ResultRow {
+                line,
+                original,
+                name,
+                result,
+                why,
+                version,
+            }
         })
         .collect()
 }
@@ -659,9 +686,9 @@ pub(crate) fn head_stamp(versions: &[crate::azure::secrets::SecretItem]) -> Opti
 }
 
 /// What writing `name` came to, and what the results page says of it.
-fn outcome_of(name: &str, res: &Result<(), Failure>, exists: bool) -> (Written, String) {
+fn outcome_of(name: &str, res: &Result<String, Failure>, exists: bool) -> (Written, String) {
     let res = match res {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(Failure::InDoubt) => return (Written::Unknown, batch::in_doubt("secret")),
         Err(Failure::NotDone(e)) => Err(e),
     };
@@ -757,14 +784,10 @@ pub(crate) async fn confirm(
             events.refused(&s.name, r);
         }
     }
-    let names: Vec<_> = rows
-        .iter()
-        .map(|r| (r.line, r.original.clone(), r.name.clone()))
-        .collect();
     let azure = state.azure.clone();
     let session_arc = session.0.clone();
     let vault_url = state.config.vault_url(&vault);
-    let results = write_rows(
+    let mut out = write_rows(
         rows,
         events,
         Deadlines::STANDARD,
@@ -852,23 +875,13 @@ pub(crate) async fn confirm(
                     .await
                     .map(|new| {
                         crate::audit::note_version(new.version());
+                        new.version().to_owned()
                     })
                     .map_err(Failure::of_write)
             }
         },
     )
     .await;
-    let mut out: Vec<ResultRow> = names
-        .into_iter()
-        .zip(results)
-        .map(|((line, original, name), (result, why))| ResultRow {
-            line,
-            original,
-            name,
-            result,
-            why,
-        })
-        .collect();
     let written = out.iter().filter(|r| r.result.ok()).count();
     let tried = out.len();
     out.extend(skipped.into_iter().map(|s| ResultRow {
@@ -876,6 +889,7 @@ pub(crate) async fn confirm(
         original: s.original,
         name: s.name,
         result: Written::Skipped,
+        version: String::new(),
         why: s.reason,
     }));
     // What is left to do comes first.
@@ -957,14 +971,14 @@ mod tests {
                 calls.lock().unwrap().push(r.name.clone());
                 async {
                     tokio::time::sleep(Duration::from_secs(30)).await;
-                    Ok(())
+                    Ok(String::new())
                 }
             },
         )
         .await;
         let sent = sent.lock().unwrap().clone();
         assert_eq!(sent.len(), CONCURRENCY, "only four writes began");
-        let kinds: Vec<Written> = results.iter().map(|r| r.0).collect();
+        let kinds: Vec<Written> = results.iter().map(|r| r.result).collect();
         assert_eq!(
             kinds.iter().filter(|k| **k == Written::Unknown).count(),
             CONCURRENCY,
@@ -975,7 +989,8 @@ mod tests {
             10 - CONCURRENCY,
             "{kinds:?}"
         );
-        for (i, (k, why)) in results.iter().enumerate() {
+        for (i, row) in results.iter().enumerate() {
+            let (k, why) = (&row.result, &row.why);
             let name = format!("s{i}");
             assert_eq!(*k == Written::Unknown, sent.contains(&name), "{name}");
             if *k == Written::NotStarted {
@@ -1001,12 +1016,12 @@ mod tests {
                     }
                     .into())
                 } else {
-                    Ok(())
+                    Ok(String::new())
                 }
             },
         )
         .await;
-        let kinds: Vec<Written> = results.iter().map(|r| r.0).collect();
+        let kinds: Vec<Written> = results.iter().map(|r| r.result).collect();
         assert_eq!(
             kinds,
             [
@@ -1107,7 +1122,10 @@ mod tests {
             assert!(!why.contains("private detail"), "{what}: {why}");
         }
         for (exists, written) in [(false, Written::Created), (true, Written::NewVersion)] {
-            assert_eq!(outcome_of("db", &Ok(()), exists), (written, String::new()));
+            assert_eq!(
+                outcome_of("db", &Ok(String::new()), exists),
+                (written, String::new())
+            );
         }
         // A 500 from the write itself may have been done.
         let of_write = Err(Failure::of_write(azure(500, "InternalError")));

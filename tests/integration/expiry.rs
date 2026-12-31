@@ -551,3 +551,27 @@ async fn saving_an_item_opened_from_expiry_returns_to_expiry_with_filters() {
         );
     }
 }
+
+#[tokio::test]
+async fn expiry_distinguishes_owner_tags_from_verified_contacts() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    let n = now();
+    for (name, days) in [("handover", 60), ("later", 61)] {
+        w.kv.state.put_with(name, "demo", |v| {
+            v.exp = Some(n + days * DAY);
+            if days == 60 {
+                v.tags.insert("owner".into(), "former@example.com".into());
+            }
+        });
+    }
+    let (_, html) = w.page("/expiry").await;
+    assert!(html.contains("former@example.com") && html.contains(">Owner tag</th>"));
+    assert!(html.contains("does not check whether these people still have accounts"));
+    let csv = body_text(w.get("/expiry.csv").await).await;
+    for (name, days) in [("handover", 60), ("later", 61)] {
+        let row = csv.lines().find(|l| l.contains(name)).unwrap();
+        assert!(row.contains(&keyring::dates::iso_date(n + days * DAY)));
+        assert_eq!(row.contains("former@example.com"), days == 60);
+    }
+}

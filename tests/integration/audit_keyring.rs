@@ -464,3 +464,32 @@ async fn it_says_where_the_log_starts() {
     let (_, html) = w.page(month).await;
     assert!(!html.contains("The first event in Keyring"), "{html}");
 }
+
+#[tokio::test]
+async fn review_links_belong_only_to_successful_import_items_with_valid_versions() {
+    let w = world().await;
+    let version = "0123456789abcdef0123456789abcdef";
+    let mut success = event("kv-test", "secret.import", "success");
+    success.push(("ItemVersion", json!(version)));
+    let mut events = vec![success.clone()];
+    for (field, value) in [
+        ("Action", "secret.reveal"),
+        ("ItemName", ""),
+        ("ItemName", "wrong name"),
+        ("ItemVersion", "incomplete"),
+        ("Outcome", "failed"),
+    ] {
+        let mut row = success.clone();
+        row.iter_mut().find(|(k, _)| *k == field).unwrap().1 = json!(value);
+        events.push(row);
+    }
+    *w.arm.state.keyring_rows.lock().unwrap() = events;
+    let (_, html) = w
+        .page("/v/kv-test/audit/keyring?action=secret.import")
+        .await;
+    assert_eq!(rows_of(&html).matches("/versions?review=").count(), 1);
+    assert!(rows_of(&html).contains(&format!(
+        "/v/kv-test/secrets/db-password/versions?review={version}"
+    )));
+    assert!(w.kv.state.value_reads().is_empty());
+}

@@ -684,3 +684,60 @@ async fn a_row_refused_by_a_rule_was_read() {
     );
     assert_eq!(row.matches(">Not in the file<").count(), 5, "{row}");
 }
+
+#[tokio::test]
+async fn import_review_follows_the_written_version_and_stops_after_another_write() {
+    let w = support::world().await;
+    let old = w.kv.state.put("existing", "before-import");
+    let (_, file) = preview(
+        &w,
+        b"name,value\nexisting,after-import\nnew,first-import\n,skipped\n",
+        "rows.csv",
+    )
+    .await;
+    let (_, results) = confirm(&w, &file).await;
+    assert_eq!(results.matches("/versions?review=").count(), 2);
+    for name in ["existing", "new"] {
+        let version = w.kv.state.current(name).unwrap().version;
+        let link = format!("/v/kv-test/secrets/{name}/versions?review={version}");
+        assert!(results.contains(&format!("href=\"{link}\"")));
+        let (status, page) = w.page(&link).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Version to check"));
+        assert!(!page.contains("/reveal") && !page.contains("after-import"));
+        if name == "existing" {
+            assert!(page.contains(&format!("rollback?version={old}")));
+        } else {
+            assert!(page.contains("only version"));
+        }
+        let later = w.kv.state.put(name, "later-change");
+        let (_, changed) = w.page(&link).await;
+        assert!(changed.contains("A different version is current"));
+        assert!(changed.contains(&later) && changed.contains(">Current<"));
+        assert!(!changed.contains("/rollback?") && !changed.contains("/reveal"));
+        assert_eq!(w.kv.state.current(name).unwrap().version, later);
+    }
+    assert!(w.kv.state.value_reads().is_empty());
+}
+
+#[tokio::test]
+async fn import_review_does_not_guess_when_missing_or_tied() {
+    let w = support::world().await;
+    let v = w.kv.state.put_with("example", "one", |v| v.created = 100);
+    w.kv.state.put_with("example", "two", |v| v.created = 100);
+    for (version, warning) in [
+        (v.as_str(), "same creation time"),
+        ("00000000000000000000000000000000", "not in this history"),
+        ("incomplete", "not in this history"),
+    ] {
+        let (_, page) = w
+            .page(&format!(
+                "/v/kv-test/secrets/example/versions?review={version}"
+            ))
+            .await;
+        assert!(page.contains(warning), "{warning}");
+        assert!(!page.contains(">Current<"));
+        assert!(!page.contains("/rollback?") && !page.contains("/reveal"));
+    }
+    assert!(w.kv.state.value_reads().is_empty());
+}

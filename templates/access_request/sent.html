@@ -1,9 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Your request was sent - Keyring{% endblock %}
+{% block title %}Access request submitted - Keyring{% endblock %}
 {% block content %}
 <div class="panel narrow">
-  <h1>Your request was sent</h1>
-  <p>Your request for <strong>{{ role_name }}</strong> was sent to the vault's owners, or to Keyring's admins if it names none that Keyring can read. You'll get a copy. {% if shareable %}Keyring keeps no request: an owner shares the secret with you from Keyring, or grants the role in the Azure portal, and Key Vault can take a few minutes to see it.{% else %}Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it.{% endif %}</p>
+  <h1>Access request submitted</h1>
+  <p>You asked for <strong>{{ role_name }}</strong>.</p>
+  <p><strong>Scope</strong> {% if let Some((kind, name)) = item %}Only the {{ kind }} {{ name }} in {{ vault }}{% else %}The whole vault {{ vault }}{% endif %}</p>
+  <p>Submitting a request does not confirm email delivery or grant access. If you need it today, follow up with the vault owner. If you chose the wrong scope, tell them before they grant access.</p>
+  <p>{% if shareable %}An owner shares the secret with you from Keyring or grants the role in the Azure portal.{% else %}An owner grants the role in the Azure portal.{% endif %} Keyring does not track approval. After the owner confirms, allow a few minutes, then go back and try again.</p>
   <p><a class="button" href="{{ back }}">Back</a>{% if listed %} <a href="{{ shell.vault_prefix() }}/my-access">My access</a>{% endif %}</p>
 </div>
 {% endblock %}

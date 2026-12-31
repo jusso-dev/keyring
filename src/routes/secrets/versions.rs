@@ -69,6 +69,59 @@ struct VersionsPage {
     vault: String,
     row: SecretRow,
     versions: Vec<VersionRow>,
+    review: Option<Review>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct VersionsQuery {
+    review: Option<String>,
+}
+
+/// A link identifies a version, never proof of who wrote it or a lock on it.
+/// Keep the ordinary history available even when the link is stale.
+struct Review {
+    version: String,
+    warning: Option<&'static str>,
+    ambiguous: bool,
+}
+
+impl Review {
+    fn check(version: String, items: &[SecretItem]) -> Self {
+        let current = &items[0];
+        let ambiguous = items.iter().any(|i| i.attributes.created.is_none())
+            || items
+                .get(1)
+                .is_some_and(|v| v.attributes.created == current.attributes.created);
+        let warning = if !is_valid_version(&version)
+            || !items.iter().any(|i| i.version() == version)
+        {
+            Some("The linked version is not in this history.")
+        } else if ambiguous {
+            Some(
+                "The newest versions have the same creation time or a date is missing. Keyring cannot tell which came last.",
+            )
+        } else if current.version() != version {
+            Some("A different version is current.")
+        } else if is_managed(items) {
+            Some("This secret belongs to a certificate. Manage it from the certificate.")
+        } else {
+            None
+        };
+        Self {
+            version,
+            warning,
+            ambiguous,
+        }
+    }
+}
+
+impl VersionsPage {
+    fn can_roll_back(&self) -> bool {
+        !self.row.managed && self.review.as_ref().is_none_or(|r| r.warning.is_none())
+    }
+    fn marked(&self, version: &str) -> bool {
+        self.review.as_ref().is_some_and(|r| r.version == version)
+    }
 }
 
 async fn load_versions(
@@ -105,16 +158,20 @@ pub(crate) async fn list(
     session: CurrentSession,
     shell: Shell,
     Path((vault, name)): Path<(String, String)>,
+    Query(query): Query<VersionsQuery>,
 ) -> PageResult {
     let (vault, shell, _, items) = load_versions(&state, &session, shell, &vault, &name).await?;
     let now = now_ts();
     let row = SecretRow::from_item(&items[0], now);
+    let review = query.review.map(|version| Review::check(version, &items));
+    let current_known = review.as_ref().is_none_or(|r| !r.ambiguous);
     let versions = items
         .iter()
         .enumerate()
-        .map(|(i, item)| VersionRow::from_item(item, row.limit, i == 0, now))
+        .map(|(i, item)| VersionRow::from_item(item, row.limit, i == 0 && current_known, now))
         .collect();
     Ok(render(&VersionsPage {
+        review,
         shell,
         vault,
         row,

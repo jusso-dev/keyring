@@ -224,7 +224,7 @@ async fn sent_to_the_owners_with_a_copy() {
     let res = r.w.post(FORM, &fields(&[])).await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
-    assert!(html.contains("<h1>Your request was sent</h1>"), "{html}");
+    assert!(html.contains("<h1>Access request submitted</h1>"), "{html}");
     assert!(!html.contains("owner@example.com"));
     let mail = until_mail(&r, 2).await;
     assert_eq!(
@@ -744,7 +744,7 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
             .is_some_and(|v| v.contains("no-store"))
     );
     let html = body_text(res).await;
-    assert!(!html.contains("Your request was sent"), "{html}");
+    assert!(!html.contains("Access request submitted"), "{html}");
     assert!(
         html.contains("Keyring couldn&#39;t send your request right now")
             || html.contains("Keyring couldn't send your request right now"),
@@ -830,4 +830,25 @@ async fn full_email_queue_refuses_honestly_and_releases_rate_limit() {
         .post(FORM, &fields(&[("once", &keyring::audit::new_uuid())]))
         .await;
     assert_eq!(duplicate.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn receipt_confirms_the_requested_scope_without_promising_delivery() {
+    for (scope, expected) in [
+        ("item", "Only the secret db-password"),
+        ("vault", "The whole vault kv-test"),
+    ] {
+        let r = rig(Some("owner@example.com")).await;
+        let res = r.w.post(FORM, &fields(&[("scope", scope)])).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = body_text(res).await;
+        assert!(html.contains(expected), "missing {expected}");
+        assert!(html.contains("kv-test") && html.contains("Key Vault Secrets User"));
+        assert_eq!(
+            html.contains("Only the secret db-password"),
+            scope == "item"
+        );
+        assert!(html.contains("does not confirm email delivery"));
+        assert!(!html.contains("owner@example.com") && !html.contains("You'll get a copy"));
+    }
 }

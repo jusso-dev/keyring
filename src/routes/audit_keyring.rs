@@ -86,6 +86,14 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn review_import(&self) -> bool {
+        self.action == Action::SecretImport.as_str()
+            && self.outcome == "success"
+            && !self.unknown
+            && vault_ctx::is_valid_object_name(&self.item)
+            && crate::azure::secrets::is_valid_version(&self.version)
+    }
+
     /// How it ended, in the words of the page's badge.
     fn result(&self) -> &'static str {
         match self.outcome.as_str() {

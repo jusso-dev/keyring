@@ -201,6 +201,8 @@ struct FormPage {
 #[template(path = "access_request/sent.html")]
 struct SentPage {
     shell: Shell,
+    vault: String,
+    item: Option<(&'static str, String)>,
     role_name: &'static str,
     back: String,
     /// Azure lists the vault for them. My access has nothing to say without.
@@ -719,6 +721,8 @@ pub(super) async fn send(
     }
     Ok(render(&SentPage {
         shell,
+        vault,
+        item: n.item.map(|(kind, name)| (kind.as_str(), name)),
         shareable,
         role_name: n.role_name,
         back,

@@ -31,6 +31,15 @@ Nothing. Both pages read names and dates only, never values.
 
 5. Select **Download CSV** for a spreadsheet of what is shown.
 
+### Prepare a 60-day handover
+
+1. Open **Expiry** and **Show every group**. Clear the vault, type and tag filters and select **Apply**. Check the coverage warnings and record any omitted vaults. Review **NOT READ** rows before filtering the CSV.
+2. Download the CSV. Keep **Secret** and **Certificate** in **Type**. Filter **Expires (UTC)** from today through the UTC date 60 days from today, inclusive. Check items dated today for expiry earlier in the day. The **31 to 90 days** group alone includes days 61 to 90 and misses earlier deadlines.
+3. Keep **Vault**, **Name**, **Type**, **Expires (UTC)** and **Owner** together. Blank owners need follow-up. Check each named contact, team alias and group against current team records. A former employee's address can still be present. Record unconfirmed contacts separately from confirmed departures and agree a replacement with the vault owner.
+4. If a contact needs changing, follow [Tags, notes and owners](03-tags-notes-owners.md). Re-export and verify the corrected rows. Reading the report grants no rights to change tags. No directory query or extra directory permission is involved.
+
+![Expiry help explains the owner tag and filtering by date.](../images/guides/08-expiry-owners.png)
+
 ### Read the age view
 
 6. On **Expiry**, select **By time since the value changed**.

@@ -73,12 +73,27 @@ This walkthrough covers two ways to change many items at once: a bulk change on 
 
    Keyring holds one import per session in memory for up to 10 minutes. Confirming, starting again, opening the import form again in any vault, signing out or a restart clears it. An outdated confirmation or **Start again** on an older preview leaves a newer file alone. Finish the newer preview before opening the import form again.
 
+   ![Import results with a review link for each successful row.](../images/guides/07-import-results.png)
+
 ### Recover from a partial or wrong import
 
 1. Before leaving the results, record the vault, time, source line, final name and result for each row that needs attention. Keep values out of notes. If interrupted after confirming, check the actual versions and [audit history](11-audit.md) first. Closing the tab does not cancel a write.
 2. Check **Unknown** against the vault and the audit log. If still unclear, ask the operator to reconcile it. Correct just the rows known to be unwritten in a fresh file with its header. Check the preview counts again. Including a successful row creates another version, even with an unchanged value.
-3. There is no batch undo. For **New version**, confirm nobody changed it since the import. Follow [Roll back to an older version](02-secrets.md#roll-back-to-an-older-version) to restore the earlier value and content type. Check owner, notify, tags, dates and enabled state separately. Rollback keeps current metadata subject to expiry and reveal rules.
-4. For **Created**, check **Who used it**, coordinate with the owner and check for later versions. If removal is appropriate, use the individual delete confirmation. Deleting removes every version of that name. Recover a mistaken deletion from **Deleted secrets** within the vault's retention period. Do not purge to undo an import.
+3. Select **Review versions** on a successful row. For a long list, open each review in another tab so the results stay open. Later, go to **Audit**, **Keyring activity**, filter **Action** to **Import secrets** and match the vault, time, person and item. Use the link on the individual **Done** event. A summary, an uncertain outcome or an event without a valid version ID has no shortcut. In that case, check **Versions** and the logs manually. Never guess the previous version from file order.
+4. Compare **Version to check** with **Current**. Stop if someone wrote a different version, the ID is missing, the newest times tie, a date is missing or a certificate manages the secret. The review offers no rollback in those cases. A matching ID alone cannot detect edits to tags, dates or permissions. Check the audit log and coordinate with other writers first.
+
+   ![The imported version is still current. Earlier versions offer a rollback review.](../images/guides/07-import-review.png)
+
+   ![A later change has made the link stale. The review offers no rollback.](../images/guides/07-import-changed.png)
+
+5. For **New version**, identify the previous working version and verify its ID again on the confirmation page. Follow [Roll back to an older version](02-secrets.md#roll-back-to-an-older-version) to restore the earlier value and content type. Check owner, notify, tags, dates and enabled state separately. Rollback keeps current metadata subject to expiry and reveal rules.
+6. For **Created**, check **Who used it**, coordinate with the owner and check for later versions. If removal is appropriate, use the individual delete confirmation. Deleting removes every version of that name. Recover a mistaken deletion from **Deleted secrets** within the vault's retention period. Do not purge to undo an import.
+
+7. Record the outcome and new ID for each correction. If interrupted, reopen each original review link and reconcile it with the current history, **Deleted secrets** and audit events before continuing. A changed ID could be someone else's work. Leave it alone until you know. Do not repeat a completed rollback.
+
+**Permissions and limits.** Review lists version properties with Key Vault Reader or equivalent list permission. It neither reads nor offers to reveal values. Audit history also needs Log Analytics Reader and the [audit table](11-audit.md#read-keyrings-own-activity). The existing rollback reads the chosen enabled version and writes a new one, requiring secret get and set permissions. Deletion needs delete permission. Key Vault Secrets Officer covers those operations. Each confirmation retains its own audit event, such as `secret.rollback` or `secret.delete`.
+
+There is no batch undo. Azure [deletes every version under a name](https://learn.microsoft.com/en-us/rest/api/keyvault/secrets/delete-secret/delete-secret) and [sets a new current version](https://learn.microsoft.com/en-us/rest/api/keyvault/secrets/set-secret/set-secret). Neither operation takes an expected current version. A different writer can act after a last check. Restoring a value also needs [permission to read the old version](https://learn.microsoft.com/en-us/rest/api/keyvault/secrets/get-secret/get-secret), which an importer with only list, set and delete lacks. Keyring keeps no recovery file, progress ledger or extra copy of the values.
 
 ## What Keyring checks
 

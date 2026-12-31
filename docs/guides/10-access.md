@@ -82,7 +82,7 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 13. On the **Request access** page, pick **For**: "Only the" item you were on, or "The whole vault". From **My access** you have that choice when you came there from an item's page; otherwise the request is for the whole vault.
 
-    The page says who it goes to: the owners named in the vault's `keyring-owners` tag, or Keyring's admins when it names nobody. You get a copy.
+    The page says who it goes to: the owners named in the vault's `keyring-owners` tag, or Keyring's admins when it names nobody. Keyring tries to send you a copy. Delivery depends on the email settings and limits.
 
 14. Fill in **Why you need it** (5 to 200 characters) and, if you have one, **Ticket**.
 
@@ -90,11 +90,14 @@ Whoever runs Keyring can turn this on (email on, with `access-requests` in its n
 
 15. Select **Send request**.
 
-    You see **Your request was sent**. You get your own copy of the email, separate from theirs, so it doesn't show who the owners are. For most requests it says "Keyring can't grant access itself and keeps no request: an owner grants the role in the Azure portal, and Key Vault can take a few minutes to see it." If Keyring's global email queue is full or Keyring is restarting, the page comes back with a warning and keeps your typed reason, ticket and scope in the form so you can select **Send request** again once the queue clears (without risking a duplicate email); otherwise you see the same page whether the vault names owners or not.
+    **Access request submitted** shows the role, vault and scope. Check that you asked for just the intended item. Contact the owner immediately if you picked the wrong scope. There is no pending request in Keyring to cancel. A submission confirms neither email delivery nor access. Keyring attempts a separate copy to your sign-in address when eligible. If the email queue is full or shutting down, the form keeps your reason, ticket and scope so you can retry.
 
-    If your Keyring has sharing on and you asked for **Key Vault Secrets User** on one secret, the page instead says "Keyring keeps no request: an owner shares the secret with you from Keyring, or grants the role in the Azure portal, and Key Vault can take a few minutes to see it." The owner's email links straight to **Share**, so they can give you that secret with an end date ([Share a secret](16-share-secret.md)); without PIM, Azure doesn't end it on that date, Keyring marks it **Overdue**, and somebody has to revoke it.
+    ![The requester can check the role, vault and single-secret scope.](../images/guides/10-request-submitted.png)
 
-16. Wait for an owner to grant the role in Azure. Keyring doesn't tell you when they do, unless they share the secret from a Keyring that sends share notices: try again later, or check **My access**. Once the role is listed there, the buttons it allows work.
+16. If you need access today, follow up with the vault owner. The [owner’s email](12-notifications.md#access-requests) names the requester, role, scope, time, reason and ticket where display rules allow. For one item, the owner should verify the request and use that item's **Access control (IAM)** in Azure. Assigning the role on the vault reaches all its items. With sharing on, a request for **Key Vault Secrets User** on one secret can link to [Share](16-share-secret.md) instead. Without PIM, someone must revoke a time-limited share by hand.
+17. After the owner confirms the grant, allow a few minutes. Select **Back** and retry the original action. Keyring does not monitor approval. If access still fails, confirm the signed-in identity, item, vault and assigned role with the owner. A second request for that role and vault within an hour sends nothing.
+
+Access requests need [email settings](../deploy.md#access-requests) and `access-requests` in `KEYRING_NOTIFY_TYPES` (default none). `KEYRING_SHARING` defaults to false. The receipt needs no additional roles or settings.
 
 Not yet confirmed on a real tenant: the request on a tenant without PIM, the owners from the vault tag, and the portal link. See the "Access requests" section of [real-vault-checklist.md](../real-vault-checklist.md).
 

@@ -7,6 +7,8 @@
 <div class="title-row"><h1>Expiry</h1></div>
 <p class="page-desc">Secrets, certificates and keys across your vaults, by when they expire.</p>
 {% call ui::about() %}
+<p>The owner tag lists contacts. Keyring does not check whether these people still have accounts.</p>
+<p>For a specific deadline, download the CSV and filter <strong>Expires (UTC)</strong> by date. Check blank owners and compare named contacts with your team directory.</p>
 <p>To get an email before things expire, ask whoever runs Keyring to set up <a href="https://github.com/jusso-dev/keyring/blob/main/docs/alerts.md" rel="noopener noreferrer">expiry alerts</a>.</p>
 <p>This covers Key Vault only, not secrets and certificates on app registrations. See <a href="https://github.com/jusso-dev/keyring/blob/main/docs/app-credentials.md" rel="noopener noreferrer">app registration credentials</a>.</p>
 {% endcall %}
@@ -87,7 +89,7 @@
   {% call ui::table_wrap("group-{}-caption"|format(g.group.slug())) %}
   <table class="ledger one-line same-cols expiry-cols">
     <caption class="visually-hidden" id="group-{{ g.group.slug() }}-caption">{{ g.group.label() }}</caption>
-    <thead><tr><th scope="col">Name</th><th scope="col">Expires</th><th scope="col" class="col-p1">Vault</th><th scope="col">Type</th><th scope="col">Owner</th><th scope="col" class="col-p3">Tags</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Expires</th><th scope="col" class="col-p1">Vault</th><th scope="col">Type</th><th scope="col">Owner tag</th><th scope="col" class="col-p3">Tags</th></tr></thead>
     <tbody>
       {% for r in g.rows %}
       <tr{% if !r.enabled %} class="row-muted"{% endif %}>
