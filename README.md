@@ -624,7 +624,7 @@ Keyring handles secrets, so the less code we pull in from strangers, the better.
 
 ### With Rust
 
-Install Rust with [rustup](https://rustup.rs). The right toolchain is picked up from `rust-toolchain.toml`. Keyring doesn't read `.env` itself, so load it into your shell first:
+Install Rust with [rustup](https://rustup.rs). The right toolchain is picked up from `rust-toolchain.toml`. Keyring doesn't read `.env` itself, so load it into your shell first (single-quote values containing spaces or shell characters, such as `KEYRING_PROTECTIVE_MARKING='OFFICIAL: Sensitive'`):
 
 ```sh
 set -a; . ./.env; set +a
@@ -632,6 +632,8 @@ cargo run
 ```
 
 ### With Docker
+
+`docker run --env-file` treats quotes as literal characters, so leave quotes out of `.env` when using Docker (for example, `KEYRING_PROTECTIVE_MARKING=OFFICIAL: Sensitive`).
 
 ```sh
 docker build -t keyring .

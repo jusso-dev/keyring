@@ -137,8 +137,9 @@ from the stylesheet and verifies this copy.
     --color-danger-tint: oklch(28% 0.05 22);
     --color-danger-rule: oklch(62% 0.11 22);
   }
-  /* Report covers keep their own print palette. */
+  /* Report covers keep their own print palette; chart bars stay visible on dark paper. */
   :root .report-cover { color: var(--color-ink); }
+  .bar-report { fill: var(--color-accent); }
 }
 ```
 

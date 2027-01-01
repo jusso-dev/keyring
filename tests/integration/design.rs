@@ -175,6 +175,17 @@ fn every_contrast_ratio_is_as_stated_and_enough() {
         }
     }
     assert!(checked >= 76, "only {checked} pairs read");
+    assert!(
+        declarations(block)
+            .iter()
+            .any(|(s, p, v)| s == ".bar-report" && p == "fill" && v == "var(--color-accent)"),
+        "report chart bars need a contrasting dark-mode fill"
+    );
+    let bar_contrast = contrast(dark["accent"].1, dark["paper"].1);
+    assert!(
+        bar_contrast >= 3.0,
+        "dark .bar-report contrast on paper is {bar_contrast:.2}, needs 3.0"
+    );
 }
 
 /// The stylesheet without its comments.

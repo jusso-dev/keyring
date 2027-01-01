@@ -192,9 +192,11 @@ def marking(resources: Resources) -> None:
     if "microsoft.compute/virtualmachines" in kinds(resources):
         # Snapshot can leave base64() unevaluated around module references.
         data = one(resources, "Microsoft.Compute/virtualMachines")["osProfile"]["customData"]
-        if not data.startswith("["):
-            data = base64.b64decode(data, validate=True).decode()
-        assert f"{key}={label}" in data
+        if data.startswith("["):
+            assert re.search(rf"(?:^|['\n][ \t]*){re.escape(f'{key}={label}')}(?:['\r\n]|$)", data)
+        else:
+            decoded = base64.b64decode(data, validate=True).decode()
+            assert any(line.strip() == f"{key}={label}" for line in decoded.splitlines())
         return
     if "microsoft.web/sites" in kinds(resources):
         env = site(resources)["siteConfig"]["appSettings"]
