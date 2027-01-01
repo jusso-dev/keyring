@@ -22,7 +22,7 @@ use crate::audit::{Action, ItemEvents, Outcome, Refusal};
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
 use crate::azure::fanout::{self, Limits, Skipped};
-use crate::azure::secrets::{Attributes, SecretsApi, SetSecret, is_managed, now_ts};
+use crate::azure::secrets::{Attributes, SecretItem, SecretsApi, SetSecret, is_managed, now_ts};
 use crate::azure::vaults::{self, Vault, is_valid_vault_name};
 use crate::azure::write_lock::NoClaim;
 use crate::dates;
@@ -400,11 +400,10 @@ async fn load_row(
     session: &CurrentSession,
     selected: &[EnvVault],
     name: &str,
-    fresh: bool,
     limits: Limits,
 ) -> Matrix {
     let wanted = selected.iter().map(|v| v.vault.name.clone()).collect();
-    let fanned = every_vault::read_secret(state, session, wanted, name, fresh, limits).await;
+    let fanned = every_vault::read_secret(state, session, wanted, name, limits).await;
     matrix_of(
         state,
         selected,
@@ -689,7 +688,7 @@ pub(crate) async fn siblings_for_secret(
     let (env_vaults, left_out) = environments::up_to_the_cap(group.vaults, vault);
 
     let limits = beside_a_page(state.fanout, TIME_LIMIT.saturating_sub(start.elapsed()));
-    let matrix = load_row(state, session, &env_vaults, name, false, limits).await;
+    let matrix = load_row(state, session, &env_vaults, name, limits).await;
     let matched_row = matrix
         .rows
         .iter()
@@ -803,41 +802,44 @@ struct Has {
 }
 
 /// What the form showed of one vault's secret when it was opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Saw {
-    /// Nothing, as the name was typed there, or it couldn't be read.
+    /// The name was typed on the form or the vault couldn't be read.
     Nothing,
     NotThere,
-    /// A version made then.
-    Made(i64),
+    Versions(String),
 }
 
 impl Saw {
-    fn field(self) -> String {
-        match self {
-            Self::Nothing => String::new(),
-            Self::NotThere => "none".to_owned(),
-            Self::Made(at) => at.to_string(),
-        }
+    /// Version dates can tie or be absent. Compare the set of version IDs,
+    /// ignoring response order and edits to the same versions' metadata.
+    fn stamp(versions: &[SecretItem]) -> String {
+        use base64::Engine;
+        let mut ids: Vec<_> = versions
+            .iter()
+            .map(|v| v.version().to_ascii_lowercase())
+            .collect();
+        ids.sort_unstable();
+        let digest = ring::digest::digest(&ring::digest::SHA256, ids.join(",").as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
     }
 
     fn of_field(posted: &str) -> Self {
         match posted {
+            "" => Self::Nothing,
             "none" => Self::NotThere,
-            at => at.parse().map_or(Self::Nothing, Self::Made),
+            stamp => Self::Versions(stamp.to_owned()),
         }
     }
 
-    /// Why a value for what the form showed isn't for what is there now.
-    fn differs(self, now: Option<&crate::azure::secrets::SecretItem>) -> Option<&'static str> {
-        match (self, now) {
-            (Self::NotThere, Some(_)) => {
+    fn differs(self, now: &[SecretItem]) -> Option<&'static str> {
+        match self {
+            Self::NotThere if !now.is_empty() => {
                 Some("Somebody created it here after you opened the form, so it was left as it is.")
             }
-            (Self::Made(_), None) => {
+            Self::Versions(_) if now.is_empty() => {
                 Some("It was here when you opened the form, and isn't now. Nothing was written.")
             }
-            (Self::Made(at), Some(i)) if i.attributes.created != Some(at) => Some(
+            Self::Versions(stamp) if stamp != Self::stamp(now) => Some(
                 "Somebody set a new value here after you opened the form, so it was left as it is.",
             ),
             _ => None,
@@ -942,12 +944,6 @@ fn render_set_page(page: SetPage) -> Response {
     no_store((status, render(&page)).into_response())
 }
 
-/// Not one of Keyring's own typed secrets, which this form can't write.
-fn is_plain(content_type: &str) -> bool {
-    crate::secret_types::classify((!content_type.is_empty()).then_some(content_type))
-        == crate::secret_types::ContentKind::Plain
-}
-
 /// Of the vaults in `writing`, those where `name` would be saved with no
 /// owner when the form gives none: it isn't there yet, or has none to keep.
 /// A vault that can't be read isn't one of them; its write checks again.
@@ -960,7 +956,7 @@ async fn without_owner(
     let writing: Vec<EnvVault> = writing.iter().map(|v| (*v).clone()).collect();
     // Before any write, so it can't take the time that those have.
     let limits = beside_a_page(state.fanout, TIME_LIMIT);
-    let matrix = load_row(state, session, &writing, name, false, limits).await;
+    let matrix = load_row(state, session, &writing, name, limits).await;
     let row = matrix
         .rows
         .iter()
@@ -982,49 +978,32 @@ async fn without_owner(
         .collect()
 }
 
-/// What each vault has under `name` now, for the note above its value, and
-/// tag suggestions from those secrets. Names and properties only, and not from
-/// a kept list: the write is held to what this says. Nothing when `name` is
-/// empty.
-async fn existing_notes(
-    state: &AppState,
-    session: &CurrentSession,
-    selected: &[EnvVault],
-    name: &str,
-) -> (BTreeMap<String, Has>, Suggestions) {
-    let mut notes = BTreeMap::new();
-    if name.is_empty() {
-        return (notes, Suggestions::default());
-    }
-    let matrix = load_row(
-        state,
-        session,
-        selected,
-        name,
-        true,
-        beside_a_page(state.fanout, TIME_LIMIT),
-    )
-    .await;
-    let row = matrix
-        .rows
-        .iter()
-        .find(|r| r.name.eq_ignore_ascii_case(name));
-    let mut all_tags = Vec::new();
-    for (idx, col) in matrix.columns.iter().enumerate() {
-        let mut saw = Saw::Nothing;
-        let note = match row.map(|r| &r.cells[idx]) {
-            _ if col.read_error.is_some() => "Couldn't check current state".to_owned(),
-            _ if matrix.is_managed(name, idx) => {
+impl Has {
+    /// Notes and suggestions come from the same read as the version check.
+    fn from_versions(versions: &[SecretItem]) -> (Self, Option<BTreeMap<String, String>>) {
+        let mut saw = String::new();
+        let mut tags = None;
+        let note = match versions.first() {
+            None => {
+                saw = "none".to_owned();
+                "Not in this vault yet (will create)".to_owned()
+            }
+            Some(_) if is_managed(versions) => {
                 "Belongs to a certificate, so it can't be set here. Leave this blank".to_owned()
             }
-            Some(CellState::NotRead) => "Couldn't check current state".to_owned(),
-            Some(CellState::Present(p)) if !is_plain(&p.content_type) => format!(
-                "Exists as a {} secret, which has fields of its own, so it can't be set here. Leave this blank, and use Set a new value in that vault",
-                p.type_shown
-            ),
-            Some(CellState::Present(p)) => {
-                all_tags.push(p.tags.clone());
-                saw = p.created.map_or(Saw::Nothing, Saw::Made);
+            Some(item)
+                if crate::secret_types::classify(item.content_type.as_deref())
+                    != crate::secret_types::ContentKind::Plain =>
+            {
+                format!(
+                    "Exists as a {} secret, which has fields of its own, so it can't be set here. Leave this blank, and use Set a new value in that vault",
+                    crate::secret_types::shown(item.content_type.as_deref().unwrap_or_default())
+                )
+            }
+            Some(item) => {
+                let p = super::secrets::SecretRow::from_item(item, now_ts());
+                tags = item.tags.clone();
+                saw = Saw::stamp(versions);
                 let mut note = if p.changed.is_empty() {
                     "Exists (will add a new version)".to_owned()
                 } else {
@@ -1046,13 +1025,59 @@ async fn existing_notes(
                 }
                 note
             }
-            Some(CellState::Missing | CellState::Managed) | None => {
-                saw = Saw::NotThere;
-                "Not in this vault yet (will create)".to_owned()
-            }
         };
-        let saw = saw.field();
-        notes.insert(col.vault.clone(), Has { note, saw });
+        (Self { note, saw }, tags)
+    }
+}
+
+/// What each vault has under `name` now, for the note above its value, and
+/// tag suggestions from those secrets. Names and properties only, and not from
+/// a kept list: the write is held to what this says. Nothing when `name` is
+/// empty.
+async fn existing_notes(
+    state: &AppState,
+    session: &CurrentSession,
+    selected: &[EnvVault],
+    name: &str,
+) -> (BTreeMap<String, Has>, Suggestions) {
+    let mut notes = BTreeMap::new();
+    if name.is_empty() {
+        return (notes, Suggestions::default());
+    }
+    // A list has no version IDs. Read the versions once for the note and
+    // the check, keeping only the current properties and the stamp.
+    let read = fanout::read_each_within(
+        selected.iter().map(|v| v.vault.name.clone()),
+        |vault| {
+            let (state, session, name) = (state.clone(), session.clone(), name.to_owned());
+            async move {
+                let api = super::secrets::api(&state, &session, &vault);
+                let versions = match api.versions(&name).await {
+                    Ok(v) => v,
+                    Err(AzureError::Status { status: 404, .. }) => Vec::new(),
+                    Err(e) => return (None, Some(fanout::reason(&e))),
+                };
+                (Some(Has::from_versions(&versions)), None)
+            }
+        },
+        beside_a_page(state.fanout, TIME_LIMIT),
+    )
+    .await;
+    let mut all_tags = Vec::new();
+    for (vault, answer) in read.read {
+        if let Some((has, tags)) = answer {
+            notes.insert(vault, has);
+            all_tags.extend(tags);
+        }
+    }
+    for skipped in read.skipped {
+        notes.insert(
+            skipped.vault,
+            Has {
+                note: "Couldn't check current state".into(),
+                saw: String::new(),
+            },
+        );
     }
     let suggest = Suggestions::from_sets(
         all_tags
@@ -1331,7 +1356,7 @@ async fn write_one(
             );
         }
     }
-    if let Some(words) = saw.differs(versions.first()) {
+    if let Some(words) = saw.differs(&versions) {
         return block(EnvWriteStatus::Changed, Refusal::InvalidRequest, words);
     }
     let now = now_ts();

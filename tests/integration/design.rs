@@ -300,6 +300,26 @@ fn the_documentation_site_has_the_apps_colours() {
     assert!(!site.contains("text-transform") && !site.contains("letter-spacing"));
 }
 
+#[test]
+fn documentation_search_has_a_visible_edge() {
+    let site = include_str!("../../website/src/css/custom.css");
+    assert!(site.contains("--color-field-edge:"));
+    assert!(site.contains("--ifm-navbar-search-input-background-color: var(--color-paper-2);"));
+    assert!(
+        declarations(site)
+            .iter()
+            .any(|(selector, property, value)| {
+                selector == ".navbar .navbar__search-input"
+                    && property == "border"
+                    && value == "1px solid var(--color-field-edge)"
+            })
+    );
+    let colours = tokens();
+    for surface in ["paper-2", "chrome"] {
+        assert!(contrast(colours["field-edge"].1, colours[surface].1) >= 3.0);
+    }
+}
+
 /// Emails can't use the stylesheet, so they spell the same tokens out.
 #[test]
 fn emails_have_the_designs_colours_and_sizes() {

@@ -9,6 +9,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ## [Unreleased]
 
 ### In short
+- **[Set across environments](docs/guides/17-environments.md#what-keyring-checks).** A named form now detects a new version even when two versions share a creation second. The changed vault is left alone and other vaults can still save. Reload forms opened before the upgrade. The documentation site's search box now has a visible border.
 - **Certificate renewal.** [Check the request](docs/guides/04-certificates.md#upload-a-certificate) from the upload preview. Keyring now checks for pending renewals even when an older version is current. This adds one pending-operation read when previewing an existing certificate. Confirmation still depends on Key Vault.
 - **Meeting copies and email.** [Access review](docs/guides/14-access-review.md) and [Environments](docs/guides/17-environments.md) show when each page was generated in UTC, including in print. Long names wrap in [notification emails](docs/guides/12-notifications.md) on narrow screens. No change to CSV formats, links, permissions or settings.
 - **Review bulk changes.** Before confirming an owner, notify list or description on secrets, certificates or keys, check the proposed value above the table. [Review and correct a bulk change](docs/guides/07-bulk-and-import.md#change-many-at-once). No new permissions, settings or migration steps.

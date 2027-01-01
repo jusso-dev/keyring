@@ -10,6 +10,7 @@
   --color-surface: #ffffff;
   --color-rule: #e2e5e9;
   --color-rule-strong: #858991;
+  --color-field-edge: #7f838b;
   --color-ink: #131416;
   --color-ink-2: #52555c;
   --color-accent: #0056c5;
@@ -71,6 +72,7 @@
   --ifm-navbar-link-color: var(--color-chrome-link);
   --ifm-navbar-link-hover-color: var(--color-chrome-ink);
   --ifm-navbar-shadow: none;
+  --ifm-navbar-search-input-background-color: var(--color-paper-2);
 
   --ifm-menu-color: var(--color-ink);
   --ifm-menu-color-active: var(--color-accent);
@@ -89,6 +91,10 @@
 
 .navbar {
   border-bottom: 0;
+}
+
+.navbar .navbar__search-input {
+  border: 1px solid var(--color-field-edge);
 }
 
 .navbar__title {

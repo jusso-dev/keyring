@@ -774,6 +774,78 @@ async fn a_value_set_since_the_form_was_opened_is_kept() {
     );
 }
 
+#[tokio::test]
+async fn same_second_change_only_stops_the_changed_environment() {
+    let w = multi_world(&[]).await;
+    let vaults = "kv-payments-dev,kv-payments-test,kv-payments-prod";
+    w.test.put("api-key", "original");
+    let created = w.test.current("api-key").unwrap().created;
+    let (_, html) = w
+        .get(&format!("/environments/set?vaults={vaults}&name=api-key"))
+        .await;
+    let saw = support::hidden_value(&html, "env-saw-2").unwrap();
+    w.test
+        .put_with("api-key", "colleague", |v| v.created = created);
+    let (status, result) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", vaults),
+                ("saw_name", "api-key"),
+                ("name", "api-key"),
+                ("env-vault-1", "kv-payments-dev"),
+                ("env-val-1", "for-dev"),
+                ("env-saw-1", "none"),
+                ("env-vault-2", "kv-payments-test"),
+                ("env-val-2", "for-test"),
+                ("env-saw-2", &saw),
+                ("env-vault-3", "kv-payments-prod"),
+                ("env-val-3", "for-prod"),
+                ("env-saw-3", "none"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.dev.current("api-key").unwrap().value, "for-dev");
+    assert_eq!(w.test.current("api-key").unwrap().value, "colleague");
+    assert_eq!(w.prod.current("api-key").unwrap().value, "for-prod");
+    assert!(result.contains(">Changed since<"));
+    assert!(result.contains("/environments/set?vaults=kv-payments-test&#38;name=api-key"));
+    assert!(w.test.value_reads().is_empty());
+}
+
+#[tokio::test]
+async fn named_form_distinguishes_unread_missing_and_reordered_versions() {
+    let w = multi_world(&[]).await;
+    w.dev.put_with("api-key", "first", |v| v.created = 123);
+    w.dev.put_with("api-key", "second", |v| v.created = 123);
+    w.test.fail_each.lock().unwrap().push((
+        Method::GET,
+        "/secrets/api-key/versions".into(),
+        403,
+        "Forbidden",
+    ));
+    let url =
+        "/environments/set?vaults=kv-payments-dev,kv-payments-test,kv-payments-prod&name=api-key";
+    let (_, first) = w.get(url).await;
+    let stamp = support::hidden_value(&first, "env-saw-1").unwrap();
+    assert!(!stamp.is_empty() && stamp != "none");
+    assert_eq!(support::hidden_value(&first, "env-saw-2").unwrap(), "");
+    assert_eq!(support::hidden_value(&first, "env-saw-3").unwrap(), "none");
+    assert!(first.contains("check current state"));
+    w.dev
+        .secrets
+        .lock()
+        .unwrap()
+        .get_mut("api-key")
+        .unwrap()
+        .versions
+        .reverse();
+    let (_, second) = w.get(url).await;
+    assert_eq!(support::hidden_value(&second, "env-saw-1").unwrap(), stamp);
+}
+
 /// Where Azure refuses, My access is told which secret, if there is one: what
 /// is turned on or asked for there leads back to it.
 #[tokio::test]
