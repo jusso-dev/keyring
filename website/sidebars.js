@@ -59,6 +59,7 @@ const sidebars = {
       items: [
         'security/security',
         'assurance/evidence',
+        'assurance/ism-mapping',
         'assurance/recovery',
         'assurance/markings',
         'assurance/accessibility',

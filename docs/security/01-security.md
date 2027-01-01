@@ -116,17 +116,19 @@ The highest-impact threats and residual risks for security reviewers are summari
 | T36 | Tampering | Multi-environment write attempting to weaken an existing vault's `keyring-reveal` limit | C23, C28 (fail-closed preflight metadata verification refuses writes if existing metadata cannot be checked; `reveal_limit::carry` preserves stricter limit on every target vault) | Azure Key Vault `SetSecret` lacks server-side version preconditions, so a concurrent admin tightening `keyring-reveal` between preflight and `PUT` is a narrow race; loosening intentionally requires the item's Edit details flow with step-up and reason |
 | T39 | Spoofing, DoS | Keyring reachable by anyone on the internet | App Service and Container Apps support private ingress or a public endpoint restricted by IPv4 ranges (/16 or narrower per entry). The VM relies on its proxy. Check the combined ranges and test access outside them | A hand-built front end can still open it; pair trusted ranges with Conditional Access |
 
-# Compliance framework mapping
+# Framework mapping
 
-| Control area | Australian ISM / PSPF | Essential Eight | NIST SP 800-53 Rev 5 | Keyring control IDs |
+For the full control-by-control mapping with verbatim ASD ISM release `2026.12.18` wording, responsibilities, evidence and known limits, see [ISM control mapping](../assurance/ism-mapping.md).
+
+| Control area | Australian ISM (2026.12.18) | Essential Eight | NIST SP 800-53 Rev 5 | Keyring control IDs |
 |---|---|---|---|---|
-| Strong authentication & step-up | ISM-1401, ISM-1173 | Multi-factor authentication | IA-2(1), IA-2(6), AC-12 | C3, C4, C10 |
-| Least privilege & JIT access | ISM-0445, ISM-1507 | Restrict administrative privileges | AC-6(1), AC-6(2), AC-6(5) | C1, C2, C26, C27 |
-| Cryptographic storage & key protection | ISM-0459, ISM-0465 | N/A | SC-12, SC-13, SC-28 | C1, C9, C17, C22 |
-| Event logging, correlation & SIEM | ISM-0580, ISM-0585, ISM-0988 | N/A | AU-2, AU-3, AU-6, AU-9, AU-12 | C11, C12, C13 |
-| Input validation & web hardening | ISM-1238, ISM-1240 | N/A | SI-10, SC-8, SC-23 | C5, C6, C7, C17, C18 |
-| Supply chain & container hardening | ISM-1693, ISM-1870 | Patch applications | SA-12, SR-3, SR-4, CM-7 | C19, C20 |
-| Credential hygiene & environment isolation | ISM-0421, ISM-1557 | Restrict administrative privileges | IA-5(1), CM-2, CM-3 | C16, C23, C28 |
+| Strong authentication & step-up | ISM-1401, ISM-1173, ISM-1682, ISM-1872, ISM-0428 | Multi-factor authentication | IA-2(1), IA-2(6), AC-12 | C3, C4, C10 |
+| Least privilege & JIT access | ISM-0445, ISM-1507, ISM-2048, ISM-2049 | Restrict administrative privileges | AC-6(1), AC-6(2), AC-6(5) | C1, C2, C26, C27 |
+| Cryptographic storage & key protection | ISM-0459, ISM-0465, ISM-0471, ISM-2083 | N/A | SC-12, SC-13, SC-28 | C1, C9, C17, C22 |
+| Event logging, correlation & SIEM | ISM-0580, ISM-0585, ISM-0988, ISM-2051, ISM-2052 | N/A | AU-2, AU-3, AU-6, AU-9, AU-12 | C11, C12, C13 |
+| Input validation & web hardening | ISM-1238, ISM-1240, ISM-1241, ISM-1424, ISM-2063 | N/A | SI-10, SC-8, SC-23 | C5, C6, C7, C17, C18 |
+| Supply chain & container hardening | ISM-1730, ISM-2056, ISM-2154, ISM-0402 | Patch applications | SA-12, SR-3, SR-4, CM-7 | C19, C20 |
+| Credential hygiene & environment isolation | ISM-0421, ISM-1557, ISM-2141, ISM-2143 | Restrict administrative privileges | IA-5(1), CM-2, CM-3 | C16, C23, C28 |
 
 # SOC logging, telemetry and detection readiness
 

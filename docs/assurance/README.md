@@ -11,7 +11,7 @@ Use this index to assemble the evidence for one approved installation. Record lo
 3. [Threat model](../threat-model.md)
 4. [Hardening](../security/01-security.md) and [private vaults](../private-vaults.md)
 5. [Operator responsibilities and handover](../admin/admin-sops.md#hand-over-a-running-installation)
-6. ISM mapping requires agency review. No control assessment is claimed here.
+6. [ISM control mapping (release 2026.12.18)](ism-mapping.md). Agency review and assessment are still required.
 7. [Offline media checks](verify-release.md), [installation](../deploy.md), [upgrade and rollback](../deploy.md#updating) and [removal](../deploy.md#removing). Operation still requires Microsoft services.
 8. [Backup and restore](../admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults), [single-server recovery and retirement](recovery.md) and [measured rehearsal times](../verification-evidence.md#single-server-recovery). Repeat in the client environment.
 9. [Audit events](../guides/11-audit.md) and [sample records](../audit-samples.json)
