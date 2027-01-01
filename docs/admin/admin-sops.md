@@ -625,21 +625,22 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 
 **Who.** Owner on Keyring's resource group, an owner of its app registration, and the workspace's owner for the audit table and Sentinel content.
 
-**Before you start.** Export what must be kept: `KeyringAudit_CL` rows for your retention period, and the audit reports you need.
+**Before you start.** Complete the [retirement inventory](../assurance/recovery.md#retire-the-service). Save object IDs, assignment IDs and scopes before deleting identities. Drain traffic and preserve required evidence under the retention policy. Check legal holds before deleting a table or backup.
 
 **Steps.**
 
 1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, the end of "Expiry emails from Keyring").
-2. Delete the Sentinel rules, saved searches and workbook (sentinel.md, "Deploy").
-3. Delete Keyring's resource group, or the resources deploy.md lists. The config vault has purge protection, so its name stays reserved for 90 days.
-4. Delete the audit sink's data collection rule and, once its data is exported, the `KeyringAudit_CL` table from the workspace's resource group.
-5. Delete Keyring's app registration, including its federated credentials, and the `AzureEventGridSecureWebhookSubscriber` role assignment for Event Grid.
+2. Retire dedicated Sentinel rules, saved searches and workbooks. Confirm that shared resources still serve their other users.
+3. Remove dedicated role assignments and access policies, including grants outside the resource group. Remove the Event Grid app role assignment, federated credentials and consent grants. Review outstanding user shares with each vault owner.
+4. Delete Keyring's resource group only if dedicated, or remove the individual resources. Record the config vault's soft-delete and purge-protection deadline.
+5. Retire dedicated ingestion rules and endpoints. Retain the audit table until the records owner authorises disposal.
+6. Remove the dedicated service principal and app registration. Complete the remaining external checks in the retirement inventory.
 
 **Verification.**
 
 - Keyring's address no longer answers.
-- `az ad app list --display-name <name>` prints nothing.
-- No role assignment names Keyring's identity: `az role assignment list --all --assignee <Keyring identity principal id>` prints `[]` (or the identity is gone).
+- Confirm absence in the correct tenant using saved object IDs. A failed lookup or an empty search by display name is insufficient.
+- For each saved principal and subscription, run `az role assignment list --subscription "$SUBSCRIPTION" --all --assignee-object-id "$PRINCIPAL" --fill-principal-name false -o json`. Require a successful empty array for a retired dedicated principal. Check management groups separately. [Deleting an identity can leave grants behind](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments). Missing read rights leave this check open.
 
 ---
 
@@ -769,6 +770,8 @@ Not yet confirmed on a real tenant: every sharing step, including the PIM end da
 ---
 
 ## 17. Back up and restore Keyring and user vaults
+
+Use the [single-server exercise](../assurance/recovery.md) to practise interruption, recovery and version reconciliation before testing your installation.
 
 **Purpose.** Protect Keyring's configuration and audit history, and recover user vault items or rebuild Keyring after accidental deletion or regional failure.
 

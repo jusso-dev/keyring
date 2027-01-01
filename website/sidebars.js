@@ -59,6 +59,7 @@ const sidebars = {
       items: [
         'security/security',
         'assurance/evidence',
+        'assurance/recovery',
         'assurance/verify-release',
         'assurance/cryptography',
         'threat-model',

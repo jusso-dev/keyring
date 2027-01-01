@@ -2,6 +2,38 @@
 
 Summary of what has been tested, on which commit, what passed, and what remains unproven before a release or first client deployment.
 
+## Single-server recovery
+
+On 2 January 2027 AEDT (1 January UTC), the [recovery drill](assurance/recovery.md) ran from a copied staging directory without a checkout. Two fresh Ubuntu 24.04.4 LTS guests used Linux 6.8.0-117-generic, arm64, 2 vCPUs, 2 GiB configured RAM and a 10 GiB Docker data disk each. Colima 0.10.3 ran on Apple silicon. Each Docker store started empty. The current application was `7dcc3e854c047c943ac251be1fb4dc28755e061d` and the previous application was `229ce0b03238e987511a91e49fab86fb8d30db34`. These were local builds of the repository Dockerfile.
+
+Elapsed seconds from each start, measured with a monotonic clock. The last column requires a successful per-item audit row at the receiver. The vault read lists the seeded item's metadata. The write imports one new synthetic secret and checks for exactly one version.
+
+| Start point | Health | Sign-in | Vault read | Write | Audit receipt |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Create initial guest | 23.88 | 23.90 | 23.91 | 23.91 | 28.91 |
+| Create replacement after discarding first disk | 43.22 | 43.23 | 43.24 | 43.24 | 48.25 |
+| Load previous pair on replacement | 0.22 | 0.23 | 0.23 | 0.24 | 5.24 |
+| Begin stopping previous for upgrade | 0.26 | 0.28 | 0.28 | 0.28 | 5.30 |
+| Begin stopping current for rollback | 0.34 | 0.36 | 0.36 | 0.37 | 5.39 |
+| Restore previous after killing upgrade | 0.21 | 0.22 | 0.23 | 0.23 | 5.26 |
+
+One completed run with cached guest media. Times exclude compilation, staging, outage detection, decisions, failed guest disposal and human interaction. The last four rows reuse the second guest. The two builds have different revisions and matching 20 minute (previous) and 15 minute (current) idle settings. An earlier attempt stopped after sign-in because the fake identity provider lacked the delegated token route. The fixture was corrected before this run.
+
+Each row below compares the process's stdout audit IDs with those received externally at the observation point. Counts include startup and session events. They are observations for these interruptions, not a worst-case loss bound.
+
+| Interruption | Emitted | Missing at receiver | Observed state |
+| --- | ---: | ---: | --- |
+| Kill during two-row import | 5 | 1 | One version committed. Retried the other row only. One version of each remained. |
+| Kill with two rows queued | 7 | 2 | Write remained. Old session redirected to sign-in. Unconfirmed preview returned 410 with a fresh session. |
+| Kill before mail response | 4 | 4 | Delete remained effective. One submission reached fake mail, no repeat observed. Final delivery unknown. |
+| Kill with full log filesystem | 4 | 4 | Log copy failed with ENOSPC. Health and vault write still succeeded. Docker retained the original log until removal. |
+| Audit endpoint disconnected, just before forced VM stop | 4 | 4 | Failed send and committed write. No receipt for the write after rebuild. |
+| Kill after upgrade health, before acceptance | 1 | 1 | Previous image and configuration passed all five checks after recovery. |
+
+The external stand-ins stayed up across both guests. All six checked names still had one version after rebuild. Success events for `bulk-a`, `queued`, `retire`, `full` and `outage` remained absent at the end. The script removed both guests and their disks.
+
+**Client evidence still needed.** Repeat with a second operator and the approved image on the target architecture. Measure real Entra sign-in and permissions, DNS, private networking, Key Vault operation settlement and restore, shared claim expiry, Log Analytics visibility and retention, mail delivery, root or Docker disk exhaustion and external resource removal. The lab used optional audit delivery. It establishes neither a production recovery time nor a maximum data loss.
+
 ## Release verification on 1 January 2027 UTC
 
 [Manual run 53172456108](https://github.com/jusso-dev/keyring/actions/runs/53172456108) on `a58d1a1482fd6f3dceffae075fee29c49b07ad00` checked an amd64 archive and produced a signed package. It skipped login, publication and registry attestation. The [intake guide](assurance/verify-release.md) passed from an empty directory with a separately fetched root and network access denied during verification.

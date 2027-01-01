@@ -13,7 +13,7 @@ Use this index to assemble the evidence for one approved installation. Record lo
 5. [Operator responsibilities and handover](../admin/admin-sops.md#hand-over-a-running-installation)
 6. ISM mapping requires agency review. No control assessment is claimed here.
 7. [Offline media checks](verify-release.md), [installation](../deploy.md), [upgrade and rollback](../deploy.md#updating) and [removal](../deploy.md#removing). Operation still requires Microsoft services.
-8. [Backup and restore](../admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults). Measure recovery time in the client environment.
+8. [Backup and restore](../admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults), [single-server recovery and retirement](recovery.md) and [measured rehearsal times](../verification-evidence.md#single-server-recovery). Repeat in the client environment.
 9. [Audit events](../guides/11-audit.md) and [sample records](../audit-samples.json)
 10. [Cryptographic inventory](cryptography.md)
 11. [Software inventories and release checks](verify-release.md)
