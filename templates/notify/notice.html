@@ -2,7 +2,7 @@
 <html lang="en-AU">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ n.heading }}</title></head>
 <body style="margin:0;padding:24px;background:#ffffff;color:#131416;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:20px">
-<div style="max-width:40rem;background:#ffffff;border:1px solid #e2e5e9;padding:24px">
+{% if let Some(mark) = label %}<p><strong>{{ mark }}</strong></p>{% endif %}<div style="max-width:40rem;background:#ffffff;border:1px solid #e2e5e9;padding:24px">
 <h1 style="margin:0 0 12px;font-size:20px;line-height:28px;font-weight:600">{{ n.heading }}</h1>
 {% for l in n.lines %}<p style="margin:0 0 12px;overflow-wrap:anywhere">{{ l }}</p>
 {% endfor %}
@@ -36,5 +36,5 @@
 {%- endfor %}
 <p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #e2e5e9;color:#52555c;font-size:12px;line-height:16px">{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}</p>
 </div>
-</body>
+{% if let Some(mark) = label %}<p><strong>{{ mark }}</strong></p>{% endif %}</body>
 </html>

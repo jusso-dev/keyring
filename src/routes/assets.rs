@@ -164,10 +164,13 @@ pub fn plain_page(heading: &str, message: &str) -> Html<String> {
         "<!doctype html>\n<html lang=\"en-AU\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>{heading} - Keyring</title>\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"{logo}\">\n<link rel=\"stylesheet\" href=\"{css}\">\n</head>\n\
-         <body>\n<header class=\"site-header\"><a class=\"brand\" href=\"/\">Keyring</a></header>\n\
+         <body>\n{banner}<header class=\"site-header\"><a class=\"brand\" href=\"/\">Keyring</a></header>\n\
          <div class=\"layout layout-plain\"><main id=\"main\" class=\"content\">\n\
          <div class=\"panel narrow\" role=\"alert\">\n<h1>{heading}</h1>\n<p>{message}</p>\n\
-         <p><a class=\"button\" href=\"/\">Back to home</a></p>\n</div>\n</main></div>\n</body>\n</html>\n",
+         <p><a class=\"button\" href=\"/\">Back to home</a></p>\n</div>\n</main></div>\n{banner}</body>\n</html>\n",
+        banner = crate::marking::label()
+            .map(|label| format!("<div class=\"protective-marking\">{label}</div>"))
+            .unwrap_or_default(),
         logo = url("logo.svg"),
         css = url("style.css"),
     ))

@@ -584,6 +584,7 @@ mod tests {
     fn body(r: &Request<'_>) -> Rendered {
         notice(r)
             .render(&EmailContext {
+                marking: None,
                 kind: super::super::NotifyType::AccessRequests,
                 item: None,
                 link: None,

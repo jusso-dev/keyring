@@ -159,7 +159,7 @@ pub(crate) async fn read_bounded_secret_part(
 
 /// Standard CSV download response (`text/csv; charset=utf-8`, `attachment`, `no-store`).
 pub(crate) fn csv_response(filename: &str, body: String) -> Response {
-    let mut res: Response = (StatusCode::OK, body).into_response();
+    let mut res: Response = (StatusCode::OK, crate::marking::csv(body)).into_response();
     let h = res.headers_mut();
     h.insert(
         CONTENT_TYPE,

@@ -22,7 +22,13 @@ fn oklch(value: &str) -> Option<Oklch> {
 
 /// `--color-<name>` to its OKLCH value, as written and as numbers.
 fn tokens() -> BTreeMap<&'static str, (&'static str, Oklch)> {
-    CSS.lines()
+    colours(CSS.split_once(DARK).unwrap().0)
+}
+
+const DARK: &str = "@media screen and (prefers-color-scheme: dark)";
+
+fn colours(css: &'static str) -> BTreeMap<&'static str, (&'static str, Oklch)> {
+    css.lines()
         .filter_map(|l| l.trim().strip_prefix("--color-"))
         .filter_map(|l| l.split_once(':'))
         .map(|(name, value)| {
@@ -136,6 +142,11 @@ fn every_colour_is_in_the_design_as_the_stylesheet_has_it() {
 #[test]
 fn every_contrast_ratio_is_as_stated_and_enough() {
     let tokens = tokens();
+    let (start, rest) = CSS.split_once(DARK).unwrap();
+    let block = &CSS[start.len()..start.len() + DARK.len() + rest.find("\n}\n").unwrap() + 2];
+    assert!(DESIGN.contains(block));
+    let dark = colours(block);
+    assert!(tokens.keys().eq(dark.keys()));
     let known = |names: &str| {
         let list: Vec<&'static str> = names
             .split(" / ")
@@ -158,6 +169,8 @@ fn every_contrast_ratio_is_as_stated_and_enough() {
             let actual = contrast(tokens[f].1, tokens[b].1);
             assert_eq!(format!("{actual:.2}"), stated, "{f} on {b}");
             assert!(actual >= need, "{f} on {b} is {actual:.2}, needs {need}");
+            let night = contrast(dark[f].1, dark[b].1);
+            assert!(night >= need, "dark {f} on {b} is {night:.2}, needs {need}");
             checked += 1;
         }
     }

@@ -775,6 +775,7 @@ mod tests {
         n.more = 3;
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Destructive,
                 item: None,
                 link: None,

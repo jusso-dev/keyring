@@ -6,6 +6,8 @@ Nothing in this repository deploys anything by itself. You run each step.
 
 ## Before you start
 
+Decide whether the agency authorises [protective markings](assurance/markings.md) for this installation. The setting defaults to off. Check CSV consumers, mail handling and printed output before enabling it.
+
 You'll need:
 
 - An Azure subscription and a resource group you can deploy to (Contributor, plus User Access Administrator or Owner so the template can give Keyring's identity read access to its own config vault).

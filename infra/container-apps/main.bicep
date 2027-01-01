@@ -94,6 +94,16 @@ param logLevel string = ''
 ])
 param logFormat string = ''
 
+@description('Agency-authorised protective marking. Empty leaves output unmarked.')
+@allowed([
+  ''
+  'UNOFFICIAL'
+  'OFFICIAL'
+  'OFFICIAL: Sensitive'
+  'PROTECTED'
+])
+param protectiveMarking string = ''
+
 @description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
 @minValue(1)
 @maxValue(10080)
@@ -506,6 +516,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!configOnly) {
             expiryWarnDays == 0 ? [] : [{ name: 'KEYRING_EXPIRY_WARN_DAYS', value: string(expiryWarnDays) }],
             empty(logFormat) ? [] : [{ name: 'KEYRING_LOG_FORMAT', value: logFormat }],
             [{ name: 'KEYRING_TRUSTED_PROXY_HOPS', value: string(trustedProxyHops) }],
+            empty(protectiveMarking) ? [] : [{ name: 'KEYRING_PROTECTIVE_MARKING', value: protectiveMarking }],
             sessionIdleMinutes == null ? [] : [{ name: 'KEYRING_SESSION_IDLE_MINUTES', value: string(sessionIdleMinutes) }],
             sessionMaxMinutes == null ? [] : [{ name: 'KEYRING_SESSION_MAX_MINUTES', value: string(sessionMaxMinutes) }],
             empty(stepUpAuthContext) ? [] : [{ name: 'KEYRING_STEP_UP_AUTH_CONTEXT', value: stepUpAuthContext }],

@@ -430,7 +430,7 @@ fn before_csv<'a>(rows: impl Iterator<Item = (&'a str, &'a (String, String))>) -
     if !any {
         return String::new();
     }
-    let bytes = csv.into_string();
+    let bytes = crate::marking::csv(csv.into_string());
     let encoded: String = url::form_urlencoded::byte_serialize(bytes.as_bytes()).collect();
     // A space, which a form sends as `+`, is `%20` in a link to a file.
     format!(

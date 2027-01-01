@@ -1077,6 +1077,7 @@ mod tests {
         let link = e.item.link("https://keyring.example.com");
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Expiry,
                 item: Some(&e.item),
                 link: Some(&link),
@@ -1110,6 +1111,7 @@ mod tests {
         assert!(n.lines[0].contains("expired on"), "{}", n.lines[0]);
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Expiry,
                 item: Some(&e.item),
                 link: None,

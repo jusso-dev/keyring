@@ -26,6 +26,12 @@ pub(crate) fn csp(authority_host: &str) -> String {
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 pub(super) async fn layer(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    crate::marking::REQUEST
+        .scope(state.config.marking, respond(state, req, next))
+        .await
+}
+
+async fn respond(state: AppState, req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = crate::telemetry::shown_path(req.uri().path());
     let mut res = match tokio::time::timeout(state.request_limit, next.run(req)).await {

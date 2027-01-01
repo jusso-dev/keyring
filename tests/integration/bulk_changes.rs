@@ -948,6 +948,29 @@ fn kept(html: &str) -> Option<String> {
     Some(pairs.next()?.1.into_owned())
 }
 
+#[tokio::test]
+async fn markings_on_bulk_downloads_preserve_the_guarded_original() {
+    let w = support::world_with(&[("KEYRING_PROTECTIVE_MARKING", "PROTECTED")]).await;
+    w.kv.state.put_with("one", VALUE, |v| {
+        v.tags.insert("owner".into(), "=sam@example.com".into());
+    });
+    let mut f = items(&["one"]);
+    f.extend([("op", "owner_set"), ("owner", "kim@example.com")]);
+    for path in [
+        "/v/kv-test/secrets/-/bulk",
+        "/v/kv-test/secrets/-/bulk/apply",
+    ] {
+        let (status, html) = post(&w, path, &f).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            kept(&html).as_deref(),
+            Some(
+                "Protective marking,PROTECTED\r\nname,field,was\r\none,owner,'=sam@example.com\r\n"
+            )
+        );
+    }
+}
+
 /// Key Vault keeps no earlier tags, so what a bulk change replaces is named
 /// before it is confirmed and after, and is there to download: a mistake can
 /// be put right. So it is for one whose answer never came, which may have

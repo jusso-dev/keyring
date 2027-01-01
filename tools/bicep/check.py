@@ -14,6 +14,7 @@ No third-party Python.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -74,6 +75,7 @@ BAD_RANGES = [
 
 # What breaks a rule, and the start of what the rule then says.
 SHARED: list[tuple[Params, str]] = [
+    ({"protectiveMarking": "unknown"}, "Error BCP033"),
     ({"sessionIdleMinutes": 721}, "sessionIdleMinutes must not exceed"),
     ({"name": "kr"}, "is too short to assign"),
     ({"name": "keyring-for-everyone"}, "is too long to assign"),
@@ -181,13 +183,35 @@ def vm_confidential(resources: Resources) -> None:
     assert vm["hardwareProfile"]["vmSize"].startswith("Standard_DC")
 
 
+MARKED: Params = {"protectiveMarking": "OFFICIAL: Sensitive"}
+
+
+def marking(resources: Resources) -> None:
+    key = "KEYRING_PROTECTIVE_MARKING"
+    label = MARKED["protectiveMarking"]
+    if "microsoft.compute/virtualmachines" in kinds(resources):
+        # Snapshot can leave base64() unevaluated around module references.
+        data = one(resources, "Microsoft.Compute/virtualMachines")["osProfile"]["customData"]
+        if not data.startswith("["):
+            data = base64.b64decode(data, validate=True).decode()
+        assert f"{key}={label}" in data
+        return
+    if "microsoft.web/sites" in kinds(resources):
+        env = site(resources)["siteConfig"]["appSettings"]
+    else:
+        env = one(resources, "Microsoft.App/containerApps")["template"]["containers"][0]["env"]
+    assert [e["value"] for e in env if e["name"] == key] == [label]
+
+
 TWO_RANGES: Params = {"allowedIpRanges": ["203.0.113.0/24", "10.1.0.0/16"]}
 TAKEN: dict[str, list[tuple[Params, Callable[[Resources], None]]]] = {
     "app-service": [
+        (MARKED, marking),
         (TWO_RANGES, app_service_ranges),
         ({"allowedIpRanges": [], "inboundPrivateEndpointSubnetId": ENDPOINTS}, app_service_private),
     ],
     "container-apps": [
+        (MARKED, marking),
         (TWO_RANGES, container_apps_ranges),
         (
             {"allowedIpRanges": [], "ingress": "internal", "infrastructureSubnetId": SUBNET},
@@ -196,6 +220,7 @@ TAKEN: dict[str, list[tuple[Params, Callable[[Resources], None]]]] = {
         ({"replicas": 2, "writeLockAccount": "keyringlocks"}, sticky),
     ],
     "vm": [
+        (MARKED, marking),
         ({}, vm_proxy_only),
         ({"securityType": "ConfidentialVM"}, vm_confidential),
     ],

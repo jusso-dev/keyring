@@ -15,6 +15,7 @@
 </head>
 <body data-idle-seconds="{% if let Some(user) = shell.user %}{{ user.idle }}{% endif %}" data-session="{{ shell.session_tag() }}"{% if let Some(user) = shell.user %} data-remaining="{{ user.remaining }}" data-lifetime="{{ user.lifetime }}" data-activity="{{ user.csrf }}" data-continuity="{{ user.continuity }}"{% endif %}>
   <a class="skip-link" href="#main">Skip to content</a>
+{% if let Some(label) = crate::marking::label() %}<div class="protective-marking">{{ label }}</div>{% endif %}
   <header class="site-header">
     <a class="brand" href="/">{{ icons::brand_logo(30, "hdr") }}<span>Keyring</span></a>
     {% if let Some(user) = shell.user %}
@@ -98,5 +99,6 @@
       {% block content %}{% endblock %}
     </main>
   </div>
+{% if let Some(label) = crate::marking::label() %}<div class="protective-marking">{{ label }}</div>{% endif %}
 </body>
 </html>

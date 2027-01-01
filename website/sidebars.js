@@ -60,6 +60,8 @@ const sidebars = {
         'security/security',
         'assurance/evidence',
         'assurance/recovery',
+        'assurance/markings',
+        'assurance/accessibility',
         'assurance/verify-release',
         'assurance/cryptography',
         'threat-model',

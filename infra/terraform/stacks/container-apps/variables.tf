@@ -190,6 +190,17 @@ variable "trusted_proxy_hops" {
   }
 }
 
+variable "protective_marking" {
+  description = "Agency-authorised protective marking. Empty leaves output unmarked."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = contains(["", "UNOFFICIAL", "OFFICIAL", "OFFICIAL: Sensitive", "PROTECTED"], var.protective_marking)
+    error_message = "Choose a supported protective marking or leave it empty."
+  }
+}
+
 variable "session_idle_minutes" {
   type        = number
   default     = null

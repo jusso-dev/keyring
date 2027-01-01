@@ -268,7 +268,7 @@ pub(super) async fn export(
 
     match query.format.trim().to_ascii_lowercase().as_str() {
         "csv" => {
-            let body = to_csv(&snap, &opts, &generated_utc);
+            let body = crate::marking::csv(to_csv(&snap, &opts, &generated_utc));
             let disp = format!("attachment; filename=\"{slug}-executive-report.csv\"");
             Ok(download_response("text/csv; charset=utf-8", &disp, body))
         }

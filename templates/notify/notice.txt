@@ -1,4 +1,6 @@
-{{ n.heading }}
+{% if let Some(mark) = label %}{{ mark }}
+
+{% endif %}{{ n.heading }}
 {% for l in n.lines %}
 {{ l }}
 {%- endfor %}
@@ -28,4 +30,6 @@ Open it in Keyring: {{ l }}
 {%- endfor %}
 
 --
-{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}
+{% if let Some(f) = n.footer %}{{ f }}{% else %}Sent by Keyring ({{ kind }} notices). Keyring never puts a secret value in an email.{% endif %}{% if let Some(mark) = label %}
+
+{{ mark }}{% endif %}

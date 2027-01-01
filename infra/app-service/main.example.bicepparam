@@ -21,6 +21,7 @@ param staleAfterDays = 0 // days before the "Not changed in over a year" badge; 
 param expiryWarnDays = 0 // days before expiry when items count as expiring soon; 0 for 30
 param logFormat = '' // text (default) or json; see docs/deploy.md, "Logs"
 // New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
+param protectiveMarking = ''
 param sessionIdleMinutes = 15
 param sessionMaxMinutes = 720
 param trustedProxyHops = 1 // proxies in front that add to X-Forwarded-For: 1 behind this template's front end

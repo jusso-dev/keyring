@@ -530,6 +530,7 @@ Each of these is a Keyring control. Key Vault doesn't know about it, and the Azu
 
 | Variable | Default | What it's for |
 | --- | --- | --- |
+| `KEYRING_PROTECTIVE_MARKING` | Empty (off) | Agency-approved label for pages, print, reports, CSV, JSON and email. Choose `UNOFFICIAL`, `OFFICIAL`, `OFFICIAL: Sensitive` or `PROTECTED` only where authorised. Check [handling and export changes](docs/assurance/markings.md) first. |
 | `KEYRING_SESSION_IDLE_MINUTES` | `60` or the maximum, whichever is shorter | Whole minutes without user activity, 1 to 10080. New install examples set `15`. Must not exceed `KEYRING_SESSION_MAX_MINUTES` |
 | `KEYRING_SESSION_MAX_MINUTES` | `720` | Whole minutes since sign-in, 1 to 10080. New install examples set `720`. Activity cannot extend this limit |
 | `KEYRING_STEP_UP_AUTH_CONTEXT` | Unset | A Conditional Access authentication context ID, `c1` to `c99`. Before a reveal, private key download, rollback, copy to another vault, purge, sharing or revoking a share, turning on a PIM role, or loosening a reveal limit, Keyring checks the sign-in met it and, if not, asks Entra for it. See [Step-up](docs/deploy.md#step-up-before-sensitive-actions) |

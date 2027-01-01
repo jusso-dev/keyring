@@ -2112,6 +2112,8 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
 
 #[derive(Serialize)]
 struct JsonReport<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protective_marking: Option<&'static str>,
     schema_version: u32,
     generated_at_utc: &'a str,
     branding: &'a ReportOptions,
@@ -2121,6 +2123,7 @@ struct JsonReport<'a> {
 /// Export a structured JSON snapshot for continuous BI, Power BI or portal automation.
 pub fn to_json(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> String {
     serde_json::to_string_pretty(&JsonReport {
+        protective_marking: crate::marking::label(),
         schema_version: 1,
         generated_at_utc: generated_utc,
         branding: opts,

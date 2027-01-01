@@ -130,6 +130,7 @@ impl Default for Tuning {
 /// What the notifier needs to run. Built from the configuration.
 #[derive(Debug, Clone)]
 pub struct Settings {
+    pub marking: Option<crate::marking::Marking>,
     /// `{endpoint}/emails:send?api-version=...`.
     pub send_url: String,
     pub sender: Address,
@@ -478,6 +479,7 @@ impl Notifier {
         // sent costs nobody their count.
         let link = n.item.as_ref().map(|i| i.link(&self.settings.base_url));
         let mut ctx = EmailContext {
+            marking: self.settings.marking,
             kind: n.kind,
             item: n.item.as_ref(),
             link: link.as_deref(),
@@ -589,7 +591,7 @@ impl Notifier {
                 Enqueued::NoRecipients
             };
         }
-        let body = json!({
+        let mut body = json!({
             "senderAddress": self.settings.sender.as_str(),
             "recipients": {
                 "to": to.iter().map(|a| json!({ "address": a.as_str() })).collect::<Vec<_>>(),
@@ -601,6 +603,10 @@ impl Notifier {
             },
             "userEngagementTrackingDisabled": true,
         });
+        if let Some(marking) = self.settings.marking {
+            body["headers"] =
+                json!({"X-Protective-Marking": marking.header(&self.settings.sender)});
+        }
         let body = serde_json::to_vec(&body).unwrap_or_default();
         let recipients = to.len();
         let evicted = {

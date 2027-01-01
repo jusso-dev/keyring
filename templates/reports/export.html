@@ -107,6 +107,11 @@
     .cover, .body, .footer { padding-left: 20px; padding-right: 20px; }
   }
   @media print {
+  /* Keep marks in flow so each sheet reserves space for them. */
+  body:has(> .protective-marking) { display: table; width: 100%; table-layout: fixed; }
+  .protective-marking { break-inside: avoid; }
+  .protective-marking:first-of-type { display: table-header-group; }
+  .protective-marking:last-of-type { display: table-footer-group; }
     @page { size: A4; margin: 12mm; }
     body { background: #ffffff; padding: 0; }
     .page { max-width: none; }
@@ -120,9 +125,11 @@
     .cover { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .badge, rect { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
+.protective-marking { text-align: center; font-weight: 700; padding: 4px; }
 </style>
 </head>
 <body>
+{% if let Some(label) = crate::marking::label() %}<div class="protective-marking">{{ label }}</div>{% endif %}
 <div class="page">
   <header class="cover">
     <p class="issuer">
@@ -154,5 +161,6 @@
     <span>Made from settings, counts and dates. No secret value was read.</span>
   </footer>
 </div>
+{% if let Some(label) = crate::marking::label() %}<div class="protective-marking">{{ label }}</div>{% endif %}
 </body>
 </html>

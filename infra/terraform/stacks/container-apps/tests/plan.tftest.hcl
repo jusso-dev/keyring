@@ -47,6 +47,10 @@ variables {
 run "defaults_plan" {
   command = plan
   assert {
+    condition     = !contains(keys(local.base_env), "KEYRING_PROTECTIVE_MARKING")
+    error_message = "Existing installations must remain unmarked."
+  }
+  assert {
     condition     = !contains(keys(local.base_env), "KEYRING_SESSION_IDLE_MINUTES") && !contains(keys(local.base_env), "KEYRING_SESSION_MAX_MINUTES")
     error_message = "Old parameter files must leave both session limits unset."
   }
@@ -417,4 +421,23 @@ run "an_archive_is_as_long_as_azure_takes" {
     audit_total_retention_in_days = 2555
   }
   expect_failures = [var.audit_total_retention_in_days]
+}
+
+run "agency_marking" {
+  command = plan
+  variables {
+    protective_marking = "OFFICIAL: Sensitive"
+  }
+  assert {
+    condition     = local.base_env["KEYRING_PROTECTIVE_MARKING"] == "OFFICIAL: Sensitive"
+    error_message = "The selected marking must reach Keyring unchanged."
+  }
+}
+
+run "unknown_marking" {
+  command = plan
+  variables {
+    protective_marking = "unknown"
+  }
+  expect_failures = [var.protective_marking]
 }

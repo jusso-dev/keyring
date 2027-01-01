@@ -17,6 +17,6 @@ Use this index to assemble the evidence for one approved installation. Record lo
 9. [Audit events](../guides/11-audit.md) and [sample records](../audit-samples.json)
 10. [Cryptographic inventory](cryptography.md)
 11. [Software inventories and release checks](verify-release.md)
-12. Accessibility assessment remains open. No conformance report is claimed.
+12. [Protective markings](markings.md) and [WCAG 2.2 A and AA test results](accessibility.md). Human screen-reader testing remains open.
 13. [Operating limits](../deploy.md#scale-and-limits) and [support](../../SECURITY.md#supported-versions)
 14. [Dated test evidence](../verification-evidence.md) and [real-vault checklist](../real-vault-checklist.md)

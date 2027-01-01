@@ -19,6 +19,7 @@ pub(crate) mod expiry;
 pub(crate) mod generator;
 pub(crate) mod health;
 pub mod http;
+pub mod marking;
 pub mod notify;
 pub mod owner;
 pub mod password_policy;
@@ -152,6 +153,7 @@ impl AppState {
         let notifier = match (config.notify_send_url(), &config.notify, identity.clone()) {
             (Some(send_url), Some(n), Some(identity)) => Some(Notifier::start(
                 notify_sender::Settings {
+                    marking: config.marking,
                     send_url,
                     sender: n.sender.clone(),
                     admins: n.admins.clone(),

@@ -27,6 +27,7 @@ Keyring keeps no install history. Upgrades with both session settings absent ret
 | `KEYRING_ALLOW_PURGE` | Off | `true` allows permanent deletes |
 | `KEYRING_STALE_AFTER_DAYS` | `365` | Days before "Not changed in over ..." shows, 1 to 3650 |
 | `KEYRING_EXPIRY_WARN_DAYS` | `30` | Days before expiry when an item is a warning on vault health, Home and the executive report, 1 to 365 |
+| `KEYRING_PROTECTIVE_MARKING` | Empty (off) | Agency-approved label for pages, print, reports, CSV, JSON and email. Choose `UNOFFICIAL`, `OFFICIAL`, `OFFICIAL: Sensitive` or `PROTECTED` only where authorised. Check [handling and export changes](../assurance/markings.md) first. |
 | `KEYRING_SESSION_IDLE_MINUTES` | `60` or the maximum, whichever is shorter | Whole minutes without user activity, 1 to 10080. New install examples set `15`. Must not exceed `KEYRING_SESSION_MAX_MINUTES` |
 | `KEYRING_SESSION_MAX_MINUTES` | `720` | Whole minutes since sign-in, 1 to 10080. New install examples set `720`. Activity cannot extend this limit |
 | `KEYRING_STEP_UP_AUTH_CONTEXT` | Off | Conditional Access authentication context, `c1` to `c99`, before sensitive actions |

@@ -59,6 +59,7 @@ impl Drop for Rig {
 
 fn settings(acs: &MockAcs, tuning: Tuning) -> Settings {
     Settings {
+        marking: None,
         send_url: acs.send_url(),
         sender: Address::parse("DoNotReply@mail.example.com").unwrap(),
         admins: vec![Address::parse("ops@example.com").unwrap()],
@@ -154,6 +155,36 @@ async fn notify_rows(r: &Rig, n: usize) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn markings_cover_the_header_and_both_mail_bodies() {
+    use keyring::marking::Marking;
+    for (mark, code) in [
+        (Marking::Unofficial, "UNOFFICIAL"),
+        (Marking::Official, "OFFICIAL"),
+        (Marking::Sensitive, "OFFICIAL:Sensitive"),
+        (Marking::Protected, "PROTECTED"),
+    ] {
+        let r = rig_with(|s| s.marking = Some(mark)).await;
+        assert!(r.n.enqueue(notice(&["alex@example.com"])).is_queued());
+        until("delivered", || r.n.health().delivered == 1).await;
+        let b = &r.acs.state.attempts()[0].body;
+        assert_eq!(
+            b["headers"]["X-Protective-Marking"],
+            format!("VER=2025.1, NS=gov.au, SEC={code}, ORIGIN=DoNotReply@mail.example.com")
+        );
+        for part in ["plainText", "html"] {
+            assert_eq!(
+                b["content"][part]
+                    .as_str()
+                    .unwrap()
+                    .matches(mark.label())
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_email_is_sent_polled_and_audited() {
     let r = rig().await;
     let got = r.n.enqueue(notice(&[
@@ -168,6 +199,7 @@ async fn an_email_is_sent_polled_and_audited() {
     let a = r.acs.state.attempts();
     assert_eq!(a.len(), 1);
     let b = &a[0].body;
+    assert!(b.get("headers").is_none());
     assert_eq!(b["senderAddress"], "DoNotReply@mail.example.com");
     let to: Vec<&str> = b["recipients"]["to"]
         .as_array()

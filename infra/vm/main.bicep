@@ -112,6 +112,16 @@ param logLevel string = ''
 ])
 param logFormat string = 'json'
 
+@description('Agency-authorised protective marking. Empty leaves output unmarked.')
+@allowed([
+  ''
+  'UNOFFICIAL'
+  'OFFICIAL'
+  'OFFICIAL: Sensitive'
+  'PROTECTED'
+])
+param protectiveMarking string = ''
+
 @description('Minutes of inactivity before sign-out. Omit to keep 60 minutes on upgrade. Must not exceed sessionMaxMinutes.')
 @minValue(1)
 @maxValue(10080)
@@ -333,6 +343,7 @@ var envLines = concat(
   empty(logFormat) ? [] : ['KEYRING_LOG_FORMAT=${logFormat}'],
   staleAfterDays == 0 ? [] : ['KEYRING_STALE_AFTER_DAYS=${string(staleAfterDays)}'],
   expiryWarnDays == 0 ? [] : ['KEYRING_EXPIRY_WARN_DAYS=${string(expiryWarnDays)}'],
+  empty(protectiveMarking) ? [] : ['KEYRING_PROTECTIVE_MARKING=${protectiveMarking}'],
   sessionIdleMinutes == null ? [] : ['KEYRING_SESSION_IDLE_MINUTES=${string(sessionIdleMinutes)}'],
   sessionMaxMinutes == null ? [] : ['KEYRING_SESSION_MAX_MINUTES=${string(sessionMaxMinutes)}'],
   empty(stepUpAuthContext) ? [] : ['KEYRING_STEP_UP_AUTH_CONTEXT=${stepUpAuthContext}'],

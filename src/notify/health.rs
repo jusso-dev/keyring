@@ -967,6 +967,7 @@ mod tests {
             .link("https://keyring.example.com/audit?a=1&b=2".into(), "Open");
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Health,
                 item: None,
                 link: None,

@@ -85,6 +85,63 @@ Text needs 4.5 to 1 or better. Focus and meaningful graphical boundaries need
 | ink-2 / accent | rail-active | 6.06 / 5.43 | Search hover text and focus |
 | chrome-focus | chrome / chrome-2 / rail / rail-end / rail-active / rail-hover | 6.69 / 6.03 / 6.42 / 6.27 / 5.43 / 5.94 | Header and rail focus (3:1) |
 
+### Dark screens
+
+Follow the browser's dark preference on screen. Keep the existing light palette
+for print and the standalone export. Report covers keep their brand colours
+and light lettering. The same contrast thresholds and foreground/background
+pairs above apply in both screen palettes. The integration suite checks them
+from the stylesheet and verifies this copy.
+
+```css
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-paper: oklch(19% 0.012 262);
+    --color-paper-2: oklch(27% 0.016 262);
+    --color-surface: oklch(23% 0.014 262);
+    --color-rule: oklch(39% 0.012 262);
+    --color-rule-strong: oklch(69% 0.016 262);
+    --color-field-edge: oklch(69% 0.016 262);
+    --color-ink: oklch(96% 0.004 262);
+    --color-ink-2: oklch(81% 0.014 262);
+    --color-accent: oklch(79% 0.112 252);
+    --color-accent-strong: oklch(88% 0.06 252);
+    --color-accent-tint: oklch(29% 0.055 256);
+    --color-accent-rule: oklch(60% 0.1 256);
+    --color-accent-ink: oklch(16% 0.01 265);
+    --color-focus: oklch(79% 0.112 252);
+    --color-chrome: oklch(23% 0.014 262);
+    --color-chrome-2: oklch(27% 0.016 262);
+    --color-chrome-border: oklch(39% 0.012 262);
+    --color-chrome-ink: oklch(96% 0.004 262);
+    --color-chrome-muted: oklch(81% 0.014 262);
+    --color-chrome-link: oklch(79% 0.112 252);
+    --color-chrome-focus: oklch(79% 0.112 252);
+    --color-rail: oklch(22% 0.016 262);
+    --color-rail-end: oklch(20% 0.016 282);
+    --color-rail-hover: oklch(27% 0.016 262);
+    --color-rail-active: oklch(32% 0.035 260);
+    --color-rail-ink: oklch(96% 0.004 262);
+    --color-rail-muted: oklch(81% 0.014 262);
+    --color-rail-accent: oklch(96% 0.004 262);
+    --color-rail-rule: oklch(39% 0.012 262);
+    --color-ok: oklch(83% 0.12 156);
+    --color-ok-tint: oklch(28% 0.04 156);
+    --color-ok-rule: oklch(63% 0.08 156);
+    --color-warn: oklch(85% 0.12 80);
+    --color-warn-tint: oklch(29% 0.04 70);
+    --color-warn-rule: oklch(67% 0.08 75);
+    --color-danger: oklch(78% 0.12 22);
+    --color-danger-strong: oklch(86% 0.075 22);
+    --color-danger-tint: oklch(28% 0.05 22);
+    --color-danger-rule: oklch(62% 0.11 22);
+  }
+  /* Report covers keep their own print palette. */
+  :root .report-cover { color: var(--color-ink); }
+}
+```
+
 ## Type and icons
 
 Serve Geist for content and Inter for controls and badges from the app.

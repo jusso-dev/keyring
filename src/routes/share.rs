@@ -832,7 +832,10 @@ fn picker_allowed(
     )
 }
 
-fn json(status: StatusCode, v: serde_json::Value) -> Response {
+fn json(status: StatusCode, mut v: serde_json::Value) -> Response {
+    if let Some(label) = crate::marking::label() {
+        v["protective_marking"] = label.into();
+    }
     let mut res = (status, v.to_string()).into_response();
     let h = res.headers_mut();
     h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

@@ -362,6 +362,7 @@ pub fn subject(kind: NotifyType, item: Option<&ItemRef>) -> String {
 /// What a template is given besides its own data.
 #[derive(Debug, Clone, Copy)]
 pub struct EmailContext<'a> {
+    pub marking: Option<crate::marking::Marking>,
     pub kind: NotifyType,
     pub item: Option<&'a ItemRef>,
     /// The item's page in Keyring, when there is an item.
@@ -505,6 +506,7 @@ impl Notice {
 #[derive(askama::Template)]
 #[template(path = "notify/notice.txt")]
 struct EmailText<'a> {
+    label: Option<&'static str>,
     n: &'a Notice,
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
@@ -515,6 +517,7 @@ struct EmailText<'a> {
 #[derive(askama::Template)]
 #[template(path = "notify/notice.html")]
 struct EmailHtml<'a> {
+    label: Option<&'static str>,
     n: &'a Notice,
     item: Option<&'a ItemRef>,
     link: Option<&'a str>,
@@ -528,6 +531,7 @@ impl EmailBody for Notice {
         let kind = ctx.kind.as_str();
         Ok(Rendered {
             text: EmailText {
+                label: ctx.marking.map(crate::marking::Marking::label),
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
@@ -536,6 +540,7 @@ impl EmailBody for Notice {
             }
             .render()?,
             html: EmailHtml {
+                label: ctx.marking.map(crate::marking::Marking::label),
                 n: self,
                 item: ctx.item,
                 link: ctx.link,
@@ -734,6 +739,7 @@ mod tests {
         notice.items.push(name.clone());
         let mail = notice
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Destructive,
                 item: None,
                 link: None,
@@ -761,6 +767,7 @@ mod tests {
             .when("17 Nov 2026, 09:30 UTC");
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Expiry,
                 item: Some(&item),
                 link: Some(&link),

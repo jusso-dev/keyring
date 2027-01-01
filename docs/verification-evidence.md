@@ -2,6 +2,10 @@
 
 Summary of what has been tested, on which commit, what passed, and what remains unproven before a release or first client deployment.
 
+## Markings and accessibility
+
+On 2 January 2027 AEDT the [browser and accessibility report](assurance/accessibility.md) recorded 960 automated scans and six keyboard runs with mock services. It lists remaining manual work for each WCAG 2.2 A and AA criterion. The [marking procedure](assurance/markings.md) covers all four labels, default-off behaviour, report formats, mail and rollback. The unmodified signed-out page lacked both labels. With the change, the delivery tests found both. Bulk CSV downloads preserved the existing formula guard. The mock mail receiver saw the expected protective header and both marked message bodies. Bicep snapshots for all three platforms passed the configured label through and rejected an unsupported label. Live email preservation, human screen-reader behaviour, physical printing and agency authorisation remain unverified.
+
 ## Single-server recovery
 
 On 2 January 2027 AEDT (1 January UTC), the [recovery drill](assurance/recovery.md) ran from a copied staging directory without a checkout. Two fresh Ubuntu 24.04.4 LTS guests used Linux 6.8.0-117-generic, arm64, 2 vCPUs, 2 GiB configured RAM and a 10 GiB Docker data disk each. Colima 0.10.3 ran on Apple silicon. Each Docker store started empty. The current application was `7dcc3e854c047c943ac251be1fb4dc28755e061d` and the previous application was `229ce0b03238e987511a91e49fab86fb8d30db34`. These were local builds of the repository Dockerfile.

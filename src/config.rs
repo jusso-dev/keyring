@@ -48,6 +48,8 @@ pub struct Config {
     /// Public base URL with no trailing slash, for example `https://keyring.example.com`.
     pub base_url: String,
     pub session_secret: Secret,
+    /// Agency-authorised marking on human-readable outputs. Off by default.
+    pub marking: Option<crate::marking::Marking>,
     /// How long a session can go without user activity.
     pub session_idle: Duration,
     /// Maximum lifetime from sign-in, regardless of activity.
@@ -621,6 +623,10 @@ impl Config {
             legacy_identity_setting: identity_name == Some(LEGACY_IDENTITY_VAR),
             base_url,
             session_secret: Secret::new(session_secret),
+            marking: get("KEYRING_PROTECTIVE_MARKING")
+                .as_deref()
+                .map(crate::marking::Marking::parse)
+                .transpose()?,
             session_idle: Duration::from_secs(session_idle * 60),
             session_max: Duration::from_secs(session_max * 60),
             allow_purge,
@@ -1487,6 +1493,27 @@ pub(crate) mod tests {
 
     fn load(env: &HashMap<&'static str, String>) -> Result<Config, ConfigError> {
         Config::from_lookup(|k| env.get(k).cloned())
+    }
+
+    #[test]
+    fn unknown_markings_are_rejected() {
+        let mut env = sample_env();
+        assert!(load(&env).unwrap().marking.is_none());
+        for value in [
+            "SECRET",
+            "protected",
+            "OFFICIAL:Sensitive",
+            "OFFICIAL\r\nFake: header",
+        ] {
+            env.insert("KEYRING_PROTECTIVE_MARKING", value.into());
+            assert!(matches!(
+                load(&env),
+                Err(ConfigError::Invalid {
+                    name: "KEYRING_PROTECTIVE_MARKING",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

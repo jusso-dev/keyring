@@ -81,6 +81,7 @@ mod tests {
             for by_azure in [true, false] {
                 let text = notice(side, &item, "Ann", until, by_azure)
                     .render(&EmailContext {
+                        marking: None,
                         kind: NotifyType::Shares,
                         item: Some(&item),
                         link: None,
@@ -109,6 +110,7 @@ mod tests {
         );
         let r = n
             .render(&EmailContext {
+                marking: None,
                 kind: NotifyType::Shares,
                 item: Some(&item),
                 link: Some(&link),
