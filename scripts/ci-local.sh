@@ -155,6 +155,9 @@ done
 test "$rc" -eq 0
 PASSED+=("docs-source-paths")
 
+python3 tools/release/test_evidence.py
+PASSED+=("release-evidence")
+
 step "2. Rust format (cargo fmt --all --check)"
 cargo fmt --all --check
 PASSED+=("cargo-fmt")

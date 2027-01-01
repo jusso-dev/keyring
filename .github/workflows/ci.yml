@@ -50,6 +50,9 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
+      - name: Release evidence tests
+        run: python3 tools/release/test_evidence.py
+
       # Docs that name a file under src/ must name one that exists.
       - name: Docs point at real source files
         run: |
@@ -229,9 +232,7 @@ jobs:
           for table in AzureDiagnostics AZKVAuditLogs; do
             p="sentinel/all-ci.bicepparam"
             { sed -e '/^param enable/d' -e '/^param keyVaultTable/d' sentinel/main.example.bicepparam
-              for e in $(sed -n 's/^param \(enable[A-Za-z]*\) bool.*/\1/p' sentinel/main.bicep); do
-                echo "param $e = true"
-              done
+              sed -n 's/^param \(enable[A-Za-z]*\) bool.*/param \1 = true/p' sentinel/main.bicep
               echo "param keyVaultTable = '$table'"
             } > "$p"
             az bicep build-params --file "$p" --stdout > /dev/null || status=1
@@ -368,7 +369,7 @@ jobs:
             -e APP_BASE_URL=http://localhost:3000 \
             -e SESSION_SECRET=ci-placeholder-ci-placeholder-ci-placeholder \
             keyring:ci
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl -fsS http://localhost:3000/healthz; then
               # Health needs no sign-in and says nothing else.
               test "$(curl -fsS http://localhost:3000/healthz)" = "ok"
