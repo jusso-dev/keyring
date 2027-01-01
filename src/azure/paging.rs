@@ -219,7 +219,6 @@ pub(crate) fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
-    #[serde(default = "Vec::new")]
     value: Vec<T>,
     #[serde(default)]
     next_link: Option<String>,
@@ -353,6 +352,13 @@ pub(super) async fn read_page<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_list_is_not_an_empty_list() {
+        let decode = serde_json::from_str::<Page<String>>;
+        assert!(decode("{}").is_err());
+        assert!(decode(r#"{"value":[]}"#).unwrap().value.is_empty());
+    }
 
     #[test]
     fn real_key_vault_next_links_are_followed() {

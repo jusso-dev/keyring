@@ -225,7 +225,6 @@ pub fn groups_search_url(graph_url: &str, q: &str) -> String {
 
 #[derive(Deserialize)]
 struct Page<T> {
-    #[serde(default = "Vec::new")]
     value: Vec<T>,
 }
 
@@ -516,6 +515,13 @@ async fn names_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_list_is_not_an_empty_list() {
+        let decode = serde_json::from_str::<Page<String>>;
+        assert!(decode("{}").is_err());
+        assert!(decode(r#"{"value":[]}"#).unwrap().value.is_empty());
+    }
 
     #[test]
     fn queries_are_checked() {

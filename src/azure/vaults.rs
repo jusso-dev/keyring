@@ -1,7 +1,7 @@
 //! Find every Key Vault the signed-in user can see, across subscriptions,
 //! with Azure Resource Graph.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -135,7 +135,6 @@ pub fn query_body(query: &str, skip_token: Option<&str>) -> serde_json::Value {
 
 #[derive(Deserialize)]
 struct QueryResponse<T> {
-    #[serde(default = "Vec::new")]
     data: Vec<T>,
     #[serde(rename = "$skipToken")]
     skip_token: Option<String>,
@@ -271,6 +270,7 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
     );
     let mut rows = Vec::new();
     let mut token: Option<String> = None;
+    let mut seen = HashSet::new();
     for _ in 0..MAX_PAGES {
         let req = QueryRequest {
             query,
@@ -284,19 +284,27 @@ pub(crate) async fn run_query<T: serde::de::DeserializeOwned>(
             .send_json(session, Resource::Management, Method::POST, &url, &req)
             .await?;
         rows.extend(page.data);
-        if page.result_truncated.as_deref() == Some("true") && page.skip_token.is_none() {
-            tracing::warn!("Resource Graph truncated the result; some vaults may be missing");
+        let Some(next) = page.skip_token.filter(|t| !t.trim().is_empty()) else {
+            // Without a continuation, only a complete answer can be cached
+            // or used to decide which vaults to read.
+            if page
+                .result_truncated
+                .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+            {
+                return Err(AzureError::Unreadable);
+            }
+            return Ok(rows);
+        };
+        if !seen.insert(next.clone()) {
+            return Err(AzureError::Unreadable);
         }
-        match page.skip_token {
-            Some(t) if !t.is_empty() => token = Some(t),
-            _ => return Ok(rows),
-        }
+        token = Some(next);
     }
     tracing::warn!(
         pages = MAX_PAGES,
         "Resource Graph paging stopped at the limit"
     );
-    Ok(rows)
+    Err(AzureError::Unreadable)
 }
 
 /// Every vault the user can see, sorted by name, asked of Azure now. For a

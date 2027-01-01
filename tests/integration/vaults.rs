@@ -441,3 +441,40 @@ async fn only_the_vault_you_are_in_is_current() {
         assert_eq!(html.matches(badge).count(), 1, "{html}");
     }
 }
+
+#[tokio::test]
+async fn incomplete_inventory_is_not_cached_or_shown_as_complete() {
+    let h = harness().await;
+    *h.arm.state.page_size.lock().unwrap() = 1;
+    let row = support::vault_row("kv-prefix", "sub-a", true);
+    *h.arm.state.vaults.lock().unwrap() =
+        vec![row.clone(), support::vault_row("kv-last", "sub-a", true)];
+    for page in [
+        json!({}),
+        json!({"data":[row], "resultTruncated":"true"}),
+        json!({"data":[row], "resultTruncated":"true", "$skipToken":""}),
+        json!({"data":[row], "$skipToken":"repeated"}),
+    ] {
+        *h.arm.state.vault_page.lock().unwrap() = Some(page);
+        let res = h.get("/vaults").await;
+        assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+        assert!(!text(res).await.contains("kv-prefix"));
+        assert_eq!(h.get("/expiry.csv").await.status(), StatusCode::BAD_GATEWAY);
+    }
+    *h.arm.state.vault_page.lock().unwrap() = None;
+    assert_eq!(h.get("/vaults").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn incomplete_inventory_at_page_limit_is_rejected() {
+    let h = harness().await;
+    *h.arm.state.page_size.lock().unwrap() = 1;
+    *h.arm.state.vaults.lock().unwrap() = (0..101)
+        .map(|i| support::vault_row(&format!("kv{i:05}"), "sub-a", true))
+        .collect();
+    assert_eq!(h.get("/vaults").await.status(), StatusCode::BAD_GATEWAY);
+    h.arm.state.vaults.lock().unwrap().pop();
+    let res = h.get("/vaults").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(text(res).await.contains("kv00099"));
+}

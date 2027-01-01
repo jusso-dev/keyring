@@ -772,6 +772,8 @@ pub(crate) struct ArmState {
     /// Vault rows returned, split into pages of `page_size`.
     pub vaults: Mutex<Vec<serde_json::Value>>,
     pub subscriptions: Mutex<Vec<serde_json::Value>>,
+    /// Replace continuation pages, after the ordinary first page.
+    pub vault_page: Mutex<Option<serde_json::Value>>,
     pub page_size: Mutex<usize>,
     /// Wait this long before answering a Resource Graph query.
     pub graph_delay: Mutex<Duration>,
@@ -1580,6 +1582,7 @@ pub(crate) async fn start_arm() -> MockArm {
     let state = Arc::new(ArmState {
         vaults: Mutex::new(Vec::new()),
         subscriptions: Mutex::new(Vec::new()),
+        vault_page: Mutex::new(None),
         page_size: Mutex::new(1000),
         graph_delay: Mutex::new(Duration::ZERO),
         fail: Mutex::new(None),
@@ -1668,6 +1671,11 @@ async fn resource_graph(
     } else if query.contains("resourcecontainers") {
         s.subscriptions.lock().unwrap().clone()
     } else {
+        if body["options"]["$skipToken"].is_string()
+            && let Some(page) = s.vault_page.lock().unwrap().clone()
+        {
+            return json_response(StatusCode::OK, page);
+        }
         s.vaults.lock().unwrap().clone()
     };
     let size = *s.page_size.lock().unwrap();

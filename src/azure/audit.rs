@@ -31,7 +31,6 @@ pub struct Workspace {
 
 #[derive(Deserialize)]
 struct SettingsList {
-    #[serde(default)]
     value: Vec<Setting>,
 }
 
@@ -1274,6 +1273,13 @@ pub async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_list_is_not_an_empty_list() {
+        let decode = serde_json::from_str::<SettingsList>;
+        assert!(decode("{}").is_err());
+        assert!(decode(r#"{"value":[]}"#).unwrap().value.is_empty());
+    }
 
     /// Microsoft's own example of a setting that sends logs everywhere but to
     /// Log Analytics has a workspace with no ID.

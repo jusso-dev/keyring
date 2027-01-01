@@ -280,7 +280,6 @@ struct VaultProps {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListPage<T> {
-    #[serde(default = "Vec::new")]
     value: Vec<T>,
     #[serde(default)]
     next_link: Option<String>,
@@ -700,6 +699,13 @@ pub fn distinct_roles<'a>(lists: impl IntoIterator<Item = &'a RoleAssignment>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_list_is_not_an_empty_list() {
+        let decode = serde_json::from_str::<ListPage<String>>;
+        assert!(decode("{}").is_err());
+        assert!(decode(r#"{"value":[]}"#).unwrap().value.is_empty());
+    }
 
     const VAULT: &str =
         "/subscriptions/s1/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv";

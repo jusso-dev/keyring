@@ -2447,3 +2447,16 @@ async fn set_across_environments_warns_about_disabled_and_soon_expiring_existing
         "{exp_form}"
     );
 }
+
+#[tokio::test]
+async fn incomplete_inventory_is_not_a_missing_environment_secret() {
+    use support::fault::{Broken, Fault};
+    let w = multi_world(&[]).await;
+    w.dev.put("api-token", "dev-val");
+    // Remove "value" after "nextLink" from the empty list response.
+    *w.prod.fault.lock().unwrap() = Some(Fault::at("/secrets", Broken::Odd(1)));
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains(">Not read<"));
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("kv-payments-prod,NOT READ,"));
+}
