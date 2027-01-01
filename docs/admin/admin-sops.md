@@ -623,7 +623,7 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 
 **When to run.** When Keyring is retired.
 
-**Who.** Owner on Keyring's resource group, an owner of its app registration, and the workspace's owner for the audit table and Sentinel content.
+**Who.** Owners of Keyring's resource group and app registration. Involve the workspace owner if the installation uses Log Analytics or Sentinel.
 
 **Before you start.** [Preserve local evidence](../assurance/recovery.md#1-protect-the-evidence-before-restart-or-deletion) and complete the [retirement inventory](../assurance/recovery.md#retire-the-service). Save object IDs, assignment IDs and scopes before deleting identities. Drain traffic and preserve required evidence under the retention policy. Check legal holds before deleting a table or backup.
 
@@ -631,8 +631,10 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 
 1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, the end of "Expiry emails from Keyring").
 2. Retire dedicated Sentinel rules, saved searches and workbooks. Confirm that shared resources still serve their other users.
-3. Remove dedicated role assignments and access policies, including grants outside the resource group. Remove the Event Grid app role assignment, federated credentials and consent grants. Review outstanding user shares with each vault owner.
-4. Locate the Log Analytics workspace by resource ID. Confirm final ingestion and preserve the audit table, VM journal and any required exports. Retire dedicated ingestion rules and endpoints after recording their last delivery.
+3. Preserve console logs, the VM journal where applicable and any required exports. Check the deployed audit settings before removing permissions.
+   - If the audit sink was enabled, locate its Log Analytics workspace by resource ID. Confirm final ingestion, record the last delivery and preserve the audit table before retiring dedicated ingestion rules and endpoints.
+   - If the audit sink was off, record that fact. Retirement can proceed without a workspace. Preserve any earlier audit records and separately configured diagnostic logs under the retention policy.
+4. Remove dedicated role assignments and access policies, including grants outside the resource group. Remove the Event Grid app role assignment, federated credentials and consent grants. Review outstanding user shares with each vault owner.
 5. If the group contains a retained workspace, archive or any shared resource, keep the group and remove only approved individual resources. Delete a dedicated group only after the records owner has authorised disposal of everything inside it. Record the config vault's soft-delete and purge-protection deadline.
 6. Remove the dedicated service principal and app registration. Complete the remaining external checks in the retirement inventory.
 
