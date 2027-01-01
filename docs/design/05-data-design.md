@@ -80,12 +80,14 @@ Typed secrets use the content type `application/vnd.keyring.<type>+json;v=1` (`l
 
 ## Keyring's audit event
 
-Every audited request writes one `AuditEvent` (`src/audit/mod.rs`), schema version 1, to standard output and, with the sink on, to `KeyringAudit_CL`. Fields with no value are left out. Appendix B lists every action and reason code.
+Every audited request writes one `AuditEvent` (`src/audit/mod.rs`), schema version 1, to standard output and, with the sink on, to `KeyringAudit_CL`. Fields with no value are left out. Appendix B lists every action and reason code. [Reduced records](../deploy.md#audit-sink) omit personal IDs, names and free text from both destinations.
 
 | Field | Holds |
 |---|---|
 | `kind`, `schema_version` | `audit`, `1` |
-| `time`, `event_id` | UTC with milliseconds; a random UUID |
+| `time`, `event_id` | UTC with milliseconds and a random UUID |
+| `event_sequence`, `correlation_id` | Creation order in this process and the request number, or event ID for independent events |
+| `actor_kind`, `audit_target` | User, service or unknown and a route pattern, policy snapshot or action code |
 | `action`, `outcome`, `reason_code` | What was done; `success`, `denied` (Azure 401 or 403, a role request that PIM turned down, or Entra ID refusing the sign-in or a token), `refused` (Keyring's own check) or `failed`; Azure's error code or Keyring's reason, never Azure's message |
 | `actor_oid`, `actor_tid`, `actor_upn` | From the verified ID token |
 | `session_ref` | An HMAC of the session ID with a key derived from `SESSION_SECRET` |
@@ -113,6 +115,8 @@ Adding an optional field, left out when not set, keeps the version, so a query o
 | `TimeGenerated` | datetime | `time` | `ItemName` | string | `item_name` |
 | `EventId` | string | `event_id` | `ItemVersion` | string | `item_version` |
 | `SchemaVersion` | int | `schema_version` | `KvRequestId` | string | `kv_request_id` |
+| `EventSequence` | long | `event_sequence` | `CorrelationId` | string | `correlation_id` |
+| `ActorKind` | string | `actor_kind` | `AuditTarget` | string | `audit_target` |
 | `Action` | string | `action` | `Reason` | string | `reason` |
 | `Outcome` | string | `outcome` | `Ticket` | string | `ticket` |
 | `ReasonCode` | string | `reason_code` | `Role` | string | `role` |

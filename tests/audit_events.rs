@@ -21,10 +21,6 @@ use tracing_subscriber::layer::SubscriberExt;
 /// reason.
 const EXEMPT: &[(&str, &str)] = &[
     (
-        "/vaults/select",
-        "chooses the vault for the session; nothing in Key Vault",
-    ),
-    (
         "/generator",
         "makes a random value in memory; nothing in Key Vault",
     ),
@@ -258,11 +254,20 @@ const SCHEMA_V1_ADDED: &[&str] = &[
     "share_until",
 ];
 
+/// Additional context on all new rows. Old rows need not have these columns.
+const CONTEXT: &[&str] = &[
+    "actor_kind",
+    "audit_target",
+    "correlation_id",
+    "event_sequence",
+];
+
 /// Every field a version 1 event can have, sorted.
 fn schema_v1_all() -> Vec<&'static str> {
     let mut all: Vec<&str> = SCHEMA_V1_FIELDS
         .iter()
         .chain(SCHEMA_V1_ADDED)
+        .chain(CONTEXT)
         .copied()
         .collect();
     all.sort_unstable();
@@ -282,13 +287,13 @@ fn schema_problems(keys: &[&str]) -> Vec<String> {
         }
     }
     for k in keys {
-        if !SCHEMA_V1_FIELDS.contains(k) && !SCHEMA_V1_ADDED.contains(k) {
+        if !SCHEMA_V1_FIELDS.contains(k) && !SCHEMA_V1_ADDED.contains(k) && !CONTEXT.contains(k) {
             out.push(format!(
                 "field `{k}` is in neither list: add it to SCHEMA_V1_ADDED if it is optional, or bump the schema version"
             ));
         }
     }
-    for f in SCHEMA_V1_ADDED {
+    for f in SCHEMA_V1_ADDED.iter().chain(CONTEXT) {
         if !keys.contains(f) {
             out.push(format!(
                 "added field `{f}` is missing: set it in the golden event, or it was renamed or removed"
@@ -337,7 +342,7 @@ fn schema_lists_are_sound() {
     // Every added field's column is read with `column_ifexists`, never
     // directly, in the Sentinel parser.
     let parser = include_str!("../infra/sentinel/parsers/vimAuditEventKeyring.kql");
-    for f in SCHEMA_V1_ADDED {
+    for f in SCHEMA_V1_ADDED.iter().chain(CONTEXT) {
         let col = keyring::audit::sink::COLUMNS
             .iter()
             .find(|c| c.field == *f)
@@ -543,7 +548,11 @@ async fn audited_routes_write_exactly_one_event() {
             keys,
             [
                 "action",
+                "actor_kind",
+                "audit_target",
+                "correlation_id",
                 "event_id",
+                "event_sequence",
                 "instance",
                 "keyring_version",
                 "kind",
@@ -609,11 +618,17 @@ async fn audited_routes_write_exactly_one_event() {
             "{path} reached Key Vault"
         );
     }
-    // And exempt routes write none.
+    // Successful previews write nothing. Refused forms still leave one event.
     for (path, _) in EXEMPT {
         let path = concrete(path).replace("{*rest}", "x");
-        let _ = post(&w, &path, &w.csrf, &[], &[SAME_SITE]).await;
-        assert_eq!(capture.take_events(), Vec::<Value>::new(), "{path}");
+        let status = post(&w, &path, &w.csrf, &[], &[SAME_SITE]).await;
+        if status.is_client_error() {
+            let refusal = capture.one_event(&path);
+            assert_eq!(refusal["action"], "request.refused");
+            assert_eq!(refusal["outcome"], "refused");
+        } else {
+            assert_eq!(capture.take_events(), Vec::<Value>::new(), "{path}");
+        }
     }
 
     // --- A successful reveal ---------------------------------------------

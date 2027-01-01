@@ -142,7 +142,10 @@ define_actions! {
     SessionSignInFailed => ("session.sign_in_failed", "Sign in (refused)"),
     SessionSignOut => ("session.sign_out", "Sign out"),
     SessionExpired => ("session.expired", "Session timeout"),
-    RequestRefused => ("request.refused", "Unrecognised request"),
+    RequestRefused => ("request.refused", "Request refused"),
+    ExportCsv => ("export.csv", "Download CSV"),
+    VaultSelect => ("settings.vault.set", "Select a vault"),
+    SettingsApplied => ("settings.applied", "Apply installation settings"),
     NotifySent => ("notify.sent", "Send email"),
     NotifyFailed => ("notify.failed", "Send email (not sent)"),
     NotifyWebhook => ("notify.webhook", "Event Grid delivery"),
@@ -196,6 +199,9 @@ impl Action {
             | Self::SessionSignInFailed
             | Self::SessionSignOut
             | Self::SessionExpired
+            | Self::ExportCsv
+            | Self::VaultSelect
+            | Self::SettingsApplied
             | Self::RequestRefused
             | Self::NotifySent
             | Self::NotifyFailed
@@ -284,6 +290,10 @@ pub struct AuditEvent {
     /// UTC, RFC 3339 with milliseconds.
     pub time: String,
     pub event_id: String,
+    /// Creation order within this process. Retries reuse the original row.
+    pub sequence: u64,
+    /// A route pattern or a snapshot of allowlisted installation settings.
+    pub target: Option<String>,
     pub action: Action,
     pub outcome: Outcome,
     /// Azure's error code or a [`Refusal`]. Never Azure's message.
@@ -340,9 +350,7 @@ pub struct AuditEvent {
     /// How the share was made: `pim` (Azure removes it at the end date) or
     /// `plain` (a role assignment that stays until removed).
     pub share_path: Option<&'static str>,
-    /// Which request this is an event of: one can have many, as a bulk change
-    /// or an import does. For the observers in this process only, and never
-    /// written.
+    /// All events of one request share this process-local correlation number.
     pub request: Option<u64>,
 }
 
@@ -352,6 +360,11 @@ impl AuditEvent {
         Self {
             time: rfc3339_millis(SystemTime::now()),
             event_id: new_uuid(),
+            sequence: {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
+            target: None,
             action,
             outcome,
             reason_code: None,
@@ -385,6 +398,26 @@ impl AuditEvent {
         }
     }
 
+    pub fn actor_kind(&self) -> &'static str {
+        match self.action {
+            Action::SettingsApplied | Action::NotifySent | Action::NotifyFailed => "service",
+            Action::NotifyWebhook if self.outcome == Outcome::Success => "service",
+            _ if self.actor_oid.is_some() || self.session_ref.is_some() => "user",
+            _ => "unknown",
+        }
+    }
+
+    pub fn correlation_id(&self) -> String {
+        self.request
+            .map_or_else(|| self.event_id.clone(), |n| n.to_string())
+    }
+
+    pub fn target(&self) -> &str {
+        self.target
+            .as_deref()
+            .unwrap_or_else(|| self.action.as_str())
+    }
+
     /// Name the person and session.
     pub fn by(mut self, session: &Session) -> Self {
         let id = &session.user.subject;
@@ -403,8 +436,35 @@ pub fn from_this_browser(mut ev: AuditEvent) -> AuditEvent {
         let d = lock(d);
         ev.client_ip.clone_from(&d.ctx.client_ip);
         ev.user_agent.clone_from(&d.ctx.user_agent);
+        ev.request = d.ctx.request;
     });
     ev
+}
+
+/// Deployment inputs are immutable. Record effective policy on each start,
+/// without claiming a change or guessing which administrator made it.
+pub fn settings_applied(state: &AppState) {
+    let c = &state.config;
+    let mut event = AuditEvent::new(Action::SettingsApplied, Outcome::Success);
+    event.target = Some(format!(
+        "idle_minutes={} max_minutes={} audit_sink={} audit_required={} audit_minimise={} purge={} sharing={} owner_required={} step_up={} trusted_proxy_hops={} reason={:?} ticket_required={} password_policy={} share_max_days={} notify={}",
+        c.session_idle.as_secs() / 60,
+        c.session_max.as_secs() / 60,
+        c.audit_sink.is_some(),
+        c.audit_required,
+        c.audit_sink.as_ref().is_some_and(|s| s.minimise),
+        c.allow_purge,
+        c.sharing,
+        c.require_owner,
+        c.step_up.is_on(),
+        c.trusted_proxy_hops,
+        c.reason.require,
+        c.reason.ticket.is_some(),
+        c.password_policy.is_on(),
+        c.share_max_days,
+        c.notify.is_some(),
+    ));
+    record(event, state.audit_sink.as_deref());
 }
 
 /// The Keyring build, written on every event.
@@ -493,6 +553,8 @@ fn record_with(
     observer: Option<&dyn Observe>,
     facts: &Facts<'_>,
 ) {
+    // Retain the original event for internal observers (e.g. notification logic).
+    let detailed = !sink.is_some_and(|s| s.minimise);
     // Fields from Keyring or checked on the way in are written as they are.
     // The user agent, UPN, reason and ticket are written as plain strings,
     // which the text format quotes and escapes and JSON escapes, so a
@@ -504,39 +566,43 @@ fn record_with(
         schema_version = SCHEMA_VERSION,
         time = tracing::field::display(&ev.time),
         event_id = tracing::field::display(&ev.event_id),
+        event_sequence = ev.sequence,
+        actor_kind = ev.actor_kind(),
+        correlation_id = tracing::field::display(ev.correlation_id()),
+        audit_target = tracing::field::display(ev.target()),
         action = tracing::field::display(ev.action.as_str()),
         outcome = tracing::field::display(ev.outcome.as_str()),
         reason_code = opt(&ev.reason_code),
-        actor_oid = opt(&ev.actor_oid),
+        actor_oid = opt(&ev.actor_oid).filter(|_| detailed),
         actor_tid = opt(&ev.actor_tid),
-        actor_upn = ev.actor_upn.as_deref(),
+        actor_upn = ev.actor_upn.as_deref().filter(|_| detailed),
         session_ref = opt(&ev.session_ref),
         client_ip = opt(&ev.client_ip),
-        vault = opt(&ev.vault),
+        vault = opt(&ev.vault).filter(|_| detailed),
         item_kind = ev.item_kind.map(tracing::field::display),
-        item_name = opt(&ev.item_name),
-        item_version = opt(&ev.item_version),
+        item_name = opt(&ev.item_name).filter(|_| detailed),
+        item_version = opt(&ev.item_version).filter(|_| detailed),
         kv_request_id = opt(&ev.kv_request_id),
-        role = opt(&ev.role),
-        role_scope = opt(&ev.role_scope),
-        role_duration = opt(&ev.role_duration),
+        role = opt(&ev.role).filter(|_| detailed),
+        role_scope = opt(&ev.role_scope).filter(|_| detailed),
+        role_duration = opt(&ev.role_duration).filter(|_| detailed),
         notify_type = ev.notify_type.map(tracing::field::display),
         notify_recipient_count = ev.notify_recipient_count,
-        notify_recipients = opt(&ev.notify_recipients),
+        notify_recipients = opt(&ev.notify_recipients).filter(|_| detailed),
         notify_event_count = ev.notify_event_count,
         reveal_limit_from = ev.reveal_limit_from.map(tracing::field::display),
         reveal_limit_to = ev.reveal_limit_to.map(tracing::field::display),
-        share_principal_id = opt(&ev.share_principal_id),
+        share_principal_id = opt(&ev.share_principal_id).filter(|_| detailed),
         share_principal_type = ev.share_principal_type.map(tracing::field::display),
-        share_until = opt(&ev.share_until),
+        share_until = opt(&ev.share_until).filter(|_| detailed),
         share_path = ev.share_path.map(tracing::field::display),
         keyring_version = tracing::field::display(KEYRING_VERSION),
         instance = tracing::field::display(instance()),
         // Last, so in the text format nothing the browser or a person sent
         // can come before a real field.
-        user_agent = ev.user_agent.as_deref(),
-        ticket = ev.ticket.as_deref(),
-        reason = ev.reason.as_deref(),
+        user_agent = ev.user_agent.as_deref().filter(|_| detailed),
+        ticket = ev.ticket.as_deref().filter(|_| detailed),
+        reason = ev.reason.as_deref().filter(|_| detailed),
         "audit"
     );
     if let Some(slot) = reservation {
@@ -569,6 +635,7 @@ struct DraftContext {
     vault: Option<String>,
     reason: Option<String>,
     ticket: Option<String>,
+    route: Option<axum::extract::MatchedPath>,
     /// See [`AuditEvent::request`].
     request: Option<u64>,
     /// Watches the request's events, when the health watcher is on.
@@ -1133,8 +1200,18 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
+    // Only router-defined patterns may reach the event, never the URI or query.
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .cloned();
+    let get = req.method() == axum::http::Method::GET;
+    let csv = get && route.as_ref().is_some_and(|r| r.as_str().ends_with(".csv"));
+    let webhook = req.uri().path() == crate::notify::expiry::HOOK_PATH;
     let draft = Draft {
+        action: csv.then_some(Action::ExportCsv),
         ctx: DraftContext {
+            route,
             client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
                 .map(|ip| ip.to_string()),
             user_agent: user_agent(req.headers()),
@@ -1153,6 +1230,28 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let res = CTX.scope(draft.clone(), next.run(req)).await;
     pending.done = true;
     let mut d = std::mem::take(&mut *lock(&draft));
+    // A redirect to a page or a rendered error is not a download.
+    if d.action == Some(Action::ExportCsv)
+        && (res.status().is_success() || res.status().is_redirection())
+        && !res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .is_some_and(|v| v.as_bytes().starts_with(b"text/csv"))
+    {
+        d.outcome
+            .get_or_insert((Outcome::Refused, Refusal::InvalidRequest.as_str().into()));
+    }
+    // Keep the webhook's own cap on bad tokens. A business action already
+    // identifies its own refusal, so never emit a second event for it.
+    if !webhook
+        && d.action.is_none()
+        && (matches!(
+            res.status().as_u16(),
+            400 | 401 | 403 | 405 | 413 | 415 | 422 | 429
+        ) || matches!(d.outcome, Some((Outcome::Refused, _))))
+    {
+        d.action = Some(Action::RequestRefused);
+    }
     let observer = d.ctx.observer.take();
     let session = d.session.take();
     let watched = d.watched.take();
@@ -1280,6 +1379,7 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
     ev.share_until = d.share_until;
     ev.share_path = d.share_path;
     ev.request = d.ctx.request;
+    ev.target = d.ctx.route.map(|p| p.as_str().to_owned());
     Some(ev)
 }
 

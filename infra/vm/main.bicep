@@ -194,6 +194,9 @@ param auditTotalRetentionInDays int = auditRetentionInDays
 @description('Refuse to show, copy or share a secret or download a private key while the audit sink is degraded. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
+@description('Omit personal identifiers, names and free text from the HTTPS audit stream. Needs auditWorkspaceId.')
+param auditMinimise bool = false
+
 @description('ACS email domain: AzureManaged, a custom domain, or empty to disable email.')
 param notifyDomain string = ''
 
@@ -246,7 +249,7 @@ var useAuditSink = !empty(auditWorkspaceId)
 var proxyCheck = contains(allowedProxySourcePrefix, '/') && !contains(allowedProxySourcePrefix, ':') && !contains(allowedProxySourcePrefix, ',') && parseCidr(allowedProxySourcePrefix).cidr >= 16 ? 'ok' : fail('allowedProxySourcePrefix must be your reverse proxy\'s own IPv4 range, /16 or narrower (such as 10.0.1.0/24), not a service tag like VirtualNetwork.')
 var confidentialSize = startsWith(toLower(vmSize), 'standard_dc') || startsWith(toLower(vmSize), 'standard_ec')
 var sizeCheck = confidentialSize == (securityType == 'ConfidentialVM') ? 'ok' : fail('vmSize ${vmSize} can\'t run securityType ${securityType}. ConfidentialVM needs a DC or EC size (such as Standard_DC2as_v5), and TrustedLaunch any other (such as Standard_D2as_v5).')
-var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
+var auditCheck = useAuditSink || (!auditRequired && !auditMinimise) ? 'ok' : fail('auditRequired needs auditWorkspaceId. So does auditMinimise.')
 var archiveCheck = auditTotalRetentionInDays >= auditRetentionInDays && (auditTotalRetentionInDays <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], auditTotalRetentionInDays)) ? 'ok' : fail('auditTotalRetentionInDays must be at least auditRetentionInDays, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383.')
 var reasonCheck = empty(reasonTicketPattern) || contains(['reveal', 'all'], requireReason) ? 'ok' : fail('reasonTicketPattern needs requireReason to be reveal or all.')
 var useNotify = !empty(notifyDomain)
@@ -346,6 +349,7 @@ var envLines = concat(
         'KEYRING_AUDIT_DCR_ID=${audit!.outputs.ruleImmutableId}'
         'KEYRING_AUDIT_STREAM=${audit!.outputs.streamName}'
         'KEYRING_AUDIT_REQUIRED=${auditRequired ? 'true' : 'false'}'
+        'KEYRING_AUDIT_MINIMISE=${auditMinimise ? 'true' : 'false'}'
         'KEYRING_AUDIT_WORKSPACE_ID=${auditWorkspaceId}'
       ]
     : [],

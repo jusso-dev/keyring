@@ -42,12 +42,14 @@ To give a Security Operations Centre (SOC) high-value, low-noise telemetry witho
 
 ### Recommended SOC logging configuration
 
+The table assumes full audit records. Where policy forbids storing names or free text, use [reduced records](../deploy.md#audit-sink) and review rules that depend on those fields. On **Status**, check the latest acceptance time, the backlog and known losses per replica. After restart the previous counts are unknown. Confirm indexing separately in Log Analytics.
+
 | Setting | Production value | Why the SOC needs it |
 |---|---|---|
 | `KEYRING_LOG_FORMAT` | `json` | Machine-parseable JSON Lines on stdout for fallback forensics if the DCR is unreachable |
 | `KEYRING_LOG_LEVEL` | `info` | Captures every request summary and every audit event without noisy debug chatter; audit events still write at every level |
 | `KEYRING_TRUSTED_PROXY_HOPS` | Exact proxy hop count: `1` on App Service or Container Apps, `2` with Front Door or Application Gateway in front of either, `1` for a VM behind one | Preserves the true browser `ClientIp` in `KeyringAudit_CL` so `reveal-new-ip` and `app-attack` detections fire accurately |
-| `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM` | Configured via `infra/modules/audit-sink.bicep` | Streams all 47 audit actions directly into typed `KeyringAudit_CL` columns via Managed Identity |
+| `KEYRING_AUDIT_INGESTION_ENDPOINT`, `KEYRING_AUDIT_DCR_ID`, `KEYRING_AUDIT_STREAM` | Configured via `infra/modules/audit-sink.bicep` | Streams audit events directly into typed `KeyringAudit_CL` columns via Managed Identity |
 | `KEYRING_AUDIT_REQUIRED` | `true` | Fails closed on secret reveals, copies, shares, revokes, private key downloads, reveal-limit loosening and permanent deletes if the audit sink is degraded for more than 60 seconds |
 | `KEYRING_REQUIRE_REASON` | `reveal` (or `all` for strict change control) | Records free-text justification (`Reason`) and validated ticket (`Ticket`) on every sensitive audit row |
 | `KEYRING_REASON_TICKET_PATTERN` | Organisation regex (for example `^(CHG\|INC)[0-9]{6,8}$`) | Enables automated Sentinel correlation against ITSM change/incident records |

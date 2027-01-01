@@ -64,7 +64,7 @@ Not yet confirmed on a real tenant: the 90-day query on a busy vault, certificat
 
 ## What is recorded
 
-Nothing. The **Access review** page and its CSV, like **Access** and the audit reports, write no audit event of Keyring's own. Key Vault and Log Analytics may log the reads made as you.
+Normal page views write no audit event. Downloading the review CSV writes `export.csv`. Key Vault and Log Analytics may log the reads made as you.
 
 ## Troubleshooting
 

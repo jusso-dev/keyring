@@ -80,6 +80,10 @@ var streamColumns = [
   { name: 'WriterIdentityClientId', type: 'string' }
   { name: 'KeyringInstance', type: 'string' }
   { name: 'KeyringVersion', type: 'string' }
+  { name: 'EventSequence', type: 'long' }
+  { name: 'CorrelationId', type: 'string' }
+  { name: 'ActorKind', type: 'string' }
+  { name: 'AuditTarget', type: 'string' }
 ]
 var tableColumns = concat(
   [{ name: 'TimeGenerated', type: 'datetime' }],

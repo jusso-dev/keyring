@@ -25,6 +25,7 @@ param expiryWarnDays = 0
 param auditWorkspaceId = ''
 param auditRetentionInDays = 365
 param auditRequired = false
+param auditMinimise = false // true for the reduced HTTPS stream with a workspace
 param notifyDomain = ''
 param notifyTypes = ''
 param notifyAdmins = ''

@@ -54,7 +54,7 @@ Two different logs come up in these walkthroughs:
 - Key Vault's audit log is what Key Vault writes for every call it receives, from Keyring or anything else, when the vault sends its logs to a Log Analytics workspace. The **Audit** page and **Who used it** read it as you.
 - Keyring's own audit events are what Keyring writes for each thing you do through it, including what it refused before asking Key Vault. They go to Keyring's own log and, when set up, to a table in Log Analytics that the **Keyring activity** view reads.
 
-Each walkthrough names the Keyring audit actions its steps write, such as `secret.reveal`. Pages that only read names and properties (lists, search, expiry, vault health, Defender alerts, the audit pages) write no audit event.
+Each walkthrough names the Keyring audit actions its steps write, such as `secret.reveal`. Normal page views leave a request line. Downloading CSV from the server writes `export.csv`. A refusal can also write an audit event.
 
 ## The walkthroughs
 

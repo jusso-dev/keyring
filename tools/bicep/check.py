@@ -78,6 +78,7 @@ SHARED: list[tuple[Params, str]] = [
     ({"name": "kr"}, "is too short to assign"),
     ({"name": "keyring-for-everyone"}, "is too long to assign"),
     ({"auditRequired": True}, "auditRequired needs"),
+    ({"auditMinimise": True}, "auditRequired needs"),
     ({"reasonTicketPattern": "INC[0-9]{7}"}, "reasonTicketPattern needs"),
     ({"auditTotalRetentionInDays": 364}, "auditTotalRetentionInDays must be"),
     ({"auditTotalRetentionInDays": 2555}, "auditTotalRetentionInDays must be"),

@@ -296,6 +296,8 @@ Confirmed on a real tenant (29-12-2026): sign-in with a new deployment using `us
 
 **Before you start.** The workspace's resource ID. It can be in any resource group or subscription you can deploy to.
 
+Upgrade the table and data collection rule before updating the app. Decide which fields the workspace may retain. [Reduced audit records](../deploy.md#audit-sink) omit personal identifiers and names from new audit events. They disable the per-vault Keyring activity view and affect Sentinel rules. With reduced records, skip step 3 and verify the reveal by time, session reference and action.
+
 **Steps.**
 
 1. Set `auditWorkspaceId` to the workspace's resource ID in your parameters. Optionally set `auditRetentionInDays`, `auditTotalRetentionInDays` and `auditRequired`. For an archive, set `auditTotalRetentionInDays` here and never by hand on the table: each deployment writes it, and Azure deletes what is past a lower number.
@@ -308,17 +310,19 @@ Confirmed on a real tenant (29-12-2026): sign-in with a new deployment using `us
 
 **Verification.**
 
+- On **Status**, check that **Last confirmed delivery** advances and **Waiting for confirmation** falls. Check each replica. Investigate any **Lost since start** against the console audit log. Earlier losses are unknown after restart.
 - `/healthz/audit` shows `status=ok`, with `sent` rising.
+- Compare `AuditTarget` on successive `settings.applied` events with the approved deployment record. Each startup writes a snapshot, even when unchanged. Use deployment history to identify the operator.
 - Within a few minutes:
 
   ```kusto
   KeyringAudit_CL
   | where TimeGenerated > ago(1h) and Action == "secret.reveal"
-  | project TimeGenerated, ActorUpn, ActorObjectId, Vault, ItemName, Outcome, WriterIdentityClientId
+  | project TimeGenerated, SessionRef, ActorUpn, ActorObjectId, Vault, ItemName, Outcome, WriterIdentityClientId
   ```
 
-  shows your reveal, naming you, with `WriterIdentityClientId` naming Keyring's managed identity.
-- The vault's audit page in Keyring has **Keyring activity**, showing the reveal.
+  shows your reveal with `WriterIdentityClientId` naming Keyring's managed identity. Full records also name you.
+- With full records, the vault's audit page in Keyring has **Keyring activity**, showing the reveal.
 
 Confirmed on a real tenant (29-12-2026): rows arriving in `KeyringAudit_CL`, the `Direct` data collection rule with no separate data collection endpoint, and the **Keyring activity** UI view. Not yet confirmed on a real tenant: degraded state on a lost role and `KEYRING_AUDIT_REQUIRED=true` blocking while degraded (see the checklist's "Deployment" section).
 

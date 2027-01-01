@@ -140,6 +140,7 @@ async fn told_to_stop_it_sends_its_last_events_and_ends_well() {
     settings.retain(|(k, _)| *k != "ENTRA_CLIENT_SECRET");
     settings.extend(sink_settings(&ingest, &identity));
     settings.push(("KEYRING_LOG_FORMAT", "json".into()));
+    settings.push(("KEYRING_AUDIT_MINIMISE", "true".into()));
     settings.push(("KEYRING_ALOW_PURGE", "true".into()));
     let mut keyring = Running::start(&settings);
     let at = keyring.address();
@@ -149,7 +150,7 @@ async fn told_to_stop_it_sends_its_last_events_and_ends_well() {
     let home = ask(at, "GET / HTTP/1.1\r\n");
     assert!(home.starts_with("HTTP/1.1 303 "), "{home}");
     // From nowhere it knows, so this is refused, and that is an event.
-    let delete = "POST /v/kv-test/secrets/db/delete HTTP/1.1\r\nContent-Length: 0\r\n";
+    let delete = "POST /v/kv-test/secrets/db/delete HTTP/1.1\r\nUser-Agent: private-agent\r\nContent-Length: 0\r\n";
     let refused = ask(at, delete);
     assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
 
@@ -159,8 +160,19 @@ async fn told_to_stop_it_sends_its_last_events_and_ends_well() {
     let (code, log, said) = keyring.end();
     assert_eq!((code, said.as_str()), (Some(0), ""), "{log}");
     let sent = ingest.state.rows();
-    assert_eq!(sent.len(), 1, "{log}");
-    assert_eq!(sent[0]["Action"], "request.refused");
+    assert_eq!(sent.len(), 2, "{log}");
+    assert_eq!(sent[0]["Action"], "settings.applied");
+    assert_eq!(sent[0]["ActorKind"], "service");
+    assert!(
+        sent[0]["AuditTarget"]
+            .as_str()
+            .unwrap()
+            .contains("idle_minutes=60 max_minutes=720")
+    );
+    assert_eq!(sent[1]["Action"], "request.refused");
+    assert!(sent[1].get("UserAgent").is_none());
+    assert!(!log.contains("private-agent"));
+    assert!(sent[1]["EventSequence"].as_u64() > sent[0]["EventSequence"].as_u64());
     assert!(ingest.state.violations().is_empty());
     // Every line is JSON, and the mistyped setting is named.
     for line in log.lines() {

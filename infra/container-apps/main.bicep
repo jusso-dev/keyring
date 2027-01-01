@@ -194,6 +194,9 @@ param auditTotalRetentionInDays int = auditRetentionInDays
 @description('Refuse to show, copy or share a secret or download a private key while the audit sink has been failing for over a minute. Needs auditWorkspaceId.')
 param auditRequired bool = false
 
+@description('Omit personal identifiers, names and free text from the HTTPS audit stream. Needs auditWorkspaceId.')
+param auditMinimise bool = false
+
 @description('Email for Keyring\'s notifications through Azure Communication Services: AzureManaged for an Azure-managed domain, or your own domain name (such as mail.example.com, whose SPF, DKIM and DMARC records you add yourself). Leave empty for no email. Makes the ACS resources in this resource group and gives Keyring\'s managed identity a two-action custom role on the one Communication Services resource. See docs/deploy.md, "Email".')
 param notifyDomain string = ''
 
@@ -261,7 +264,7 @@ var identityId = resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 
 // identity is also what the audit sink and email are sent with, so it is
 // named whenever any of them needs it.
 var useAuditSink = !empty(auditWorkspaceId)
-var auditCheck = useAuditSink || !auditRequired ? 'ok' : fail('auditRequired needs auditWorkspaceId.')
+var auditCheck = useAuditSink || (!auditRequired && !auditMinimise) ? 'ok' : fail('auditRequired needs auditWorkspaceId. So does auditMinimise.')
 var archiveCheck = auditTotalRetentionInDays >= auditRetentionInDays && (auditTotalRetentionInDays <= 730 || contains([1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383], auditTotalRetentionInDays)) ? 'ok' : fail('auditTotalRetentionInDays must be at least auditRetentionInDays, and up to 730 or one of 1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018, 4383.')
 var reasonCheck = empty(reasonTicketPattern) || contains(['reveal', 'all'], requireReason) ? 'ok' : fail('reasonTicketPattern needs requireReason to be reveal or all.')
 var secretExpiryCheck = empty(clientSecretExpires) || !useFederatedCredential ? 'ok' : fail('clientSecretExpires is only for a client secret. With useFederatedCredential there is none to expire.')
@@ -325,6 +328,7 @@ var auditSettings = useAuditSink
       { name: 'KEYRING_AUDIT_DCR_ID', value: audit!.outputs.ruleImmutableId }
       { name: 'KEYRING_AUDIT_STREAM', value: audit!.outputs.streamName }
       { name: 'KEYRING_AUDIT_REQUIRED', value: string(auditRequired) }
+      { name: 'KEYRING_AUDIT_MINIMISE', value: string(auditMinimise) }
       // Where the audit page's Keyring activity view reads the table, as
       // the signed-in person. The identity can't read it.
       { name: 'KEYRING_AUDIT_WORKSPACE_ID', value: auditWorkspaceId }

@@ -121,7 +121,7 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 
 ## What is recorded
 
-`role.activate` when you turn a role on (with the role, where, how long, and your reason and ticket), and `role.deactivate` when you turn it off. `access.request` when you send a request, with the role, the scope, your reason and ticket. A request over the hourly limit is `access.request` with `outcome` `refused` and `reason_code` `rate_limited`. The **Access** and **My access** pages write nothing.
+`role.activate` when you turn a role on (with the role, where, how long, and your reason and ticket), and `role.deactivate` when you turn it off. `access.request` when you send a request, with the role, the scope, your reason and ticket. A request over the hourly limit is `access.request` with `outcome` `refused` and `reason_code` `rate_limited`. Normal visits to **Access** and **My access** write no event. Downloading the access CSV writes `export.csv`.
 
 ## Troubleshooting
 

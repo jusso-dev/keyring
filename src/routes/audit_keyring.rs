@@ -274,7 +274,7 @@ pub(super) async fn page(
 ) -> PageResult {
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Audit, &vault)?;
     // Without the setting there is no such view.
-    let Some(workspace) = state.config.audit_workspace_id.clone() else {
+    let Some(workspace) = state.config.activity_workspace() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
     let mut page = empty_page(shell, &vault, &filter);
@@ -285,7 +285,7 @@ pub(super) async fn page(
             return Ok((StatusCode::UNPROCESSABLE_ENTITY, render(&page)).into_response());
         }
     };
-    match load(&state, &session, &workspace, &q).await {
+    match load(&state, &session, workspace, &q).await {
         Ok(Some(read)) => {
             page.capped = read.rows.events.len() >= MAX_ROWS as usize;
             if let Some(older) = super::audit::older_than(&read.rows.events, |e| &e.time) {
@@ -312,7 +312,7 @@ pub(super) async fn csv(
 ) -> PageResult {
     const COLUMNS: usize = 12;
     let (vault, shell) = vault_ctx::path_vault(&session, shell, Section::Audit, &vault)?;
-    let Some(workspace) = state.config.audit_workspace_id.clone() else {
+    let Some(workspace) = state.config.activity_workspace() else {
         return Err(PageError::new(shell, Problem::not_found()).into());
     };
     let q = match build_query(&vault, &filter) {
@@ -326,7 +326,7 @@ pub(super) async fn csv(
             return Err(PageError::new(shell, problem).into());
         }
     };
-    let read = match load(&state, &session, &workspace, &q).await {
+    let read = match load(&state, &session, workspace, &q).await {
         Ok(Some(read)) => read,
         // The page says why there is nothing to save.
         Ok(None) => {

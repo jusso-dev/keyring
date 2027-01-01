@@ -44,6 +44,10 @@ locals {
     { name = "WriterIdentityClientId", type = "string" },
     { name = "KeyringInstance", type = "string" },
     { name = "KeyringVersion", type = "string" },
+    { name = "EventSequence", type = "long" },
+    { name = "CorrelationId", type = "string" },
+    { name = "ActorKind", type = "string" },
+    { name = "AuditTarget", type = "string" },
   ]
   # /subscriptions/<id>/resourceGroups/<name>, from the workspace's own ID.
   resource_group_id = var.workspace_resource_group_id != "" ? var.workspace_resource_group_id : join("/", slice(split("/", var.workspace_id), 0, 5))

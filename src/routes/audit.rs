@@ -620,7 +620,7 @@ fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter)
         up_to_now: true,
         capped: false,
         errors: FieldErrors::new(),
-        keyring_activity: state.config.audit_workspace_id.is_some(),
+        keyring_activity: state.config.activity_workspace().is_some(),
     }
 }
 

@@ -250,13 +250,15 @@ async fn every_change_goes_through_when_its_rules_are_met() {
             for full in [false, true] {
                 w.kv.state.put_back(&stock);
                 let page = w.page(&path).await.1;
+                let mut form = form_that_works(&w, &path, full).await;
                 let sent = if mix.audited() {
-                    // Setting up deleted a certificate and a key.
+                    // Setup deleted a certificate and key. Both page reads
+                    // can also log a refusal (e.g. when purge is disabled).
+                    // Drain them before measuring the POST on its own.
                     events(&w, &ingest, 0, 2).await.len()
                 } else {
                     0
                 };
-                let mut form = form_that_works(&w, &path, full).await;
                 // Keyring keeps the name of a certificate it asked for.
                 for (k, v) in &mut form {
                     if *k == "name" {

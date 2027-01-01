@@ -108,9 +108,9 @@ pub async fn require_session(
     // HEAD too: link previewers and uptime probes send it, and it is no
     // more a form post than GET is.
     let is_get = matches!(*req.method(), Method::GET | Method::HEAD);
-    if !is_get {
-        // A form post with no session. Refused before routing, so the
-        // action isn't known yet.
+    if !is_get || id.is_some() || req.uri().path() != "/" {
+        // A first visit to the home page is the normal way to sign in.
+        // Otherwise a protected route refused this request before dispatch.
         crate::audit::set_action(crate::audit::Action::RequestRefused);
         crate::audit::refuse(crate::audit::Refusal::NoSession);
     }

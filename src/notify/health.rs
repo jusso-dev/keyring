@@ -811,6 +811,8 @@ mod tests {
         SinkHealth {
             degraded,
             queued: 0,
+            in_flight: 0,
+            last_confirmed: None,
             sent: 0,
             dropped_queue_full: dropped,
             dropped_rejected: 0,

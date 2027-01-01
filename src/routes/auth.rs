@@ -453,13 +453,36 @@ pub(super) async fn keepalive(
 #[template(path = "auth/status.html")]
 struct StatusPage {
     shell: Shell,
+    delivery: Option<Delivery>,
     idle: u64,
     maximum: u64,
 }
 
+struct Delivery {
+    last: String,
+    waiting: usize,
+    lost: u64,
+    degraded: bool,
+    reduced: bool,
+}
+
 pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Response {
+    let delivery = state.audit_sink.as_ref().map(|sink| {
+        let h = sink.health();
+        Delivery {
+            last: h
+                .last_confirmed
+                .map(crate::audit::rfc3339_millis)
+                .unwrap_or_else(|| "Unknown".into()),
+            waiting: h.queued + h.in_flight,
+            lost: h.dropped_queue_full + h.dropped_rejected + h.dropped_at_shutdown,
+            degraded: h.degraded,
+            reduced: state.config.audit_sink.as_ref().is_some_and(|s| s.minimise),
+        }
+    });
     render(&StatusPage {
         shell,
+        delivery,
         idle: state.config.session_idle.as_secs() / 60,
         maximum: state.config.session_max.as_secs() / 60,
     })

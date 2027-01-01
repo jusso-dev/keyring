@@ -27,7 +27,11 @@ pub(crate) async fn events(
     for _ in 0..4_000 {
         let health = sink.health();
         let arrived = ingest.state.rows().len();
-        if health.queued == 0 && health.sent as usize == arrived && arrived >= skip + at_least {
+        if health.queued == 0
+            && health.in_flight == 0
+            && health.sent as usize == arrived
+            && arrived >= skip + at_least
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

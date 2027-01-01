@@ -349,6 +349,12 @@ variable "audit_total_retention_in_days" {
   }
 }
 
+variable "audit_minimise" {
+  type        = bool
+  default     = false
+  description = "Omit personal identifiers, names and free text from the HTTPS audit stream."
+}
+
 variable "audit_required" {
   type        = bool
   default     = false

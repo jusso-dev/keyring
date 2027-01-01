@@ -133,6 +133,14 @@ run "audit_required_needs_a_workspace" {
   expect_failures = [azurerm_linux_virtual_machine.this]
 }
 
+run "audit_minimise_needs_a_workspace" {
+  command = plan
+  variables {
+    audit_minimise = true
+  }
+  expect_failures = [azurerm_linux_virtual_machine.this]
+}
+
 run "notify_settings_need_a_domain" {
   command = plan
   variables {

@@ -72,7 +72,7 @@ For JSON schema version 1, check coverage before using a zero.
 
 ## What is recorded
 
-Nothing. **Executive reports** and its downloads write no audit event. Key Vault may log the lists read as you.
+Downloading a CSV writes `export.csv`. Normal views and successful HTML and JSON downloads write no audit event. Key Vault may log the lists read as you.
 
 The report names your vaults and says what is wrong with them. Send it as you would any other security report.
 

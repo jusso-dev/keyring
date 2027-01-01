@@ -15,3 +15,6 @@ use_federated_credential    = true
 # New installs. Omit both on upgrade to keep 60 idle minutes and a 720-minute maximum.
 session_idle_minutes = 15
 session_max_minutes  = 720
+
+# With an audit workspace, reduce the HTTPS stream to exclude names and free text.
+# audit_minimise = true

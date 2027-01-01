@@ -165,6 +165,7 @@ pub struct AuditSinkSettings {
     pub dcr_id: String,
     /// The stream, `Custom-KeyringAudit_CL` unless set.
     pub stream: String,
+    pub minimise: bool,
     /// Batching, retry and failure timings. Always the defaults outside
     /// tests.
     pub tuning: crate::audit::sink::Tuning,
@@ -765,6 +766,14 @@ impl Config {
         ))
     }
 
+    /// A reduced stream has no vault column values. A vault filter on it
+    /// would claim an empty history even when there were recent actions.
+    pub fn activity_workspace(&self) -> Option<&str> {
+        self.audit_workspace_id
+            .as_deref()
+            .filter(|_| !self.audit_sink.as_ref().is_some_and(|s| s.minimise))
+    }
+
     /// The URL the audit sink posts to, if the sink is set.
     pub fn audit_ingestion_url(&self) -> Option<String> {
         let sink = self.audit_sink.as_ref()?;
@@ -879,8 +888,15 @@ fn audit_sink(
     let endpoint = get("KEYRING_AUDIT_INGESTION_ENDPOINT");
     let dcr_id = get("KEYRING_AUDIT_DCR_ID");
     let stream = get("KEYRING_AUDIT_STREAM");
+    let minimise = bool_var(get, "KEYRING_AUDIT_MINIMISE")?;
     let (endpoint, dcr_id) = match (endpoint, dcr_id) {
         (None, None) => {
+            if minimise {
+                return Err(ConfigError::Invalid {
+                    name: "KEYRING_AUDIT_MINIMISE",
+                    reason: "needs the audit sink".into(),
+                });
+            }
             if stream.is_some() {
                 return Err(ConfigError::Invalid {
                     name: "KEYRING_AUDIT_STREAM",
@@ -928,6 +944,7 @@ fn audit_sink(
         endpoint,
         dcr_id: dcr_id.to_ascii_lowercase(),
         stream,
+        minimise,
         tuning: crate::audit::sink::Tuning::default(),
     }))
 }
@@ -2207,7 +2224,21 @@ pub(crate) mod tests {
             )
         );
         assert!(!config.audit_required);
+        assert!(!sink.minimise);
         assert!(load(&new_identity_env()).unwrap().audit_sink.is_none());
+    }
+
+    #[test]
+    fn reduced_audit_records_need_an_ingestion_destination() {
+        let mut env = new_identity_env();
+        env.insert("KEYRING_AUDIT_MINIMISE", "true".into());
+        assert!(matches!(
+            load(&env),
+            Err(ConfigError::Invalid {
+                name: "KEYRING_AUDIT_MINIMISE",
+                ..
+            })
+        ));
     }
 
     #[test]

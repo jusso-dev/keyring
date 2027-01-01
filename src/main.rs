@@ -145,6 +145,7 @@ async fn main() -> ExitCode {
         "keyring listening"
     );
 
+    keyring::audit::settings_applied(&state);
     let stopping = state.stopping.clone();
     let app = keyring::app(state);
     let served = keyring::serve::serve(listener, app, async move {

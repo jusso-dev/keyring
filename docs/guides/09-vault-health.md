@@ -60,7 +60,7 @@ Nothing. Only settings, names and dates are read, never values.
 
 ## What is recorded
 
-Nothing for normal loads. A live refresh refused by the per-user refresh cap writes `request.refused` with `reason_code` `rate_limited`.
+Normal page loads write no event. Downloading the CSV writes `export.csv`. A live refresh refused by the per-user refresh cap writes `request.refused` with `reason_code` `rate_limited`.
 
 ## Troubleshooting
 

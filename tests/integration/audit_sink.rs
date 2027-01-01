@@ -238,12 +238,14 @@ async fn a_web_page_is_not_taken_for_an_answer() {
     r.ingest.state.script.lock().unwrap().extend([
         (support::ingestion::WEB_PAGE, None),
         (support::ingestion::WEB_PAGE, None),
+        (200, None),
+        (202, None),
     ]);
     r.sink.enqueue(&event(1));
     until("the row to arrive", || r.ingest.state.rows().len() == 1).await;
-    assert_eq!(*r.ingest.state.attempts.lock().unwrap(), 3);
+    assert_eq!(*r.ingest.state.attempts.lock().unwrap(), 5);
     until("it to be counted", || r.sink.health().sent == 1).await;
-    assert_eq!(r.sink.health().failed_attempts, 2);
+    assert_eq!(r.sink.health().failed_attempts, 4);
 }
 
 #[tokio::test]
@@ -1296,4 +1298,187 @@ async fn audit_required_refuses_loosening_and_purge_while_degraded() {
         4,
         "all 4 audit-unavailable refusals recorded"
     );
+}
+
+#[tokio::test]
+async fn agency_audit_exports_settings_and_refusals_have_no_personal_text() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let mut settings = sink_settings(&ingest, &identity);
+    settings.push(("KEYRING_AUDIT_MINIMISE", "true".into()));
+    settings.push(("KEYRING_AUDIT_WORKSPACE_ID", "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/law-sentinel".into()));
+    settings.push(("KEYRING_AUDIT_REQUIRED", "true".into()));
+    let w = sink_world_with(settings).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    assert!(w.state.config.activity_workspace().is_none());
+    assert!(w.page("/status").await.1.contains("Reduced audit records"));
+    w.kv.state.put("db-password", "never-retain-value");
+    let (session, csrf) = sign_in_as(&w, OID_A, "ana@example.com").await;
+    assert_eq!(reveal(&w, &session, &csrf).await, StatusCode::OK);
+    let res = w.post("/vaults/select", &[("name", "kv-test")]).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    for path in [
+        "/expiry.csv",
+        "/reports/executive/export?format=csv&client_name=private-label",
+    ] {
+        let res = get(&w.app, path, Some(&session)).await;
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/csv")
+        );
+    }
+    let res = get(&w.app, "/expiry.csv?name=private-label", None).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let res = w.get("/auth/keepalive").await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let res = w
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/auth/keepalive")
+                .header("cookie", &session)
+                .header("x-keyring-check", "private-proof")
+                .header("user-agent", "private-agent")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    let actions: Vec<_> = rows.iter().map(|r| r["Action"].as_str().unwrap()).collect();
+    assert_eq!(
+        actions,
+        [
+            "session.sign_in",
+            "secret.reveal",
+            "settings.vault.set",
+            "export.csv",
+            "export.csv",
+            "request.refused",
+            "request.refused"
+        ]
+    );
+    assert_eq!(rows[3]["AuditTarget"], "/expiry.csv");
+    assert_eq!(rows[4]["AuditTarget"], "/reports/executive/export");
+    assert_eq!(rows[5]["ReasonCode"], "no_session");
+    assert_eq!(rows[6]["Outcome"], "refused");
+    assert_eq!(rows[0]["SessionRef"], rows[1]["SessionRef"]);
+    assert!(rows[0]["SessionRef"].is_string());
+    assert_eq!(rows[0]["ActorKind"], "user");
+    assert_eq!(rows[5]["ActorKind"], "unknown");
+    for row in &rows {
+        assert!(row["EventSequence"].is_u64() && row["CorrelationId"].is_string());
+        assert!(row.get("ActorObjectId").is_none() && row.get("ActorUpn").is_none());
+    }
+    let text = serde_json::to_string(&rows).unwrap();
+    for forbidden in [
+        OID_A,
+        support::USER_OID,
+        "@example.com",
+        "never-retain-value",
+        "private-agent",
+        "private-proof",
+        "private-label",
+        "db-password",
+        &csrf,
+    ] {
+        assert!(!text.contains(forbidden));
+    }
+    assert!(ingest.state.violations().is_empty());
+}
+
+#[tokio::test]
+async fn agency_audit_status_tracks_retries_loss_acknowledgement_and_restart() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, false).await;
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    let status = || async { w.page("/status").await.1 };
+    assert!(
+        status()
+            .await
+            .contains("Last confirmed delivery</dt><dd>Unknown")
+    );
+    *ingest.state.always.lock().unwrap() = Some(503);
+    sink.enqueue(&event(1));
+    until("retrying", || sink.health().failed_attempts > 0).await;
+    let retry = status().await;
+    assert!(retry.contains("Waiting for confirmation</dt><dd>1"));
+    assert!(retry.contains("Lost since start</dt><dd>0"));
+    assert!(retry.contains("Last confirmed delivery</dt><dd>Unknown"));
+    *ingest.state.always.lock().unwrap() = Some(400);
+    until("dropped", || sink.health().dropped_rejected == 1).await;
+    assert!(status().await.contains("Lost since start</dt><dd>1"));
+    *ingest.state.always.lock().unwrap() = None;
+    sink.enqueue(&event(2));
+    until("accepted", || sink.health().sent == 1).await;
+    let sent = status().await;
+    assert!(sent.contains("Last confirmed delivery</dt><dd>20"));
+    assert!(sent.contains("Waiting for confirmation</dt><dd>0"));
+    assert!(sent.contains("Lost since start</dt><dd>1"));
+    sink.shutdown().await;
+    let fresh = sink_world(&ingest, &identity, false).await;
+    let html = fresh.page("/status").await.1;
+    assert!(html.contains("Last confirmed delivery</dt><dd>Unknown"));
+    assert!(html.contains("Earlier losses are unknown"));
+    assert!(
+        support::world()
+            .await
+            .page("/status")
+            .await
+            .1
+            .contains("Audit delivery is off")
+    );
+}
+
+#[tokio::test]
+async fn agency_audit_one_event_per_csv_route_and_none_for_head_or_json() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, false).await;
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-test", "sub-a", true)];
+    let mut expected = Vec::new();
+    for (pattern, get_route, _) in crate::route_sweep::routes() {
+        if get_route && pattern.ends_with(".csv") {
+            let res = w.get(&pattern.replace("{vault}", "kv-test")).await;
+            let download = res
+                .headers()
+                .get("content-type")
+                .is_some_and(|v| v.as_bytes().starts_with(b"text/csv"));
+            expected.push((pattern, download));
+        }
+    }
+    assert_eq!(expected.len(), 10);
+    for path in ["/expiry.csv", "/reports/executive/export?format=csv"] {
+        let head = w
+            .app
+            .clone()
+            .oneshot(
+                Request::head(path)
+                    .header("cookie", &w.cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(head.status().is_success());
+    }
+    assert!(
+        w.get("/reports/executive/export?format=json")
+            .await
+            .status()
+            .is_success()
+    );
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    assert_eq!(rows.len(), expected.len());
+    for (row, (route, download)) in rows.iter().zip(expected) {
+        assert_eq!(row["Action"], "export.csv", "{route}");
+        assert_eq!(row["AuditTarget"], route);
+        assert_eq!(row["Outcome"] == "success", download, "{route}");
+    }
 }

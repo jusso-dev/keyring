@@ -18,5 +18,18 @@
 </table>
 {% endcall %}
 <p>The first limit reached ends the session. Background checks do not count as activity.</p>
+<h2>Audit delivery</h2>
+{% if let Some(d) = delivery %}
+{% if d.reduced %}<p>Reduced audit records omit vault and item names. The per-vault Keyring activity view is unavailable.</p>{% endif %}
+{% if d.degraded || d.lost > 0 %}<p class="notice notice-warn"><strong>Needs action.</strong> Check the audit sender and reconcile missing events against the console log.</p>{% endif %}
+<dl>
+  <dt>Last confirmed delivery</dt><dd>{{ d.last }}</dd>
+  <dt>Waiting for confirmation</dt><dd>{{ d.waiting }}</dd>
+  <dt>Lost since start</dt><dd>{{ d.lost }}</dd>
+</dl>
+<p>Times are UTC. Confirmation means the ingestion service accepted a batch. Waiting includes retries. Counts cover this process only. Earlier losses are unknown after a restart.</p>
+{% else %}
+<p>Audit delivery is off. Keyring writes events to the console. Delivery time, backlog and losses at the destination are unknown.</p>
+{% endif %}
 <p><strong>Lock</strong> ends your Keyring session and discards pending work. Sign in again to continue. <strong>Sign out</strong> also asks Microsoft to sign you out.</p>
 {% endblock %}

@@ -88,7 +88,7 @@ When you open the form with a name, Keyring checks each readable vault's version
 
 ## What is recorded
 
-- Browsing **Environments** and downloading the CSV read only names and properties and write no audit event.
+- Browsing **Environments** reads names and properties. Downloading the CSV writes `export.csv`.
 - **Set across environments** writes one `secret.multi_env_set` event for the request (with `partly_written` or `none_written` if any environment was refused, failed or gave no clear answer) plus one `secret.create` or `secret.set` event per vault attempted, each carrying that vault's name, `kv_request_id`, version, reason and ticket. No secret values are ever logged.
 
 ## Troubleshooting

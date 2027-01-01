@@ -228,6 +228,7 @@ pub(super) async fn select(
     Form(form): Form<SelectForm>,
 ) -> Response {
     if !session.0.csrf_matches_any(&form.csrf) {
+        crate::audit::refuse(crate::audit::Refusal::Csrf);
         return PageError::new(shell, Problem::stale_form()).into_response();
     }
     let name = form.name.trim();
@@ -264,6 +265,7 @@ pub(super) async fn select(
         return PageError::new(shell, problem).into_response();
     };
     let name = vault.name;
+    crate::audit::note_vault(&name);
     // Kept with the name so the audit view doesn't need to look it up.
     session.0.select_vault_with_id(name.clone(), vault.id);
     let next = if form.return_to.is_empty() {

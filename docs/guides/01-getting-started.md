@@ -85,7 +85,9 @@ Everyone who uses Keyring.
 
 10. Select **Status** beside your name. Compare each effective limit with the recommendation. The first limit reached ends the session. Only the deployment administrator can change these settings.
 
-    ![Status compares the idle limit and total lifetime with the recommendations.](../images/guides/01-session-status.png)
+    Check **Audit delivery** on the same page. A timestamp means the ingestion service accepted a batch. Waiting includes retries. Losses cover this process since it started. After a restart, the previous delivery time and losses are unknown. Report a growing backlog or lost events to your administrator.
+
+    ![Status compares session limits and shows that audit delivery is off on this installation.](../images/guides/01-session-status.png)
 
 11. With JavaScript on, typing, pressing a button or scrolling with the wheel tells Keyring you're working. Background requests don't count. Before the idle limit, choose **Stay signed in** to keep working across tabs. When the total time is nearly up, save your work. You can only start a new session by signing in again.
 
@@ -115,7 +117,7 @@ Everyone who uses Keyring.
 
 ## What is recorded
 
-Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you lock or sign out and `session.expired` when a session runs out, or makes way for a newer one. Browsing, choosing a vault and searching write nothing.
+Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you lock or sign out and `session.expired` when a session runs out, or makes way for a newer one. Choosing a vault writes `settings.vault.set`. Browsing and searching normally write no audit event.
 
 ## Troubleshooting
 

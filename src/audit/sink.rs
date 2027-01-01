@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
 use tokio::sync::{Notify, watch};
@@ -156,11 +156,16 @@ pub const COLUMNS: &[Column] = &[
     col("WriterIdentityClientId", "string", WRITER),
     col("KeyringInstance", "string", "instance"),
     col("KeyringVersion", "string", "keyring_version"),
+    col("EventSequence", "long", "event_sequence"),
+    col("CorrelationId", "string", "correlation_id"),
+    col("ActorKind", "string", "actor_kind"),
+    col("AuditTarget", "string", "audit_target"),
 ];
 
 struct StreamRow<'a> {
     ev: &'a AuditEvent,
     writer: &'a str,
+    minimise: bool,
 }
 
 impl serde::Serialize for StreamRow<'_> {
@@ -180,33 +185,41 @@ impl serde::Serialize for StreamRow<'_> {
         m.serialize_entry("SchemaVersion", &SCHEMA_VERSION)?;
         m.serialize_entry("Action", ev.action.as_str())?;
         m.serialize_entry("Outcome", ev.outcome.as_str())?;
+        m.serialize_entry("EventSequence", &ev.sequence)?;
+        m.serialize_entry("CorrelationId", &ev.correlation_id())?;
+        m.serialize_entry("ActorKind", ev.actor_kind())?;
+        m.serialize_entry("AuditTarget", ev.target())?;
         opt!("ReasonCode", ev.reason_code.as_deref());
-        opt!("ActorObjectId", ev.actor_oid.as_deref());
         opt!("ActorTenantId", ev.actor_tid.as_deref());
-        opt!("ActorUpn", ev.actor_upn.as_deref());
         opt!("SessionRef", ev.session_ref.as_deref());
         opt!("ClientIp", ev.client_ip.as_deref());
-        opt!("UserAgent", ev.user_agent.as_deref());
-        opt!("Vault", ev.vault.as_deref());
         opt!("ItemKind", ev.item_kind);
-        opt!("ItemName", ev.item_name.as_deref());
-        opt!("ItemVersion", ev.item_version.as_deref());
         opt!("KvRequestId", ev.kv_request_id.as_deref());
-        opt!("Reason", ev.reason.as_deref());
-        opt!("Ticket", ev.ticket.as_deref());
-        opt!("Role", ev.role.as_deref());
-        opt!("RoleScope", ev.role_scope.as_deref());
-        opt!("RoleDuration", ev.role_duration.as_deref());
         opt!("NotifyType", ev.notify_type);
         opt!("NotifyRecipientCount", ev.notify_recipient_count);
-        opt!("NotifyRecipients", ev.notify_recipients.as_deref());
         opt!("NotifyEventCount", ev.notify_event_count);
         opt!("RevealLimitFrom", ev.reveal_limit_from);
         opt!("RevealLimitTo", ev.reveal_limit_to);
-        opt!("SharePrincipalId", ev.share_principal_id.as_deref());
         opt!("SharePrincipalType", ev.share_principal_type);
-        opt!("ShareUntil", ev.share_until.as_deref());
         opt!("SharePath", ev.share_path);
+        // No full personal identifiers, user input, names or file contents in the
+        // reduced stream. This also covers rows sent through a reserved slot.
+        if !self.minimise {
+            opt!("ActorObjectId", ev.actor_oid.as_deref());
+            opt!("ActorUpn", ev.actor_upn.as_deref());
+            opt!("UserAgent", ev.user_agent.as_deref());
+            opt!("Vault", ev.vault.as_deref());
+            opt!("ItemName", ev.item_name.as_deref());
+            opt!("ItemVersion", ev.item_version.as_deref());
+            opt!("Reason", ev.reason.as_deref());
+            opt!("Ticket", ev.ticket.as_deref());
+            opt!("Role", ev.role.as_deref());
+            opt!("RoleScope", ev.role_scope.as_deref());
+            opt!("RoleDuration", ev.role_duration.as_deref());
+            opt!("NotifyRecipients", ev.notify_recipients.as_deref());
+            opt!("SharePrincipalId", ev.share_principal_id.as_deref());
+            opt!("ShareUntil", ev.share_until.as_deref());
+        }
         m.serialize_entry("WriterIdentityClientId", self.writer)?;
         m.serialize_entry("KeyringInstance", instance())?;
         m.serialize_entry("KeyringVersion", KEYRING_VERSION)?;
@@ -217,7 +230,16 @@ impl serde::Serialize for StreamRow<'_> {
 /// One event as a row of the stream, JSON (serialized directly without an
 /// intermediate `serde_json::Map`).
 pub fn row(ev: &AuditEvent, writer: &str) -> Vec<u8> {
-    serde_json::to_vec(&StreamRow { ev, writer }).unwrap_or_default()
+    encode(ev, writer, false)
+}
+
+fn encode(ev: &AuditEvent, writer: &str, minimise: bool) -> Vec<u8> {
+    serde_json::to_vec(&StreamRow {
+        ev,
+        writer,
+        minimise,
+    })
+    .unwrap_or_default()
 }
 
 /// Counts since start, for `/healthz/audit`.
@@ -235,6 +257,8 @@ struct Counts {
 pub struct Health {
     pub degraded: bool,
     pub queued: usize,
+    pub in_flight: usize,
+    pub last_confirmed: Option<SystemTime>,
     pub sent: u64,
     pub dropped_queue_full: u64,
     pub dropped_rejected: u64,
@@ -248,6 +272,8 @@ struct Queue {
     // Protected events keep their slot until the sender takes them.
     rows: VecDeque<(bool, Vec<u8>)>,
     reservations: usize,
+    in_flight: usize,
+    last_confirmed: Option<SystemTime>,
     /// The sender has ended.
     closed: bool,
 }
@@ -260,7 +286,7 @@ pub(crate) struct Reservation {
 impl Reservation {
     pub(crate) fn commit(mut self, ev: &AuditEvent) {
         let sink = self.sink.take().expect("uncommitted audit reservation");
-        let row = row(ev, sink.identity.client_id());
+        let row = encode(ev, sink.identity.client_id(), sink.minimise);
         let mut q = lock(&sink.queue);
         q.reservations -= 1;
         // As in [`AuditSink::enqueue`]: nobody will send it now.
@@ -304,8 +330,7 @@ pub struct AuditSink {
     counts: Counts,
     /// Failure state, cleared by the next accepted batch.
     failing: Mutex<Option<Failing>>,
-    /// Rows in the batch being sent: off the queue, not yet counted.
-    in_flight: AtomicU64,
+    pub(super) minimise: bool,
     stop: watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -336,6 +361,16 @@ impl AuditSink {
         identity: Arc<ManagedIdentityTokens>,
         http: reqwest::Client,
     ) -> Arc<Self> {
+        Self::start_with_privacy(url, tuning, identity, http, false)
+    }
+
+    pub(crate) fn start_with_privacy(
+        url: String,
+        tuning: Tuning,
+        identity: Arc<ManagedIdentityTokens>,
+        http: reqwest::Client,
+        minimise: bool,
+    ) -> Arc<Self> {
         let (stop, stop_rx) = watch::channel(false);
         let sink = Arc::new(Self {
             url,
@@ -346,7 +381,7 @@ impl AuditSink {
             wake: Notify::new(),
             counts: Counts::default(),
             failing: Mutex::new(None),
-            in_flight: AtomicU64::new(0),
+            minimise,
             stop,
             task: Mutex::new(None),
         });
@@ -378,7 +413,7 @@ impl AuditSink {
     /// is dropped and counted itself, so a flood of anonymous requests while
     /// Log Analytics is slow can't push out people's reveals and changes.
     pub fn enqueue(&self, ev: &AuditEvent) {
-        let row = row(ev, self.identity.client_id());
+        let row = encode(ev, self.identity.client_id(), self.minimise);
         let anonymous = ev.session_ref.is_none();
         let len = {
             let mut q = lock(&self.queue);
@@ -441,9 +476,13 @@ impl AuditSink {
 
     pub fn health(&self) -> Health {
         let c = &self.counts;
+        let q = lock(&self.queue);
         Health {
-            degraded: self.degraded(),
-            queued: lock(&self.queue).rows.len(),
+            degraded: q.rows.len() + q.reservations >= self.tuning.queue_capacity
+                || self.degraded_sender(),
+            queued: q.rows.len(),
+            in_flight: q.in_flight,
+            last_confirmed: q.last_confirmed,
             sent: c.sent.load(Ordering::Relaxed),
             dropped_queue_full: c.dropped_queue_full.load(Ordering::Relaxed),
             dropped_rejected: c.dropped_rejected.load(Ordering::Relaxed),
@@ -468,7 +507,7 @@ impl AuditSink {
             // Wait until it has stopped, so nothing is counted twice.
             let _ = task.await;
             // The batch being sent when the task was stopped is lost too.
-            let left = self.close() + self.in_flight.swap(0, Ordering::Relaxed) as usize;
+            let left = self.close();
             self.count_shutdown_drop(left);
             tracing::warn!(
                 dropped = dropped() - before,
@@ -491,7 +530,7 @@ impl AuditSink {
     fn close(&self) -> usize {
         let mut q = lock(&self.queue);
         q.closed = true;
-        std::mem::take(&mut q.rows).len()
+        std::mem::take(&mut q.rows).len() + std::mem::take(&mut q.in_flight)
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
@@ -536,7 +575,7 @@ impl AuditSink {
         }
         while let Some(batch) = self.next_batch() {
             if Instant::now() >= deadline {
-                self.count_shutdown_drop(batch.len());
+                self.drop_in_flight(&self.counts.dropped_at_shutdown);
                 continue;
             }
             if self
@@ -581,22 +620,14 @@ impl AuditSink {
             size += add;
             batch.push(q.rows.pop_front().expect("row at front").1);
         }
+        q.in_flight = batch.len();
         (!batch.is_empty()).then_some(batch)
     }
 
-    /// [`Self::send_batch`], with the batch's rows held in `in_flight`
-    /// until it has been counted one way or another, so a batch cut off by
-    /// the end of the shutdown grace is counted as dropped.
-    async fn deliver(
-        &self,
-        batch: Vec<Vec<u8>>,
-        deadline: Option<Instant>,
-        stop: &mut watch::Receiver<bool>,
-    ) -> Result<(), Option<Instant>> {
-        self.in_flight.store(batch.len() as u64, Ordering::Relaxed);
-        let res = self.send_batch(batch, deadline, stop).await;
-        self.in_flight.store(0, Ordering::Relaxed);
-        res
+    // A status snapshot must never show a batch both waiting and lost.
+    fn drop_in_flight(&self, counter: &AtomicU64) {
+        let mut q = lock(&self.queue);
+        counter.fetch_add(std::mem::take(&mut q.in_flight) as u64, Ordering::Relaxed);
     }
 
     /// Send one batch until it is accepted or refused for good. Before
@@ -604,13 +635,12 @@ impl AuditSink {
     /// Returns `Err(Some(until))` if shutdown began while waiting to retry:
     /// the end of a `Retry-After` the endpoint asked for, or now when the
     /// wait was Keyring's own backoff, since there may be no later.
-    async fn send_batch(
+    async fn deliver(
         &self,
         batch: Vec<Vec<u8>>,
         deadline: Option<Instant>,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Option<Instant>> {
-        let batch_len = batch.len();
         let (batch, body) = match tokio::task::spawn_blocking(move || {
             let res = gzip_array(&batch);
             (batch, res)
@@ -620,9 +650,7 @@ impl AuditSink {
             Ok((batch, Ok(b))) => (batch, b),
             _ => {
                 tracing::warn!("audit sink: could not compress a batch");
-                self.counts
-                    .dropped_rejected
-                    .fetch_add(batch_len as u64, Ordering::Relaxed);
+                self.drop_in_flight(&self.counts.dropped_rejected);
                 return Ok(());
             }
         };
@@ -635,7 +663,7 @@ impl AuditSink {
                     match tokio::time::timeout(left, self.send(&body)).await {
                         Ok(sent) => sent,
                         Err(_) => {
-                            self.count_shutdown_drop(batch.len());
+                            self.drop_in_flight(&self.counts.dropped_at_shutdown);
                             return Err(None);
                         }
                     }
@@ -644,6 +672,9 @@ impl AuditSink {
             match sent {
                 Sent::Ok => {
                     *lock(&self.failing) = None;
+                    let mut q = lock(&self.queue);
+                    q.last_confirmed = Some(SystemTime::now());
+                    q.in_flight = 0;
                     self.counts
                         .sent
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
@@ -655,9 +686,7 @@ impl AuditSink {
                     // rejections spanning `degraded_after` still degrade it,
                     // and the next accepted batch clears the state.
                     self.note_failure(false);
-                    self.counts
-                        .dropped_rejected
-                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    self.drop_in_flight(&self.counts.dropped_rejected);
                     return Ok(());
                 }
                 Sent::Retry(after) => {
@@ -667,7 +696,7 @@ impl AuditSink {
                     match deadline {
                         Some(d) => {
                             if d.saturating_duration_since(Instant::now()) <= wait {
-                                self.count_shutdown_drop(batch.len());
+                                self.drop_in_flight(&self.counts.dropped_at_shutdown);
                                 return Err(None);
                             }
                             tokio::time::sleep(wait).await;
@@ -682,6 +711,7 @@ impl AuditSink {
                                     // deadline so shutdown never retries
                                     // before the endpoint said to.
                                     let mut q = lock(&self.queue);
+                                    q.in_flight = 0;
                                     for row in batch.into_iter().rev() {
                                         q.rows.push_front((true, row));
                                     }
@@ -746,14 +776,14 @@ impl AuditSink {
         match status {
             // Azure answers 204. Anything in between that answers for it
             // hasn't kept the rows, so they are sent again.
-            200..=299 if crate::http::is_a_web_page(res.headers()) => {
+            204 if !crate::http::is_a_web_page(res.headers()) => Sent::Ok,
+            200..=299 => {
                 tracing::warn!(
                     status,
-                    "audit sink: a web page answered instead of the ingestion endpoint, perhaps a proxy that blocks it; will retry"
+                    "audit sink: ingestion did not confirm the batch with 204; will retry"
                 );
                 Sent::Retry(Duration::ZERO)
             }
-            200..=299 => Sent::Ok,
             401 | 403 => {
                 tracing::warn!(
                     status,
@@ -872,6 +902,69 @@ mod tests {
     }
 
     #[test]
+    fn published_samples_match_the_reduced_stream() {
+        let samples: Vec<Value> =
+            serde_json::from_str(include_str!("../../docs/audit-samples.json")).unwrap();
+        let cases = [
+            (Action::SessionSignIn, "/auth/callback", None),
+            (
+                Action::SessionSignInFailed,
+                "/auth/callback",
+                Some("stale_sign_in"),
+            ),
+            (Action::VaultSelect, "/vaults/select", None),
+            (Action::ShareGrant, "/v/{vault}/secrets/{name}/share", None),
+            (Action::ExportCsv, "/expiry.csv", None),
+            (
+                Action::SecretReveal,
+                "/v/{vault}/secrets/{name}/reveal",
+                Some("reveal_limited"),
+            ),
+        ];
+        assert_eq!(samples.len(), cases.len());
+        for (i, (action, route, code)) in cases.into_iter().enumerate() {
+            let n = i as u64 + 1;
+            let mut ev = AuditEvent::new(
+                action,
+                if code.is_some() {
+                    Outcome::Refused
+                } else {
+                    Outcome::Success
+                },
+            );
+            ev.time = format!("2027-01-01T00:00:0{n}.000Z");
+            ev.event_id = format!("00000000-0000-4000-8000-{n:012}");
+            ev.sequence = n;
+            ev.request = Some(n + 50);
+            ev.reason_code = code.map(str::to_owned);
+            ev.target = Some(route.into());
+            ev.client_ip = Some("192.0.2.42".into());
+            if action != Action::SessionSignInFailed {
+                ev.actor_tid = Some("00000000-0000-4000-8000-000000000012".into());
+                ev.session_ref = Some("example-session-ref".into());
+                ev.actor_oid = Some("private-person".into());
+                ev.actor_upn = Some("someone@example.com".into());
+            }
+            if action == Action::ShareGrant {
+                ev.share_principal_type = Some("group");
+                ev.share_path = Some("plain");
+                ev.share_principal_id = Some("private-recipient".into());
+            }
+            ev.reason = Some("private reason".into());
+            ev.ticket = Some("private ticket".into());
+            ev.item_name = Some("private name".into());
+            ev.notify_recipients = Some("recipient@example.com".into());
+            let raw = encode(&ev, "00000000-0000-4000-8000-000000000010", true);
+            let mut actual: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(actual["KeyringInstance"], instance());
+            assert_eq!(actual["KeyringVersion"], KEYRING_VERSION);
+            actual["KeyringInstance"] = "00000000-0000-4000-8000-000000000011".into();
+            actual["KeyringVersion"] = "1.0.0".into();
+            assert_eq!(actual, samples[i]);
+        }
+    }
+
+    #[test]
     fn every_column_has_a_value_and_names_are_unique() {
         let ev = full_event();
         let row: Value = serde_json::from_slice(&row(&ev, "w")).unwrap();
@@ -882,7 +975,10 @@ mod tests {
         assert_eq!(obj["WriterIdentityClientId"], "w");
         assert_eq!(obj["Action"], "secret.reveal");
         for c in COLUMNS {
-            assert!(matches!(c.kind, "string" | "int" | "datetime"), "{c:?}");
+            assert!(
+                matches!(c.kind, "string" | "int" | "long" | "datetime"),
+                "{c:?}"
+            );
         }
     }
 

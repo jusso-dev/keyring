@@ -61,7 +61,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 ## What is recorded
 
-Nothing. The Defender alerts page and its CSV write no audit event.
+Downloading the alerts CSV writes `export.csv`. An ordinary page view writes no event.
 
 ## Troubleshooting
 

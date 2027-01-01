@@ -2187,7 +2187,16 @@ async fn values_never_reach_the_logs() {
     );
     for l in &hook_events {
         assert!(l.contains("notify_type=expiry"), "{l}");
-        assert!(!l.contains("actor_"), "no person: {l}");
+        let actors: Vec<_> = l
+            .split_whitespace()
+            .filter(|field| field.starts_with("actor_"))
+            .collect();
+        let kind = if l.contains("outcome=success") {
+            r#"actor_kind="service""#
+        } else {
+            r#"actor_kind="unknown""#
+        };
+        assert_eq!(actors, [kind], "no personal identity on a webhook: {l}");
         assert!(!l.contains("notify_recipients="), "no address: {l}");
     }
 

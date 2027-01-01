@@ -410,7 +410,10 @@ pub fn router(state: AppState) -> Router<AppState> {
     let protected = Router::new()
         .route("/", get(home::index))
         .route("/vaults", get(vaults::list))
-        .route("/vaults/select", post(vaults::select))
+        .route(
+            "/vaults/select",
+            audited(Action::VaultSelect, vaults::select),
+        )
         .nest("/v/{vault}", vault_routes())
         // Across every vault.
         .route("/audit", get(audit_across::page))

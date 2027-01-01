@@ -41,6 +41,7 @@ Keyring keeps no install history. Upgrades with both session settings absent ret
 | `KEYRING_AUDIT_DCR_ID` | None | The rule's immutable ID, `dcr-` and 32 hex digits |
 | `KEYRING_AUDIT_STREAM` | `Custom-KeyringAudit_CL` | The rule's stream |
 | `KEYRING_AUDIT_REQUIRED` | Off | `true` refuses reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes while the sink is degraded |
+| `KEYRING_AUDIT_MINIMISE` | Off | With the sink on, omit personal IDs, names and free text from console audit events and ingestion rows. Disables the per-vault Keyring activity view |
 | `KEYRING_AUDIT_WORKSPACE_ID` | None | Workspace ARM ID holding `KeyringAudit_CL`, for the Keyring activity view (read as the person) |
 | `KEYRING_NOTIFY_ACS_ENDPOINT` | None (email off) | `https://<resource>[.<geography>].communication.azure.com`. Needs the managed identity and `KEYRING_NOTIFY_SENDER`. Every other `KEYRING_NOTIFY_*` setting is refused without it |
 | `KEYRING_NOTIFY_SENDER` | None | `DoNotReply@<verified domain>`, one plain address |
@@ -78,7 +79,8 @@ From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/
 | PIM and access | `role.activate`, `role.deactivate`, `access.request` (a person asked the vault's owners for a role; one per request whatever the outcome) |
 | Sharing | `share.grant` (a refusal is `share.grant` with outcome `refused`), `share.revoke` |
 | Sessions | `session.sign_in`, `session.sign_in_failed`, `session.sign_out`, `session.expired` |
-| Requests | `request.refused` (refused before Keyring knew what it was for) |
+| Requests | `request.refused` (no more specific action), `export.csv` (server CSV download) |
+| Settings | `settings.vault.set` (vault selection), `settings.applied` (startup policy snapshot) |
 | Email | `notify.sent`, `notify.failed`, `notify.webhook` |
 :::
 

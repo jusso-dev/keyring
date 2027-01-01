@@ -96,6 +96,14 @@ run "audit_required_needs_a_workspace" {
   expect_failures = [terraform_data.validate]
 }
 
+run "audit_minimise_needs_a_workspace" {
+  command = plan
+  variables {
+    audit_minimise = true
+  }
+  expect_failures = [terraform_data.validate]
+}
+
 run "notify_settings_need_a_domain" {
   command = plan
   variables {

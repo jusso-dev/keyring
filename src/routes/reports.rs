@@ -7,7 +7,7 @@
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -239,11 +239,15 @@ pub(super) async fn page(
 }
 
 pub(super) async fn export(
+    method: Method,
     State(state): State<AppState>,
     session: CurrentSession,
     shell: Shell,
     Query(query): Query<ReportQuery>,
 ) -> PageResult {
+    if method == Method::GET && query.format.trim().eq_ignore_ascii_case("csv") {
+        crate::audit::set_action(crate::audit::Action::ExportCsv);
+    }
     let shell = shell.at(Section::Reports);
     let now = now_ts();
     let opts = query.options(now);

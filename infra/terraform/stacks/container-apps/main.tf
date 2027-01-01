@@ -46,6 +46,7 @@ locals {
       KEYRING_AUDIT_DCR_ID             = module.audit_sink[0].rule_immutable_id
       KEYRING_AUDIT_STREAM             = module.audit_sink[0].stream_name
       KEYRING_AUDIT_REQUIRED           = tostring(var.audit_required)
+      KEYRING_AUDIT_MINIMISE           = tostring(var.audit_minimise)
       KEYRING_AUDIT_WORKSPACE_ID       = var.audit_workspace_id
     } : {},
     local.use_notify ? merge(
@@ -72,8 +73,8 @@ locals {
 resource "terraform_data" "validate" {
   lifecycle {
     precondition {
-      condition     = local.use_audit_sink || !var.audit_required
-      error_message = "audit_required needs audit_workspace_id."
+      condition     = local.use_audit_sink || (!var.audit_required && !var.audit_minimise)
+      error_message = "audit_required needs audit_workspace_id. So does audit_minimise."
     }
     precondition {
       condition     = local.use_notify || (var.notify_types == "" && var.notify_admins == "" && var.notify_allowed_domains == "" && var.notify_rate_per_hour == 0 && var.notify_burst_threshold == 0 && !var.notify_audit_recipients && !var.notify_owner_on_read)

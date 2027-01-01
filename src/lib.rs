@@ -137,11 +137,12 @@ impl AppState {
             &config.audit_sink,
             identity.clone(),
         ) {
-            (Some(url), Some(settings), Some(identity)) => Some(AuditSink::start(
+            (Some(url), Some(settings), Some(identity)) => Some(AuditSink::start_with_privacy(
                 url,
                 settings.tuning,
                 identity,
                 http.clone(),
+                settings.minimise,
             )),
             _ => None,
         };
@@ -215,7 +216,7 @@ impl AppState {
                         management_url: config.management_url.clone(),
                         owner_on_read: c.owner_on_read,
                         ticket: config.reason.ticket.clone(),
-                        keyring_view: config.audit_workspace_id.is_some(),
+                        keyring_view: config.activity_workspace().is_some(),
                     },
                     Arc::new(SystemClock),
                     n.clone(),

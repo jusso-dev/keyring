@@ -39,3 +39,6 @@ session_max_minutes  = 720
 # notify_types           = "access-requests,watched-reads,destructive,role-use,health"
 # notify_admins          = "ops@example.com"
 # notify_allowed_domains = "example.com"
+
+# With an audit workspace, reduce the HTTPS stream to exclude names and free text.
+# audit_minimise = true
