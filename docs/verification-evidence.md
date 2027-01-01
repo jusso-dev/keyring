@@ -26,13 +26,13 @@ Each row below compares the process's stdout audit IDs with those received exter
 | Kill during two-row import | 5 | 1 | One version committed. Retried the other row only. One version of each remained. |
 | Kill with two rows queued | 7 | 2 | Write remained. Old session redirected to sign-in. Unconfirmed preview returned 410 with a fresh session. |
 | Kill before mail response | 4 | 4 | Delete remained effective. One submission reached fake mail, no repeat observed. Final delivery unknown. |
-| Kill with full log filesystem | 4 | 4 | Log copy failed with ENOSPC. Health and vault write still succeeded. Docker retained the original log until removal. |
+| Kill after failed log copy | 4 | 4 | A shell copy to an isolated full filesystem failed with ENOSPC. Keyring never wrote to it. Docker retained the original log until removal. |
 | Audit endpoint disconnected, just before forced VM stop | 4 | 4 | Failed send and committed write. No receipt for the write after rebuild. |
 | Kill after upgrade health, before acceptance | 1 | 1 | Previous image and configuration passed all five checks after recovery. |
 
 The external stand-ins stayed up across both guests. All six checked names still had one version after rebuild. Success events for `bulk-a`, `queued`, `retire`, `full` and `outage` remained absent at the end. The script removed both guests and their disks.
 
-**Client evidence still needed.** Repeat with a second operator and the approved image on the target architecture. Measure real Entra sign-in and permissions, DNS, private networking, Key Vault operation settlement and restore, shared claim expiry, Log Analytics visibility and retention, mail delivery, root or Docker disk exhaustion and external resource removal. The lab used optional audit delivery. It establishes neither a production recovery time nor a maximum data loss.
+**Client evidence still needed.** The drill used `docker create --env-file` with a generated session secret. It did not exercise the gallery image, cloud-init, `keyring.service`, `fetch-config-secrets.sh`, Azure's managed identity endpoint (IMDS), the config vault or recovery of the VM journal. Repeat with a second operator and the approved image on the target architecture. Measure real Entra sign-in and permissions, DNS, private networking, Key Vault operation settlement and restore, shared claim expiry, Log Analytics visibility and retention, mail delivery, root or Docker disk exhaustion and external resource removal. The lab used optional audit delivery. It establishes neither a production recovery time nor a maximum data loss.
 
 ## Release verification on 1 January 2027 UTC
 

@@ -331,7 +331,7 @@ class Guest:
         )
         require("full" in lab.items and current.request("/healthz") == "ok", "full disk probe failed")
         self.stop(crash="disk")
-        print("Log copy failed with ENOSPC, vault write committed, health still ok")
+        print("Shell log copy failed with ENOSPC on the separate test filesystem")
 
         # Remove only the audit tunnel. Wait for a real failed send before
         # cutting power. No lost record may spontaneously return on rebuild.

@@ -625,15 +625,15 @@ Keyring has no separate vault database to migrate. Rolling back the app does not
 
 **Who.** Owner on Keyring's resource group, an owner of its app registration, and the workspace's owner for the audit table and Sentinel content.
 
-**Before you start.** Complete the [retirement inventory](../assurance/recovery.md#retire-the-service). Save object IDs, assignment IDs and scopes before deleting identities. Drain traffic and preserve required evidence under the retention policy. Check legal holds before deleting a table or backup.
+**Before you start.** [Preserve local evidence](../assurance/recovery.md#1-protect-the-evidence-before-restart-or-deletion) and complete the [retirement inventory](../assurance/recovery.md#retire-the-service). Save object IDs, assignment IDs and scopes before deleting identities. Drain traffic and preserve required evidence under the retention policy. Check legal holds before deleting a table or backup.
 
 **Steps.**
 
 1. Delete each vault's `expiry-to-keyring` Event Grid subscription (alerts.md, the end of "Expiry emails from Keyring").
 2. Retire dedicated Sentinel rules, saved searches and workbooks. Confirm that shared resources still serve their other users.
 3. Remove dedicated role assignments and access policies, including grants outside the resource group. Remove the Event Grid app role assignment, federated credentials and consent grants. Review outstanding user shares with each vault owner.
-4. Delete Keyring's resource group only if dedicated, or remove the individual resources. Record the config vault's soft-delete and purge-protection deadline.
-5. Retire dedicated ingestion rules and endpoints. Retain the audit table until the records owner authorises disposal.
+4. Locate the Log Analytics workspace by resource ID. Confirm final ingestion and preserve the audit table, VM journal and any required exports. Retire dedicated ingestion rules and endpoints after recording their last delivery.
+5. If the group contains a retained workspace, archive or any shared resource, keep the group and remove only approved individual resources. Delete a dedicated group only after the records owner has authorised disposal of everything inside it. Record the config vault's soft-delete and purge-protection deadline.
 6. Remove the dedicated service principal and app registration. Complete the remaining external checks in the retirement inventory.
 
 **Verification.**
@@ -811,12 +811,15 @@ Use the [single-server exercise](../assurance/recovery.md) to practise interrupt
 
 **Restore steps.**
 
+If only the server failed, follow [server replacement](../assurance/recovery.md#2-choose-the-recovery-path). Keep surviving identities and vaults. Preserve the journal before deleting a VM.
+
 1. **Rebuilding Keyring itself** (resource group lost or new region):
    - Choose a fresh `configVaultName` (a deleted purge-protected config vault reserves its old name for 90 days).
    - **Container Apps:** run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then set a fresh random `session-secret` (`openssl rand -base64 48`) in the new config vault, grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`.
    - **App Service:** deploy `infra/app-service/main.bicep`, set `session-secret` in the new config vault, grant `AcrPull` (if private ACR) and configure the federated credential (or `entra-client-secret`), then refresh Key Vault references and restart the app ([Making Keyring read a changed secret](../deploy.md#making-keyring-read-a-changed-secret)).
    - **Azure VM:** deploy `infra/vm/main.bicep` with the gallery image, set `session-secret` in the new config vault, configure the federated credential (or `entra-client-secret`), and confirm `keyring.service` starts cleanly via IMDS.
-   - Remove the old managed identity's federated credential from the Entra app registration, update custom domain DNS / reverse proxy backend if the host address changed, and verify `/healthz`, `/healthz/audit`, and sign-in.
+   - Update custom DNS and reverse proxy targets if the host address changed. [Verify recovery](../assurance/recovery.md#3-verify-recovery-before-admitting-traffic), including sign-in and a vault operation.
+   - For federation, compare the saved and current managed identity `principalId` values. Keep the credential if unchanged. If either ID is unknown, stop and confirm with the identity owner. Only if the IDs differ, the replacement works and no remaining installation needs the old identity, remove the credential whose subject matches the retired principal ID.
 2. **Restoring a deleted user vault item:**
    - Within the vault's soft-delete window (7 to 90 days): recover directly in Keyring under **Deleted secrets / certificates / keys**, or via `az keyvault secret recover --vault-name <vault> --name <secret>`.
    - From an encrypted backup blob (if the item was purged or moved to a new vault in the same subscription and geography):

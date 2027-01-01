@@ -823,7 +823,7 @@ Measured locally against a 150-vault, 20,250-item mock estate (with 3 refusing v
 
 ## Removing
 
-Delete the resource group, or the resources listed in step 3. The config vault has purge protection, so its name stays reserved for 90 days.
+Follow [SOP 13](admin/admin-sops.md#13-remove-keyring). Keep the resource group if it contains a retained audit workspace or other shared resources. Preserve evidence before removing individual resources. The config vault has purge protection, so its name stays reserved for 90 days.
 
 ### Concurrent writes
 

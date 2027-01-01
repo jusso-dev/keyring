@@ -101,7 +101,7 @@ Only deployment administrators can change [the two limits](../terraform/README.m
 
 ## Changing a setting or the image
 
-Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. Sessions are in memory and secrets are in the config vault, so the VM can be replaced. One thing goes with its disk: Keyring's log, audit events included. Set `auditWorkspaceId` to have those in Log Analytics, or save the journal first (`journalctl -u keyring`). Then replace it:
+Keyring's settings reach the VM as cloud-init `customData`, which Azure reads once, at the first boot, and refuses to change on an existing VM (`PropertyChangeNotAllowed`). The same goes for the image. Sessions are in memory and secrets are in the config vault, so the VM can be replaced. One thing goes with its disk: Keyring's log, audit events included. [Save and verify the journal off the VM](../../docs/assurance/recovery.md#1-protect-the-evidence-before-restart-or-deletion) before replacement. Even with `auditWorkspaceId`, queued events may never reach Log Analytics. If the VM cannot boot, preserve its OS disk or a recoverable snapshot first. Then replace it:
 
 - **Bicep:** delete the VM (`az vm delete -g <rg> -n <name>-vm`; its disk and network interface go with it), then deploy again with the new parameters. The config vault, identity and role assignments stay.
 - **Terraform:** `terraform apply` replaces the VM itself.
