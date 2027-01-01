@@ -212,25 +212,44 @@ async fn of_the_larger_roles_the_nearest_is_offered_then_the_least() {
 
 #[tokio::test]
 async fn without_eligibility_the_403_page_is_unchanged() {
+    use keyring::auth::session::{ABSOLUTE_TIMEOUT, IDLE_TIMEOUT};
+    let started_at = std::time::Instant::now();
     let w = world().await;
+    // Only the two session clocks can change while we wait for ARM. Check
+    // that both count down by elapsed time, then compare all other bytes.
+    let ready_at = std::time::Instant::now();
+    let page = || async {
+        let earliest = ready_at.elapsed().as_secs();
+        let mut html = refused_page(&w).await;
+        let latest = started_at.elapsed().as_secs() + 1;
+        for (attr, limit) in [
+            ("data-remaining", IDLE_TIMEOUT),
+            ("data-lifetime", ABSOLUTE_TIMEOUT),
+        ] {
+            let limit = limit.as_secs();
+            let prefix = format!("{attr}=\"");
+            let start = html.find(&prefix).unwrap() + prefix.len();
+            let end = start + html[start..].find('"').unwrap();
+            let remaining: u64 = html[start..end].parse().unwrap();
+            assert!((limit - latest..=limit - earliest).contains(&remaining));
+            html.replace_range(start..end, "countdown");
+        }
+        html
+    };
     // A plain 403 (not RBAC) never looks for PIM: the page as it always was.
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
-    let before = refused_page(&w).await;
+    let before = page().await;
     assert_eq!(pim_reads(&w), 0, "no lookup for a 403 that isn't RBAC");
     assert!(before.contains("Key Vault Secrets User"));
 
     // An RBAC refusal with no eligibility, PIM not licensed (400), no
     // permission (403), not found (404), a server error, and a lookup that
-    // takes too long: byte for byte the same page every time.
+    // takes too long: the same refusal page every time.
     *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
-    assert_eq!(refused_page(&w).await, before, "no eligibility");
+    assert_eq!(page().await, before, "no eligibility");
     for status in [400, 403, 404, 500] {
         w.arm.state.authz.lock().unwrap().pim.eligible_status = Some(status);
-        assert_eq!(
-            refused_page(&w).await,
-            before,
-            "eligibility answered {status}"
-        );
+        assert_eq!(page().await, before, "eligibility answered {status}");
     }
     {
         let mut m = w.arm.state.authz.lock().unwrap();
@@ -239,7 +258,7 @@ async fn without_eligibility_the_403_page_is_unchanged() {
         m.pim.eligible_delay = Duration::from_secs(7);
     }
     let started = std::time::Instant::now();
-    assert_eq!(refused_page(&w).await, before, "lookup timed out");
+    assert_eq!(page().await, before, "lookup timed out");
     assert!(
         started.elapsed() < Duration::from_secs(7),
         "gave up at the limit"
@@ -250,14 +269,14 @@ async fn without_eligibility_the_403_page_is_unchanged() {
         m.pim.eligible_delay = Duration::ZERO;
         m.pim.eligible = vec![(RG.into(), support::CERT_OFFICER.into(), SCHEDULE.into())];
     }
-    assert_eq!(refused_page(&w).await, before, "another role");
+    assert_eq!(page().await, before, "another role");
     // Eligible on another vault's resource group: unchanged.
     w.arm.state.authz.lock().unwrap().pim.eligible = vec![(
         "/subscriptions/sub-a/resourceGroups/rg-other".into(),
         SECRETS_USER.into(),
         SCHEDULE.into(),
     )];
-    assert_eq!(refused_page(&w).await, before, "another scope");
+    assert_eq!(page().await, before, "another scope");
     assert!(!before.contains("Activate"));
     assert!(puts(&w).is_empty());
 }

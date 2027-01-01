@@ -234,9 +234,7 @@
   function copyPlain(button) {
     var field = document.getElementById(button.getAttribute("data-copy-plain"));
     var status = document.querySelector("[data-copy-plain-status]");
-    if (!field || !navigator.clipboard || !navigator.clipboard.writeText) {
-      return;
-    }
+    if (!field || !navigator.clipboard || !navigator.clipboard.writeText) return;
     var what = button.textContent.replace(/^\s*Copy\s*/, "").trim() || "value";
     button.hidden = false;
     button.addEventListener("click", function () {
@@ -248,29 +246,18 @@
     });
   }
 
-  // Signed out in another tab, with a value here that this page is to clear.
-  var staying = false;
-
-  // Warn a few minutes before the idle sign-out, and offer more time.
-  // Does nothing unless the page says how long the limit is.
+  var staying = false; // Keep a signed-out reveal tab available for clipboard retries.
   function idleNotice(body) {
-    var limit = parseInt(body.getAttribute("data-idle-seconds"), 10);
-    if (!(limit > 0) || !window.fetch) {
-      return;
-    }
-    var lead = Math.min(300, Math.floor(limit / 5));
-    var proof = body.getAttribute("data-activity");
-    var continuity = body.getAttribute("data-continuity");
-    var start = Date.now();
-    var remaining = parseInt(body.getAttribute("data-remaining"), 10);
-    var lifetime = parseInt(body.getAttribute("data-lifetime"), 10);
+    function seconds(name) { return parseInt(body.getAttribute("data-" + name), 10); }
+    var limit = seconds("idle-seconds");
+    if (!(limit > 0) || !window.fetch) return;
+    var lead = Math.min(300, Math.floor(limit / 5)) * 1000;
+    var proof = body.getAttribute("data-activity"), continuity = body.getAttribute("data-continuity");
+    var start = Date.now(), remaining = seconds("remaining"), lifetime = seconds("lifetime");
     var maximum = Number.isFinite(lifetime) ? start + lifetime * 1000 : Infinity;
-    var deadline = 0;
-    var timer;
-    var warning;
-    var lastSent = -Infinity;
-    var state = "";
-    var late = 0; // When it was first seen to be over.
+    var deadline = -Infinity, timer, grace, lastSent = -Infinity, state = "", signingOut = false;
+    var mine = body.getAttribute("data-session");
+    var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
     function make(tag, attrs, inside) {
       var el = document.createElement(tag);
       Object.keys(attrs).forEach(function (a) { el.setAttribute(a, attrs[a]); });
@@ -282,8 +269,6 @@
     var text = make("p", { tabindex: "-1" }, box);
     var stay = make("button", { type: "button" }, box);
     stay.textContent = "Stay signed in";
-    // Says that the session goes on. When the button goes, focus goes back to
-    // where it came from, or here, and the page stays where it was scrolled to.
     var done = make("p", { "class": "visually-hidden", role: "status", tabindex: "-1" });
     var from = null;
     stay.addEventListener("focus", function (e) { from = e.relatedTarget; });
@@ -294,151 +279,117 @@
     var main = document.getElementById("main") || body;
     main.insertBefore(done, main.firstChild);
     main.insertBefore(region, done);
-    function reset(at) {
-      deadline = Math.min(maximum, at + limit * 1000);
-      clearTimeout(warning);
-      warning = setTimeout(check, Math.max(0, deadline - lead * 1000 - Date.now()));
-      clearTimeout(timer);
-      timer = setTimeout(check, Math.max(0, deadline - Date.now()));
+    // Share server-confirmed use with other tabs of this session only.
+    function used(at, received) {
+      var next = Math.min(maximum, at + limit * 1000);
+      if (state === "out" || state === "renewed" || next <= deadline) return;
+      deadline = next;
+      clearTimeout(grace);
+      grace = null;
       body.hidden = false;
       state = "";
-      late = 0;
       leaveButton();
       box.hidden = true;
       clearTimeout(text.keyringSay);
-      text.textContent = "";
-      done.textContent = "";
+      text.textContent = done.textContent = "";
+      if (tabs && !received) tabs.postMessage({ at: at, session: mine });
+      check();
     }
-    // Share only activity acknowledged by the server, with its original
-    // timestamp. A passive page load can have very little time left.
-    var mine = body.getAttribute("data-session");
-    var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
-    function used(at) {
-      reset(at);
-      if (tabs) tabs.postMessage({ at: at, session: mine });
-    }
-    function renewed() {
-      if (state === "out" || state === "renewed") return;
-      state = "renewed";
-      leaveButton();
+    function message(kind, words) {
+      state = kind;
       stay.hidden = true;
       box.hidden = false;
-      say(text, "Your sign-in was renewed in another tab. Reload before saving. Reloading clears your edits, so you will need to enter them again.");
+      say(text, words);
     }
-    // Signed out in another tab: what is on this page, typed or shown, goes
-    // too. Keyring says whether it is so, which can take it a while.
+    // Only the server can decide if a new cookie belongs to the same person.
+    function request(active, success, failed) {
+      var headers = { "X-Keyring-Continuity": continuity };
+      headers[active ? "X-Keyring-Activity" : "X-Keyring-Check"] = proof;
+      window.fetch("/auth/keepalive", {
+        credentials: "same-origin", cache: "no-store", keepalive: active, headers: headers
+      }).then(function (res) {
+        if (signingOut || state === "out") return;
+        if (res.status === 401) return signedOut();
+        if (res.redirected) return signedOut(!active);
+        if (res.status !== 409) return res.status === 204 ? success() : failed();
+        if (state === "renewed") return;
+        leaveButton();
+        message("renewed", "Your sign-in was renewed in another tab. Reload before saving. Reloading clears your edits, so you will need to enter them again.");
+      }, failed);
+    }
+    // A broadcast can arrive before the sign-out POST finishes.
     function ended(waits) {
-      if (!waits.length || staying || state === "out") return;
-      setTimeout(function () {
-        window.fetch("/auth/keepalive", {
-          credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Check": proof, "X-Keyring-Continuity": continuity }
-        }).then(function (res) {
-          if (res.status === 409) return renewed();
-          if (res.status === 401) return signedOut();
-          if (!res.redirected) return ended(waits.slice(1));
-          if (!document.querySelector("[data-reveal]")) return window.location.replace("/auth/signed-out");
-          // Only this page can clear what was copied from it, and browsers let
-          // it once somebody is back here. So it hides the value and stays.
-          staying = true;
-          window.dispatchEvent(new window.Event("pagehide"));
-          signedOut("You have been signed out in another tab.");
-        }, function () { ended(waits.slice(1)); });
-      }, waits[0]);
+      if (!waits.length || state === "out") return;
+      function retry() { ended(waits.slice(1)); }
+      setTimeout(function () { request(false, retry, retry); }, waits[0]);
     }
-    var signingOut = false;
     document.addEventListener("submit", function (e) {
       if (!e.target.hasAttribute("data-signs-out")) return;
-      // The form owns the next navigation, even if a pending keepalive
-      // returns after the server has already removed this session.
       signingOut = true;
       if (tabs) tabs.postMessage({ out: true });
     });
     if (tabs) tabs.onmessage = function (e) {
       if (e.data.out) ended([2000, 4000, 10000, 20000]);
-      // A new login can replace the cookie before the next keystroke.
-      // Verify the change with the server even during the activity throttle.
-      else if (e.data.session !== mine && continuity) ended([0]);
-      else if (state !== "out" && state !== "renewed" && e.data.session === mine &&
-               Math.min(maximum, e.data.at + limit * 1000) > deadline) {
-        reset(e.data.at);
-        check();
-      }
+      else if (e.data.session === mine) used(e.data.at, true);
+      else if (continuity) ended([0]);
     };
-    function signedOut(why) {
+    function signedOut(elsewhere) {
       if (state === "out") return;
-      document.dispatchEvent(new window.Event("keyring-signed-out")); // static/pins.js forgets its names.
+      document.dispatchEvent(new window.Event("keyring-signed-out"));
       if (document.activeElement === stay) text.focus();
-      state = "out";
-      stay.hidden = true;
-      box.hidden = false;
-      say(text, (why || "You have been signed out because nothing happened for a while.") +
-        " Reload the page to sign in again.");
       body.hidden = false;
-      if (staying) return;
+      message("out", "You have been signed out " + (elsewhere ? "in another tab." : "because your session ended.") +
+        " Reload the page to sign in again.");
+      if (elsewhere && !hides.length) return window.location.replace("/auth/signed-out");
       function leave() {
         body.hidden = true;
         window.location.replace("/auth/sign-in?reason=expired");
       }
       if (!hides.length) return leave();
-      // Wipe synchronously, even in a background tab. Clipboard access may
-      // only be allowed once this document is visible again.
+      // Wipe immediately. Clipboard access may require returning to this tab.
+      staying = !!elsewhere;
       function clearAndLeave() {
         var cleanup = Promise.all(hides.map(function (hide) { return hide(); }));
-        if (document.visibilityState !== "visible") {
-          document.addEventListener("visibilitychange", clearAndLeave, { once: true });
-          return;
-        }
+        if (staying) return;
+        if (document.visibilityState !== "visible")
+          return document.addEventListener("visibilitychange", clearAndLeave, { once: true });
         var timeout = new Promise(function (resolve) { setTimeout(resolve, 1500); });
         Promise.race([cleanup, timeout]).then(leave);
       }
       clearAndLeave();
     }
     function check() {
+      clearTimeout(timer);
+      if (state === "out") return;
       var left = deadline - Date.now();
-      if (left <= 0 && state !== "out") {
-        // A tab that was asleep hears a moment later that another one kept the
-        // session going.
+      if (left <= 0) {
         if (hides.length) return signedOut();
         body.hidden = true;
-        if (!late) setTimeout(check, 1000);
-        else if (Date.now() - late >= 1000) signedOut();
-        late = late || Date.now();
-      } else if (left > 0 && left <= lead * 1000 && state === "") {
-        state = "warned";
-        stay.hidden = deadline === maximum;
-        box.hidden = false;
-        // The time and not how long is left, which this wouldn't keep up with.
-        var at = new Date(deadline).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        say(text, "You will be signed out at " + at + (stay.hidden
-          ? " because your session is reaching its time limit. Save your work now."
-          : " because nothing has happened. Choose Stay signed in to keep working."));
+        // Allow a sleeping tab to receive queued activity before discarding work.
+        if (!grace) grace = setTimeout(signedOut, 1000);
+        return;
       }
+      timer = setTimeout(check, left > lead ? left - lead : left);
+      if (left > lead || state) return;
+      state = "warned";
+      stay.hidden = deadline === maximum;
+      box.hidden = false;
+      var at = new Date(deadline).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      say(text, "You will be signed out at " + at + (stay.hidden
+        ? " because your session is reaching its time limit. Save your work now."
+        : " because nothing has happened. Choose Stay signed in to keep working."));
     }
-
     function activity(explicit) {
       var at = Date.now();
       if (!proof || state === "out" || at >= deadline || deadline === maximum) return;
       if (!explicit && at - lastSent < Math.min(30000, limit * 100)) return;
       lastSent = at;
-      function failed() {
+      request(true, function () {
+        used(at);
+        if (explicit) say(done, "You're still signed in.");
+      }, function () {
         if (explicit) say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
-      }
-      window.fetch("/auth/keepalive", {
-        credentials: "same-origin", cache: "no-store", keepalive: true,
-        headers: { "X-Keyring-Activity": proof, "X-Keyring-Continuity": continuity }
-      }).then(function (res) {
-        if (signingOut || state === "out") return;
-        if (res.status === 409) return renewed();
-        if (res.status === 204) {
-          if (state === "renewed") return;
-          if (at + limit * 1000 > deadline) used(at);
-          if (explicit) say(done, "You're still signed in.");
-        } else if (res.redirected || res.status === 401) {
-          signedOut();
-        } else {
-          failed();
-        }
-      }, failed);
+      });
     }
     stay.addEventListener("click", function () { activity(true); });
     ["keydown", "input", "pointerdown", "wheel", "click", "submit"].forEach(function (type) {
@@ -451,33 +402,26 @@
     });
 
     used(start + (Number.isFinite(remaining) ? remaining - limit : 0) * 1000);
-    check();
     // A suspended browser may resume with its timers behind the wall clock.
     window.addEventListener("pageshow", check);
     setInterval(check, 15000);
     document.addEventListener("visibilitychange", check);
   }
 
-  // After a failed form, focus the list of problems; otherwise a flash
-  // such as "Saved". Both are there at load, so neither has a live role.
-  var summary = document.querySelector("[data-error-summary]") ||
-    document.querySelector("[data-flash]");
-  if (summary) {
-    summary.focus();
-  }
+  // Prioritise form errors over flash messages on page load.
+  var summary = document.querySelector("[data-error-summary]") || document.querySelector("[data-flash]");
+  if (summary) summary.focus();
 
-  // Characters left under a field with maxlength. Without the script the
-  // line says the limit; the server checks it either way.
+  // Count remaining characters. The server always checks the limit.
   document.querySelectorAll("[data-count-for]").forEach(function (line) {
     var box = document.getElementById(line.getAttribute("data-count-for"));
     var max = box ? parseInt(box.getAttribute("maxlength"), 10) : 0;
     function show() {
       line.textContent = (max - box.value.length) + " of " + max + " characters left.";
     }
-    if (max > 0) {
-      show();
-      box.addEventListener("input", show);
-    }
+    if (!(max > 0)) return;
+    show();
+    box.addEventListener("input", show);
   });
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
   // Expiry must be able to wait for the same cleanup as a normal exit.

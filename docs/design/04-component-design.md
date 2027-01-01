@@ -100,7 +100,7 @@ Pages work without JavaScript. The scripts are optional extras, served from Keyr
 
 | Script | Lines (cap) | What it does | Limits |
 |---|---|---|---|
-| `static/app.js` | 402 (under 450) | Copy and clipboard clearing, hiding a revealed value after 30 seconds, the idle notice and keep-alive | Browsers only allow a clipboard clear while the tab has focus; a failed clear is tried again on return |
+| `static/app.js` | Under 450 | Copy and clipboard clearing, hiding a revealed value after 30 seconds, the idle notice and keep-alive | Browsers only allow a clipboard clear while the tab has focus; a failed clear is tried again on return |
 | `static/behaviors.js` | 298 (under 300) | What the other scripts share: menus, the picker's keyboard model, keeping focus when something goes, tab stops for tables that scroll, and sending a form once | No network, no storage. Text only through `textContent`. Without it the same markup works as plain links, lists and tables |
 | `static/filter.js` | 114 (under 120) | Filters the rows of a list as you type, on the five pages that have one. On the three with a bulk change, a box that ticks every row that shows, and how many are ticked | Only rows that are on the page. Says to choose Apply when there may be more; without it the form does all of it, and each row is ticked by itself |
 | `static/pins.js` | 199 (200) | Pinned and recently opened items in `localStorage` (`keyring.pins`) | Every stored entry is rebuilt from checked names and must be a local `/v/...` path or is dropped. Cleared on sign-out |
