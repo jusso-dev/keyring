@@ -29,9 +29,9 @@ Keyring has no database and writes nothing to disk. This chapter lists everythin
 | Access request limit | Server memory | One hour per person, vault and role; at most 10 live per person and 10,000 keys | Full of live keys refuses a new request rather than forgetting one |
 | Watched-read count per item | Server memory | One hour, at most 4 emails per item and 10,000 items | Full of live entries means a new item isn't emailed |
 | Share picker count per session | Server memory | One minute, 30 searches, at most 10,000 sessions | Counts only; the search text is never kept |
-| Pinned and recently opened items | Browser `localStorage`, key `keyring.pins` | Until sign-out or **Clear** | Kind, vault, item name, local path. Never a value, version, tag or token. At most 50 pinned and 10 recent |
+| Pinned and recently opened items | Browser `localStorage`, key `keyring.pins` | Until you sign out, choose **Clear** or the browser detects that the session has ended | Kind, vault, item name, local path. Never a value, version, tag or token. At most 50 pinned and 10 recent |
 
-A restart clears server memory. Everyone signs in again, pending import and certificate previews disappear, and access request and watched-read counts reset. An expiry email or client secret notice can repeat. Browser pins remain in local storage until cleared or signed out.
+A restart clears server memory. Everyone signs in again, pending import and certificate previews disappear, and access request and watched-read counts reset. An expiry email or client secret notice can repeat. When the browser next requests a protected page with the old session cookie, the sign-in page clears pinned and recently opened items from local storage.
 
 Finish imports and certificate uploads before changing settings that trigger a restart. Queued email and queued audit events can be lost if shutdown ends before delivery. After signing back in, reload forms and check interrupted writes in the vault before retrying. Follow the [restart and recovery instructions](../deploy.md#session_secret).
 
