@@ -387,6 +387,9 @@ pub struct Session {
     /// one session's events join up without the log holding the cookie
     /// value. See [`SessionStore::new`].
     pub audit_ref: String,
+    /// Opaque tag shared only across uninterrupted renewals by this person
+    /// in this browser. Never authorises a request or identifies an account.
+    pub(crate) continuity: String,
     /// Per-session key for form tokens. Never sent to the browser; forms
     /// carry a token derived from it and the chosen vault.
     #[cfg(test)]
@@ -1372,16 +1375,16 @@ impl SessionStore {
 
     /// Start a new session and return its ID for the cookie.
     pub fn create(&self, user: User, tokens: UserTokens) -> String {
-        self.create_session_at(user, tokens, Instant::now()).0
+        self.create_session_at(user, tokens, Instant::now(), None).0
     }
 
     /// Start a new session and return both its ID and the session handle.
     pub fn create_session(&self, user: User, tokens: UserTokens) -> (String, Arc<Session>) {
-        self.create_session_at(user, tokens, Instant::now())
+        self.create_session_at(user, tokens, Instant::now(), None)
     }
 
     pub fn create_at(&self, user: User, tokens: UserTokens, now: Instant) -> String {
-        self.create_session_at(user, tokens, now).0
+        self.create_session_at(user, tokens, now, None).0
     }
 
     fn create_session_at(
@@ -1389,6 +1392,7 @@ impl SessionStore {
         user: User,
         tokens: UserTokens,
         now: Instant,
+        continuity: Option<String>,
     ) -> (String, Arc<Session>) {
         let id = random_token(32);
         let csrf = Secret::new(random_token(32));
@@ -1396,6 +1400,7 @@ impl SessionStore {
         let session = Arc::new(Session {
             limits: self.limits,
             audit_ref: self.audit_ref(&id),
+            continuity: continuity.unwrap_or_else(|| random_token(16)),
             user,
             #[cfg(test)]
             csrf,
@@ -1542,14 +1547,24 @@ impl SessionStore {
         }
     }
 
-    /// End the session that a new sign-in in the same browser takes the place
-    /// of, if there is one.
-    pub fn replace(&self, id: &str) {
-        if let Some(old) = self.remove(id) {
+    /// Retire the old cookie before issuing a new one. Keep only a hint
+    /// for stale tabs, never the old form key, deadlines or Azure tokens.
+    pub(crate) fn sign_in(
+        &self,
+        previous: Option<&str>,
+        user: User,
+        tokens: UserTokens,
+    ) -> (String, Arc<Session>) {
+        let continuity = previous.and_then(|id| self.remove(id)).and_then(|old| {
             use crate::audit::{from_this_browser, record};
-            let why = (!old.expired_at(Instant::now())).then_some(REPLACED);
-            record(from_this_browser(ended(&old, why)), self.sink());
-        }
+            let live = !old.expired_at(Instant::now());
+            record(
+                from_this_browser(ended(&old, live.then_some(REPLACED))),
+                self.sink(),
+            );
+            (live && old.user.subject == user.subject).then(|| old.continuity.clone())
+        });
+        self.create_session_at(user, tokens, Instant::now(), continuity)
     }
 
     pub fn remove(&self, id: &str) -> Option<Arc<Session>> {

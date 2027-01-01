@@ -1835,3 +1835,61 @@ async fn leaver_vault_refusal_stops_the_next_read_in_a_live_session() {
     println!("Leaver drill: next read refused in {:?}", start.elapsed());
     assert_eq!(w.page("/status").await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn old_tab_survives_only_a_live_same_person_renewal() {
+    for switch in [false, true] {
+        let h = Harness::new().await;
+        let (first, _) = h.sign_in("%2F").await;
+        let html = body(h.get("/status", std::slice::from_ref(&first)).await).await;
+        let attr = |key: &str| {
+            html.split(&format!("{key}=\""))
+                .nth(1)
+                .unwrap_or("")
+                .split('"')
+                .next()
+                .unwrap()
+        };
+        let proof = attr("data-activity");
+        let chain = attr("data-continuity");
+        assert!(!html.contains(support::USER_OID));
+        if switch {
+            *h.idp.state.user.lock().unwrap() = Some((
+                "22222222-5555-4444-8888-111111111111",
+                "another@example.com",
+            ));
+        }
+        let (url, login) = h.start("%2F").await;
+        *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
+        let state = query(&url, "state").unwrap();
+        let callback = h
+            .get(
+                &format!("/auth/callback?code=abc&state={state}"),
+                &[login, first.clone()],
+            )
+            .await;
+        let next = cookie_pair(
+            &set_cookies(&callback)
+                .into_iter()
+                .find(|c| c.starts_with("keyring_session="))
+                .unwrap(),
+        );
+        for header in ["x-keyring-activity", "x-keyring-check"] {
+            for (cookie, expected) in [(&first, 303), (&next, if switch { 401 } else { 409 })] {
+                let req = Request::get("/auth/keepalive")
+                    .header(COOKIE, cookie)
+                    .header(header, proof)
+                    .header("x-keyring-continuity", chain)
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(h.app.clone().oneshot(req).await.unwrap().status(), expected);
+            }
+        }
+        assert_eq!(
+            h.post("/auth/lock", &[next], &format!("csrf={proof}"))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+}

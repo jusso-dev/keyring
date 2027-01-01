@@ -370,10 +370,59 @@ const checks = {
   },
 };
 
+// Dedicated demo with a one-minute idle limit and authentication context c1.
+// These checks use their own logins, never the demo's original session.
+const sessionChecks = {
+  async "a real step-up in another tab leaves the draft in place"(page) {
+    const context = page.context();
+    await context.clearCookies();
+    await page.goto(base + secret);
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("button", { name: "alex@example.com" }).click();
+    await page.waitForURL(base + secret);
+    const form = await context.newPage();
+    await form.goto(base + secret + "/edit");
+    await form.locator("#owner").fill("draft@example.co");
+    await page.locator('form[action$="/reveal"] button[type=submit]').click();
+    await page.locator('a[href*="reason=step_up"]').first().click();
+    await page.getByRole("button", { name: "alex@example.com" }).click();
+    await page.waitForURL(base + secret);
+    await page.locator('form[action$="/reveal"] button[type=submit]').click();
+    await page.waitForSelector("[data-reveal]");
+    await form.bringToFront();
+    await form.locator("#owner").press("End");
+    await form.locator("#owner").press("m");
+    await form.getByText(/renewed.*Reload.*saving/).waitFor({ timeout: 10000 });
+    assert.equal(await form.locator("#owner").inputValue(), "draft@example.com");
+    if (process.env.KEYRING_SHOTS === "guides") {
+      await form.screenshot({ path: "docs/images/guides/01-renewed.png", caret: "hide" });
+    }
+  },
+
+  async "following links alone keeps the session alive past a minute"(page) {
+    await page.context().clearCookies();
+    await page.goto(base + "/status");
+    await page.getByRole("link", { name: "Sign in with Microsoft" }).click();
+    await page.getByRole("button", { name: "alex@example.com" }).click();
+    await page.waitForURL(base + "/status");
+    assert.equal(await page.locator("body").getAttribute("data-idle-seconds"), "60");
+    for (let i = 0; i < 4; i++) {
+      await page.waitForTimeout(16000);
+      const path = i % 2 ? "/status" : "/vaults";
+      const request = page.waitForRequest(r => r.isNavigationRequest() && r.url() === base + path);
+      await page.locator('a[href="' + path + '"]').first().click();
+      const activation = await (await request).headerValue("sec-fetch-user");
+      console.log("Sec-Fetch-User", activation || "absent");
+      await page.waitForURL(base + path);
+      assert.equal(await page.locator(".account").count(), 1);
+    }
+  },
+};
+
 async function tryAll(engine) {
   const browser = await playwright[engine].launch();
   let failed = 0;
-  for (const [name, check] of Object.entries(checks)) {
+  for (const [name, check] of Object.entries(process.env.KEYRING_DEMO_SESSIONS ? sessionChecks : checks)) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 850 } });
     await context.addCookies([{ name: cookieName, value: cookieValue, url: base }]);
     if (engine === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });

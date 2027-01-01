@@ -4,7 +4,10 @@
 #
 #   KEYRING_SHARING=true cargo test --test screenshots -- --ignored --nocapture
 #
-# then pass the cookie line it prints:
+# To run the separate step-up and link-only session checks, start the demo
+# with KEYRING_SESSION_IDLE_MINUTES=1 KEYRING_STEP_UP_AUTH_CONTEXT=c1 and
+# set KEYRING_DEMO_SESSIONS=1 for this script.
+# Then pass the cookie line it prints:
 #
 #   KEYRING_DEMO_COOKIE=keyring_session=... scripts/browsers.sh
 #

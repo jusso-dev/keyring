@@ -549,3 +549,69 @@ test("a late keepalive cannot replace the result of Lock or Sign out", async () 
   await settle();
   assert.deepEqual(p.assigned, []);
 });
+
+test("a renewed sign-in preserves work and warns before saving", async () => {
+  const p = page(h => [h("input", { value: "draft" })], {
+    body: { "data-idle-seconds": "900", "data-activity": "old", "data-continuity": "same" },
+    fetch: () => Promise.resolve({ status: 409 })
+  });
+  p.doc.dispatch("keydown", { isTrusted: true });
+  await spoken(p);
+  assert.equal(p.fetches[0].opts.headers["X-Keyring-Continuity"], "same");
+  assert.equal(p.main.querySelector("input").value, "draft");
+  assert.match(notice(p).querySelector("p").textContent, /renewed.*Reload.*saving/);
+  assert.deepEqual(p.assigned, []);
+  p.clock.advance(902_000);
+  assert.equal(p.body.hidden, true);
+});
+
+for (const via of ["deadline", "401", "redirect"]) {
+  test("expiry wipes the reveal and waits for clipboard cleanup via " + via, async () => {
+    const p = page(h => [h("section", { "data-reveal": "", "data-clear-after": "90" }, [
+      h("textarea", { "data-secret-value": "", value: "sample" }),
+      h("button", { "data-copy": "" }),
+      h("p", { "data-countdown": "" }, [h("span", { "data-countdown-secs": "" })]),
+      h("p", { "data-countdown-announce": "" }),
+      h("p", { "data-copy-status": "" }),
+    ])], { body: { "data-idle-seconds": "60", "data-activity": "old" },
+      fetch: () => Promise.resolve(via === "401" ? { status: 401 } : { redirected: true }) });
+    p.main.querySelector("button[data-copy]").click();
+    await settle();
+    let finish;
+    p.clipboard.readText = () => new Promise(resolve => { finish = resolve; });
+    if (via === "deadline") p.clock.advance(61_000);
+    else p.doc.dispatch("keydown", { isTrusted: true });
+    await spoken(p);
+    assert.equal(p.main.querySelector("textarea").value, "");
+    assert.equal(p.body.hidden, false);
+    assert.match(notice(p).querySelector("p").textContent, /signed out/);
+    assert.deepEqual(p.assigned, []);
+    finish("sample");
+    await settle();
+    assert.equal(p.clipboard.text, "");
+    assert.deepEqual(p.assigned, ["/auth/sign-in?reason=expired"]);
+  });
+}
+
+test("navigation does not cancel the activity request", () => {
+  const p = idle();
+  p.doc.dispatch("pointerdown", { isTrusted: true });
+  assert.equal(p.fetches[0].opts.keepalive, true);
+});
+
+test("a new tab triggers a passive check even during the input throttle", async () => {
+  for (const status of [401, 409]) {
+    const clock = new Clock();
+    const tabs = [];
+    const p = idle({ clock, tabs, body: { "data-session": "first", "data-idle-seconds": "900",
+      "data-activity": "old", "data-continuity": "chain" },
+      fetch: () => Promise.resolve({ status }) });
+    idle({ clock, tabs, session: "second" });
+    clock.advance(0);
+    await spoken(p);
+    assert.equal(p.fetches[0].opts.headers["X-Keyring-Check"], "old");
+    assert.equal(p.fetches[0].opts.headers["X-Keyring-Continuity"], "chain");
+    if (status === 409) assert.match(notice(p).querySelector("p").textContent, /renewed/);
+    assert.equal(p.body.hidden, status === 401);
+  }
+});

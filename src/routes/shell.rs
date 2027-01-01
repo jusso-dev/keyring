@@ -85,6 +85,7 @@ pub struct ShellUser {
     pub idle: u64,
     pub remaining: u64,
     pub lifetime: u64,
+    pub continuity: String,
     pub name: String,
     /// Form token, bound to the vault chosen when the page was rendered.
     pub csrf: String,
@@ -157,6 +158,7 @@ impl Shell {
                 idle,
                 remaining,
                 lifetime,
+                continuity: session.0.continuity.clone(),
                 name: session.0.user.name.clone(),
                 csrf: session.0.csrf_for(vault.as_deref()),
             }),

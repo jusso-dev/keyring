@@ -89,15 +89,19 @@ Everyone who uses Keyring.
 
 11. With JavaScript on, typing, pressing a button or scrolling with the wheel tells Keyring you're working. Background requests don't count. Before the idle limit, choose **Stay signed in** to keep working across tabs. When the total time is nearly up, save your work. You can only start a new session by signing in again.
 
-    When time runs out the browser returns to sign-in. A sleeping tab can take until it wakes. Without JavaScript, use a link or submit a form before the deadline. Browsers that don't identify a navigation as user-initiated may need you to sign in again sooner. The server checks the limits even if a page remains visible.
+    When either the idle or total limit is reached, unsaved text is lost and the browser returns to sign-in. A sleeping tab can take until it wakes. Without JavaScript, use a link or submit a form before the deadline. Browsers that don't identify a navigation as user-initiated may need you to sign in again sooner. The server checks the limits even if a page remains visible.
 
-12. Choose **Lock** before stepping away. This ends the local session, including pending imports and uploads. Wait for **Keyring is locked**. Keyring will ask Microsoft for a fresh sign-in. Lock your device too, especially if other tabs or apps are open.
+    If you confirm your identity or sign in again as the same person in another tab, Keyring keeps the text on the original page until its deadline. The form belongs to the previous sign-in. Reload before saving and re-enter your changes. Reloading discards the old text. If another person signs in or the session ends, the old page closes.
+
+    ![An edit form keeps its draft and warns that sign-in was renewed in another tab.](../images/guides/01-renewed.png)
+
+12. Choose **Lock** before stepping away. This ends the local session, including pending imports and uploads. Wait for **Keyring is locked**. Keyring asks Microsoft for a fresh sign-in but cannot force one. Someone at an unlocked computer can clear cookies to remove the lock marker, and Microsoft might still have a session. Always lock the computer when you leave it.
 
     ![The locked page asks you to sign in again.](../images/guides/01-locked.png)
 
 13. Choose **Sign out** when finished. Keyring ends the session first, then asks Microsoft to sign you out when the provider offers sign-out. Complete any Microsoft prompts. If Microsoft is unavailable, the local session still ends.
 
-    Other tabs check for sign-out a few seconds later. A tab showing a value hides it and stays open to try to clear the clipboard. Close all tabs on a shared device. Neither action can retrieve a copy or download.
+    Other tabs check for sign-out a few seconds later. A tab showing a value hides it and stays open to try to clear the clipboard. At expiry, the tab hides the value immediately and gives the clipboard clear up to 1.5 seconds once visible before leaving. Browsers can refuse clipboard access, so check it yourself. Close all tabs on a shared device. Neither action can retrieve a copy or download.
 
 ## What Keyring checks
 

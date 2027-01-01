@@ -227,7 +227,7 @@
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") back();
     });
-    window.addEventListener("pagehide", function () { hide(); });
+    return hide;
   }
 
   // Copy something that isn't secret, such as a public key. No clearing.
@@ -260,6 +260,7 @@
     }
     var lead = Math.min(300, Math.floor(limit / 5));
     var proof = body.getAttribute("data-activity");
+    var continuity = body.getAttribute("data-continuity");
     var start = Date.now();
     var remaining = parseInt(body.getAttribute("data-remaining"), 10);
     var lifetime = parseInt(body.getAttribute("data-lifetime"), 10);
@@ -316,15 +317,25 @@
       reset(at);
       if (tabs) tabs.postMessage({ at: at, session: mine });
     }
+    function renewed() {
+      if (state === "out" || state === "renewed") return;
+      state = "renewed";
+      leaveButton();
+      stay.hidden = true;
+      box.hidden = false;
+      say(text, "Your sign-in was renewed in another tab. Reload before saving. Reloading clears your edits, so you will need to enter them again.");
+    }
     // Signed out in another tab: what is on this page, typed or shown, goes
     // too. Keyring says whether it is so, which can take it a while.
     function ended(waits) {
       if (!waits.length || staying || state === "out") return;
       setTimeout(function () {
         window.fetch("/auth/keepalive", {
-          credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Check": proof }
+          credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Check": proof, "X-Keyring-Continuity": continuity }
         }).then(function (res) {
-          if (!res.redirected && res.status !== 401) return ended(waits.slice(1));
+          if (res.status === 409) return renewed();
+          if (res.status === 401) return signedOut();
+          if (!res.redirected) return ended(waits.slice(1));
           if (!document.querySelector("[data-reveal]")) return window.location.replace("/auth/signed-out");
           // Only this page can clear what was copied from it, and browsers let
           // it once somebody is back here. So it hides the value and stays.
@@ -344,7 +355,10 @@
     });
     if (tabs) tabs.onmessage = function (e) {
       if (e.data.out) ended([2000, 4000, 10000, 20000]);
-      else if (state !== "out" && e.data.session === mine &&
+      // A new login can replace the cookie before the next keystroke.
+      // Verify the change with the server even during the activity throttle.
+      else if (e.data.session !== mine && continuity) ended([0]);
+      else if (state !== "out" && state !== "renewed" && e.data.session === mine &&
                Math.min(maximum, e.data.at + limit * 1000) > deadline) {
         reset(e.data.at);
         check();
@@ -359,16 +373,32 @@
       box.hidden = false;
       say(text, (why || "You have been signed out because nothing happened for a while.") +
         " Reload the page to sign in again.");
-      if (!staying) {
+      body.hidden = false;
+      if (staying) return;
+      function leave() {
         body.hidden = true;
         window.location.replace("/auth/sign-in?reason=expired");
       }
+      if (!hides.length) return leave();
+      // Wipe synchronously, even in a background tab. Clipboard access may
+      // only be allowed once this document is visible again.
+      function clearAndLeave() {
+        var cleanup = Promise.all(hides.map(function (hide) { return hide(); }));
+        if (document.visibilityState !== "visible") {
+          document.addEventListener("visibilitychange", clearAndLeave, { once: true });
+          return;
+        }
+        var timeout = new Promise(function (resolve) { setTimeout(resolve, 1500); });
+        Promise.race([cleanup, timeout]).then(leave);
+      }
+      clearAndLeave();
     }
     function check() {
       var left = deadline - Date.now();
       if (left <= 0 && state !== "out") {
         // A tab that was asleep hears a moment later that another one kept the
         // session going.
+        if (hides.length) return signedOut();
         body.hidden = true;
         if (!late) setTimeout(check, 1000);
         else if (Date.now() - late >= 1000) signedOut();
@@ -394,10 +424,13 @@
         if (explicit) say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
       }
       window.fetch("/auth/keepalive", {
-        credentials: "same-origin", cache: "no-store", headers: { "X-Keyring-Activity": proof }
+        credentials: "same-origin", cache: "no-store", keepalive: true,
+        headers: { "X-Keyring-Activity": proof, "X-Keyring-Continuity": continuity }
       }).then(function (res) {
         if (signingOut || state === "out") return;
+        if (res.status === 409) return renewed();
         if (res.status === 204) {
+          if (state === "renewed") return;
           if (at + limit * 1000 > deadline) used(at);
           if (explicit) say(done, "You're still signed in.");
         } else if (res.redirected || res.status === 401) {
@@ -447,7 +480,11 @@
     }
   });
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
-  document.querySelectorAll("[data-reveal]").forEach(reveal);
+  // Expiry must be able to wait for the same cleanup as a normal exit.
+  var hides = Array.from(document.querySelectorAll("[data-reveal]"), reveal);
+  window.addEventListener("pagehide", function () {
+    hides.forEach(function (hide) { hide(); });
+  });
   // Back or Forward to a shown value would post its form, and read the secret,
   // again. Once it is left, its place in the history is where Hide goes. No
   // sooner, or Safari would reload it by posting to the new address. Safari

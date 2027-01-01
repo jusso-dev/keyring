@@ -295,11 +295,8 @@ pub(super) async fn callback(
         }
         Ok(((user, tokens, facts), p)) => {
             let session_name = state.cookies.name(SESSION_COOKIE);
-            // Fresh ID every sign-in, and drop any old session.
-            if let Some(old) = cookies::get(&headers, &session_name) {
-                state.sessions.replace(old);
-            }
-            let (id, s) = state.sessions.create_session(user, tokens);
+            let previous = cookies::get(&headers, &session_name);
+            let (id, s) = state.sessions.sign_in(previous, user, tokens);
             s.set_sign_in_facts(facts);
             // From the sealed login cookie: this sign-in asked for MFA.
             if p.mfa {
@@ -416,6 +413,14 @@ pub(super) async fn keepalive(
             .to_str()
             .is_ok_and(|token| session.0.csrf_matches_any(token))
         {
+            // A stale tab may keep a draft only across a verified renewal.
+            // Neither mismatch counts as activity or permits a form post.
+            if headers
+                .get("x-keyring-continuity")
+                .is_some_and(|v| v == session.0.continuity.as_str())
+            {
+                return StatusCode::CONFLICT.into_response();
+            }
             return StatusCode::UNAUTHORIZED.into_response();
         }
         if method == axum::http::Method::GET && activity.is_some() {
