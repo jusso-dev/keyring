@@ -12,10 +12,12 @@ These values reproduce the [1 January 2027 UTC rehearsal](https://github.com/jus
 RUN=53172456108
 COMMIT=a58d1a1482fd6f3dceffae075fee29c49b07ad00
 VERSION=1.0.0
-gh run view "$RUN" --repo jusso-dev/keyring --json conclusion,event,headSha,workflowName
+gh run view "$RUN" --repo jusso-dev/keyring --json conclusion,event,headBranch,headSha,workflowName,url
 ```
 
-Expect `success`, `workflow_dispatch`, the exact commit and `Release image`. A release requires `push` on `vX.Y.Z`. Stop on a mismatch. For a registry deployment also require the published digest in the successful run summary.
+Expect `success`, the approved `headSha` and `Release image`. For this rehearsal, expect `workflow_dispatch` and `feat/release-evidence` in `headBranch`. For a release, require `push` and the approved tag (for example, `v1.2.3` for version `1.2.3`). The offline verifier checks the full source ref separately.
+
+Open the returned `url` and read the **Keyring** job summary. For a registry deployment, require `Published ghcr.io/jusso-dev/keyring@sha256:…` and record the full digest for the offline check. For an archive or rehearsal, expect `Archive only. Nothing published.` Stop on a missing summary or any mismatch.
 
 ```sh
 gh attestation trusted-root > "$TRUST/trusted.jsonl"
