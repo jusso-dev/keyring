@@ -226,6 +226,8 @@ pub fn groups_search_url(graph_url: &str, q: &str) -> String {
 #[derive(Deserialize)]
 struct Page<T> {
     value: Vec<T>,
+    #[serde(rename = "@odata.nextLink")]
+    next_link: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -306,7 +308,11 @@ pub struct Found {
     pub groups: Vec<Principal>,
     /// Graph gave as many people, or groups, as it was asked for, so there
     /// may be more.
-    pub more: bool,
+    pub people_limited: bool,
+    pub groups_limited: bool,
+    /// Rows that could not be identified. Non-security groups are out of scope.
+    pub people_invalid: usize,
+    pub groups_invalid: usize,
     /// Set when people couldn't be searched.
     pub problem: Option<GraphProblem>,
     /// Set when groups couldn't be searched (often consent for
@@ -328,7 +334,8 @@ pub async fn search(azure: &AzureClient, session: &Session, graph_url: &str, q: 
     let mut found = Found::default();
     match users {
         Ok(p) => {
-            found.more |= p.value.len() >= MAX_RESULTS;
+            found.people_limited = p.next_link.is_some() || p.value.len() >= MAX_RESULTS;
+            found.people_invalid = p.value.iter().filter(|row| !is_guid(&row.id)).count();
             found.people = p
                 .value
                 .into_iter()
@@ -340,7 +347,15 @@ pub async fn search(azure: &AzureClient, session: &Session, graph_url: &str, q: 
     }
     match groups {
         Ok(p) => {
-            found.more |= p.value.len() >= MAX_RESULTS;
+            found.groups_limited = p.next_link.is_some() || p.value.len() >= MAX_RESULTS;
+            found.groups_invalid = p
+                .value
+                .iter()
+                .filter(|row| {
+                    row.security_enabled.is_none()
+                        || (row.security_enabled == Some(true) && !is_guid(&row.id))
+                })
+                .count();
             found.groups = p
                 .value
                 .into_iter()

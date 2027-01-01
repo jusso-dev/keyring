@@ -363,7 +363,15 @@ fn too_many_open() -> String {
 }
 
 impl Defender {
-    /// More alerts are open than Keyring reads.
+    /// Open alerts come first. A full page ending in a closed alert
+    /// covers the open count, but more closed alerts may exist.
+    pub(crate) fn closed_capped(&self) -> bool {
+        self.alerts
+            .as_ref()
+            .is_ok_and(|rows| rows.len() >= MAX_ALERTS)
+    }
+
+    /// The limit was reached while still reading open alerts.
     pub fn too_many(&self) -> bool {
         self.alerts
             .as_ref()

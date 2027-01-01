@@ -194,9 +194,9 @@ pub(crate) fn counts(items: &[Item], now: i64) -> [usize; 6] {
     out
 }
 
+pub(crate) use crate::csv::CsvWriter;
 #[cfg(test)]
 pub(crate) use crate::csv::csv_field;
-pub(crate) use crate::csv::{CsvWriter, not_read_csv_row};
 
 /// CSV of items. Columns: vault, type, name, status, expires (ISO), group,
 /// description, owner, notify, tags. No values.
@@ -223,13 +223,6 @@ pub(crate) fn to_csv(items: &[Item], now: i64) -> String {
         w.end_row();
     }
     w.into_string()
-}
-
-/// A CSV row for a vault that isn't in the export, so the file can't be
-/// taken for a complete report. The columns line up with [`to_csv`]: the
-/// vault, `NOT READ` in the Type column and the reason in the Name column.
-pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
-    not_read_csv_row(vault, reason, 10)
 }
 
 #[cfg(test)]

@@ -40,6 +40,8 @@ Nothing. Only settings, names and dates are read, never values.
 
 2. Pick one vault in **Vault** and select **Check** to run the certificate renewal and key rotation checks too, which need a call per item. Until then they have no column.
 
+   Keyring checks up to 200 enabled certificates and 200 eligible keys per vault. When coverage is incomplete, the page and CSV show how many policies were checked, how many reads failed or timed out, and how many items fell past the limit. For example, with 203 keys and two failed reads, 198 were checked and three fell past the limit. A known problem still shows Warn. Without a known problem, an incomplete check shows Unknown. If every read failed in this example, the page would show `0 of 203 checked`.
+
 3. Read **What to look at**. Under each check it says what is wrong and what to do, with a link to Microsoft's guide, and names the vaults it is about. What Keyring couldn't check comes last, with the reason. Select a vault's name to check it on its own.
 
 4. Select **Download CSV** for a spreadsheet of the checks.
@@ -67,7 +69,7 @@ Nothing for normal loads. A live refresh refused by the per-user refresh cap wri
 | **Audit logs** warns but **Vaults** says "On, not in Log Analytics" | The vault sends its logs somewhere other than Log Analytics, such as storage or an event hub. That passes here, but Keyring's audit pages can't read it |
 | A check says Unknown | Keyring couldn't read it as you. You may need Key Vault Reader on that vault, or, where it uses access policies, a policy that lets you list its secrets, certificates and keys |
 | **Defender for Key Vault** warns that it is off | Ask whoever looks after Microsoft Defender for Cloud to turn on the Key Vault plan for that subscription |
-| **Defender for Key Vault** warns about open alerts | Open **Defender alerts** to see them, then look into them in Defender for Cloud |
+| **Defender for Key Vault** warns about open alerts | Open **Defender alerts** to investigate. If the vault is no longer visible, the page and CSV flag the filter and keep any matching historical alerts. When the alert limit is reached, more closed alerts may match in Defender for Cloud |
 | **Old values** warns about an item that never changes on purpose | Set a new value, or move whatever uses it to a managed identity. Keyring counts from when the current value was set |
 
 ## Related walkthroughs

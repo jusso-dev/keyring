@@ -49,6 +49,7 @@
 </div>
 {% endif %}
 
+{% if !unread && !unknown_vault %}
 <nav aria-label="Age groups">
 <ul class="group-summary">
   {% for b in bands %}
@@ -59,18 +60,21 @@
 </ul>
 {% if let Some(url) = all_url %}<p><a href="{{ url }}">Show every group</a></p>{% endif %}
 </nav>
+{% endif %}
 
 {% if vault_names.is_empty() && skipped.is_empty() %}{% include "_no_vaults.html" %}
 {% elif unknown_vault %}
 <div class="empty-state"><p><span class="item-name">{{ filter.vault }}</span> isn't one of the vaults you can see. It may have been deleted or renamed, or you may have lost access. <a href="/expiry/age">Show all vaults</a></p></div>
+{% elif unread %}
+<div class="empty-state"><p>No item lists could be read for this selection. Check the vault details above.</p></div>
 {% elif total == 0 %}
-<div class="empty-state"><p>{% if skipped.is_empty() %}Nothing to show. Either nothing matches the filters, or these vaults are empty.{% else %}Nothing to show from what could be read.{% endif %}</p></div>
+<div class="empty-state"><p>{% if skipped.is_empty() && !capped %}Nothing to show. Either nothing matches the filters, or these vaults are empty.{% else %}Nothing to show from what could be read.{% endif %}</p></div>
 {% endif %}
 
 {% for b in bands %}
 {% if !b.rows.is_empty() %}
 <section aria-labelledby="band-{{ b.band.slug() }}">
-  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }}{% if b.disabled > 0 %}, {{ b.disabled }} disabled{% endif %})</span></h2>
+  <h2 id="band-{{ b.band.slug() }}">{{ b.band.label() }} <span class="muted">({{ self.least() }}{{ b.count }}{% if b.disabled > 0 %}, {{ self.least() }}{{ b.disabled }} disabled{% endif %})</span></h2>
   {% call ui::table_wrap("band-{}-caption"|format(b.band.slug())) %}
   <table class="ledger one-line same-cols age-cols">
     <caption class="visually-hidden" id="band-{{ b.band.slug() }}-caption">Value changed {{ b.band.label()|lower }} ago</caption>

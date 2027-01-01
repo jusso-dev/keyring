@@ -299,9 +299,13 @@ async fn csv_says_when_vaults_were_cut_off() {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     seed_vaults(&w, &refs);
     let csv = body_text(w.get("/expiry.csv").await).await;
+    let (_, page) = w.page("/expiry").await;
+    assert!(page.contains("from what could be read"));
+    let (_, page) = w.page("/search?q=missing").await;
+    assert!(page.contains("Nothing matches in what could be read."));
     let last = csv.lines().last().unwrap();
     assert!(
-        last.starts_with(",NOT READ,Only the first 100 of 103 vaults by name were read"),
+        last.starts_with(",CUT OFF,Only the first 100 of 103 vaults by name were selected"),
         "{last}"
     );
 }
@@ -573,5 +577,38 @@ async fn expiry_distinguishes_owner_tags_from_verified_contacts() {
         let row = csv.lines().find(|l| l.contains(name)).unwrap();
         assert!(row.contains(&keyring::dates::iso_date(n + days * DAY)));
         assert_eq!(row.contains("former@example.com"), days == 60);
+    }
+}
+
+#[tokio::test]
+async fn inventory_coverage_follows_the_requested_lists_even_without_items() {
+    let w = support::world().await;
+    seed_vaults(&w, &["kv-test"]);
+    *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
+    *w.kv.state.fail_path.lock().unwrap() = Some("/keys".into());
+    for page in ["/expiry", "/expiry/age"] {
+        let (_, partial) = w.page(page).await;
+        assert!(partial.contains("≥0</span>"));
+        assert!(partial.contains("from what could be read"));
+        let csv = body_text(w.get(&format!("{page}.csv")).await).await;
+        assert!(csv.contains("kv-test,PARTLY READ,Its keys"), "{csv}");
+        let (_, keys) = w.page(&format!("{page}?type=key")).await;
+        assert!(keys.contains("No item lists could be read"));
+        assert!(!keys.contains("≥0</span>"));
+        let csv = body_text(w.get(&format!("{page}.csv?type=key")).await).await;
+        assert!(csv.contains("kv-test,NOT READ,Its keys"), "{csv}");
+        let (_, secrets) = w.page(&format!("{page}?type=secret")).await;
+        assert!(secrets.contains("Nothing to show."));
+        assert!(!secrets.contains("≥0</span>"));
+        let csv = body_text(w.get(&format!("{page}.csv?type=secret")).await).await;
+        assert_eq!(csv.lines().count(), 1);
+    }
+    let (_, partial) = w.page("/search?q=missing").await;
+    assert!(partial.contains("Nothing matches in what could be read."));
+    *w.kv.state.fail_path.lock().unwrap() = None;
+    for page in ["/expiry", "/expiry/age", "/search?q=missing"] {
+        let (_, html) = w.page(page).await;
+        assert!(html.contains("No item lists could be read"), "{page}");
+        assert!(!html.contains("≥0</span>"));
     }
 }

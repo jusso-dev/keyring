@@ -43,6 +43,8 @@ Without PIM, a share lasts until someone revokes it. Put a reminder in your cale
 
 2. In **Share with**, type part of a name and pick the person or security group from the list. Or type their exact email address or object ID.
 
+   People and security groups are separate searches. If one fails, matches from the other can still appear. Each list can show up to ten entries. Narrow the name if the picker reaches that limit. If it reports unreadable results, check the recipient in your directory before sharing.
+
    The list comes from your directory through Microsoft Graph, as you, so it shows only who you could find yourself. If the list says groups can't be searched, people are still listed; ask whoever runs Keyring about the `GroupMember.Read.All` permission.
 
 3. Pick **Until**: the last day they can read it, up to the most days your Keyring allows. It starts at 7 days from today.

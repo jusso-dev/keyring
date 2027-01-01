@@ -104,7 +104,7 @@ pub(super) async fn read_within(
 ) -> Fanned<Arc<Vec<Item>>> {
     // Past the longest that any page waits.
     let gives_up = state.fanout.vault_timeout * 2;
-    fanout::read_each_within(
+    fanout::read_with_lists(
         wanted,
         |vault| {
             let azure = state.azure.clone();
@@ -112,13 +112,13 @@ pub(super) async fn read_within(
             let url = state.config.vault_url(&vault);
             async move {
                 if let Some(items) = sess.cached_list(&vault) {
-                    return (items, None);
+                    return (items, None, Vec::new());
                 }
                 // A task of its own, so that a slow vault goes on being read
                 // when the page stops waiting, and the next page has it.
                 let read = tokio::spawn(tokio::time::timeout(gives_up, async move {
                     let generation = sess.list_generation();
-                    let (items, why) = read_vault(&azure, &sess, url, &vault).await;
+                    let (items, why, missing) = read_vault(&azure, &sess, url, &vault).await;
                     let items = Arc::new(items);
                     // Only a vault read in full is kept, so one that failed is
                     // asked again next time.
@@ -130,17 +130,42 @@ pub(super) async fn read_within(
                             generation,
                         );
                     }
-                    (items, why)
+                    (items, why, missing)
                 }));
                 match read.await {
                     Ok(Ok(read)) => read,
-                    _ => (Arc::default(), Some(reason(&AzureError::Unreadable))),
+                    _ => (
+                        Arc::default(),
+                        Some(reason(&AzureError::Unreadable)),
+                        Vec::new(),
+                    ),
                 }
             }
         },
         limits,
     )
     .await
+}
+
+/// Keep gaps within the requested type. Return true only if none of the
+/// requested lists answered, even when all the successful lists were empty.
+pub(super) fn inventory_unread(
+    skipped: &mut Vec<fanout::Skipped>,
+    wanted: usize,
+    kind: &str,
+) -> bool {
+    if !kind.is_empty() {
+        skipped.retain(|gap| {
+            gap.missing_lists.is_empty()
+                || gap
+                    .missing_lists
+                    .iter()
+                    .any(|name| name.strip_suffix('s') == Some(kind))
+        });
+    }
+    wanted > 0
+        && skipped.len() == wanted
+        && (!kind.is_empty() || !skipped.iter().any(fanout::Skipped::partial))
 }
 
 /// Read only each vault's secret list (or reuse the full cached list when
@@ -246,10 +271,11 @@ async fn read_vault(
     session: &Session,
     vault_url: String,
     vault: &str,
-) -> (Vec<Item>, Option<String>) {
+) -> (Vec<Item>, Option<String>, Vec<&'static str>) {
     let lists = read_lists(azure, session, vault_url).await;
     let (items, failed) = items_of(vault, &lists);
-    (items, failed_reason(&failed))
+    let missing = failed.iter().map(|(kind, _)| *kind).collect();
+    (items, failed_reason(&failed), missing)
 }
 
 /// One vault's three list calls, made together.
@@ -344,7 +370,10 @@ pub(super) fn items_of<'a>(
 pub(super) fn failed_reason(failed: &[(&'static str, &AzureError)]) -> Option<String> {
     match failed {
         [] => None,
-        [(_, e), _, _] => Some(reason(e)),
+        [(_, e), (_, f), (_, g)] if reason(e) == reason(f) && reason(e) == reason(g) => {
+            Some(reason(e))
+        }
+        [_, _, _] => Some(partly_read(failed, |why| format!(" ({why})"))),
         some => Some(format!(
             "{}. The rest is included",
             partly_read(some, |why| format!(" ({why})"))
@@ -358,7 +387,6 @@ pub(super) fn partly_read(
     failed: &[(&'static str, &AzureError)],
     because: impl Fn(&str) -> String,
 ) -> String {
-    // They have a role on the vault, or nothing would have been read.
     let why = |e: &AzureError| match reason(e) {
         r if r == fanout::NO_ROLE => fanout::NOT_FOR_THEM.to_owned(),
         r => crate::health::lower_first(&r),
@@ -423,6 +451,11 @@ mod tests {
             partly_read(&[("keys", &role)], |why| format!(": {why}")),
             "Its keys couldn't be read: you don't have a Key Vault role or access policy for them"
         );
+        // Give every reason when a vault failed in different ways.
+        let all =
+            failed_reason(&[("secrets", &role), ("certificates", &role), ("keys", &busy)]).unwrap();
+        assert!(all.contains("Azure was throttling") && all.contains("Key Vault role"));
+        assert!(!all.contains("rest is included"));
         // Nothing read: the vault as a whole.
         assert_eq!(
             failed_reason(&[("secrets", &role), ("certificates", &role), ("keys", &role)]).unwrap(),

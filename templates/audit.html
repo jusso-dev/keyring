@@ -89,7 +89,7 @@
 <div class="empty-state"><p>{% if let Some(s) = silent %}{{ s }}. Try another time. {% else %}{% if partial.is_some() %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. {% endif %}{% if up_to_now %}New events can take a few minutes to arrive.{% endif %}</p></div>
 {% elif !rows.is_empty() %}
 {% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} {% if let Some(warning) = paging_warning %}{{ warning }} {% endif %}<a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
-<p class="toolbar-meta"><strong>{{ rows.len() }} event{% if rows.len() != 1 %}s{% endif %}</strong></p>
+<p class="toolbar-meta"><strong>{{ rows.len() }} event{% if rows.len() != 1 %}s{% endif %}</strong> shown{% if partial.is_some() %} · partial results{% endif %}{% if since.is_some() %} · limited log history{% endif %}{% if capped %} · limit reached{% endif %}</p>
 {% call ui::table_wrap("audit-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="audit-caption">Audit events for {{ vault }}</caption>

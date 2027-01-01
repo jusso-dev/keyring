@@ -4,6 +4,8 @@
 //! tested without Azure. A check that couldn't be read is Unknown with the
 //! reason, never a pass.
 
+use std::collections::BTreeMap;
+
 use crate::azure::audit::AuditSinks;
 use crate::azure::vaults::Vault;
 use crate::config::Thresholds;
@@ -161,6 +163,8 @@ pub(crate) struct Finding {
     /// A per-item check left for the one-vault view. Unknown, but not
     /// listed as something to look into.
     pub(crate) deferred: bool,
+    /// A known problem can coexist with gaps in the same check.
+    pub(crate) partial_warning: bool,
 }
 
 impl Finding {
@@ -179,6 +183,7 @@ impl Finding {
             status: Status::Pass,
             detail: String::new(),
             deferred: false,
+            partial_warning: false,
         }
     }
     fn warn(kind: Kind, detail: impl Into<String>) -> Self {
@@ -187,14 +192,21 @@ impl Finding {
             status: Status::Warn,
             detail: detail.into(),
             deferred: false,
+            partial_warning: false,
         }
     }
+    fn with_partial_read(mut self, partial: bool) -> Self {
+        self.partial_warning = partial && self.status == Status::Warn;
+        self
+    }
+
     fn unknown(kind: Kind, why: impl Into<String>) -> Self {
         Self {
             kind,
             status: Status::Unknown,
             detail: why.into(),
             deferred: false,
+            partial_warning: false,
         }
     }
 }
@@ -202,28 +214,20 @@ impl Finding {
 /// How many items in a vault fail a check, or why they couldn't be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Count {
-    /// `failing` items fail the check. `unread` more couldn't be checked,
-    /// for the reason given (a per-item call failed, ran out of time, or
-    /// was past the cap).
-    Read {
+    /// All items were checked. The number is how many fail.
+    Complete(usize),
+    /// Only checked items can pass or fail. The rest either failed to
+    /// return a policy or were never requested because of the limit.
+    Partial {
         failing: usize,
-        unread: usize,
-        unread_why: String,
+        checked: usize,
+        unread: BTreeMap<String, usize>,
+        past_cap: usize,
     },
     /// Couldn't be read, with the reason in plain words.
     Failed(String),
     /// Left for the one-vault view.
     Deferred,
-}
-
-impl Count {
-    pub(crate) fn all_read(failing: usize) -> Self {
-        Self::Read {
-            failing,
-            unread: 0,
-            unread_why: String::new(),
-        }
-    }
 }
 
 /// What was read from one vault, besides Resource Graph.
@@ -349,7 +353,10 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
             format!("{what}{partly}: renew or replace each one before the apps that use it fail"),
         )
     } else if let Some(p) = &l.partly {
-        Finding::unknown(Kind::ExpiringSoon, format!("{p}. The rest pass"))
+        Finding::unknown(
+            Kind::ExpiringSoon,
+            format!("{p}. No issues found in the lists read"),
+        )
     } else {
         Finding::pass(Kind::ExpiringSoon)
     };
@@ -364,11 +371,14 @@ fn lifecycle_findings(l: &Result<Lifecycle, String>) -> [Finding; 2] {
             ),
         )
     } else if let Some(p) = &l.partly {
-        Finding::unknown(Kind::NotCycled, format!("{p}. The rest pass"))
+        Finding::unknown(
+            Kind::NotCycled,
+            format!("{p}. No issues found in the lists read"),
+        )
     } else {
         Finding::pass(Kind::NotCycled)
     };
-    [expiring, cycled]
+    [expiring, cycled].map(|finding| finding.with_partial_read(l.partly.is_some()))
 }
 
 fn defender(d: &VaultDefender) -> Finding {
@@ -378,17 +388,29 @@ fn defender(d: &VaultDefender) -> Finding {
         && c.total() > 0
     {
         let n = c.total();
+        let missing = match &d.plan {
+            PlanState::Unknown(why) => format!(", plan unknown ({})", lower_first(why)),
+            _ => String::new(),
+        };
         return Finding::warn(
             Kind::Defender,
             format!(
-                "Defender has {n} open alert{} on it ({}): look into each one on the Defender alerts page",
+                "Defender has {n} open alert{} on it ({}{missing}): look into each one on the Defender alerts page",
                 if n == 1 { "" } else { "s" },
                 c.breakdown(),
             ),
-        );
+        ).with_partial_read(!missing.is_empty());
     }
     match (&d.plan, &d.open) {
-        (PlanState::Off, _) => Finding::warn(
+        (PlanState::Off, Err(why)) => Finding::warn(
+            Kind::Defender,
+            format!(
+                "Defender for Key Vault is off and its alerts couldn't be read ({}): {FIX_PLAN}",
+                lower_first(why)
+            ),
+        )
+        .with_partial_read(true),
+        (PlanState::Off, Ok(_)) => Finding::warn(
             Kind::Defender,
             format!(
                 "Defender for Key Vault is off, so unusual access such as secrets being listed and read in bulk goes unnoticed: {FIX_PLAN}"
@@ -400,6 +422,14 @@ fn defender(d: &VaultDefender) -> Finding {
             format!(
                 "Defender for Key Vault is on, but its alerts couldn't be read: {}",
                 lower_first(why)
+            ),
+        ),
+        (PlanState::Unknown(why), Err(alerts)) if alerts != why => Finding::unknown(
+            Kind::Defender,
+            format!(
+                "Couldn't tell whether Defender for Key Vault is on: {}. Alerts couldn't be read: {}",
+                lower_first(why),
+                lower_first(alerts)
             ),
         ),
         (PlanState::Unknown(why), _) => Finding::unknown(
@@ -442,32 +472,35 @@ fn count_check(kind: Kind, c: &Count, w: &Words, deferred_why: &str) -> Finding 
             kind,
             format!("Couldn't list its {}: {}", w.noun.1, why_not(why)),
         ),
-        Count::Read {
+        Count::Complete(0) => Finding::pass(kind),
+        Count::Complete(n) => Finding::warn(kind, format!("{}: {}", (w.failing)(*n), w.fix)),
+        Count::Partial {
             failing,
+            checked,
             unread,
-            unread_why,
+            past_cap,
         } => {
-            let more = if *unread > 0 {
-                format!(
-                    " ({unread} more couldn't be checked: {})",
-                    why_not(unread_why)
-                )
-            } else {
-                String::new()
-            };
+            let attempted = checked + unread.values().sum::<usize>();
+            let total = attempted + past_cap;
+            let mut coverage = format!("{checked} of {total} checked");
+            for (why, n) in unread {
+                let noun = if *n == 1 { w.noun.0 } else { w.noun.1 };
+                coverage.push_str(&format!(
+                    ", {n} {noun} couldn't be checked: {}",
+                    why_not(why)
+                ));
+            }
+            if *past_cap > 0 {
+                coverage.push_str(&format!(", {past_cap} past the limit of {attempted}"));
+            }
             if *failing > 0 {
-                Finding::warn(kind, format!("{}{more}: {}", (w.failing)(*failing), w.fix))
-            } else if *unread > 0 {
-                let noun = if *unread == 1 { w.noun.0 } else { w.noun.1 };
-                Finding::unknown(
+                Finding::warn(
                     kind,
-                    format!(
-                        "{unread} {noun} couldn't be checked: {}. The rest pass",
-                        why_not(unread_why)
-                    ),
+                    format!("{} ({coverage}): {}", (w.failing)(*failing), w.fix),
                 )
+                .with_partial_read(true)
             } else {
-                Finding::pass(kind)
+                Finding::unknown(kind, coverage)
             }
         }
     }
@@ -744,7 +777,11 @@ pub(crate) fn to_csv(rows: &[Row]) -> String {
             w.field(&owners);
             w.raw(f.kind.label());
             w.raw(f.status.label());
-            w.field(&f.detail);
+            if f.partial_warning {
+                w.field(&format!("PARTLY READ. {}", f.detail));
+            } else {
+                w.field(&f.detail);
+            }
             w.raw(if f.status == Status::Pass {
                 ""
             } else {
@@ -767,14 +804,14 @@ fn owners_text(r: &Row) -> String {
 }
 
 /// A line for something the export leaves out, so it can't pass for a
-/// full report. `NOT READ` sits in the Result column.
-pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
+/// full report. The status sits in the Result column.
+pub(crate) fn coverage_row(vault: &str, status: &'static str, reason: &str) -> String {
     let mut w = CsvWriter::with_header("", vault.len() + reason.len() + 24);
     w.field(vault);
     for _ in 0..4 {
         w.raw("");
     }
-    w.raw("NOT READ");
+    w.raw(status);
     w.field(reason);
     w.raw("");
     w.end_row();
@@ -822,9 +859,9 @@ mod tests {
     fn reads() -> Reads {
         Reads {
             audit: Ok(SINKS),
-            secrets_without_expiry: Count::all_read(0),
-            certs_not_renewing: Count::all_read(0),
-            keys_without_rotation: Count::all_read(0),
+            secrets_without_expiry: Count::Complete(0),
+            certs_not_renewing: Count::Complete(0),
+            keys_without_rotation: Count::Complete(0),
             lifecycle: Ok(Lifecycle {
                 expired: 0,
                 expiring: 0,
@@ -863,10 +900,11 @@ mod tests {
             private_endpoints: vec!["Pending".into()],
             ..Default::default()
         };
-        let some = || Count::Read {
+        let some = || Count::Partial {
             failing: 2,
-            unread: 1,
-            unread_why: "You don't have a role: ask for one".into(),
+            checked: 3,
+            unread: BTreeMap::from([("You don't have a role: ask for one".into(), 1)]),
+            past_cap: 0,
         };
         let mut r = reads();
         r.audit = Ok(NO_SINKS);
@@ -975,8 +1013,8 @@ mod tests {
     #[test]
     fn content_counts() {
         let mut r = reads();
-        r.secrets_without_expiry = Count::all_read(1);
-        r.certs_not_renewing = Count::all_read(3);
+        r.secrets_without_expiry = Count::Complete(1);
+        r.certs_not_renewing = Count::Complete(3);
         r.keys_without_rotation = Count::Failed(crate::azure::fanout::NO_ROLE.into());
         let f = assess(&vault(), &r);
         let by = |k: Kind| f.iter().find(|x| x.kind == k).unwrap();
@@ -1002,25 +1040,23 @@ mod tests {
     #[test]
     fn partly_read_counts_are_never_a_pass() {
         let mut r = reads();
-        r.keys_without_rotation = Count::Read {
-            failing: 0,
-            unread: 2,
-            unread_why: "Took too long to answer".into(),
+        let partial = |failing| Count::Partial {
+            failing,
+            checked: 198,
+            unread: BTreeMap::from([("Took too long to answer".into(), 2)]),
+            past_cap: 3,
         };
+        r.keys_without_rotation = partial(0);
         let f = get(&vault(), &r, Kind::KeyRotation);
         assert_eq!(f.status, Status::Unknown);
-        assert_eq!(
-            f.detail,
-            "2 keys couldn't be checked: took too long to answer. The rest pass"
-        );
-        r.keys_without_rotation = Count::Read {
-            failing: 1,
-            unread: 1,
-            unread_why: "Took too long to answer".into(),
-        };
+        let coverage = "198 of 203 checked, 2 keys couldn't be checked: took too long to answer, 3 past the limit of 200";
+        assert_eq!(f.detail, coverage);
+        r.keys_without_rotation = partial(1);
         let f = get(&vault(), &r, Kind::KeyRotation);
         assert_eq!(f.status, Status::Warn);
-        assert!(f.detail.contains("(1 more couldn't be checked"));
+        assert!(f.partial_warning && f.halves().0.contains(coverage));
+        let csv = to_csv(&[Row::new(&vault(), &r)]);
+        assert!(csv.contains("PARTLY READ. 1 key") && csv.contains(coverage));
     }
 
     #[test]
@@ -1080,7 +1116,10 @@ mod tests {
         let rbac = lines.iter().find(|l| l.contains(",Azure RBAC,")).unwrap();
         assert!(rbac.contains(",Warn,"));
         assert!(rbac.ends_with(Kind::Rbac.guide()));
-        assert_eq!(not_read_row("-x", "a, b"), "'-x,,,,,NOT READ,\"a, b\",\r\n");
+        assert_eq!(
+            coverage_row("-x", "NOT READ", "a, b"),
+            "'-x,,,,,NOT READ,\"a, b\",\r\n"
+        );
     }
 
     #[test]
@@ -1203,11 +1242,16 @@ mod tests {
         assert_eq!(f.status, Status::Unknown);
         assert!(f.detail.ends_with("you don't have Security Reader"));
         assert_eq!(d(PlanState::On, Err("x".into())).status, Status::Unknown);
+        let f = d(PlanState::Unknown("Plan unavailable".into()), Ok(counts));
         assert_eq!(
-            d(PlanState::Unknown("x".into()), Ok(counts)).status,
+            f.status,
             Status::Warn,
             "an open alert warns whatever the plan read"
         );
+        assert!(f.partial_warning && f.detail.contains("plan unavailable"));
+        let f = d(PlanState::Off, Err("Alerts unavailable".into()));
+        assert_eq!(f.status, Status::Warn);
+        assert!(f.partial_warning && f.detail.contains("alerts unavailable"));
     }
 
     #[test]
@@ -1222,9 +1266,9 @@ mod tests {
         };
         let r = Reads {
             audit: Ok(NO_SINKS),
-            secrets_without_expiry: Count::all_read(2),
-            certs_not_renewing: Count::all_read(2),
-            keys_without_rotation: Count::all_read(2),
+            secrets_without_expiry: Count::Complete(2),
+            certs_not_renewing: Count::Complete(2),
+            keys_without_rotation: Count::Complete(2),
             lifecycle: Ok(Lifecycle {
                 expired: 1,
                 expiring: 2,

@@ -14,7 +14,7 @@
 //! can't be read and workspaces that can't be read are listed, on the page
 //! and in the CSV. This page only reads, so it writes no audit event.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -127,13 +127,44 @@ pub(super) struct WorkspaceNotRead {
     pub reason: String,
 }
 
+/// Count distinct IDs, including workspaces queried for both table types.
+/// One missing part makes the whole ID partial if another part answered.
+#[derive(Default)]
+struct Coverage {
+    complete: usize,
+    partial: usize,
+    unread: usize,
+}
+
+impl Coverage {
+    fn of(total: usize, answered: &HashSet<String>, unsure: &HashSet<String>) -> Self {
+        let partial = answered.intersection(unsure).count();
+        Self {
+            complete: answered.len() - partial,
+            partial,
+            unread: total.saturating_sub(answered.len()),
+        }
+    }
+
+    fn summary(&self, noun: &str) -> String {
+        let total = self.complete + self.partial + self.unread;
+        format!(
+            "{} in scope, {} complete, {} partial, {} not read.",
+            crate::text::count(total, noun),
+            self.complete,
+            self.partial,
+            self.unread
+        )
+    }
+}
+
 struct Loaded {
     answer: Answer,
     /// Rows were left out to stay within [`audit::MAX_ROWS`].
     capped: bool,
     /// Vaults read, so the page can say what it covers.
-    vaults_read: usize,
-    workspaces_read: usize,
+    vaults: Coverage,
+    workspaces: Coverage,
     /// Vaults whose log was read and has nothing at all in the period: nobody
     /// used them, or their events don't arrive.
     silent: Vec<String>,
@@ -300,12 +331,18 @@ async fn load(
     };
     let mut ok = Vec::new();
     // One workspace is asked twice when its vaults log to two tables.
-    let mut workspaces_read = std::collections::HashSet::new();
+    let mut workspaces_read = HashSet::new();
+    let mut unsure_workspaces = HashSet::new();
+    let workspace_count = groups
+        .iter()
+        .map(|g| g.workspace.resource_id.to_ascii_lowercase())
+        .collect::<HashSet<_>>()
+        .len();
     let mut workspaces_not_read = Vec::new();
-    let mut vaults_read = std::collections::HashSet::new();
+    let mut vaults_read = HashSet::new();
     // Vaults that sent something, and ones whose log wasn't read whole.
     let mut heard: HashMap<String, Vec<String>> = HashMap::new();
-    let mut unsure = std::collections::HashSet::new();
+    let mut unsure = HashSet::new();
     let lower =
         |ids: &[String]| -> Vec<String> { ids.iter().map(|id| id.to_ascii_lowercase()).collect() };
     let mut first_error = None;
@@ -322,6 +359,7 @@ async fn load(
                 }
                 if a.partial {
                     unsure.extend(lower(&group.vault_ids));
+                    unsure_workspaces.insert(group.workspace.resource_id.to_ascii_lowercase());
                     workspaces_not_read.push(WorkspaceNotRead {
                         partial: true,
                         name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -334,6 +372,7 @@ async fn load(
             }
             Err(e) => {
                 unsure.extend(lower(&group.vault_ids));
+                unsure_workspaces.insert(group.workspace.resource_id.to_ascii_lowercase());
                 if !matches!(e, AzureError::Status { status: 403, .. }) {
                     tracing::warn!(error = %e, "audit workspace query failed");
                 }
@@ -352,6 +391,7 @@ async fn load(
             continue;
         };
         unsure.extend(lower(&group.vault_ids));
+        unsure_workspaces.insert(group.workspace.resource_id.to_ascii_lowercase());
         workspaces_not_read.push(WorkspaceNotRead {
             partial: false,
             name: last_segment(&group.workspace.resource_id).to_owned(),
@@ -389,6 +429,7 @@ async fn load(
     let end = q.period.end_or(crate::azure::secrets::now_ts());
     let mut late: Vec<(String, String)> = heard
         .iter()
+        .filter(|(id, _)| !unsure.contains(*id))
         .filter_map(|(id, times)| {
             let first = super::used_by::first_event(times.iter().map(String::as_str));
             let day = audit::starts_late(&first, q.period.range.days(), end)?;
@@ -400,8 +441,8 @@ async fn load(
     Ok(Loaded {
         answer,
         capped,
-        vaults_read: vaults_read.len(),
-        workspaces_read: workspaces_read.len(),
+        vaults: Coverage::of(vaults_total, &vaults_read, &unsure),
+        workspaces: Coverage::of(workspace_count, &workspaces_read, &unsure_workspaces),
         silent,
         late,
         no_logging,
@@ -452,7 +493,7 @@ pub(super) struct RefusalRow {
     /// The request had no token, or not one Key Vault could read.
     pub no_caller: bool,
     pub who: String,
-    pub count: u64,
+    pub count: String,
     pub last: String,
     /// `last` for the cell: short to show, ISO in `<time>`.
     pub last_when: crate::dates::LogTime,
@@ -512,7 +553,9 @@ fn refusal_rows(list: &[Refusal], names: &HashMap<String, String>, when: &str) -
                 } else {
                     r.who.clone()
                 },
-                count: r.count,
+                count: r
+                    .count
+                    .map_or_else(|| "Not known".into(), |n| n.to_string()),
                 last_when: crate::dates::log_time(&r.last),
                 last: r
                     .last
@@ -551,8 +594,8 @@ struct AcrossPage {
     older_url: Option<String>,
     paging_warning: Option<&'static str>,
     before: Option<(String, String)>,
-    vaults_read: usize,
-    workspaces_read: usize,
+    vaults: Coverage,
+    workspaces: Coverage,
     silent: Vec<String>,
     /// Vaults whose first event is well inside the period, and its day.
     late: Vec<(String, String)>,
@@ -608,7 +651,9 @@ impl AcrossPage {
 
     /// Every log that was read is empty, whatever the report asks for.
     fn heard_nothing(&self) -> bool {
-        self.vaults_read > 0 && self.silent.len() == self.vaults_read
+        self.vaults.partial == 0
+            && self.vaults.complete > 0
+            && self.silent.len() == self.vaults.complete
     }
 
     /// The vaults in [`Loaded::silent`], the first few by name.
@@ -627,10 +672,10 @@ impl AcrossPage {
 
     /// Some of what the person can see isn't in the report.
     fn left_out(&self) -> bool {
-        self.capped_vaults
-            || !(self.no_logging.is_empty()
-                && self.settings_not_read.is_empty()
-                && self.workspaces_not_read.is_empty())
+        self.vaults.partial > 0
+            || self.vaults.unread > 0
+            || !self.silent.is_empty()
+            || !self.late.is_empty()
     }
 }
 
@@ -667,8 +712,8 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
         rows: Vec::new(),
         refusals: Vec::new(),
         capped: false,
-        vaults_read: 0,
-        workspaces_read: 0,
+        vaults: Coverage::default(),
+        workspaces: Coverage::default(),
         silent: Vec::new(),
         late: Vec::new(),
         no_logging: Vec::new(),
@@ -740,8 +785,8 @@ pub(super) async fn page(
             page.refusals = refusal_rows(r, &loaded.names, &filter.when(report));
         }
     }
-    page.vaults_read = loaded.vaults_read;
-    page.workspaces_read = loaded.workspaces_read;
+    page.vaults = loaded.vaults;
+    page.workspaces = loaded.workspaces;
     page.silent = loaded.silent;
     page.late = loaded.late;
     page.no_logging = loaded.no_logging;
@@ -791,10 +836,9 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
                 list.len() * 100,
             );
             for r in refusal_rows(list, &loaded.names, "") {
-                let count = r.count.to_string();
                 w.field(&r.vault);
                 w.field(&r.who);
-                w.raw(&count);
+                w.raw(&r.count);
                 w.field(&r.last);
                 w.field(&r.operations);
                 w.end_row();
@@ -835,10 +879,11 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
         );
     }
     if loaded.capped_vaults {
-        w.not_read(
+        w.status_row(
             "",
+            "CUT OFF",
             &format!(
-                "Only the first {MAX_VAULTS} of {} vaults by name were read",
+                "Only the first {MAX_VAULTS} of {} vaults by name were checked",
                 loaded.vaults_total
             ),
             cols,
@@ -849,10 +894,11 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
             && let Some(warning) =
                 super::audit::older_than(events, |e| &e.event.time).and_then(|o| o.warning)
         {
-            w.not_read("", warning, cols);
+            w.status_row("", "CUT OFF", warning, cols);
         }
-        w.not_read(
+        w.status_row(
             "",
+            "CUT OFF",
             &format!(
                 "Only the first {} rows are included. Use a shorter time range, or set Up to to an earlier day",
                 audit::MAX_ROWS
@@ -871,6 +917,11 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
     if let Some(p) = &q.person {
         covers.push_str(&format!(", person {p}"));
     }
+    covers.push_str(&format!(
+        ". {} {}",
+        loaded.vaults.summary("vault"),
+        loaded.workspaces.summary("Log Analytics workspace")
+    ));
     w.status_row("", "PERIOD", &covers, cols);
     w.into_string()
 }

@@ -60,7 +60,7 @@ pub(crate) struct Usage {
     pub hint: String,
     /// Gaps in what was read, in plain words. Any gap marks every empty
     /// cell "Not known".
-    pub notes: Vec<String>,
+    pub notes: Vec<(&'static str, String)>,
     /// Workspaces the vault logs to. Zero when not known.
     pub workspaces: usize,
     pub answered: usize,
@@ -84,6 +84,10 @@ impl Usage {
         crate::routes::used_by::coverage_text(
             review::DAYS,
             self.answered,
+            self.answers
+                .iter()
+                .filter(|a| a.incomplete || a.cut_at.is_some())
+                .count(),
             self.workspaces,
             &self.oldest,
             &self.newest,
@@ -196,7 +200,12 @@ impl UseCell {
                         if !c.object_id.is_empty() {
                             s.push_str(&format!(", object ID {}", c.object_id));
                         }
-                        s.push_str(&format!(", {} uses, last {})", c.reads, c.last));
+                        if let Some(n) = c.reads {
+                            s.push_str(&format!(", {n} uses"));
+                        } else {
+                            s.push_str(", use count not known");
+                        }
+                        s.push_str(&format!(", last {})", c.last));
                         s
                     })
                     .collect();
@@ -274,6 +283,8 @@ pub(crate) struct Report {
     pub rows: Vec<Row>,
     /// Why the vault's lists were read only in part, or not at all.
     pub lists_not_read: Option<String>,
+    /// Lists missing from a partial inventory. Empty for a complete or wholly unread inventory.
+    pub missing_lists: String,
     pub usage: Usage,
     /// Access to the whole vault, without the assignments made on single
     /// items (those are on each row).
@@ -731,12 +742,12 @@ async fn read_usage(
     let with_events = u
         .answers
         .iter()
-        .filter(|a| a.vault_events > 0 || !a.items.is_empty())
+        .filter(|a| a.vault_events > Some(0) || !a.items.is_empty())
         .count();
     let quiet = missing
         + u.answers
             .iter()
-            .filter(|a| !a.incomplete && a.vault_events == 0 && a.items.is_empty())
+            .filter(|a| !a.incomplete && a.vault_events == Some(0) && a.items.is_empty())
             .count();
     let of = |n: usize| {
         let noun = if m == 1 { "workspace" } else { "workspaces" };
@@ -744,23 +755,23 @@ async fn read_usage(
     };
     let unread = denied + failed;
     if unread > 0 {
-        u.notes.push(format!(
-            "{} couldn't be read, so some callers may be missing.",
-            of(unread)
+        u.notes.push((
+            "NOT READ",
+            format!(
+                "{} couldn't be read, so some callers may be missing.",
+                of(unread)
+            ),
         ));
     }
     let incomplete = u.answers.iter().any(|a| a.incomplete);
     if incomplete {
-        u.notes.push(
-            "Log Analytics returned only part of the answer, so some callers may be missing."
-                .into(),
-        );
+        u.notes.push(("PARTIAL", "Log Analytics returned only part of the answer. Some callers may be missing and counts may be low or unknown.".into()));
     }
     if u.answers.iter().any(|a| a.cut_at.is_some()) {
-        u.notes.push(format!(
+        u.notes.push(("CUT OFF", format!(
             "The log had more than {} item and caller pairs for this vault, so Keyring stopped there. Items it didn't reach are marked \"Not known\". Each item's own page shows its callers for the last 30 days.",
             review::MAX_ROWS
-        ));
+        )));
     }
     if with_events == 0 {
         if incomplete || unread > 0 {
@@ -770,10 +781,10 @@ async fn read_usage(
         return u.unavailable(NOT_ARRIVED, HINT_ARRIVED);
     }
     if quiet > 0 {
-        u.notes.push(format!(
+        u.notes.push(("NO EVENTS", format!(
             "{} had no events from this vault in the last 90 days, so its callers, if any, aren't shown.",
             of(quiet)
-        ));
+        )));
     }
     u
 }
@@ -788,7 +799,12 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
         access::with_items_within(state, session, vault, access_limit),
         read_usage(state, session, vault, limits),
     );
-    let lists_not_read = lists.skipped.first().map(|s| s.reason.clone());
+    let skipped = lists.skipped.first();
+    let lists_not_read = skipped.map(|s| s.reason.clone());
+    let missing_lists = skipped
+        .filter(|s| s.partial())
+        .map(|s| s.missing_lists.join(" and "))
+        .unwrap_or_default();
     // Secrets and keys that back a certificate change with it and are
     // listed as the certificate, as on the age view.
     let mut items: Vec<Item> = lists
@@ -836,6 +852,7 @@ async fn read(state: &AppState, session: &CurrentSession, vault: &str) -> Report
         vault: vault.to_owned(),
         rows,
         lists_not_read,
+        missing_lists,
         usage,
         access: vault_access,
         on_no_row,
@@ -891,8 +908,8 @@ pub(crate) fn to_csv(r: &Report) -> String {
         w.field(last);
         w.end_row();
     }
-    for n in notes(r) {
-        w.not_read(&r.vault, &n, CSV_COLUMNS);
+    for (status, n) in notes(r) {
+        w.status_row(&r.vault, status, &n, CSV_COLUMNS);
     }
     if r.access.unavailable.is_none() {
         let says = format!("Access: {}", access::NEVER_READ);
@@ -923,36 +940,63 @@ pub(crate) fn starts(day: &str) -> String {
 }
 
 /// Everything the report couldn't read, in plain words, for the CSV.
-fn notes(r: &Report) -> Vec<String> {
+fn notes(r: &Report) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(why) = &r.lists_not_read {
-        out.push(format!(
-            "Secrets, certificates and keys: {why}. Items not read aren't in this file"
-        ));
-    }
-    if let Some(why) = &r.usage.unavailable {
-        out.push(format!("Used by: {why}"));
-        if !r.usage.hint.is_empty() {
-            out.push(format!("Used by: What to ask for: {}", r.usage.hint));
+        if r.missing_lists.is_empty() {
+            out.push((
+                "NOT READ",
+                format!(
+                    "Secrets, certificates and keys: {why}. Items not read aren't in this file"
+                ),
+            ));
+        } else {
+            out.push((
+                "PARTIAL",
+                format!(
+                    "{} listed. Missing lists: {}. {why}",
+                    crate::text::count(r.rows.len(), "item"),
+                    r.missing_lists
+                ),
+            ));
         }
     }
-    for n in &r.usage.notes {
-        out.push(format!("Used by: {n}"));
+    if let Some(why) = &r.usage.unavailable {
+        let status = if r.usage.answered == 0 {
+            "NOT READ"
+        } else if r.usage.notes.is_empty() {
+            "NO EVENTS"
+        } else {
+            "PARTIAL"
+        };
+        out.push((status, format!("Used by: {why}")));
+        if !r.usage.hint.is_empty() {
+            out.push((
+                "NOTE",
+                format!("Used by: What to ask for: {}", r.usage.hint),
+            ));
+        }
+    }
+    for (status, n) in &r.usage.notes {
+        out.push((*status, format!("Used by: {n}")));
     }
     if let Some(day) = r.usage.since() {
-        out.push(format!("Used by: {}", starts(&day)));
+        out.push(("FIRST EVENT", format!("Used by: {}", starts(&day))));
     }
     if let Some(u) = &r.access.unavailable {
-        out.push(format!("Access: {}", u.message));
+        out.push(("NOT READ", format!("Access: {}", u.message)));
     }
     if let Some(u) = &r.access.assignments_unavailable {
-        out.push(format!("Access: {}", u.message));
+        out.push(("NOT READ", format!("Access: {}", u.message)));
+    }
+    if let Some(n) = &r.access.role_limit_note {
+        out.push(("CUT OFF", format!("Access: {n}")));
     }
     for n in &r.access.notes {
-        out.push(format!("Access: {n}"));
+        out.push(("PARTIAL", format!("Access: {n}")));
     }
     if let Some(n) = r.on_no_row() {
-        out.push(format!("Access: {n}"));
+        out.push(("PARTIAL", format!("Access: {n}")));
     }
     out
 }
@@ -1146,7 +1190,8 @@ mod tests {
             u.of(ItemType::Secret, "x"),
             UseCell::NoneFound { since: None }
         ));
-        u.notes.push("one workspace couldn't be read".into());
+        u.notes
+            .push(("NOT READ", "one workspace couldn't be read".into()));
         assert!(matches!(u.of(ItemType::Secret, "x"), UseCell::NotKnown));
         let u = Usage::default().unavailable("no log", "");
         assert!(matches!(u.of(ItemType::Key, "x"), UseCell::NotKnown));
@@ -1163,7 +1208,7 @@ mod tests {
                     app_id: String::new(),
                     object_id: format!("p{i}"),
                     managed: false,
-                    reads: 1,
+                    reads: Some(1),
                     last: "2026-11-01T00:00:00Z".into(),
                     client_info: String::new(),
                     ip: String::new(),

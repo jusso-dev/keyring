@@ -58,7 +58,7 @@
 <div class="empty-state"><p>{% if partial %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
 {% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} {% if let Some(warning) = paging_warning %}{{ warning }} {% endif %}<a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
-<p class="toolbar-meta"><strong>{{ crate::text::count(rows.len(), "event") }}</strong></p>
+<p class="toolbar-meta"><strong>{{ crate::text::count(rows.len(), "event") }}</strong> shown{% if partial %} · partial results{% endif %}{% if since.is_some() %} · limited log history{% endif %}{% if capped %} · limit reached{% endif %}</p>
 {% call ui::table_wrap("keyring-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="keyring-caption">Keyring activity for {{ vault }}</caption>

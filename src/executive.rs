@@ -339,12 +339,13 @@ pub struct ControlBar {
     unread: bool,
     /// Read, but not for every vault.
     partly: bool,
+    missing_vaults: usize,
 }
 
 impl ControlBar {
     /// Of vaults, some of which Azure may not have given the setting for.
     fn of_vaults(mut self, total_vaults: usize) -> Self {
-        self.partly = self.total > 0 && self.total < total_vaults;
+        self.missing_vaults = total_vaults - self.total;
         self
     }
 
@@ -355,6 +356,7 @@ impl ControlBar {
     pub(crate) fn shown(&self) -> String {
         match (self.total, self.unread) {
             (0, true) => "Not read".to_owned(),
+            (0, false) if self.partly => "None found where read".to_owned(),
             (0, false) => "None to check".to_owned(),
             _ => format!("{}/{} ({}%)", self.passed, self.total, self.pct),
         }
@@ -362,30 +364,72 @@ impl ControlBar {
 
     /// As [`Self::shown`], for a line that has a bar as well.
     pub(crate) fn of(&self) -> String {
-        match self.total {
+        let mut shown = match self.total {
             0 => self.shown(),
             _ => format!("{} of {}", self.passed, self.total),
+        };
+        if self.partly {
+            shown.push_str(&format!(
+                " · {} incomplete",
+                count(self.missing_vaults, "vault")
+            ));
         }
+        shown
     }
 
     /// Of secrets, certificates and keys: with every vault read, none to
     /// check is an answer.
-    fn of_items(mut self, skipped_vaults: usize) -> Self {
-        self.unread = self.total == 0 && skipped_vaults > 0;
-        self.partly = skipped_vaults > 0 && self.total > 0;
+    fn of_items(mut self, skipped_vaults: usize, none_read: bool) -> Self {
+        self.unread = none_read;
+        self.missing_vaults = skipped_vaults;
         self
     }
 }
 
-/// `shown`, a count found in some vaults, `unread` of which couldn't be read
-/// in full: at least that, or nothing when it is none.
-fn at_least(shown: String, none: bool, unread: usize) -> String {
-    match (unread, none) {
-        (0, _) => shown,
-        (_, true) => "None read".to_owned(),
-        _ => format!("\u{2265}{shown}"),
+/// Coverage of a count. Zero is conclusive only after a complete read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReadStatus {
+    Empty,
+    Complete,
+    Partial,
+    Unread,
+    Capped,
+}
+
+impl ReadStatus {
+    fn of(total: usize, unread: bool, partial: bool, capped: bool) -> Self {
+        if unread {
+            Self::Unread
+        } else if capped {
+            Self::Capped
+        } else if partial {
+            Self::Partial
+        } else if total == 0 {
+            Self::Empty
+        } else {
+            Self::Complete
+        }
+    }
+
+    fn show(self, value: impl std::fmt::Display) -> String {
+        match self {
+            Self::Unread => "None read".into(),
+            Self::Partial | Self::Capped => format!("≥{value}"),
+            _ => value.to_string(),
+        }
+    }
+
+    fn csv(self, value: usize) -> String {
+        match self {
+            Self::Unread => String::new(),
+            Self::Partial | Self::Capped => format!(">={value}"),
+            _ => value.to_string(),
+        }
     }
 }
+
+const LISTS: [&str; 3] = ["secrets", "certificates", "keys"];
 
 /// A vault's gaps on one line, with a capital to start it.
 fn sentence(gaps: &[&str]) -> String {
@@ -431,9 +475,10 @@ pub struct EnvDistribution {
     pub keys: usize,
     pub total_items: usize,
     pub bar_width: u32,
+    items_status: ReadStatus,
     /// Vaults that couldn't be read in full.
     #[serde(rename = "vaults_not_read_in_full")]
-    unread: usize,
+    pub(crate) unread: usize,
 }
 
 impl EnvDistribution {
@@ -447,12 +492,17 @@ impl EnvDistribution {
         .filter(|(n, _)| *n > 0)
         .map(|(n, what)| crate::text::count(n, what))
         .collect();
-        let shown = if kinds.is_empty() {
-            "Empty".to_owned()
-        } else {
-            kinds.join(", ")
-        };
-        at_least(shown, self.total_items == 0, self.unread)
+        if self.items_status == ReadStatus::Empty {
+            return "Empty".into();
+        }
+        if kinds.is_empty() {
+            return self.items_status.show(0);
+        }
+        kinds
+            .into_iter()
+            .map(|kind| self.items_status.show(kind))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -484,7 +534,10 @@ pub struct VaultRiskRow {
     pub defender_open: Option<usize>,
     /// Why its Defender alerts couldn't be read, when they couldn't.
     pub defender_unread: Option<String>,
+    defender_status: ReadStatus,
     pub read_error: Option<String>,
+    items_status: ReadStatus,
+    missing_lists: Vec<&'static str>,
     pub risk_score: u32,
     pub risk_label: &'static str,
     pub risk_badge: &'static str,
@@ -507,15 +560,8 @@ impl VaultRiskRow {
         }
     }
 
-    fn counted(&self, shown: String) -> String {
-        let unread = usize::from(self.read_error.is_some());
-        at_least(shown, self.total_items == 0, unread)
-    }
-
-    /// How many secrets, certificates and keys: at least that many when some
-    /// couldn't be listed.
     pub(crate) fn items(&self) -> String {
-        self.counted(self.total_items.to_string())
+        self.items_status.show(self.total_items)
     }
 }
 
@@ -548,8 +594,10 @@ pub struct DefenderSummary {
     /// deleted since, or that Defender doesn't name.
     pub open_elsewhere: usize,
     /// There are more vaults than were counted, so those may be on one of them.
-    #[serde(skip)]
-    pub past_the_cap: bool,
+    pub omitted_vaults: usize,
+    alerts_status: ReadStatus,
+    /// The alert limit is global, even for a report filtered by environment.
+    global_open_at_least: Option<usize>,
     /// More are open than Keyring reads, which isn't the same as not reading.
     pub too_many: bool,
     /// The most urgent open alerts, for Home.
@@ -560,14 +608,33 @@ impl DefenderSummary {
     /// No alert came back, and there isn't a vault it could be told for:
     /// to give a count, even "at least 0", would say too much.
     pub(crate) fn nothing_read(&self) -> bool {
-        let vaults = self.vaults_on + self.vaults_off + self.vaults_unknown;
-        self.alerts_error.is_some()
-            || (vaults > 0 && self.vaults_alerts_unread == vaults && self.open.total() == 0)
+        self.alerts_status == ReadStatus::Unread
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        self.vaults_alerts_unread > 0 || self.omitted_vaults > 0
+    }
+
+    pub(crate) fn coverage(&self) -> String {
+        let mut gaps = Vec::new();
+        if self.vaults_alerts_unread > 0 {
+            gaps.push(format!(
+                "Alerts unavailable for {}",
+                count(self.vaults_alerts_unread, "vault")
+            ));
+        }
+        if self.omitted_vaults > 0 {
+            gaps.push(format!(
+                "{} beyond the limit",
+                count(self.omitted_vaults, "vault")
+            ));
+        }
+        gaps.join(" · ")
     }
 
     /// Where the alerts are that aren't on a vault counted here.
     pub(crate) fn elsewhere(&self) -> &'static str {
-        if self.past_the_cap {
+        if self.omitted_vaults > 0 {
             "on vaults not counted here"
         } else {
             "on no vault you can see now"
@@ -586,21 +653,19 @@ impl DefenderSummary {
         let here = match self.open.total() {
             _ if self.nothing_read() => "Keyring couldn't read Defender's alerts.".to_owned(),
             0 if partly => "No open alerts, where Keyring could read them.".to_owned(),
-            0 if self.open_elsewhere > 0 && self.past_the_cap => {
-                "No open alerts on the vaults counted here.".to_owned()
-            }
+            0 if self.omitted_vaults > 0 => "No open alerts on the vaults counted here.".to_owned(),
             0 if self.open_elsewhere > 0 => {
                 "No open alerts on the vaults you can see now.".to_owned()
             }
             0 => "No open alerts.".to_owned(),
             n => {
-                let least = if partly { "At least " } else { "" };
+                let least = if self.incomplete() { "At least " } else { "" };
                 format!("{least}{n} open: {}.", self.open.breakdown())
             }
         };
         match self.open_elsewhere {
             0 => here,
-            1 if self.past_the_cap => {
+            1 if self.omitted_vaults > 0 => {
                 format!("{here} One open alert is on a vault not counted here.")
             }
             1 => format!("{here} One open alert is on no vault you can see now."),
@@ -628,26 +693,19 @@ pub struct EnvGroupSummary {
     pub vaults: Vec<String>,
     pub total_items: usize,
     pub expired_or_soon: usize,
+    items_status: ReadStatus,
     /// Vaults that couldn't be read in full.
     #[serde(rename = "vaults_not_read_in_full")]
-    unread: usize,
+    pub(crate) unread: usize,
 }
 
 impl EnvGroupSummary {
     pub(crate) fn items(&self) -> String {
-        at_least(
-            self.total_items.to_string(),
-            self.total_items == 0,
-            self.unread,
-        )
+        self.items_status.show(self.total_items)
     }
 
     pub(crate) fn expiring(&self) -> String {
-        at_least(
-            self.expired_or_soon.to_string(),
-            self.total_items == 0,
-            self.unread,
-        )
+        self.items_status.show(self.expired_or_soon)
     }
 
     /// The Environments page for this group.
@@ -663,6 +721,12 @@ pub struct OrgSnapshot {
     pub total_vaults: usize,
     pub read_vaults: usize,
     pub skipped_vaults: usize,
+    pub partial_vaults: usize,
+    pub unread_vaults: usize,
+    pub omitted_vaults: usize,
+    items_status: ReadStatus,
+    /// Number of vaults missing each list, including vaults beyond the cap.
+    missing_lists: BTreeMap<&'static str, usize>,
     pub capped: bool,
     /// Vaults in scope, the ones past the limit included.
     pub visible_vaults: usize,
@@ -804,6 +868,8 @@ struct SettingCounts {
     alerts_unread: usize,
     /// Vaults whose secrets, certificates and keys weren't read in full.
     items_unread: usize,
+    omitted: usize,
+    alerts_capped: bool,
 }
 
 impl SettingCounts {
@@ -865,6 +931,7 @@ fn control_bar(label: &str, shown_as: &str, passed: usize, total: usize) -> Cont
         hex,
         unread: total == 0,
         partly: false,
+        missing_vaults: 0,
     }
 }
 
@@ -874,7 +941,8 @@ fn vault_row(
     env: &EnvLabel,
     n: ItemCounts,
     defender: VaultDefender,
-    read_error: Option<&str>,
+    skipped: Option<&Skipped>,
+    alerts_capped: bool,
 ) -> VaultRiskRow {
     let is_prod = env.is_production();
     let soft_del = v.health.soft_delete;
@@ -882,6 +950,12 @@ fn vault_row(
     let owners_ok = !owner::vault_owners(&v.tags).is_empty();
     let v_alerts = defender.open.clone().unwrap_or_default();
     let defender_unread = defender.open.err();
+    let partial = skipped.is_some_and(Skipped::partial);
+    let missing_lists = match skipped {
+        None => Vec::new(),
+        Some(s) if partial => s.missing_lists.clone(),
+        Some(_) => LISTS.to_vec(),
+    };
 
     let mut issues = Vec::new();
     let mut risk: u32 = 0;
@@ -941,28 +1015,28 @@ fn vault_row(
         risk = risk.saturating_add(alert_risk);
         issues.push(count(v_alerts.total(), "Defender alert"));
     }
-    if defender_unread.is_some() {
+    if alerts_capped {
+        issues.push("Defender alerts cut off".into());
+    } else if defender_unread.is_some() {
         issues.push("Defender alerts not read".into());
     }
     if defender.plan == PlanState::Off {
         risk = risk.saturating_add(if is_prod { 3 } else { 1 });
         issues.push("Defender for Key Vault off".into());
     }
-    if read_error.is_some() {
-        let how = if n.total() == 0 {
-            "vault not read"
-        } else {
-            "vault read in part"
-        };
-        issues.push(how.into());
+    if partial {
+        issues.push(format!(
+            "vault read in part ({} not read)",
+            missing_lists.join(", ")
+        ));
+    } else if skipped.is_some() {
+        issues.push("vault not read".into());
     }
 
     // Something Keyring couldn't read is never shown as a green Low:
     // a higher risk found stays, and otherwise the row says Unknown.
-    let unread = defender_unread.is_some()
-        || read_error.is_some()
-        || network.is_none()
-        || soft_del.is_none();
+    let unread =
+        defender_unread.is_some() || skipped.is_some() || network.is_none() || soft_del.is_none();
     let (risk_label, risk_badge) = if risk >= 12 {
         ("High", "badge-error")
     } else if risk >= 5 {
@@ -1000,8 +1074,16 @@ fn vault_row(
         has_owners: owners_ok,
         expiring_warn: n.expiring_warn,
         defender_open: defender_unread.is_none().then(|| v_alerts.total()),
+        defender_status: ReadStatus::of(
+            v_alerts.total(),
+            defender_unread.is_some() && !alerts_capped,
+            false,
+            alerts_capped,
+        ),
         defender_unread,
-        read_error: read_error.map(str::to_owned),
+        read_error: skipped.map(|s| s.reason.clone()),
+        items_status: ReadStatus::of(n.total(), skipped.is_some() && !partial, partial, false),
+        missing_lists,
         risk_score: risk,
         risk_label,
         risk_badge,
@@ -1018,7 +1100,7 @@ fn vault_row(
 fn controls(
     n: &ItemCounts,
     s: &SettingCounts,
-    skipped_vaults: usize,
+    none_read: bool,
     stale_after_days: u32,
 ) -> Vec<ControlBar> {
     let mut all = vec![
@@ -1065,20 +1147,20 @@ fn controls(
             n.enabled() - n.no_expiry - n.expired,
             n.enabled(),
         )
-        .of_items(skipped_vaults),
+        .of_items(s.items_unread, none_read),
         control_bar(
             &format!("Rotated within {}", days(stale_after_days)),
             &format!("Changed in the last {}", days(stale_after_days)),
             n.enabled() - n.stale,
             n.enabled(),
         )
-        .of_items(skipped_vaults),
+        .of_items(s.items_unread, none_read),
     ];
     // In a report on no vaults there is nothing that wasn't read.
-    if s.vaults == 0 {
-        for c in &mut all {
-            c.unread = false;
-        }
+    for c in &mut all {
+        c.unread &= s.vaults > 0;
+        c.missing_vaults += s.omitted;
+        c.partly = !c.unread && c.missing_vaults > 0;
     }
     all
 }
@@ -1225,9 +1307,10 @@ struct EnvCount {
     items: ItemCounts,
     /// How many vaults weren't read in full.
     unread: usize,
+    partial: usize,
 }
 
-fn env_distribution(envs: EnvCounts) -> Vec<EnvDistribution> {
+fn env_distribution(envs: EnvCounts, capped: bool) -> Vec<EnvDistribution> {
     let most = envs.values().map(|e| e.items.total()).max();
     let most = most.unwrap_or(1).max(1);
     envs.into_iter()
@@ -1247,6 +1330,12 @@ fn env_distribution(envs: EnvCounts) -> Vec<EnvDistribution> {
                     ((total as f64 / most as f64) * 200.0).round().max(8.0) as u32
                 },
                 unread: e.unread,
+                items_status: ReadStatus::of(
+                    total,
+                    e.unread - e.partial == e.vaults,
+                    e.unread > 0,
+                    capped,
+                ),
             }
         })
         .collect()
@@ -1256,7 +1345,8 @@ fn env_distribution(envs: EnvCounts) -> Vec<EnvDistribution> {
 fn env_groups(
     vaults: &[Vault],
     by_vault: &BTreeMap<&str, ItemCounts>,
-    unread: &BTreeMap<&str, &str>,
+    unread: &BTreeMap<&str, &Skipped>,
+    capped: bool,
 ) -> Vec<EnvGroupSummary> {
     environments::discover_groups(vaults)
         .into_iter()
@@ -1266,14 +1356,16 @@ fn env_groups(
                 let each = names.iter().filter_map(|v| by_vault.get(v.as_str()));
                 each.map(f).sum()
             };
+            let total_items = of(ItemCounts::total);
+            let mut missing = names.iter().filter_map(|v| unread.get(v.as_str()));
+            let gaps = missing.clone().count();
+            let none_read = gaps == names.len() && missing.all(|s| !s.partial());
             EnvGroupSummary {
                 name: g.name,
-                total_items: of(ItemCounts::total),
+                total_items,
+                items_status: ReadStatus::of(total_items, none_read, gaps > 0, capped),
                 expired_or_soon: of(|n| n.expired + n.within_30),
-                unread: names
-                    .iter()
-                    .filter(|v| unread.contains_key(v.as_str()))
-                    .count(),
+                unread: gaps,
                 vaults: names,
             }
         })
@@ -1309,14 +1401,22 @@ fn defender_summary(d: &Defender, vaults: &[Vault], s: &SettingCounts) -> Defend
             portal_url: a.portal_url,
         })
         .collect();
+    let too_many = s.alerts_capped;
     DefenderSummary {
         open,
         vaults_on: s.defender_on,
         vaults_off: s.defender_off,
         vaults_unknown: s.defender_unknown,
         alerts_error: d.alerts.as_ref().err().cloned(),
-        too_many: d.too_many(),
-        past_the_cap: false,
+        too_many,
+        omitted_vaults: s.omitted,
+        alerts_status: ReadStatus::of(
+            open.total(),
+            !too_many && (d.alerts.is_err() || (s.vaults > 0 && s.alerts_unread == s.vaults)),
+            s.alerts_unread > 0,
+            too_many || s.omitted > 0,
+        ),
+        global_open_at_least: too_many.then_some(defender::MAX_ALERTS),
         vaults_alerts_unread: s.alerts_unread,
         open_elsewhere,
         top,
@@ -1328,19 +1428,22 @@ fn actions(
     n: &ItemCounts,
     s: &SettingCounts,
     open: SeverityCounts,
-    too_many: bool,
     t: Thresholds,
 ) -> Vec<ActionItem> {
     let (warn, stale) = (days(t.expiry_warn_days), days(t.stale_after_days));
     // As the figures above them say.
     let some = |partly: bool, n: usize, noun: &str| {
-        let least = if partly { "at least " } else { "" };
+        let least = if partly || s.omitted > 0 {
+            "at least "
+        } else {
+            ""
+        };
         format!("{least}{}", count(n, noun))
     };
     let items = |n: usize, noun: &str| some(s.items_unread > 0, n, noun);
     let mut actions = Vec::new();
-    if too_many || open.high + open.medium > 0 {
-        let which = if too_many {
+    if s.alerts_capped || open.high + open.medium > 0 {
+        let which = if s.alerts_capped {
             let noun = "open Defender for Key Vault alert";
             some(true, defender::MAX_ALERTS, noun) + " on everything you can see"
         } else {
@@ -1396,7 +1499,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "High",
             badge_class: "badge-error",
-            title: format!("Turn on purge protection for {}", count(no_purge, "vault")),
+            title: format!("Turn on purge protection for {}", some(false, no_purge, "vault")),
             detail: "Without it, anyone allowed to purge can destroy a deleted secret for good before its retention period ends.".to_owned(),
             href: "/vault-health",
         });
@@ -1432,7 +1535,7 @@ fn actions(
         actions.push(ActionItem {
             priority: "Medium",
             badge_class: "badge-warn",
-            title: format!("Name an owner for {}", count(unowned_vaults, "vault")),
+            title: format!("Name an owner for {}", some(false, unowned_vaults, "vault")),
             detail: "Set the vault's keyring-owners tag to their addresses. They are who gets asked for access, and told of deletes.".to_owned(),
             href: "/vault-health",
         });
@@ -1459,15 +1562,15 @@ fn actions(
 }
 
 impl OrgSnapshot {
-    /// Not one secret, certificate or key was read, of any vault.
+    /// No credential list answered, even with an empty list.
     pub(crate) fn items_unread(&self) -> bool {
-        self.total_vaults > 0 && self.read_vaults == 0 && self.total_items == 0
+        self.items_status == ReadStatus::Unread
     }
 
     /// Goes before every count of secrets, certificates and keys, as some may
     /// be missing.
     pub(crate) fn least(&self) -> &'static str {
-        if self.skipped_vaults > 0 {
+        if self.skipped_vaults > 0 || self.capped {
             "\u{2265}"
         } else {
             ""
@@ -1485,6 +1588,52 @@ impl OrgSnapshot {
         }
     }
 
+    /// Keep complete lists exact, even if another list failed in every vault.
+    fn kinds(&self, csv: bool) -> [String; 3] {
+        let counts = [self.secrets_count, self.certs_count, self.keys_count];
+        let nouns = ["secret", if csv { "cert" } else { "certificate" }, "key"];
+        std::array::from_fn(|i| {
+            let missing = self.missing_lists[LISTS[i]];
+            if missing > 0 && missing == self.visible_vaults {
+                return format!("{} not read", LISTS[i]);
+            }
+            let value = count(counts[i], nouns[i]);
+            match (missing, csv) {
+                (0, _) => value,
+                (_, true) => format!(">={value}"),
+                _ => format!("≥{value}"),
+            }
+        })
+    }
+
+    pub(crate) fn home_counts(&self) -> String {
+        crate::text::and(&self.kinds(false))
+    }
+
+    pub(crate) fn report_counts(&self) -> String {
+        self.kinds(false).join(", ")
+    }
+
+    pub(crate) fn coverage(&self) -> String {
+        let mut parts = Vec::new();
+        if self.partial_vaults > 0 {
+            parts.push(format!(
+                "{} partly read",
+                count(self.partial_vaults, "vault")
+            ));
+        }
+        if self.unread_vaults > 0 {
+            parts.push(format!("{} unread", count(self.unread_vaults, "vault")));
+        }
+        if self.omitted_vaults > 0 {
+            parts.push(format!(
+                "{} beyond the limit",
+                count(self.omitted_vaults, "vault")
+            ));
+        }
+        parts.join(" · ")
+    }
+
     pub(crate) fn build(
         vaults: &[Vault],
         items: &[Item],
@@ -1495,10 +1644,8 @@ impl OrgSnapshot {
         now: i64,
     ) -> Self {
         // Why each vault that couldn't be read in full couldn't.
-        let unread: BTreeMap<&str, &str> = skipped
-            .iter()
-            .map(|s| (s.vault.as_str(), s.reason.as_str()))
-            .collect();
+        let unread: BTreeMap<&str, &Skipped> =
+            skipped.iter().map(|s| (s.vault.as_str(), s)).collect();
 
         let mut n = ItemCounts::default();
         let mut by_vault: BTreeMap<&str, ItemCounts> = BTreeMap::new();
@@ -1510,21 +1657,33 @@ impl OrgSnapshot {
                 .add(item, thresholds, now);
         }
 
-        let mut settings = SettingCounts::default();
+        let total_vaults = vaults.len();
+        let omitted_vaults = visible_vaults.saturating_sub(total_vaults);
+        let capped = omitted_vaults > 0;
+        let mut settings = SettingCounts {
+            omitted: omitted_vaults,
+            alerts_capped: defender.too_many(),
+            ..Default::default()
+        };
+        let mut missing_lists = BTreeMap::from(LISTS.map(|list| (list, omitted_vaults)));
         let mut envs = EnvCounts::new();
-        let mut skipped_vaults = 0;
+        let mut partial_vaults = 0;
         let mut prod_vaults = 0;
         let mut unlabelled_vaults = 0;
         let mut vault_rows = Vec::with_capacity(vaults.len());
         for v in vaults {
             let env = EnvLabel::of(v);
-            let read_error = unread.get(v.name.as_str()).copied();
+            let skipped = unread.get(v.name.as_str()).copied();
             let in_it = by_vault.get(v.name.as_str()).copied().unwrap_or_default();
             let guard = defender.for_vault(&v.name, &v.subscription_id);
             let plan = guard.plan.clone();
-            let row = vault_row(v, &env, in_it, guard, read_error);
+            let row = vault_row(v, &env, in_it, guard, skipped, settings.alerts_capped);
+            for &list in &row.missing_lists {
+                *missing_lists.entry(list).or_default() += 1;
+            }
             settings.add(&row, &plan);
-            skipped_vaults += usize::from(read_error.is_some());
+            let partial = usize::from(row.items_status == ReadStatus::Partial);
+            partial_vaults += partial;
             prod_vaults += usize::from(row.is_prod);
             unlabelled_vaults += usize::from(env.is_empty());
             let here = envs
@@ -1537,7 +1696,8 @@ impl OrgSnapshot {
             here.items.secrets += in_it.secrets;
             here.items.certs += in_it.certs;
             here.items.keys += in_it.keys;
-            here.unread += usize::from(read_error.is_some());
+            here.unread += usize::from(skipped.is_some());
+            here.partial += partial;
             vault_rows.push(row);
         }
         // Highest risk first, then production, then by name.
@@ -1548,8 +1708,10 @@ impl OrgSnapshot {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let total_vaults = vaults.len();
-        let controls = controls(&n, &settings, skipped_vaults, thresholds.stale_after_days);
+        let skipped_vaults = settings.items_unread;
+        let unread_vaults = skipped_vaults - partial_vaults;
+        let none_read = total_vaults > 0 && unread_vaults == total_vaults;
+        let controls = controls(&n, &settings, none_read, thresholds.stale_after_days);
         let posture = Posture::of(&controls, total_vaults);
         let defender = defender_summary(defender, vaults, &settings);
         let subscriptions: BTreeSet<&str> =
@@ -1559,14 +1721,19 @@ impl OrgSnapshot {
             total_vaults,
             read_vaults: total_vaults - skipped_vaults,
             skipped_vaults,
-            capped: visible_vaults > total_vaults,
+            partial_vaults,
+            unread_vaults,
+            omitted_vaults,
+            items_status: ReadStatus::of(n.total(), none_read, skipped_vaults > 0, capped),
+            missing_lists,
+            capped,
             visible_vaults,
             subscriptions: subscriptions.len(),
             prod_vaults,
             non_prod_vaults: total_vaults - prod_vaults,
             unlabelled_vaults,
             unlabelled_left_out: 0,
-            env_groups: env_groups(vaults, &by_vault, &unread),
+            env_groups: env_groups(vaults, &by_vault, &unread, capped),
             total_items: n.total(),
             secrets_count: n.secrets,
             certs_count: n.certs,
@@ -1589,10 +1756,10 @@ impl OrgSnapshot {
             health_donut: health_donut(&n),
             controls,
             horizon: horizon(&n),
-            env_distribution: env_distribution(envs),
+            env_distribution: env_distribution(envs, capped),
             top_risks: vault_rows.iter().take(6).cloned().collect(),
             vault_rows,
-            actions: actions(&n, &settings, defender.open, defender.too_many, thresholds),
+            actions: actions(&n, &settings, defender.open, thresholds),
             stale_after_days: thresholds.stale_after_days,
             expiry_warn_days: thresholds.expiry_warn_days,
             expiring_warn: n.expiring_warn,
@@ -1658,6 +1825,12 @@ impl OrgSnapshot {
         }
         if partly > 0 {
             s.push_str(&format!(", {partly} read for some vaults only"));
+        }
+        if self.capped {
+            s.push_str(&format!(
+                ", {} beyond the limit",
+                count(self.omitted_vaults, "vault")
+            ));
         }
         s
     }
@@ -1729,13 +1902,7 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     ]);
 
     let score_str = format!("{}%", snap.posture_score);
-    // As the Defender row below: at least that many when a vault couldn't be
-    // read in full, and nothing when none could.
-    let found = |n: usize| match (snap.items_unread(), snap.skipped_vaults > 0) {
-        (true, _) => String::new(),
-        (false, true) => format!(">={n}"),
-        (false, false) => n.to_string(),
-    };
+    let found = |n| snap.items_status.csv(n);
     let total_i = found(snap.total_items);
     let exp_s = found(snap.expired);
     let exp30_s = found(snap.expiring_30);
@@ -1743,30 +1910,33 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let noexp_s = found(snap.no_expiry);
     let subs_s = count(snap.subscriptions, "subscription");
     let posture_s = format!("{} ({score_str})", snap.posture_label);
-    let summary_detail = format!(
-        "{} ({} read, {} skipped); {}. Posture score: {}{}",
-        count(snap.total_vaults, "vault"),
-        snap.read_vaults,
-        snap.skipped_vaults,
-        if snap.items_unread() {
-            "secrets, certs and keys NOT READ".to_owned()
-        } else {
-            format!(
-                "{}{}, {}, {}",
-                if snap.skipped_vaults > 0 {
-                    "at least "
-                } else {
-                    ""
-                },
-                count(snap.secrets_count, "secret"),
-                count(snap.certs_count, "cert"),
-                count(snap.keys_count, "key")
-            )
-        },
-        snap.score_basis().to_lowercase(),
-        snap.label_note()
-            .map_or(String::new(), |n| format!(". {n}"))
+    let mut summary_detail = format!(
+        "{} ({} read in full",
+        count(snap.visible_vaults, "vault"),
+        snap.read_vaults
     );
+    if snap.skipped_vaults > 0 || snap.capped {
+        summary_detail.push_str(&format!(", {}", snap.coverage()));
+    }
+    summary_detail.push_str("); ");
+    if snap.capped {
+        summary_detail.push_str("CUT OFF · ");
+    }
+    if snap.items_unread() {
+        summary_detail.push_str("secrets, certs and keys NOT READ");
+    } else {
+        if snap.skipped_vaults > 0 {
+            summary_detail.push_str("PARTLY READ · ");
+        }
+        summary_detail.push_str(&snap.kinds(true).join(", "));
+    }
+    summary_detail.push_str(&format!(
+        ". Posture score: {}",
+        snap.score_basis().to_lowercase()
+    ));
+    if let Some(note) = snap.label_note() {
+        summary_detail.push_str(&format!(". {note}"));
+    }
     w.row(&[
         "Summary",
         "Organisation Estate",
@@ -1788,54 +1958,62 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     ]);
 
     let d = &snap.defender;
-    let defender_detail = match &d.alerts_error {
-        Some(why) => format!("NOT READ: {why}"),
-        None if d.vaults_alerts_unread > 0 => format!(
-            "PARTLY READ: alerts not read for {}, whose Defender plan couldn't be read. At least {}: {}; plan on for {}, off for {}, unknown for {}",
-            count(d.vaults_alerts_unread, "vault"),
-            count(d.open.total(), "open alert"),
-            if d.open.total() == 0 {
-                if d.nothing_read() {
-                    "no vault's were read".to_owned()
-                } else {
-                    "none on the vaults read".to_owned()
-                }
-            } else {
-                d.open.breakdown()
-            },
-            count(d.vaults_on, "vault"),
-            d.vaults_off,
-            d.vaults_unknown
-        ),
-        None => format!(
-            "{}: {}; plan on for {}, off for {}, unknown for {}",
-            count(d.open.total(), "open alert"),
-            if d.open.total() == 0 {
-                "none".to_owned()
-            } else {
-                d.open.breakdown()
-            },
-            count(d.vaults_on, "vault"),
-            d.vaults_off,
-            d.vaults_unknown
-        ),
-    };
-    let defender_detail = match d.open_elsewhere {
-        0 => defender_detail,
-        n if d.past_the_cap => {
-            format!("{defender_detail}; {n} more open on vaults not counted here")
-        }
-        n => format!("{defender_detail}; {n} more open on no vault that can be seen now"),
-    };
-    let open_s = if d.too_many && opts.scope == ReportScope::All {
-        format!(">={}", defender::MAX_ALERTS)
-    } else if d.alerts_error.is_some() {
-        String::new()
-    } else if d.vaults_alerts_unread > 0 {
-        format!(">={}", d.open.total())
+    let (open_s, mut defender_detail) = if d.too_many {
+        let bound = if opts.scope == ReportScope::All {
+            format!(">={}", defender::MAX_ALERTS)
+        } else {
+            String::new()
+        };
+        (
+            bound,
+            format!(
+                "CUT OFF · at least {} open alerts across all visible subscriptions. Per-vault counts unavailable",
+                defender::MAX_ALERTS
+            ),
+        )
+    } else if d.nothing_read() {
+        (
+            String::new(),
+            format!(
+                "NOT READ: {}",
+                d.alerts_error
+                    .as_deref()
+                    .unwrap_or("Defender plan unavailable")
+            ),
+        )
     } else {
-        d.open.total().to_string()
+        let label = match d.alerts_status {
+            ReadStatus::Capped => "CUT OFF · ",
+            ReadStatus::Partial => "PARTLY READ · ",
+            _ => "",
+        };
+        let breakdown = if d.open.total() > 0 {
+            d.open.breakdown()
+        } else {
+            "none".to_owned()
+        };
+        (
+            d.alerts_status.csv(d.open.total()),
+            format!("{label}Open alerts where read: {breakdown}"),
+        )
     };
+    if d.incomplete() {
+        defender_detail.push_str(&format!(". {}", d.coverage()));
+    }
+    defender_detail.push_str(&format!(
+        ". Plan on for {}, off for {}, unknown for {}",
+        count(d.vaults_on, "vault"),
+        d.vaults_off,
+        d.vaults_unknown
+    ));
+    if d.open_elsewhere > 0 {
+        let where_else = if snap.capped {
+            d.elsewhere()
+        } else {
+            "on no vault that can be seen now"
+        };
+        defender_detail.push_str(&format!(". {} more open {where_else}", d.open_elsewhere));
+    }
     w.row(&[
         "Defender",
         "Defender for Key Vault",
@@ -1858,17 +2036,28 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
 
     for c in &snap.controls {
         let passed = c.shown();
+        let detail = if c.missing_vaults > 0 {
+            let status = if c.unread {
+                "NOT READ"
+            } else if snap.capped {
+                "CUT OFF"
+            } else {
+                "PARTLY READ"
+            };
+            format!("{status} · {} incomplete", count(c.missing_vaults, "vault"))
+        } else {
+            String::new()
+        };
         w.row(&[
             "Control", &c.label, "", "", "PassRate", &passed, "", "", "", "", "", "", "", "", "",
-            "", "",
+            "", &detail,
         ]);
     }
 
     if snap.capped {
         let mut row = [""; 17];
         let (n, all) = (snap.total_vaults, snap.visible_vaults);
-        let why =
-            format!("NOT READ: only the first {n} of {all} vaults by name are in this report");
+        let why = format!("CUT OFF: only the first {n} of {all} vaults by name are in this report");
         (row[0], row[16]) = ("Vault", &why);
         w.row(&row);
     }
@@ -1876,22 +2065,26 @@ pub fn to_csv(snap: &OrgSnapshot, opts: &ReportOptions, generated_utc: &str) -> 
     let yn = |b: bool| if b { "Pass" } else { "Warn" };
     let known = |b: Option<bool>| b.map_or("Unknown", yn);
     for v in &snap.vault_rows {
-        let found = |n: usize| match (&v.read_error, v.total_items) {
-            (Some(_), 0) => String::new(),
-            (Some(_), _) => format!(">={n}"),
-            (None, _) => n.to_string(),
-        };
+        let found = |n| v.items_status.csv(n);
         let ti = found(v.total_items);
         let ex = found(v.expired);
         let e30 = found(v.expiring_30);
         let st = found(v.stale);
         let ne = found(v.no_expiry);
         let mut detail = match &v.read_error {
-            Some(err) => format!("NOT READ: {err}; {}", v.issues_summary),
+            Some(err) => {
+                let label = if v.items_status == ReadStatus::Partial {
+                    "PARTLY READ"
+                } else {
+                    "NOT READ"
+                };
+                format!("{label}: {err}; {}", v.issues_summary)
+            }
             None => v.issues_summary.clone(),
         };
         if let Some(why) = &v.defender_unread {
-            detail.push_str(&format!("; Defender alerts NOT READ: {why}"));
+            let status = if d.too_many { "CUT OFF" } else { "NOT READ" };
+            detail.push_str(&format!("; Defender alerts {status}: {why}"));
         }
         w.row(&[
             "Vault",
@@ -2062,6 +2255,7 @@ mod tests {
             .map(|v| Skipped {
                 vault: (*v).into(),
                 reason: "No role".into(),
+                missing_lists: vec![],
             })
             .collect();
         let t = Thresholds::default();
@@ -2220,6 +2414,7 @@ mod tests {
                 hex: "",
                 unread: false,
                 partly: false,
+                missing_vaults: 0,
             };
             let p = Posture::of(&[bar], vaults);
             assert_eq!(p.score, pct);
@@ -2484,6 +2679,13 @@ mod tests {
         let snap = snapshot(&[v], &[], &[], &many);
         let least = format!("At least {} alerts are open", defender::MAX_ALERTS);
         assert!(snap.defender.headline().starts_with(&least));
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["defender"]["alerts_status"], "capped");
+        assert_eq!(
+            json["defender"]["global_open_at_least"],
+            defender::MAX_ALERTS
+        );
+        assert_eq!(json["vault_rows"][0]["defender_status"], "capped");
         let first = &snap.actions[0];
         assert!(
             first.title.contains("open Defender for Key Vault alerts"),
@@ -2495,6 +2697,14 @@ mod tests {
         assert!(
             csv.contains(&format!("OpenAlerts,>={}", defender::MAX_ALERTS)),
             "{csv}"
+        );
+        let mut prod = plain_options();
+        prod.scope = ReportScope::Production;
+        let csv = to_csv(&snap, &prod, "now");
+        let row = csv.lines().find(|r| r.starts_with("Defender,")).unwrap();
+        assert!(
+            row.contains(",OpenAlerts,,") && row.contains("CUT OFF"),
+            "{row}"
         );
     }
 
@@ -2523,6 +2733,12 @@ mod tests {
         let v = make_vault("kv-a", "prod", true, true, true);
         let snap = snapshot(&[v], &[], &["kv-a"], &all_read());
         let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["items_status"], "unread");
+        assert_eq!(
+            json["vault_rows"][0]["missing_lists"],
+            serde_json::json!(LISTS)
+        );
+        assert_eq!(json["defender"]["alerts_status"], "empty");
         assert_eq!(json["env_distribution"][0]["vaults_not_read_in_full"], 1);
         let bars = json["controls"].as_array().unwrap();
         assert!(
@@ -2538,17 +2754,19 @@ mod tests {
     /// Every vault counts, whatever its plan, before nothing was read.
     #[test]
     fn nothing_read_is_of_every_vault() {
-        let of = |unread| DefenderSummary {
-            open: SeverityCounts::default(),
-            vaults_on: 1,
-            vaults_off: 1,
-            vaults_unknown: 1,
-            alerts_error: None,
-            vaults_alerts_unread: unread,
-            past_the_cap: false,
-            too_many: false,
-            open_elsewhere: 0,
-            top: Vec::new(),
+        let of = |unread| {
+            defender_summary(
+                &all_read(),
+                &[],
+                &SettingCounts {
+                    vaults: 3,
+                    defender_on: 1,
+                    defender_off: 1,
+                    defender_unknown: 1,
+                    alerts_unread: unread,
+                    ..Default::default()
+                },
+            )
         };
         // What is elsewhere never hides that some, or all, weren't read.
         for (unread, says) in [
@@ -2563,7 +2781,7 @@ mod tests {
         }
         // Past the first hundred vaults, it may be on one that can be seen.
         let mut d = of(0);
-        (d.open_elsewhere, d.past_the_cap) = (1, true);
+        (d.open_elsewhere, d.omitted_vaults) = (1, 1);
         assert_eq!(
             d.headline(),
             "No open alerts on the vaults counted here. One open alert is on a vault not counted here."
@@ -2873,7 +3091,7 @@ mod tests {
                 stale_after_days: 365,
                 expiry_warn_days: 30,
             };
-            let all = actions(&n, &s, open, false, t).into_iter();
+            let all = actions(&n, &s, open, t).into_iter();
             all.map(|a| (a.priority.into(), a.title, a.href.into()))
                 .collect()
         };
@@ -3045,7 +3263,7 @@ mod tests {
         );
 
         // Alerts read but no plan rows: every vault is unknown, and the
-        // CSV's count is ">=0", never a plain 0.
+        // CSV must leave the count blank when no alerts could be read.
         let no_plans = Defender::from_rows(Ok(vec![]), Ok(vec![]));
         let none = OrgSnapshot::build(&[], &[], &[], 0, t, &no_plans, now);
         assert!(!none.defender.nothing_read(), "no vault to read it for");
@@ -3054,9 +3272,9 @@ mod tests {
         let opts = plain_options();
         let csv = to_csv(&partial, &opts, "now");
         let row = csv.lines().find(|l| l.starts_with("Defender,")).unwrap();
-        assert!(row.contains(",OpenAlerts,>=0,"), "{row}");
+        assert!(row.contains(",OpenAlerts,,"), "{row}");
         assert!(
-            row.contains("PARTLY READ: alerts not read for 2 vaults,"),
+            row.contains("NOT READ") && row.contains("2 vaults"),
             "{row}"
         );
     }
@@ -3074,6 +3292,7 @@ mod tests {
         let unread = |vault: &str| Skipped {
             vault: vault.into(),
             reason: "You don't have a Key Vault role on it".into(),
+            missing_lists: vec!["secrets", "certificates", "keys"],
         };
         let opts = plain_options();
         for (skipped, summary, a, b) in [
@@ -3203,7 +3422,7 @@ mod tests {
                 &[],
                 visible,
                 Thresholds::default(),
-                &Defender::not_read("Not read"),
+                &all_read(),
                 1_760_000_000,
             )
         };
@@ -3211,12 +3430,81 @@ mod tests {
         let csv = |s: &OrgSnapshot| to_csv(s, &opts, "now");
         let cut = build(150);
         assert!(cut.capped);
+        assert_eq!(cut.tally(0_usize), "≥0");
+        assert_eq!(cut.posture_label, "Strong where read");
+        let json = serde_json::to_value(&cut).unwrap();
+        assert_eq!(json["items_status"], "capped");
+        assert_eq!(json["omitted_vaults"], 149);
+        assert_eq!(json["missing_lists"]["keys"], 149);
+        assert_eq!(json["defender"]["alerts_status"], "capped");
+        assert_eq!(json["defender"]["omitted_vaults"], 149);
+        let out = csv(&cut);
+        let summary = out.lines().find(|r| r.starts_with("Summary,")).unwrap();
+        assert!(summary.contains(",>=0,>=0,>=0,>=0,>=0,"), "{summary}");
+        assert!(summary.contains("149 vaults beyond the limit"), "{summary}");
+        let alerts = out.lines().find(|r| r.starts_with("Defender,")).unwrap();
+        assert!(alerts.contains(",OpenAlerts,>=0,"), "{alerts}");
+        assert!(alerts.contains("149 vaults beyond the limit"), "{alerts}");
+        assert_eq!(build(1).posture_label, "Strong");
         assert!(
-            csv(&cut).contains("NOT READ: only the first 1 of 150 vaults by name"),
+            csv(&cut).contains("CUT OFF: only the first 1 of 150 vaults by name"),
             "{}",
             csv(&cut)
         );
         assert!(!csv(&build(1)).contains("only the first"));
+    }
+
+    #[test]
+    fn capped_reports_keep_known_values_and_both_kinds_of_missing_coverage() {
+        let now = 1_760_000_000;
+        let vaults = ["kv-a", "kv-b"].map(|name| make_vault(name, "prod", true, true, true));
+        let skipped = [
+            Skipped {
+                vault: "kv-a".into(),
+                reason: "No role".into(),
+                missing_lists: vec!["keys", "certificates"],
+            },
+            Skipped {
+                vault: "kv-b".into(),
+                reason: "Timed out".into(),
+                missing_lists: vec![],
+            },
+        ];
+        let item = make_item("kv-a", "expired", ItemType::Secret, Some(now - DAY), now);
+        let snap = OrgSnapshot::build(
+            &vaults,
+            &[item],
+            &skipped,
+            3,
+            Thresholds::default(),
+            &all_read(),
+            now,
+        );
+        assert_eq!(snap.tally(snap.expired), "≥1");
+        assert_eq!(
+            snap.home_counts(),
+            "≥1 secret, certificates not read and keys not read"
+        );
+        assert_eq!(
+            snap.actions[0].title,
+            "Replace or disable at least 1 expired credential"
+        );
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["items_status"], "capped");
+        assert_eq!(json["partial_vaults"], 1);
+        assert_eq!(json["unread_vaults"], 1);
+        assert_eq!(json["omitted_vaults"], 1);
+        assert_eq!(json["missing_lists"]["secrets"], 2);
+        assert_eq!(json["missing_lists"]["keys"], 3);
+        assert_eq!(json["vault_rows"][0]["items_status"], "partial");
+        assert_eq!(json["vault_rows"][1]["items_status"], "unread");
+        let csv = to_csv(&snap, &plain_options(), "now");
+        let summary = csv.lines().find(|r| r.starts_with("Summary,")).unwrap();
+        assert!(summary.contains(",>=1,>=1,>=0,"), "{summary}");
+        assert!(
+            summary.contains("CUT OFF") && summary.contains("PARTLY READ"),
+            "{summary}"
+        );
     }
 
     #[test]
@@ -3226,6 +3514,7 @@ mod tests {
             vaults: Vec::new(),
             total_items: 0,
             expired_or_soon: 0,
+            items_status: ReadStatus::Empty,
             unread: 0,
         };
         assert_eq!(g.url(), "/environments?group=R%26D");

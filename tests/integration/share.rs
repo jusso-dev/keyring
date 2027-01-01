@@ -834,6 +834,8 @@ async fn the_picker_escapes_limits_and_lists_only_five_fields() {
     keys.sort_unstable();
     assert_eq!(keys, ["id", "mail", "name", "type", "upn"]);
     assert_eq!(results[0]["name"], "Blair Example");
+    assert_eq!(body["coverage"]["people"]["status"], "complete");
+    assert_eq!(body["coverage"]["groups"]["status"], "empty");
     // Security groups only.
     let res = w.get("/v/kv-test/share/people?q=pay").await;
     let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
@@ -885,6 +887,11 @@ async fn the_picker_escapes_limits_and_lists_only_five_fields() {
     for (q, more) in [("sam", true), ("blair", false)] {
         let res = w.get(&format!("/v/kv-test/share/people?q={q}")).await;
         let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+        assert_eq!(body["coverage"]["groups"]["status"], "unread");
+        assert_eq!(
+            body["coverage"]["people"]["status"],
+            if more { "cut_off" } else { "complete" }
+        );
         let said = body["message"].as_str().unwrap();
         assert!(said.starts_with("Groups can't be searched"), "{said}");
         let first = "The first 10 people are listed. If yours isn't among them, type more";
@@ -905,12 +912,15 @@ async fn the_picker_escapes_limits_and_lists_only_five_fields() {
     let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
     let said = body["message"].as_str().unwrap_or_default();
     assert!(said.starts_with("The first 10 are listed."), "{body}");
+    assert_eq!(body["coverage"]["groups"]["status"], "cut_off");
+    assert_eq!(body["coverage"]["people"]["status"], "empty");
     // Too short or too long: no call to Graph.
     let before = graph.queries().len();
     for q in ["a", &"x".repeat(65)] {
         let res = w.get(&format!("/v/kv-test/share/people?q={q}")).await;
         let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
         assert!(body["results"].as_array().unwrap().is_empty());
+        assert_eq!(body["coverage"]["people"]["status"], "not_searched");
     }
     assert_eq!(graph.queries().len(), before);
 }
@@ -936,6 +946,11 @@ async fn the_picker_says_when_consent_is_missing_and_the_form_still_works() {
     let res = w.get("/v/kv-test/share/people?q=bl").await;
     let text = body_text(res).await;
     assert!(text.contains("User.ReadBasic.All"));
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for source in ["people", "groups"] {
+        assert_eq!(body["coverage"][source]["status"], "unread");
+        assert_eq!(body["coverage"][source]["problem"], "consent");
+    }
     assert!(!text.contains(LEAK));
 }
 
@@ -2316,4 +2331,22 @@ async fn a_share_on_its_last_day_can_be_revoked() {
             .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "by PIM: {by_pim}");
     }
+}
+
+#[tokio::test]
+async fn the_picker_keeps_valid_rows_beside_an_invalid_one() {
+    let World { w, graph } = world().await;
+    graph.add(Person::user("bad-id", "Blair Other", "other@example.com"));
+    let res = w.get("/v/kv-test/share/people?q=bl").await;
+    let body: serde_json::Value = serde_json::from_str(&body_text(res).await).unwrap();
+    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+    assert_eq!(body["coverage"]["people"]["status"], "partial");
+    assert_eq!(body["coverage"]["people"]["invalid"], 1);
+    assert_eq!(body["coverage"]["groups"]["status"], "empty");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be read")
+    );
 }

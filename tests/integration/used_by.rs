@@ -365,9 +365,12 @@ async fn a_partial_answer_from_log_analytics_says_so() {
     let (_, html) = w.page("/v/kv-test/secrets/quiet/disable").await;
     let p = panel(&html);
     assert!(p.contains("Log Analytics returned only part of the answer"));
-    assert!(p.contains("No secret reads found in the logs Keyring could read"));
+    assert!(p.contains("Keyring cannot tell whether there were any secret reads"));
+    assert!(!p.contains("No secret reads found"));
     assert!(!p.contains(EMPTY));
     assert_no_assurance(p);
+
+    assert!(p.contains("0 complete, 1 partial, 0 not read"));
 
     // Cut short before the vault's count row: the callers still show.
     *w.arm.state.used_by_no_summary.lock().unwrap() = true;
@@ -486,7 +489,8 @@ async fn one_workspace_of_two_failing_still_shows_the_rest() {
     w.kv.state.put("quiet", "v");
     let (_, html) = w.page("/v/kv-test/secrets/quiet/delete").await;
     let p = panel(&html);
-    assert!(p.contains("No secret reads found in the logs Keyring could read"));
+    assert!(p.contains("Keyring cannot tell whether there were any secret reads"));
+    assert!(!p.contains("No secret reads found"));
     assert!(p.contains("couldn&#39;t be read"));
     assert!(!p.contains(EMPTY));
     assert_coverage(p, 1, 2);

@@ -118,6 +118,7 @@ struct AgePage {
     bands: Vec<BandView>,
     total: usize,
     skipped: Vec<Skipped>,
+    unread: bool,
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
@@ -169,7 +170,7 @@ pub(super) async fn page(
 ) -> PageResult {
     let filter = filter.known();
     let shell = shell.at(Section::Expiry);
-    let mut loaded = match load(&state, &session, &filter.vault).await {
+    let mut loaded = match load(&state, &session, &filter.vault, &filter.kind).await {
         Ok(l) => l,
         Err(e) => {
             return Err(PageError::new(
@@ -246,6 +247,7 @@ pub(super) async fn page(
         bands,
         total: items.len(),
         skipped: loaded.skipped,
+        unread: loaded.unread,
         vault_names: loaded.vault_names,
         capped: loaded.capped,
         unknown_vault: loaded.unknown_vault,
@@ -264,7 +266,7 @@ pub(super) async fn csv(
     Query(filter): Query<AgeFilter>,
 ) -> PageResult {
     let filter = filter.known();
-    let mut loaded = match load(&state, &session, &filter.vault).await {
+    let mut loaded = match load(&state, &session, &filter.vault, &filter.kind).await {
         Ok(l) => l,
         Err(e) => {
             return Err(PageError::new(
@@ -277,24 +279,6 @@ pub(super) async fn csv(
     let now = now_ts();
     let items = filtered(&mut loaded, &filter, now);
     let mut body = age::to_csv(&items, now);
-    // The export says what it leaves out, so it can't pass for a full report.
-    if loaded.unknown_vault {
-        body.push_str(&age::not_read_row(
-            &filter.vault,
-            "Not in the list of vaults you can see",
-        ));
-    }
-    for s in &loaded.skipped {
-        body.push_str(&age::not_read_row(&s.vault, &s.reason));
-    }
-    if loaded.capped {
-        body.push_str(&age::not_read_row(
-            "",
-            &format!(
-                "Only the first {MAX_VAULTS} of {} vaults by name were read. Filter by vault to export others",
-                loaded.vault_names.len()
-            ),
-        ));
-    }
+    loaded.append_coverage(&mut body, &filter.vault, &filter.kind);
     Ok(crate::routes::forms::csv_response("keyring-age.csv", body))
 }

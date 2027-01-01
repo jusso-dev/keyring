@@ -54,6 +54,8 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 | You don't have Security Reader or Reader on the subscription | **Unknown** for its plan, and a notice that alerts there may be missing: Azure leaves out what you can't see without saying so |
 | Azure refuses the whole query | "Couldn't read Defender's alerts" with the reason, and "This isn't the same as having none." The CSV has a `NOT READ` line |
 | A subscription has no plan Keyring can read | **Unknown**, never On, and a note under the table: "Azure gives Keyring no plan for that subscription." |
+| The filter names a vault you cannot see | The CSV marks the filter `NOT READ`. Older alerts can still name that vault. |
+| The alert list reaches 1,000 rows including closed alerts | The CSV says `CUT OFF`. The open alerts come first. More closed alerts may match. Narrow the review in Defender for Cloud. |
 | 1,000 open alerts or more | Keyring says it couldn't read them all and points you to Defender for Cloud, rather than showing a short count |
 | An alert's text contains odd characters or a link | Alert titles and entities come from whoever set the alert off, so they're shown as plain text. Only links to the Azure portal are kept |
 

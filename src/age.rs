@@ -141,9 +141,10 @@ pub(crate) fn counts(items: &[Item], now: i64) -> [usize; 5] {
     out
 }
 
-/// The CSV header. [`to_csv`] and [`not_read_row`] line up with it.
+/// The CSV header.
 const CSV_HEADER: &str =
     "Vault,Type,Name,Enabled,Value changed (UTC),Days since,Band,Description,Owner,Notify,Tags\r\n";
+#[cfg(test)]
 const CSV_COLUMNS: usize = 11;
 
 /// CSV of items. No values, only names and dates. Every free-text field
@@ -171,12 +172,6 @@ pub(crate) fn to_csv(items: &[Item], now: i64) -> String {
         w.end_row();
     }
     w.into_string()
-}
-
-/// A row for a vault that isn't in the export: the vault, `NOT READ` in
-/// the Type column and the reason in the Name column.
-pub(crate) fn not_read_row(vault: &str, reason: &str) -> String {
-    crate::expiry::not_read_csv_row(vault, reason, CSV_COLUMNS)
 }
 
 #[cfg(test)]
@@ -321,7 +316,7 @@ mod tests {
             csv.contains(",'=cmd@example.com,\"a@example.com, b@example.com\",env=prod\r\n"),
             "{csv}"
         );
-        let nr = not_read_row("-kv", "a, b");
+        let nr = crate::csv::not_read_csv_row("-kv", "a, b", CSV_COLUMNS);
         assert_eq!(nr, "'-kv,NOT READ,\"a, b\",,,,,,,,\r\n");
         assert_eq!(nr.matches(',').count() - 1, CSV_COLUMNS - 1);
     }

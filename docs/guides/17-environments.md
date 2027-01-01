@@ -31,6 +31,8 @@ This walkthrough shows how to compare secrets side by side across environments (
 
 3. Look at the summary tiles across the top: **Total secrets**, **Missing in an environment**, **Needs attention**, **Metadata differs** and **In sync**. Select any tile to filter the table to those rows. The tiles count what matches the search, tag and owner filters.
 
+   If a vault couldn't be read, is no longer visible or fell past the eight-vault limit, check how many vaults were read above the tiles. **Secrets seen** and the comparison counts cover only those vaults. Reading another vault can move a secret between categories. If no vault could be read, the secret count is unknown. Only a complete read can confirm that the selected vaults are empty.
+
    Rows with problems sit at the top: missing secrets first, then expired, expiring, disabled or stale secrets, then metadata differences (such as a different owner, content type or reveal limit between environments), then secrets that are in sync.
 
 4. Use **Search** or open **Filter** for **Tag** and **Owned by me**, then select **Apply** (or **Clear** to reset). A comparison of more than 100 secrets is split into pages; the tiles and the CSV count them all.
@@ -39,7 +41,9 @@ This walkthrough shows how to compare secrets side by side across environments (
 
    Reload an old tab before printing. Keyring can reuse secret names and properties from a cached vault list for up to 60 seconds. If someone changed a secret outside Keyring, wait a minute after the change before reloading.
 
-5. Select **Download CSV** to save a parity report (`keyring-environments.csv`) for change approval or release readiness. Any vault you couldn't read is marked `NOT READ` in the file, and a secret that agrees everywhere else is **In sync where read**, so a partial export isn't mistaken for a complete check. When only one vault could be read, it says **Nothing to compare with**.
+   ![Comparison limited to the two vaults whose secret lists answered.](../images/guides/17-incomplete.png)
+
+5. Select **Download CSV** to save a parity report (`keyring-environments.csv`) for change approval or release readiness. An incomplete report includes a coverage row marked `PARTLY READ` or `NOT READ`, even if no rows match the filters. Check `NOT READ` for individual failures and `CUT OFF` for vaults beyond the eight-column limit. `EMPTY` means the vault list answered with no visible vaults. A secret that agrees across the vaults read is **In sync where read**. When only one vault could be read, it says **Nothing to compare with**.
 
 ### Fill in a missing secret or promote across environments
 

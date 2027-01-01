@@ -169,6 +169,10 @@ fn line(csv: &str, name: &str) -> Vec<String> {
         .lines()
         .find(|l| l.split(',').nth(2) == Some(name))
         .unwrap_or_else(|| panic!("no line for {name}"));
+    cells(l)
+}
+
+fn cells(l: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut quoted = false;
     for c in l.chars() {
@@ -182,7 +186,15 @@ fn line(csv: &str, name: &str) -> Vec<String> {
 }
 
 fn notes(csv: &str) -> Vec<&str> {
-    csv.lines().filter(|l| l.contains(",NOT READ,")).collect()
+    csv.lines()
+        .filter(|l| {
+            matches!(
+                l.split(',').nth(1),
+                Some("NOT READ" | "PARTIAL" | "NO EVENTS" | "FIRST EVENT" | "CUT OFF")
+            ) || l.contains(",NOTE,Used by:")
+                || l.contains(",NOTE,\"Used by:")
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -461,6 +473,14 @@ async fn caps_are_said_on_the_page_and_in_the_csv() {
     assert!(html.contains(&format!("more than {max} item and caller pairs")));
     let (_, csv) = get_csv(&w).await;
     let b = line(&csv, "busy");
+    assert!(
+        csv.lines()
+            .any(|l| l.starts_with("kv-test,CUT OFF,") && l.contains("item and caller pairs"))
+    );
+    assert!(
+        !csv.lines()
+            .any(|l| l.starts_with("kv-test,NOT READ,") && l.contains("item and caller pairs"))
+    );
     assert!(b[11].contains("and more: only the 20 most recent are listed"));
     assert!(
         notes(&csv)
@@ -628,8 +648,12 @@ async fn a_partial_answer() {
     let w = world(true).await;
     *w.arm.state.used_by_partial.lock().unwrap() = true;
     check_usage_gap(&w, "Log Analytics returned only part of the answer").await;
-    // What was found still shows, with a warning that there may be more.
     let (_, csv) = get_csv(&w).await;
+    assert!(csv.contains("kv-test,PARTIAL,Used by: Log Analytics"));
+    assert!(!csv.contains("kv-test,NOT READ,"));
+    assert!(csv.contains("0 complete, 1 partial, 0 not read"));
+    assert!(csv.lines().all(|l| cells(l).len() == 17));
+    // What was found still shows, with a warning that there may be more.
     let l = line(&csv, "db-password");
     assert!(l[11].contains("alex@example.com") && l[11].contains("there may be others"));
 }
@@ -974,7 +998,7 @@ async fn a_vault_with_no_items() {
     assert!(!html.contains("review-caption\">"));
     let (_, csv) = get_csv(&w).await;
     let about = |l: &&str| {
-        [",NOT READ,", ",LOOKED AT,", ",NOTE,"]
+        [",NOT READ,", ",LOOKED AT,", ",NOTE,", ",NO EVENTS,"]
             .iter()
             .any(|n| l.contains(n))
     };
@@ -990,6 +1014,8 @@ async fn lists_that_cant_be_read_are_said() {
         html.contains("couldn't be listed: You don't have a Key Vault role or access policy on it")
     );
     assert!(html.contains("Keyring couldn't list this vault's secrets"));
+    assert!(html.contains("Items <span class=\"muted\">(not read)</span>"));
+    assert!(!html.contains("Items <span class=\"muted\">(0)"));
     let (_, csv) = get_csv(&w).await;
     assert!(
         notes(&csv)
@@ -1084,5 +1110,33 @@ async fn denied_and_quiet_workspaces_offer_the_reader_role() {
         assert!(output.contains("The audit log could not be read completely"));
         assert!(!output.contains("Retry the query"));
         assert!(!output.contains("No audit events from this vault have arrived"));
+    }
+}
+
+#[tokio::test]
+async fn a_partial_inventory_names_the_missing_list_even_when_the_others_are_empty() {
+    use support::fault::{Broken, Fault};
+    for populated in [true, false] {
+        let w = support::world().await;
+        *w.arm.state.vaults.lock().unwrap() = vec![vault_row("kv-test", "sub-a", true)];
+        if populated {
+            w.kv.state.put("visible", "x");
+        }
+        *w.kv.state.fault.lock().unwrap() = Some(Fault::at("/keys", Broken::Status(403)));
+        let html = page(&w).await;
+        let listed = usize::from(populated);
+        assert!(
+            html.contains(&format!("({listed} listed, missing keys)")),
+            "{html}"
+        );
+        assert!(!html.contains("This vault has no secrets"));
+        assert_eq!(html.contains(">visible</a>"), populated);
+        let (_, csv) = get_csv(&w).await;
+        assert!(
+            csv.lines()
+                .any(|l| l.starts_with("kv-test,PARTIAL,") && l.contains("Missing lists: keys")),
+            "{csv}"
+        );
+        assert!(csv.lines().all(|l| cells(l).len() == 17));
     }
 }

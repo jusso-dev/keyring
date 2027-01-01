@@ -38,7 +38,7 @@
   <p>Keyring checks the vaults your account can see in Azure. You'll need at least the Reader role on a vault, its resource group or its subscription.</p>
 </div>
 {% else %}
-<p>{{ rows.len() }} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read.</p>
+<p>{{ rows.len() }}{% if capped %} of {{ vault_names.len() }}{% endif %} vault{% if rows.len() != 1 %}s{% endif %} checked: {{ warnings }} warning{% if warnings != 1 %}s{% endif %}{% if partial_warnings > 0 %} ({{ partial_warnings }} with incomplete coverage) and {{ unknowns }} unknown result{% if unknowns != 1 %}s{% endif %}{% else %} and {{ unknowns }} check{% if unknowns != 1 %}s{% endif %} Keyring couldn't read{% endif %}.</p>
 {% if cached_vaults > 0 %}
 <p class="muted">Item lists for {% if rows.len() == 1 %}this vault{% elif cached_vaults == rows.len() %}these vaults{% else %}{{ crate::text::count(cached_vaults, "vault") }}{% endif %} came from cache ({{ self.cache_age_phrase() }}; kept for up to 1 minute). Select <strong>Refresh</strong> to re-read from Azure now.</p>
 {% endif %}
@@ -59,7 +59,7 @@
       <th scope="row" class="item-name">{% if per_item_checks %}{{ r.vault }}{% else %}<a href="/vault-health?vault={{ r.vault }}">{{ r.vault }}<span class="visually-hidden">: check it on its own</span></a>{% endif %}</th>
       <td class="owner-cell cell-fluid col-p3">{% call ui::owner_cell(r.owners) %}{% endcall %}</td>
       {% for f in r.findings %}
-      {% if per_item_checks || !f.kind.one_vault_only() %}<td><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span></td>{% endif %}
+      {% if per_item_checks || !f.kind.one_vault_only() %}<td><span class="badge {{ f.status.css() }}">{{ f.status.label() }}</span>{% if f.partial_warning %} <span class="small">Partly read</span>{% endif %}</td>{% endif %}
       {% endfor %}
     </tr>
     {% endfor %}

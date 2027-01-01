@@ -92,11 +92,8 @@ pub(crate) async fn load_org_snapshot(
     if scope != ReportScope::All {
         snapshot.defender.open_elsewhere = 0;
     }
-    snapshot.defender.past_the_cap = snapshot.capped;
-    OrgSnapshot {
-        unlabelled_left_out: left_out,
-        ..snapshot
-    }
+    snapshot.unlabelled_left_out = left_out;
+    snapshot
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]

@@ -307,7 +307,7 @@ async fn headline_figures_claim_no_more_than_was_read() {
             Some("/keys"),
             "\u{2265}2|",
             "\u{2265}0|",
-            "\u{2265}1 secret, \u{2265}1 certificate and \u{2265}0 keys in 1 vault.",
+            "1 secret, 1 certificate and keys not read in 1 vault.",
         ),
         (
             "not at all",
@@ -391,7 +391,11 @@ async fn charts_and_groups_say_what_wasnt_read() {
     assert!(html.contains("<td>\u{2265}1</td>"), "{html}");
     assert!(html.contains("<td>\u{2265}0</td>"), "expiring: {html}");
     let (_, csv) = w.page("/reports/executive/export?format=csv").await;
-    assert!(csv.contains("no vault's were read"), "{csv}");
+    let alerts = csv.lines().find(|l| l.starts_with("Defender,")).unwrap();
+    assert!(
+        alerts.contains(",OpenAlerts,,") && alerts.contains("NOT READ"),
+        "{alerts}"
+    );
     for (vault, says) in [
         ("kv-pay-dev", "vault read in part"),
         ("kv-pay-prod", "vault not read"),
@@ -400,5 +404,58 @@ async fn charts_and_groups_say_what_wasnt_read() {
             .lines()
             .find(|l| l.starts_with(&format!("Vault,{vault},")));
         assert!(line.is_some_and(|l| l.contains(says)), "{vault}: {csv}");
+    }
+}
+
+/// Lists that answered successfully may all be empty. The missing list still
+/// matters, even when there is no credential to prove that anything was read.
+#[tokio::test]
+async fn empty_partial_and_unread_vaults_have_distinct_coverage() {
+    for (fail, status, value) in [
+        (None, "empty", "0"),
+        (Some("/keys"), "partial", ">=0"),
+        (Some(""), "unread", ""),
+    ] {
+        let kv = std::sync::Arc::new(support::keyvault::KvState::default());
+        if let Some(path) = fail {
+            kv.fail_each.lock().unwrap().push((
+                axum::http::Method::GET,
+                path.into(),
+                403,
+                "ForbiddenByRbac",
+            ));
+        }
+        let w = support::world_of_vaults_with(vec![("kv-empty", kv)], &[]).await;
+        let (_, body) = w.page("/reports/executive/export?format=json").await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let snap = &json["snapshot"];
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(snap["items_status"], status);
+        assert_eq!(snap["vault_rows"][0]["items_status"], status);
+        assert_eq!(snap["env_distribution"][0]["items_status"], status);
+        assert_eq!(snap["partial_vaults"], usize::from(status == "partial"));
+        assert_eq!(snap["unread_vaults"], usize::from(status == "unread"));
+        assert_eq!(snap["defender"]["alerts_status"], "unread");
+        let (_, csv) = w.page("/reports/executive/export?format=csv").await;
+        for section in ["Summary,", "Vault,kv-empty,"] {
+            let line = csv.lines().find(|l| l.starts_with(section)).unwrap();
+            assert_eq!(line.split(',').nth(5), Some(value), "{line}");
+            if status == "partial" {
+                assert!(
+                    line.contains("PARTLY READ") && line.contains("keys"),
+                    "{line}"
+                );
+            }
+        }
+        if status == "partial" {
+            assert_eq!(snap["vault_rows"][0]["missing_lists"], json!(["keys"]));
+            assert_eq!(snap["missing_lists"]["keys"], 1);
+            for page in ["/", "/reports/executive", "/reports/executive/export"] {
+                let (_, html) = w.page(page).await;
+                assert!(html.contains("keys not read"), "{html}");
+                assert!(html.contains("<td>≥0</td>"), "{html}");
+                assert!(!html.contains("No expiry dates could be read."), "{html}");
+            }
+        }
     }
 }

@@ -685,6 +685,15 @@ async fn serve_demo_for_screenshots() {
     seed_payments_test(&vaults[2].1);
     seed_platform(&vaults[3].1);
     seed_identity(&vaults[4].1);
+    // Reproduce incomplete inventory without a live tenant. Use a fresh
+    // demo process for each set so the session cache starts empty.
+    if std::env::var("KEYRING_DEMO_COVERAGE").as_deref() == Ok("partial") {
+        let test = &vaults[2].1;
+        *test.fail.lock().unwrap() = Some((403, "Forbidden"));
+        *test.fail_path.lock().unwrap() = Some("/keys".to_owned());
+        let dev = &vaults[1].1;
+        *dev.fail.lock().unwrap() = Some((403, "Forbidden"));
+    }
     let kv_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let kv_url = format!("http://{}", kv_listener.local_addr().unwrap());
     let kv_app = support::keyvault::several_vaults(vaults);

@@ -75,7 +75,7 @@ pub struct Caller {
     pub object_id: String,
     /// The token carried a managed identity's resource ID.
     pub managed: bool,
-    pub reads: u64,
+    pub reads: Option<u64>,
     /// Time of the latest, as Log Analytics gave it.
     pub last: String,
     /// Up to three user agents, comma separated.
@@ -172,7 +172,7 @@ impl UsedByQuery {
     }
 }
 
-use super::audit::{QueryResult, row_text};
+use super::audit::{QueryResult, row_count, row_text};
 
 /// One workspace's answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,27 +182,26 @@ pub struct Answer {
     /// means the vault's logs haven't arrived in this workspace (a new
     /// diagnostic setting, or one that was off), not that nobody used
     /// the item.
-    pub vault_events: u64,
+    pub vault_events: Option<u64>,
     /// Times of the vault's first and last event in the period, as Log
     /// Analytics gave them.
     pub oldest: String,
     pub newest: String,
-    /// Log Analytics said the answer was only partial.
+    /// Log Analytics reported a partial answer or left out required data.
     pub incomplete: bool,
 }
 
 fn parse(result: QueryResult) -> Answer {
-    let incomplete = result.error.is_some();
-    let Some(t) = result.tables.into_iter().next() else {
+    let mut incomplete = result.error.is_some();
+    let Some(mut t) = result.tables.into_iter().next() else {
         return Answer {
             incomplete: true,
             ..Answer::default()
         };
     };
+    let vault = t.vault_summary();
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let vault = t.vault_summary();
-    let summary = |r: &Vec<Value>| !get(r, vault.col).is_empty();
     let (oi, ai, ui, ri, li, mi, ci, pi) = (
         idx("ObjectId"),
         idx("AppId"),
@@ -216,21 +215,24 @@ fn parse(result: QueryResult) -> Answer {
     let callers = t
         .rows
         .iter()
-        .filter(|r| !summary(r))
-        .map(|r| Caller {
-            object_id: get(r, oi),
-            app_id: get(r, ai),
-            upn: get(r, ui),
-            reads: get(r, ri).parse().unwrap_or(0),
-            last: get(r, li),
-            managed: get(r, mi).parse::<u64>().unwrap_or(0) > 0,
-            client_info: get(r, ci),
-            ip: get(r, pi),
+        .map(|r| {
+            let reads = row_count(r, ri).filter(|n| *n > 0);
+            incomplete |= reads.is_none();
+            Caller {
+                object_id: get(r, oi),
+                app_id: get(r, ai),
+                upn: get(r, ui),
+                reads,
+                last: get(r, li),
+                managed: get(r, mi).parse::<u64>().unwrap_or(0) > 0,
+                client_info: get(r, ci),
+                ip: get(r, pi),
+            }
         })
         .collect();
     Answer {
         callers,
-        vault_events: vault.events.unwrap_or_default(),
+        vault_events: vault.events,
         oldest: vault.oldest,
         newest: vault.newest,
         incomplete: incomplete || vault.events.is_none(),
@@ -252,7 +254,7 @@ impl super::audit::LogPart for Answer {
 
     fn after(mut self, earlier: Self) -> Self {
         self.callers = add(vec![self.callers, earlier.callers]);
-        self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
+        self.vault_events = super::audit::confirmed_sum(self.vault_events, earlier.vault_events);
         if !earlier.oldest.is_empty() {
             self.oldest = earlier.oldest;
         }
@@ -322,7 +324,12 @@ pub async fn query(
                     &format!("P{DAYS}D"),
                 )
                 .await
-                .map(|reply| reply.map(parse).unwrap_or_default())
+                .map(|reply| {
+                    reply.map(parse).unwrap_or_else(|| Answer {
+                        vault_events: Some(0),
+                        ..Answer::default()
+                    })
+                })
             }
         },
     )
@@ -358,7 +365,7 @@ fn add_seen(list: &mut String, more: &str) {
 fn fold(
     by: &mut BTreeMap<(String, String, String), Caller>,
     list: Vec<Caller>,
-    count: fn(u64, u64) -> u64,
+    count: fn(Option<u64>, Option<u64>) -> Option<u64>,
 ) {
     for c in list {
         let key = (
@@ -398,7 +405,7 @@ fn latest_first(by: BTreeMap<(String, String, String), Caller>) -> Vec<Caller> {
 pub fn add(lists: Vec<Vec<Caller>>) -> Vec<Caller> {
     let mut by = BTreeMap::new();
     for list in lists {
-        fold(&mut by, list, |a, b| a.saturating_add(b));
+        fold(&mut by, list, super::audit::confirmed_sum);
     }
     latest_first(by)
 }
@@ -414,7 +421,7 @@ pub fn merge(answers: Vec<Vec<Caller>>) -> (Vec<Caller>, bool) {
     let mut by = BTreeMap::new();
     for list in answers {
         capped |= list.len() >= MAX_CALLERS;
-        fold(&mut by, add(vec![list]), u64::max);
+        fold(&mut by, add(vec![list]), std::cmp::max);
     }
     let mut list = latest_first(by);
     capped |= list.len() > MAX_CALLERS;
@@ -433,7 +440,7 @@ mod tests {
             app_id: "app-1".into(),
             object_id: oid.into(),
             managed: false,
-            reads,
+            reads: Some(reads),
             last: last.into(),
             client_info: String::new(),
             ip: ip.into(),
@@ -445,16 +452,16 @@ mod tests {
     fn an_earlier_answer_goes_behind() {
         let of = |newest: &str, reads: u64| Answer {
             callers: vec![caller("o1", "sam@example.com", reads, newest, "10.0.0.1")],
-            vault_events: 1,
+            vault_events: Some(1),
             oldest: format!("first before {newest}"),
             newest: newest.into(),
             incomplete: false,
         };
         let (new, old) = ("2026-11-20T00:00:00Z", "2026-11-01T00:00:00Z");
         let a = of(new, 2).after(of(old, 3));
-        assert_eq!((a.newest.as_str(), a.vault_events), (new, 2));
+        assert_eq!((a.newest.as_str(), a.vault_events), (new, Some(2)));
         assert_eq!(a.oldest, format!("first before {old}"));
-        assert_eq!((a.callers.len(), a.callers[0].reads), (1, 5));
+        assert_eq!((a.callers.len(), a.callers[0].reads), (1, Some(5)));
         let a = Answer::default().after(of(old, 3));
         assert_eq!(a.newest, old);
     }
@@ -526,7 +533,7 @@ mod tests {
         );
         b.client_info = "curl\nazsdk-python".into();
         let all = add(vec![vec![a], vec![b]]);
-        assert_eq!((all.len(), all[0].reads), (1, 5));
+        assert_eq!((all.len(), all[0].reads), (1, Some(5)));
         assert_eq!(all[0].client_info, "azsdk-python\ncurl");
         assert_eq!(all[0].ip, "10.0.0.1\n10.0.0.2");
     }
@@ -659,11 +666,11 @@ mod tests {
         .unwrap();
         let a = parse(r);
         // The caller rows are usable, but the vault summary is missing.
-        assert_eq!((a.vault_events, a.incomplete), (0, true));
+        assert_eq!((a.vault_events, a.incomplete), (None, true));
         let c = a.callers;
         assert_eq!(c.len(), 4);
         assert_eq!(c[0].kind(), CallerKind::Person);
-        assert_eq!(c[0].reads, 12);
+        assert_eq!(c[0].reads, Some(12));
         assert_eq!(c[1].kind(), CallerKind::ManagedIdentity);
         assert_eq!(c[2].kind(), CallerKind::App);
         assert_eq!(c[3].kind(), CallerKind::Unknown);
@@ -691,7 +698,7 @@ mod tests {
         .unwrap();
         let a = parse(r);
         assert_eq!(a.callers.len(), 1);
-        assert_eq!(a.vault_events, 57);
+        assert_eq!(a.vault_events, Some(57));
         assert_eq!(a.newest, "2026-11-12T10:00:00Z");
         assert!(a.incomplete);
         // No events from the vault at all: count 0, no time.
@@ -702,7 +709,7 @@ mod tests {
         .unwrap();
         let a = parse(r);
         assert!(a.callers.is_empty());
-        assert_eq!((a.vault_events, a.newest.as_str()), (0, ""));
+        assert_eq!((a.vault_events, a.newest.as_str()), (Some(0), ""));
     }
 
     #[test]
@@ -741,7 +748,11 @@ mod tests {
         ]);
         assert!(!capped);
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].reads, 3, "each workspace has a copy of the log");
+        assert_eq!(
+            list[0].reads,
+            Some(3),
+            "each workspace has a copy of the log"
+        );
         assert_eq!(list[0].last, "2026-11-12");
         assert_eq!(list[0].ip, "203.0.113.5\n198.51.100.7");
         let many: Vec<Caller> = (0..MAX_CALLERS + 5)
@@ -764,5 +775,28 @@ mod tests {
         let mut e = String::new();
         add_seen(&mut e, "x");
         assert_eq!(e, "x");
+    }
+
+    #[test]
+    fn missing_or_bad_reads_preserve_the_caller_and_known_copies() {
+        use serde_json::json;
+        for column in ["Reads", "Missing"] {
+            let answer = parse(
+                serde_json::from_value(json!({"tables":[{
+                    "columns":[{"name":"Upn"},{"name":column},{"name":"VaultEvents"}],
+                    "rows":[["sam@example.com","bad",null],[null,null,"5"]]
+                }]}))
+                .unwrap(),
+            );
+            assert!(answer.incomplete);
+            assert_eq!(answer.vault_events, Some(5));
+            assert_eq!(answer.callers.len(), 1);
+            let mut known = answer.callers[0].clone();
+            assert_eq!(known.upn, "sam@example.com");
+            assert_eq!(known.reads, None);
+            known.reads = Some(4);
+            let (merged, _) = merge(vec![answer.callers, vec![known]]);
+            assert_eq!(merged[0].reads, Some(4));
+        }
     }
 }

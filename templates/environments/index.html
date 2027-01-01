@@ -16,19 +16,19 @@
 {% endcall %}{% endif %}
 </div>
 
+{% if !columns.is_empty() || !not_visible.is_empty() || no_group.is_some() %}
+<div class="commandbar">
+  {% if !columns.is_empty() %}<a class="button" href="{{ set_url }}">Set across environments</a>{% endif %}
+  <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span>
+</div>
+{% endif %}
+
 {% if total_visible_vaults == 0 %}
 <div class="empty-state">
   <p><strong>You can't see any vaults yet.</strong></p>
   <p>Keyring lists the vaults your account can see in Azure. Ask your admin for the Reader role where your team's vaults live, plus Key Vault Reader on the vaults you want to compare.</p>
 </div>
 {% else %}
-{% if !columns.is_empty() %}
-<div class="commandbar">
-  <a class="button" href="{{ set_url }}">Set across environments</a>
-  <span class="cmd-item">{{ ui::icon("csv") }}<a class="button cmd" href="{{ csv_url }}">Download CSV</a></span>
-</div>
-{% endif %}
-
 {% if !groups.is_empty() %}
 <nav class="tabs" aria-label="Environment groups"><ul>
   {% for g in groups %}
@@ -56,9 +56,10 @@
     </div>
   </form>
 </details>
+{% endif %}
 
 {% if let Some(g) = no_group %}
-<p class="notice notice-warn">There's no group called <span class="item-name">{{ g }}</span> among the vaults you can see now. A group needs two vaults, so one of its may have been deleted or renamed, or you may have lost access to it.</p>
+<p class="notice notice-warn">There's no group called <span class="item-name">{{ g }}</span> among the vaults you can see now. A group needs two vaults, so one of its vaults may have been deleted or renamed, or you may have lost access to it.</p>
 {% endif %}
 {% if !not_visible.is_empty() %}
 <p class="notice notice-warn">Not compared, because {% if not_visible.len() == 1 %}it isn't one{% else %}they aren't any{% endif %} of the vaults you can see: {% for v in not_visible %}<span class="item-name">{{ v }}</span>{% if !loop.last %}, {% endif %}{% endfor %}. {% if not_visible.len() == 1 %}It{% else %}They{% endif %} may have been deleted or renamed, or you may have lost access.</p>
@@ -67,24 +68,28 @@
 <p class="notice notice-warn">Showing {{ max_vaults }} of the {{ max_vaults + past_the_cap.len() }} vaults in this selection. Not compared: {{ ui::names(past_the_cap) }}. Use <strong>Choose vaults to compare</strong> to pick a different set.</p>
 {% endif %}
 
-{% if columns.is_empty() %}
+{% for col in columns %}
+  {% if let Some(why) = col.read_error %}
+  <p class="notice notice-warn">Couldn't read <span class="item-name">{{ col.vault }}</span>: {{ why }}.{% if !rows.is_empty() %} Its column is marked Not read so missing secrets aren't confused with an unreadable vault.{% endif %}</p>
+  {% endif %}
+{% endfor %}
+
+{% if !self.all_read() && no_group.is_none() %}
+{% let unread = columns.len().saturating_sub(*read_vaults) %}
+<p class="notice notice-warn"><strong>{{ read_vaults }} of {{ requested_vaults }} vault{% if requested_vaults != 1 %}s{% endif %} read</strong>{% if unread > 0 %}, {{ unread }} unread{% endif %}{% if !not_visible.is_empty() %}, {{ not_visible.len() }} not visible{% endif %}{% if !past_the_cap.is_empty() %}, {{ past_the_cap.len() }} past the limit{% endif %}. {% if read_vaults == 0 %}Secret count unknown.{% else %}Counts and comparisons cover only those vaults Keyring could read. Other vaults may change the comparison.{% endif %}</p>
+{% endif %}
+{% if columns.is_empty() && total_visible_vaults > 0 %}
 <div class="empty-state">
   <p><strong>No vaults selected.</strong></p>
   <p>Open <strong>Choose vaults to compare</strong> above and pick the vaults for your environments.</p>
 </div>
-{% else %}
-{% for col in columns %}
-  {% if let Some(why) = col.read_error %}
-  <p class="notice notice-warn">Couldn't read <span class="item-name">{{ col.vault }}</span>: {{ why }}. Its column is marked Not read so missing secrets aren't confused with an unreadable vault.</p>
-  {% endif %}
-{% endfor %}
-
+{% elif read_vaults > 0 %}
 <div class="tiles">
-  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}"{% if query.parity.is_empty() %} aria-current="true"{% endif %} href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">Total secrets</span></a>
+  <a class="tile{% if query.parity.is_empty() %} tile-active{% endif %}"{% if query.parity.is_empty() %} aria-current="true"{% endif %} href="{{ self.filter_url("") }}"><span class="tile-n">{{ counts.total }}</span><span class="tile-label">{% if self.all_read() %}Total secrets{% else %}Secrets seen{% endif %}</span></a>
   <a class="tile{% if query.parity == "missing" %} tile-active{% endif %}"{% if query.parity == "missing" %} aria-current="true"{% endif %} href="{{ self.filter_url("missing") }}"><span class="tile-n">{{ counts.missing }}</span><span class="tile-label">Missing in an environment</span></a>
   <a class="tile{% if query.parity == "attention" %} tile-active{% endif %}"{% if query.parity == "attention" %} aria-current="true"{% endif %} href="{{ self.filter_url("attention") }}"><span class="tile-n">{{ counts.attention }}</span><span class="tile-label">Needs attention</span></a>
   <a class="tile{% if query.parity == "drift" %} tile-active{% endif %}"{% if query.parity == "drift" %} aria-current="true"{% endif %} href="{{ self.filter_url("drift") }}"><span class="tile-n">{{ counts.drift }}</span><span class="tile-label">Metadata differs</span></a>
-  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">{% if whole %}In sync{% elif self.read_alone() %}{{ crate::environments::ALONE }}{% else %}In sync where read{% endif %}</span></a>
+  <a class="tile{% if query.parity == "complete" %} tile-active{% endif %}"{% if query.parity == "complete" %} aria-current="true"{% endif %} href="{{ self.filter_url("complete") }}"><span class="tile-n">{{ counts.complete }}</span><span class="tile-label">{% if whole %}In sync{% elif read_vaults == 1 %}{{ crate::environments::ALONE }}{% else %}In sync where read{% endif %}</span></a>
 </div>
 
 <form class="filters" method="get" action="/environments" role="search" aria-label="Filters" data-live-filter="env-table">
@@ -110,9 +115,13 @@
 
 {% if rows.is_empty() %}
 <div class="empty-state">
-  {% if none_found %}
-  <p><strong>{% if self.all_read() %}No secrets found in the selected vaults.{% else %}No secrets found in what could be read.{% endif %}</strong></p>
+  {% if none_found && self.all_read() %}
+  <p><strong>No secrets found in the selected vaults.</strong></p>
   <p>Use <a href="{{ set_url }}">Set across environments</a> to add a secret with separate values in each environment.</p>
+  {% elif none_found %}
+  <p><strong>No secrets found in the vaults read.</strong> Check the remaining vaults before adding a secret.</p>
+  {% elif !self.all_read() %}
+  <p>No secrets match those filters in the vaults read.</p>
   {% else %}
   <p>No secrets match those filters. Try a shorter search or clear the filters.</p>
   {% endif %}
@@ -173,7 +182,6 @@
 {% endcall %}
 <p class="muted" data-live-filter-empty role="status" hidden>No secrets on this page match.</p>
 {% include "_pager.html" %}
-{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

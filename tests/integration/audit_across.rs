@@ -140,7 +140,7 @@ async fn vaults_sharing_a_workspace_are_one_query() {
     assert!(html.find("api-token").unwrap() < html.find("db-password").unwrap());
     assert!(html.contains("href=\"/v/kv-a/audit?range=7d&#38;item=db-password&#38;from=secret\""));
     assert!(!html.contains("kv-hidden"));
-    assert!(html.contains("Covers 3 vaults through 2 Log Analytics workspaces."));
+    assert!(html.contains("4 vaults in scope, 3 complete, 0 partial, 1 not read. 2 Log Analytics workspaces in scope, 2 complete, 0 partial, 0 not read."));
     // Read as the person, with the Log Analytics and ARM OBO tokens.
     for b in w.arm.state.audit_bearers.lock().unwrap().iter() {
         assert!(
@@ -162,7 +162,7 @@ async fn a_workspace_with_two_kinds_of_table_is_one() {
         ("kv-b".into(), Some(settings_to("shared", false)));
     let (_, html) = w.page("/audit?report=reads").await;
     assert!(
-        html.contains("Covers 3 vaults through 2 Log Analytics workspaces."),
+        html.contains("4 vaults in scope, 3 complete, 0 partial, 1 not read. 2 Log Analytics workspaces in scope, 2 complete, 0 partial, 0 not read."),
         "{html}"
     );
     *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/shared".into(), 403)];
@@ -473,7 +473,7 @@ async fn too_many_rows_are_capped_with_a_note() {
     );
     assert!(html.contains("name=\"until\" type=\"date\" value=\"2026-11-08\""));
     let csv = body_text(w.get("/audit.csv?report=reads").await).await;
-    assert!(csv.contains("NOT READ,\"Only the first 500 rows are included"));
+    assert!(csv.contains("CUT OFF,\"Only the first 500 rows are included"));
 }
 
 /// A file says what it is of. The links of a page about an earlier time stay
@@ -630,6 +630,12 @@ async fn partial_workspace_keeps_events_and_marks_page_and_export() {
     for path in ["/audit?report=reads", "/audit.csv?report=reads"] {
         let (status, body) = w.page(path).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("4 vaults in scope, 0 complete, 3 partial, 1 not read."));
+        assert!(
+            body.contains(
+                "2 Log Analytics workspaces in scope, 0 complete, 2 partial, 0 not read."
+            )
+        );
         assert!(
             body.contains("api-token") && body.contains("partial results"),
             "{body}"
@@ -711,7 +717,7 @@ async fn an_empty_report_claims_no_more_than_was_read() {
         html[at..at + html[at..].find("</div>").unwrap()].to_owned()
     };
     let nothing = "No vault&#39;s audit log was read";
-    let part = ", in the logs that were read";
+    let part = "The available results contain no matching events.";
     for (report, says) in [
         ("refused", "No refused requests in this time range"),
         ("deletes", "Nothing in this time range"),
@@ -722,7 +728,7 @@ async fn an_empty_report_claims_no_more_than_was_read() {
         *w.arm.state.audit_fail_workspace.lock().unwrap() = Vec::new();
         let (_, html) = w.page(&page).await;
         assert!(
-            empty(&html).contains(&format!("{says}{part}.")),
+            empty(&html).contains(part) && !empty(&html).contains(says),
             "{report}: {html}"
         );
         // Every workspace refuses.
@@ -736,7 +742,10 @@ async fn an_empty_report_claims_no_more_than_was_read() {
             said.contains(nothing) && !said.contains(says),
             "{report}: {said}"
         );
-        assert!(!html.contains("Covers 0"), "{html}");
+        assert!(
+            html.contains("4 vaults in scope, 0 complete, 0 partial, 4 not read."),
+            "{html}"
+        );
     }
     // Everything read, and nothing there.
     *w.arm.state.audit_fail_workspace.lock().unwrap() = Vec::new();
@@ -802,6 +811,10 @@ async fn a_vault_whose_log_is_silent_is_named() {
             .into_iter()
             .collect();
         let (_, html) = w.page(page).await;
+        if fails.is_some() {
+            // kv-a was read, kv-b only through shared, kv-c and kv-quiet were not read.
+            assert!(html.contains("4 vaults in scope, 1 complete, 1 partial, 2 not read."));
+        }
         assert_eq!(
             html.contains("no event of any kind"),
             silent,
@@ -967,7 +980,35 @@ async fn incomplete_log_does_not_imply_silent_vaults() {
     *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::Odd(0)));
     let (_, html) = w.page("/audit?report=reads").await;
     assert!(html.contains("Azure returned partial results"));
+    assert!(html.contains("The available results contain no matching events."));
+    assert!(!html.contains("Nothing in this time range"));
+    assert!(!html.contains("No vault&#39;s audit log was read"));
     let csv = body_text(w.get("/audit.csv?report=reads").await).await;
     assert!(csv.contains("PARTIAL"));
     assert!(!csv.contains("NO EVENTS"));
+}
+
+#[tokio::test]
+async fn omitted_rows_are_partial_but_an_empty_array_is_a_quiet_workspace() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    setup(&w);
+    w.arm.state.workspace_events.lock().unwrap().clear();
+    for (report, columns) in [("reads", 11), ("refused", 7)] {
+        let path = format!("/audit.csv?report={report}");
+        *w.arm.state.fault.lock().unwrap() = None;
+        let csv = body_text(w.get(&path).await).await;
+        assert_eq!(csv.matches(",NO EVENTS,").count(), 3);
+        // Fault::odd visits tables, table 0, columns, each column and name,
+        // the table name and then the rows array. Keep all the columns.
+        let rows = 4 + 2 * columns;
+        *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::Odd(rows)));
+        let csv = body_text(w.get(&path).await).await;
+        assert!(!csv.contains("NO EVENTS"), "{csv}");
+        assert_eq!(csv.matches(",PARTIAL,").count(), 2, "{csv}");
+        let (_, html) = w.page(&format!("/audit?report={report}")).await;
+        assert!(html.contains("0 complete, 3 partial, 1 not read"));
+        assert!(!html.contains("Nothing in this time range"));
+        assert!(!html.contains("No refused requests in this time range"));
+    }
 }

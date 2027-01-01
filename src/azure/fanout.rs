@@ -40,6 +40,15 @@ pub(crate) const TASK_FAILED: &str = "Keyring hit a problem reading it";
 pub struct Skipped {
     pub vault: String,
     pub reason: String,
+    /// Failed item lists. Empty for a timeout or a non-inventory request.
+    pub missing_lists: Vec<&'static str>,
+}
+
+impl Skipped {
+    /// A list that answered with no items still counts as read.
+    pub fn partial(&self) -> bool {
+        matches!(self.missing_lists.len(), 1 | 2)
+    }
 }
 
 /// What came back from every vault.
@@ -113,6 +122,32 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = (T, Option<String>)> + Send + 'static,
 {
+    read_with_lists(
+        vaults,
+        move |vault| {
+            let answer = read(vault);
+            async move {
+                let (value, reason) = answer.await;
+                (value, reason, Vec::new())
+            }
+        },
+        limits,
+    )
+    .await
+}
+
+/// Keep inventory failures alongside the answer, including when the
+/// successful lists were empty. Other callers use read_each_within.
+pub(crate) async fn read_with_lists<T, F, Fut>(
+    vaults: impl IntoIterator<Item = String>,
+    mut read: F,
+    limits: Limits,
+) -> Fanned<T>
+where
+    T: Send + 'static,
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = (T, Option<String>, Vec<&'static str>)> + Send + 'static,
+{
     let deadline = tokio::time::Instant::now() + limits.deadline;
     let permits = Arc::new(Semaphore::new(limits.concurrency));
     let mut set = JoinSet::new();
@@ -140,6 +175,7 @@ where
                 skipped.extend(pending.drain().map(|(_, vault)| Skipped {
                     vault,
                     reason: OUT_OF_TIME.into(),
+                    missing_lists: Vec::new(),
                 }));
                 break;
             }
@@ -150,11 +186,12 @@ where
                     continue;
                 };
                 match result {
-                    Ok((found, why)) => {
+                    Ok((found, why, missing_lists)) => {
                         if let Some(reason) = why {
                             skipped.push(Skipped {
                                 vault: vault.clone(),
                                 reason,
+                                missing_lists,
                             });
                         }
                         out.push((vault, found));
@@ -162,6 +199,7 @@ where
                     Err(_) => skipped.push(Skipped {
                         vault,
                         reason: TOO_SLOW.into(),
+                        missing_lists: Vec::new(),
                     }),
                 }
             }
@@ -171,6 +209,7 @@ where
                     skipped.push(Skipped {
                         vault,
                         reason: TASK_FAILED.into(),
+                        missing_lists: Vec::new(),
                     });
                 }
             }

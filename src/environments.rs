@@ -577,6 +577,8 @@ fn limit_label(l: Limit) -> &'static str {
     }
 }
 
+pub(crate) const PAST_THE_CAP: &str = "Past the 8 vaults one comparison holds";
+
 impl Matrix {
     /// Build the cross-environment secret matrix from the selected vaults and
     /// their read item lists. A certificate's backing secret gets no row of
@@ -783,6 +785,13 @@ impl Matrix {
             .is_some_and(|h| h.contains(&idx))
     }
 
+    pub(crate) fn read_count(&self) -> usize {
+        self.columns
+            .iter()
+            .filter(|c| c.read_error.is_none())
+            .count()
+    }
+
     /// Export the matrix to CSV (names and properties only, never values).
     /// `left_out` is each vault asked for that isn't a column, and why.
     pub fn to_csv(&self, left_out: &[(String, &'static str)]) -> String {
@@ -839,15 +848,33 @@ impl Matrix {
             w.end_row();
         }
 
-        // Append a NOT READ summary line for any vault that couldn't be read,
-        // so the export is never mistaken for a complete report.
+        // Keep coverage even if the filters removed every secret. A missing
+        // group has no columns and no known number of vaults.
+        let read = self.read_count();
+        let requested = self.columns.len() + left_out.len();
+        if requested == 0 {
+            w.status_row("Coverage", "EMPTY", "No vaults visible", total_cols);
+        } else if !self.columns.is_empty() && read < requested {
+            let status = if read == 0 { "NOT READ" } else { "PARTLY READ" };
+            w.status_row(
+                "Coverage",
+                status,
+                &format!("{read} of {requested} vaults read. Comparisons cover only those vaults"),
+                total_cols,
+            );
+        }
         for col in &self.columns {
             if let Some(why) = &col.read_error {
                 w.not_read(&col.vault, why, total_cols);
             }
         }
         for (vault, why) in left_out {
-            w.not_read(vault, why, total_cols);
+            let status = if *why == PAST_THE_CAP {
+                "CUT OFF"
+            } else {
+                "NOT READ"
+            };
+            w.status_row(vault, status, why, total_cols);
         }
         w.into_string()
     }

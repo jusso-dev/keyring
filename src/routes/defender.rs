@@ -50,6 +50,13 @@ impl DefenderFilter {
         self.status == "all"
     }
 
+    fn unknown_vault(&self, vaults: &[Vault]) -> bool {
+        !self.vault.is_empty()
+            && !vaults
+                .iter()
+                .any(|v| v.name.eq_ignore_ascii_case(&self.vault))
+    }
+
     fn matches(&self, a: &Alert) -> bool {
         (self.all_statuses() || a.status.is_open())
             && (self.severity.is_empty()
@@ -157,13 +164,14 @@ struct DefenderPage {
     alert_days: u32,
     max_alerts: usize,
     capped: bool,
+    open_capped: bool,
+    any_alerts: bool,
     unknown_vault: bool,
 }
 
 impl DefenderPage {
-    /// No alert came back, and no subscription's plan could be read: a count
-    /// of none would say too much.
-    fn nothing_read(&self) -> bool {
+    /// No open alert came back, and no subscription's plan could be read.
+    fn open_unknown(&self) -> bool {
         self.open.total() == 0 && !self.plans.is_empty() && self.plans_unknown == self.plans.len()
     }
 }
@@ -195,25 +203,22 @@ pub(super) async fn page(
     let mut vault_names: Vec<String> = visible.values().cloned().collect();
     vault_names.sort();
     // A vault that was deleted since may still have alerts to show.
-    let unknown_vault =
-        !filter.vault.is_empty() && !visible.contains_key(&filter.vault.to_ascii_lowercase());
-    let (rows, capped) = match &loaded.defender.alerts {
-        Ok(list) => (
-            list.iter()
-                .filter(|a| filter.matches(a))
-                .map(|a| AlertRow {
-                    vault_link: a.vault.as_ref().and_then(|v| visible.get(v).cloned()),
-                    subscription: loaded
-                        .sub_names
-                        .get(&a.subscription_id)
-                        .cloned()
-                        .unwrap_or_else(|| a.subscription_id.clone()),
-                    alert: a.clone(),
-                })
-                .collect(),
-            list.len() >= MAX_ALERTS,
-        ),
-        Err(_) => (Vec::new(), false),
+    let unknown_vault = filter.unknown_vault(&loaded.vaults);
+    let rows = match &loaded.defender.alerts {
+        Ok(list) => list
+            .iter()
+            .filter(|a| filter.matches(a))
+            .map(|a| AlertRow {
+                vault_link: a.vault.as_ref().and_then(|v| visible.get(v).cloned()),
+                subscription: loaded
+                    .sub_names
+                    .get(&a.subscription_id)
+                    .cloned()
+                    .unwrap_or_else(|| a.subscription_id.clone()),
+                alert: a.clone(),
+            })
+            .collect(),
+        Err(_) => Vec::new(),
     };
     Ok(render(&DefenderPage {
         plans_off: plans.iter().filter(|p| p.plan == PlanState::Off).count(),
@@ -233,7 +238,13 @@ pub(super) async fn page(
         filter,
         alert_days: ALERT_DAYS,
         max_alerts: MAX_ALERTS,
-        capped,
+        capped: loaded.defender.closed_capped(),
+        open_capped: loaded.defender.too_many(),
+        any_alerts: loaded
+            .defender
+            .alerts
+            .as_ref()
+            .is_ok_and(|list| !list.is_empty()),
         unknown_vault,
     })
     .into_response())
@@ -256,20 +267,36 @@ pub(super) async fn csv(
             .into());
         }
     };
-    let mut body = match &loaded.defender.alerts {
-        Ok(list) => {
-            let picked: Vec<Alert> = list.iter().filter(|a| filter.matches(a)).cloned().collect();
-            let mut out = to_csv(&picked, &loaded.sub_names);
-            if list.len() >= MAX_ALERTS {
-                out.push_str(&not_read_row(&format!(
-                    "Only the first {MAX_ALERTS} alerts were read, open ones first"
+    let mut body =
+        match &loaded.defender.alerts {
+            Ok(list) => {
+                let picked: Vec<Alert> =
+                    list.iter().filter(|a| filter.matches(a)).cloned().collect();
+                let mut out = to_csv(&picked, &loaded.sub_names);
+                if loaded.defender.closed_capped() {
+                    let missing = if filter.all_statuses() {
+                        "More closed alerts may match."
+                    } else {
+                        "Closed alerts may be missing."
+                    };
+                    out.push_str(&note_row("CUT OFF", &format!(
+                    "Only the first {MAX_ALERTS} alerts were read, open ones first. {missing}"
                 )));
+                }
+                out
             }
-            out
-        }
-        // The export says what it leaves out, so it can't pass for "no alerts".
-        Err(why) => to_csv(&[], &loaded.sub_names) + &not_read_row(why),
-    };
+            // The export says what it leaves out, so it can't pass for "no alerts".
+            Err(why) if loaded.defender.too_many() => {
+                to_csv(&[], &loaded.sub_names) + &note_row("CUT OFF", why)
+            }
+            Err(why) => to_csv(&[], &loaded.sub_names) + &not_read_row(why),
+        };
+    if filter.unknown_vault(&loaded.vaults) {
+        body.push_str(&not_read_row(&format!(
+            "Vault filter {} is not in the list of vaults you can see. Historical alerts may still name it.",
+            crate::text::one_line(&filter.vault)
+        )));
+    }
     for p in plan_rows(&loaded) {
         match &p.plan {
             PlanState::On => {}

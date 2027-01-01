@@ -78,6 +78,10 @@ async fn finds_matches_across_vaults_and_says_which_were_not_read() {
     let _guard = no_value_reads(&vaults);
     let (status, html) = w.page("/search?q=DB").await;
     assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("At least 3 matches."),
+        "missing vaults must qualify the count"
+    );
     // Results from the two readable vaults, grouped by vault.
     for (vault, name, path) in [
         ("kv-payments", "db-password", "secrets"),

@@ -43,11 +43,11 @@
 </form>
 
 {% if ran %}
-{% if vaults_read > 0 %}<p class="muted">Covers {{ crate::text::count(vaults_read, "vault") }} through {{ crate::text::count(workspaces_read, "Log Analytics workspace") }}.</p>{% endif %}
+<p class="muted">{{ vaults.summary("vault") }} {{ workspaces.summary("Log Analytics workspace") }}{% if capped %} Results limited to 500 rows.{% endif %}</p>
 {% if !silent.is_empty() && !heard_nothing() %}<p class="notice">The log Keyring read has no event of any kind from <span class="item-name">{{ silent_vaults() }}</span> in this time range. {{ silent_note() }}</p>{% endif %}
 {% if !late.is_empty() %}<p class="notice">Some vaults have no events from the start of this time range. Their first are from later: <span class="item-name">{{ late_vaults() }}</span>. {{ late_note() }}</p>{% endif %}
 
-{% if capped_vaults %}{% let omitted = vaults_total.saturating_sub(*max_vaults) %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so this covers the first {{ max_vaults }} by name ({{ crate::text::count(omitted, "vault") }} {% if omitted == 1 %}was{% else %}were{% endif %} not covered). Open a vault's own audit page to see others.</p>{% endif %}
+{% if capped_vaults %}{% let omitted = vaults_total.saturating_sub(*max_vaults) %}<p class="notice notice-warn">You can see {{ vaults_total }} vaults, so Keyring checked only the first {{ max_vaults }} by name ({{ crate::text::count(omitted, "vault") }} {% if omitted == 1 %}was{% else %}were{% endif %} not covered). Open a vault's own audit page to see others.</p>{% endif %}
 
 {% if !workspaces_not_read.is_empty() %}
 <div class="notice notice-warn">
@@ -73,11 +73,22 @@
 {% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
 {% if capped %}<p class="notice notice-warn">{% if let Some(url) = older_url %}Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}. {% if let Some(warning) = paging_warning %}{{ warning }} {% endif %}<a href="{{ url }}">Older events</a>{% else %}Showing the first 500 rows. Pick a shorter time range to see the rest.{% endif %}</p>{% endif %}
 
-{% if is_grouped() %}
-{% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}
-{% if refusals.is_empty() %}
-<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}The log Keyring read has no event of any kind from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}No refused requests in this time range{% if left_out() %}, in the logs that were read{% endif %}. New events can take a few minutes to arrive.{% endif %}</p></div>
+{% if rows.is_empty() && refusals.is_empty() %}
+<div class="empty-state"><p>
+{% if vaults.complete == 0 && vaults.partial == 0 %}
+  {{ nothing_read() }}
+{% elif heard_nothing() %}
+  The log Keyring read has no event of any kind from {% if vaults.complete == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}
+{% elif left_out() %}
+  The available results contain no matching events. Some logs are incomplete or unavailable, so this report can't rule out activity.
+{% elif is_grouped() %}
+  No refused requests in this time range. New events can take a few minutes to arrive.
 {% else %}
+  Nothing in this time range. Try a longer one. New events can take a few minutes to arrive.
+{% endif %}
+</p></div>
+{% elif is_grouped() %}
+{% if workspaces.complete + workspaces.partial > 1 %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="report-caption">{{ r.title() }} across vaults</caption>
@@ -97,10 +108,6 @@
 </table>
 {% endcall %}
 {% if some_without_caller() %}<p class="muted">"No caller given" is a request with no token, or not one Key Vault could read. Azure's own SDKs send their first request without one and are refused (401) before they sign in, so a steady number of these is usual.</p>{% endif %}
-{% endif %}
-{% else %}
-{% if rows.is_empty() %}
-<div class="empty-state"><p>{% if vaults_read == 0 %}{{ nothing_read() }}{% elif heard_nothing() %}The log Keyring read has no event of any kind from {% if vaults_read == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}{% else %}Nothing in this time range{% if left_out() %}, in the logs that were read{% endif %}. Try a longer one. New events can take a few minutes to arrive.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("report-caption") %}
 <table class="ledger one-line">
@@ -122,7 +129,6 @@
   </tbody>
 </table>
 {% endcall %}
-{% endif %}
 {% endif %}
 {% elif needs_person %}
 <div class="empty-state"><p>Enter part of a person's sign-in name, email or ID, then run the report.</p></div>

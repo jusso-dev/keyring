@@ -44,9 +44,9 @@
 {% else %}
 {% if !access.rbac %}<p>Role assignments that can change the vault, and so can add an access policy:</p>{% endif %}
 {% if access.entries.is_empty() %}
-<div class="empty-state"><p>{% if access.rbac %}No role assignment that reaches {% if access.for_item() %}this item{% else %}this vault{% endif %} gives access to its contents or can grant it.{% else %}None found.{% endif %}</p></div>
+<div class="empty-state"><p>{% if !access.notes.is_empty() %}No matching role assignments in what could be read. See the gaps below.{% elif access.rbac %}No role assignment that reaches {% if access.for_item() %}this item{% else %}this vault{% endif %} gives access to its contents or can grant it.{% else %}None found.{% endif %}</p></div>
 {% else %}
-<p class="muted">{{ access.entries.len() }} assignment{% if access.entries.len() != 1 %}s{% endif %}{% if access.groups() > 0 %}, {{ access.groups() }} of them to groups{% endif %}.</p>
+<p class="muted">{{ access.entries.len() }} assignment{% if access.entries.len() != 1 %}s{% endif %}{% if access.groups() > 0 %}, {{ access.groups() }} of them to groups{% endif %}{% if !access.notes.is_empty() || access.role_limit_note.is_some() %} shown. Some access details are missing. See the gaps below{% endif %}.</p>
 {% call ui::table_wrap(prefix ~ "access-caption") %}
 <table class="ledger one-line">
   <caption class="visually-hidden" id="{{ prefix }}access-caption">Role assignments that reach {% if access.for_item() %}this item{% else %}this vault{% endif %}</caption>
@@ -65,5 +65,6 @@
 {% endcall %}
 {% endif %}
 {% endif %}
+{% if let Some(n) = access.role_limit_note %}<p class="notice notice-warn">{{ n }}</p>{% endif %}
 {% for n in access.notes %}<p class="notice notice-warn">{{ n }}</p>{% endfor %}
 {% endif %}

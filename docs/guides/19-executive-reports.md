@@ -49,10 +49,26 @@ The report reads as you. With fewer roles it is still made, and says what it cou
 
 | Check | What you see |
 | --- | --- |
-| Some vaults couldn't be read in full | A notice with how many, "≥" or "at least" before the counts that leave some out, "vault read in part" or "vault not read" among that vault's gaps, and `NOT READ` with the reason in the CSV |
-| Defender's alerts couldn't be read | "Not read", not 0 |
-| A control couldn't be read | It's left out of the score, which then says how many controls it is from. A high score is "Strong where read" |
-| More than 100 of your vaults match **Vaults** | The first 100 by name are in the report, with a notice, and a `NOT READ` row in the CSV |
+| All three lists answered and had no credentials | A plain 0. The vault is empty |
+| One or two lists failed | “Vault read in part” names the missing lists. Successful lists still count. Even if they were empty, the vault total is ≥0 and the CSV says `PARTLY READ` |
+| All three lists failed or the vault timed out | “None read” in the vault row. The CSV leaves credential counts blank and gives the reason under `NOT READ` |
+| Defender's alerts couldn't be read for any vault | “Not read” and a blank CSV count. If some vaults answered, the count is a lower bound and the report says how many were missed |
+| Defender reached its alert limit | The lower bound applies across all visible subscriptions. A filtered report leaves its own CSV count blank |
+| A control couldn't be read | The score excludes that control. A high score with incomplete coverage says “Strong where read” |
+| More than 100 vaults match **Vaults** | Only the first 100 by name are included. The report shows how many were left out. The CSV marks the summary `CUT OFF` and adds a `NOT READ` row |
+
+![Executive report with unread and partially read vaults shown beside the counts.](../images/guides/19-incomplete.png)
+
+## Using the downloads
+
+In the CSV, `>=` means “at least”. A blank count means the answer was unavailable. Read the `Detail` column alongside the figures. For example, if only the key list failed, the secret and certificate counts stay exact and the total may be higher.
+
+For JSON schema version 1, check coverage before using a zero.
+
+- `snapshot.items_status` and each vault's `items_status` use `empty`, `complete`, `partial`, `unread` or `capped`. Only `empty` and `complete` give exact totals. An unread count can still contain a numeric zero for compatibility.
+- `read_vaults` counts vaults read in full. `skipped_vaults` combines `partial_vaults` and `unread_vaults`. Add `omitted_vaults` to `total_vaults` to get all matching vaults. Check this even when every included vault was unread.
+- `snapshot.missing_lists` counts vaults missing each of `secrets`, `certificates` and `keys`, including those beyond the limit. Each vault row's `missing_lists` names its missing lists.
+- Defender coverage is independent. Check `snapshot.defender.alerts_status`, `vaults_alerts_unread` and `omitted_vaults`, and each vault's `defender_status`. When `too_many` is true, use `global_open_at_least` only for the global lower bound. The severity counts are unavailable.
 
 ## What is recorded
 
@@ -66,7 +82,7 @@ The report names your vaults and says what is wrong with them. Send it as you wo
 | --- | --- |
 | Every vault is "non-prod" or "not labelled" | Set the `env` tag on each vault in the Azure portal. See [17 Collaborate across environments](17-environments.md) |
 | A vault is missing | You need Reader on it. In a report of production vaults, check that it has an `env` tag |
-| Counts are lower than last month's | Read the notice at the top. A vault that couldn't be read this time isn't counted |
+| Counts are lower than last month's | Check the coverage beside the counts. Compare the lists and vaults read in both reports |
 
 ## Related walkthroughs
 

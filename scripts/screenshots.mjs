@@ -86,6 +86,17 @@ const page = await desktop.newPage();
 
 // The walkthrough guides: one picture of the main page of each, where the
 // README's own pictures don't already show it.
+if (guides && process.env.KEYRING_DEMO_COVERAGE === "partial") {
+  // Start the demo with the same setting (see tests/screenshots.rs).
+  await visit(page, "/expiry", "08-incomplete", 950);
+  await visit(page, "/v/kv-payments-test/access/review", "14-incomplete", 970);
+  await visit(page, "/environments?group=payments", "17-incomplete", 970);
+  await visit(page, "/reports/executive", "19-incomplete", 1280);
+  await desktop.close();
+  await browser.close();
+  process.exit(0);
+}
+
 if (guides) {
   await visit(page, "/search?q=payments", "01-search", 900);
   await visit(page, "/v/kv-payments-dev/secrets?q=db&tag=env%3Ddev&older=7d", "02-secret-filters", 900);

@@ -6,6 +6,7 @@
 {% if snap.skipped_vaults > 0 %}<p class="notice notice-warn">{{ snap.skipped_vaults }} of {{ crate::text::count(snap.total_vaults, "vault") }} could not be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts may leave some out.{% if opts.include_vaults %} Those vaults are flagged in the list below.{% endif %}</p>{% endif %}
 {% if let Some(note) = snap.label_note() %}<p class="notice">{{ note }}</p>{% endif %}
 
+{% let coverage = snap.coverage() %}
 <dl class="report-figures">
   <div>
     <dt>Security posture</dt>
@@ -14,37 +15,46 @@
   </div>
   <div>
     <dt>{% match opts.scope %}{% when crate::executive::ReportScope::All %}Vaults{% else %}{{ opts.scope.label() }}{% endmatch %}</dt>
-    <dd><strong>{{ snap.total_vaults }}</strong></dd>
+    <dd><strong>{{ snap.total_vaults }}{% if snap.capped %} of {{ snap.visible_vaults }}{% endif %}</strong></dd>
     <dd class="muted">{{ snap.vault_mix() }}, in {{ crate::text::count(snap.subscriptions, "subscription") }}</dd>
   </div>
   <div>
     <dt>Credentials</dt>
     <dd><strong>{{ snap.tally(snap.total_items) }}</strong></dd>
-    <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ crate::text::count(snap.secrets_count, "secret") }}, {{ snap.least() }}{{ crate::text::count(snap.certs_count, "certificate") }}, {{ snap.least() }}{{ crate::text::count(snap.keys_count, "key") }}{% endif %}</dd>
+    <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.report_counts() }}{% endif %}</dd>
+    {% if !coverage.is_empty() %}<dd class="muted">{{ coverage }}</dd>{% endif %}
   </div>
   <div>
     <dt>Expired or within {{ crate::text::days(snap.expiry_warn_days) }}</dt>
     <dd><strong>{{ snap.tally(snap.expired + snap.expiring_warn) }}</strong></dd>
     <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.expired }} expired{% endif %}</dd>
+    {% if !coverage.is_empty() %}<dd class="muted">{{ coverage }}</dd>{% endif %}
   </div>
   <div>
     <dt>Open Defender alerts</dt>
     {% if snap.defender.too_many %}
+    {% if opts.scope == crate::executive::ReportScope::All %}
     <dd><strong>&ge;{{ crate::defender::MAX_ALERTS }}</strong></dd>
-    <dd class="muted">On everything you can see, more than Keyring reads at once</dd>
+    <dd class="muted">Alert limit reached across all visible subscriptions</dd>
+    {% else %}
+    <dd><strong>Cut off</strong></dd>
+    <dd class="muted">At least {{ crate::defender::MAX_ALERTS }} across all visible subscriptions. This scope's count is unavailable.</dd>
+    {% endif %}
     {% elif snap.defender.nothing_read() %}
     <dd><strong>Not read</strong></dd>
     {% if snap.defender.vaults_off > 0 %}<dd class="muted">Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}</dd>{% endif %}
     {% if snap.defender.open_elsewhere > 0 %}<dd class="muted">{{ snap.defender.open_elsewhere }} open {{ snap.defender.elsewhere() }}</dd>{% endif %}
     {% else %}
-    <dd><strong>{% if snap.defender.vaults_alerts_unread > 0 %}&ge;{% endif %}{{ snap.defender.open.total() }}</strong></dd>
-    <dd class="muted">{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}{% if snap.defender.open_elsewhere > 0 %}. {{ snap.defender.open_elsewhere }} more {{ snap.defender.elsewhere() }}{% endif %}</dd>
+    <dd><strong>{% if snap.defender.incomplete() %}&ge;{% endif %}{{ snap.defender.open.total() }}</strong></dd>
+    <dd class="muted">{% if snap.defender.incomplete() %}&ge;{% endif %}{{ snap.defender.open.high }} high{% if snap.defender.vaults_off > 0 %}, and Defender is off for {{ crate::text::count(snap.defender.vaults_off, "vault") }}{% endif %}{% if snap.defender.vaults_unknown > 0 %}, not known for {{ snap.defender.vaults_unknown }}{% endif %}{% if snap.defender.open_elsewhere > 0 %}. {{ snap.defender.open_elsewhere }} more {{ snap.defender.elsewhere() }}{% endif %}</dd>
     {% endif %}
+    {% if snap.defender.incomplete() %}<dd class="muted">{{ snap.defender.coverage() }}</dd>{% endif %}
   </div>
   <div>
     <dt>Old, or with no expiry date</dt>
     <dd><strong>{{ snap.tally(snap.neglected) }}</strong></dd>
     <dd class="muted">{% if snap.items_unread() %}No vault could be read in full{% else %}{{ snap.least() }}{{ snap.stale }} not changed in over {{ crate::text::days(snap.stale_after_days) }}, {{ snap.least() }}{{ snap.no_expiry }} with no expiry date{% endif %}</dd>
+    {% if !coverage.is_empty() %}<dd class="muted">{{ coverage }}</dd>{% endif %}
   </div>
 </dl>
 
@@ -52,12 +62,14 @@
 <div class="report-charts">
   <div>
     <{{ h }}>When they expire</{{ h }}>
+    {% if !coverage.is_empty() %}<p class="muted">{{ coverage }}</p>{% endif %}
     {% if snap.items_unread() %}<p>No expiry dates could be read.</p>{% else %}{{ ui::expiry_bars(snap, false) }}{% endif %}
     <{{ h }}>Credentials by environment</{{ h }}>
+    {% if snap.capped %}<p class="muted">Among the first {{ snap.total_vaults }} of {{ snap.visible_vaults }} vaults</p>{% endif %}
     <ul class="hbar-list">
       {% for e in snap.env_distribution %}
       <li>
-        <div class="hbar-meta"><span>{{ e.label }} ({{ crate::text::count(e.vaults, "vault") }})</span> <span>{{ e.shown() }}</span></div>
+        <div class="hbar-meta"><span>{{ e.label }} ({{ crate::text::count(e.vaults, "vault") }}{% if e.unread > 0 %}, {{ e.unread }} incomplete{% endif %})</span> <span>{{ e.shown() }}</span></div>
         <svg class="hbar-svg" viewBox="0 0 220 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-report" x="0" y="0" width="{{ e.bar_width }}" height="8"/></svg>
       </li>
       {% endfor %}
@@ -82,6 +94,7 @@
 
 {% if opts.include_environments && !snap.env_groups.is_empty() %}
 <{{ h }}>Environments</{{ h }}>
+{% if !coverage.is_empty() %}<p class="muted">{{ coverage }}</p>{% endif %}
 {% call ui::table_wrap("groups-caption") %}
 <table class="one-line wrap-heads">
   <caption class="visually-hidden" id="groups-caption">Environments</caption>
@@ -97,7 +110,7 @@
     {% for g in snap.env_groups %}
     <tr>
       <th scope="row">{{ g.name }}</th>
-      <td class="cell-wrap">{{ g.vaults.join(", ") }}</td>
+      <td class="cell-wrap">{{ g.vaults.join(", ") }}{% if g.unread > 0 %} · {{ crate::text::count(g.unread, "vault") }} incomplete{% endif %}</td>
       <td>{{ g.items() }}</td>
       <td>{{ g.expiring() }}</td>
     </tr>

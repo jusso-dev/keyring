@@ -9,6 +9,7 @@ A `vX.Y.Z` tag starts `.github/workflows/release.yml`. Check the [workflow resul
 ## [Unreleased]
 
 ### In short
+- **[Incomplete results](docs/guides/08-expiry.md#check-what-the-counts-cover).** Search, expiry, age and reports distinguish empty results from missing lists and limits. Check the coverage rows in CSV exports and the coverage fields in report and directory JSON before using a count. Access and audit views keep confirmed results alongside missing information.
 - **[Access and storage](docs/architecture.md#principles).** Clarified what stays in memory, how sharing uses the caller's Azure rights, when a certificate's private key can be downloaded, and how to check ingress, write coordination and release provenance.
 - **[Environment retries](docs/guides/17-environments.md#what-keyring-checks).** Correcting an invalid name keeps the original vault checks. [Access review](docs/guides/14-access-review.md) and **Used by** distinguish incomplete logs from quiet workspaces and name the role to request when a workspace refuses access and no events are visible. [Restart guidance](docs/deploy.md#session_secret) now puts pending work before secret rotation and explains recovery.
 - **[Correcting a multi-vault form](docs/guides/17-environments.md#what-keyring-checks).** Correcting a validation error preserves the original version checks. Reopen the named form before replacing an existing secret in a vault Keyring couldn't read.

@@ -163,7 +163,6 @@ struct Selection {
 const NOT_VISIBLE: &str = "Not one of the vaults you can see";
 const NO_GROUP: &str =
     "No group of this name among the vaults you can see now. A group needs two vaults";
-const PAST_THE_CAP: &str = "Past the 8 vaults one comparison holds";
 
 fn select_vaults(
     all: Vec<Vault>,
@@ -222,6 +221,10 @@ fn select_vaults(
             };
             (g.vaults.clone(), Some(g.name.clone()))
         } else {
+            asked = Asked {
+                param: "group",
+                value: group_param.trim().to_owned(),
+            };
             left_out.push((group_param.trim().to_owned(), NO_GROUP));
             (Vec::new(), None)
         }
@@ -236,7 +239,10 @@ fn select_vaults(
     };
 
     let (selected, past) = environments::up_to_the_cap(selected, "");
-    left_out.extend(past.into_iter().map(|name| (name, PAST_THE_CAP)));
+    left_out.extend(
+        past.into_iter()
+            .map(|name| (name, environments::PAST_THE_CAP)),
+    );
     Selection {
         groups,
         all_vaults,
@@ -320,25 +326,16 @@ struct MatrixPage {
     set_url: String,
     clear_url: String,
     total_visible_vaults: usize,
+    read_vaults: usize,
+    requested_vaults: usize,
     /// See [`Matrix::whole`].
     whole: bool,
 }
 
 impl MatrixPage {
-    /// There is one vault that could be read, or none, to compare.
-    fn read_alone(&self) -> bool {
-        self.columns
-            .iter()
-            .filter(|c| c.read_error.is_none())
-            .count()
-            < 2
-    }
-
     /// Every vault asked for was read, so an empty comparison is empty.
     fn all_read(&self) -> bool {
-        self.columns.iter().all(|c| c.read_error.is_none())
-            && self.past_the_cap.is_empty()
-            && self.not_visible.is_empty()
+        self.read_vaults == self.requested_vaults
     }
 
     fn filter_url(&self, parity: &str) -> String {
@@ -493,6 +490,7 @@ pub(super) async fn page(
         .filter_options()
     };
 
+    let read_vaults = matrix.read_count();
     let none_found = matrix.rows.is_empty();
     let mut rows = matrix.rows;
     let counts = query.apply(&mut rows, session.0.user.username.as_deref());
@@ -542,7 +540,7 @@ pub(super) async fn page(
         these.map(|(name, _)| name.clone()).collect()
     };
     let (no_group, not_visible) = (left_out(NO_GROUP).pop(), left_out(NOT_VISIBLE));
-    let past_the_cap = left_out(PAST_THE_CAP);
+    let past_the_cap = left_out(environments::PAST_THE_CAP);
     Ok(render(&MatrixPage {
         generated_utc: dates::format_datetime(now_ts()),
         shell,
@@ -565,6 +563,8 @@ pub(super) async fn page(
         set_url,
         clear_url,
         total_visible_vaults,
+        read_vaults,
+        requested_vaults: sel.selected.len() + sel.left_out.len(),
         whole: matrix.whole,
     })
     .into_response())

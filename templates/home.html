@@ -4,7 +4,7 @@
 <div class="page-head">
 <h1>Home</h1>
 {% if let Some(s) = snapshot %}
-<p class="page-desc">{% if s.items_unread() %}Keyring couldn't read what is in your {{ crate::text::count(s.total_vaults, "vault") }}.{% else %}{{ s.least() }}{{ crate::text::count(s.secrets_count, "secret") }}, {{ s.least() }}{{ crate::text::count(s.certs_count, "certificate") }} and {{ s.least() }}{{ crate::text::count(s.keys_count, "key") }} in {{ crate::text::count(s.total_vaults, "vault") }}.{% endif %}</p>
+<p class="page-desc">{% if s.items_unread() %}Keyring couldn't read what is in your {{ crate::text::count(s.total_vaults, "vault") }}.{% else %}{{ s.home_counts() }} in {{ crate::text::count(s.total_vaults, "vault") }}.{% endif %}{% if s.capped || s.skipped_vaults > 0 %} {{ s.coverage() }}.{% endif %}</p>
 {% endif %}
 </div>
 
@@ -24,7 +24,7 @@
 <p class="notice notice-warn">Only the first {{ s.total_vaults }} of {{ s.visible_vaults }} vaults by name are included. The rest weren't read, so every count here leaves them out.</p>
 {% endif %}
 {% if s.skipped_vaults > 0 %}
-<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ crate::text::count(s.total_vaults, "visible vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>
+<p class="notice notice-warn">{{ s.skipped_vaults }} of {{ crate::text::count(s.total_vaults, "included vault") }} couldn't be read in full (missing Key Vault Reader, firewall or timeout), so the credential counts here may leave some out.</p>
 {% endif %}
 
 <div class="home-cards">
@@ -34,6 +34,7 @@
       <h2 id="expiry-heading">Expiry</h2>
       <a href="/expiry">All expiry dates</a>
     </div>
+    {% if s.capped || s.skipped_vaults > 0 %}<p class="muted">{{ s.coverage() }}</p>{% endif %}
     {% if s.items_unread() %}
     <p>No expiry dates could be read.</p>
     {% else %}
@@ -48,6 +49,7 @@
       <a href="/defender">All alerts</a>
     </div>
     <p>{{ s.defender.headline() }}</p>
+    {% if s.defender.incomplete() %}<p class="muted">{{ s.defender.coverage() }}</p>{% endif %}
     {% if !s.defender.top.is_empty() %}
     {% call ui::table_wrap("defender-table-caption") %}
     <table class="one-line">

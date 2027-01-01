@@ -849,6 +849,30 @@ fn result_row(p: &Principal) -> serde_json::Value {
     })
 }
 
+/// Retain each search's own failure and limit even if the other returned rows.
+fn picker_coverage(
+    rows: usize,
+    limited: bool,
+    invalid: usize,
+    problem: Option<GraphProblem>,
+) -> serde_json::Value {
+    let status = if problem.is_some() {
+        "unread"
+    } else if limited {
+        "cut_off"
+    } else if invalid > 0 {
+        "partial"
+    } else if rows == 0 {
+        "empty"
+    } else {
+        "complete"
+    };
+    serde_json::json!({
+        "status": status, "returned": rows, "invalid": invalid,
+        "problem": problem.map(GraphProblem::code),
+    })
+}
+
 /// The picker's JSON: up to ten people and ten security groups, each with
 /// only `id`, `name`, `mail`, `upn` and `type`.
 pub(crate) async fn people(
@@ -862,11 +886,22 @@ pub(crate) async fn people(
     if !picker_allowed(&state.picker_limits, &session.0.audit_ref) {
         return Ok(json(
             StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"results": [], "problem": "busy", "message": "Too many searches. Wait a minute and try again."}),
+            serde_json::json!({
+                "results": [],
+                "coverage": {
+                    "people": {"status": "unread", "problem": "busy"},
+                    "groups": {"status": "unread", "problem": "busy"}
+                },
+                "problem": "busy",
+                "message": "Too many searches. Wait a minute and try again."
+            }),
         ));
     }
     let Some(q) = graph::checked_query(&q.q) else {
-        return Ok(json(StatusCode::OK, serde_json::json!({"results": []})));
+        return Ok(json(
+            StatusCode::OK,
+            serde_json::json!({"results": [], "coverage": {"people": {"status": "not_searched"}, "groups": {"status": "not_searched"}}}),
+        ));
     };
     let found = graph::search(&state.azure, &session.0, &state.config.graph_url, &q).await;
     let results: Vec<serde_json::Value> = found
@@ -876,11 +911,20 @@ pub(crate) async fn people(
         .map(result_row)
         .collect();
     let results_len = results.len();
-    let mut body = serde_json::json!({ "results": results });
+    let more = found.people_limited || found.groups_limited;
+    let mut body = serde_json::json!({
+        "results": results,
+        "coverage": {
+            "people": picker_coverage(found.people.len(), found.people_limited, found.people_invalid, found.problem),
+            "groups": picker_coverage(found.groups.len(), found.groups_limited, found.groups_invalid, found.groups_problem),
+        }
+    });
     if let Some(p) = found.problem.or(found.groups_problem) {
         body["problem"] = p.code().into();
         body["message"] = if found.problem.is_none() && p == GraphProblem::NoConsent {
-            let listed = if found.more {
+            let listed = if results_len == 0 {
+                "No people to show.".to_owned()
+            } else if more {
                 format!(
                     "The first {results_len} people are listed. If yours isn't among them, type more of the name."
                 )
@@ -891,11 +935,17 @@ pub(crate) async fn people(
         } else {
             p.message().into()
         };
-    } else if found.more {
+    } else if more {
         body["message"] = format!(
             "The first {results_len} are listed. If they aren't among them, type more of the name."
         )
         .into();
+    }
+    if found.people_invalid + found.groups_invalid > 0 {
+        let message = body["message"].as_str().unwrap_or_default();
+        body["message"] = format!("Some directory results could not be read. {message}")
+            .trim_end()
+            .into();
     }
     Ok(json(StatusCode::OK, body))
 }

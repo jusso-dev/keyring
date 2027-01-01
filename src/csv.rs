@@ -133,6 +133,7 @@ impl CsvWriter {
 }
 
 /// Format a single `NOT READ` CSV row with `total_cols` columns.
+#[cfg(test)]
 pub(crate) fn not_read_csv_row(vault: &str, reason: &str, total_cols: usize) -> String {
     let mut w = CsvWriter::with_header("", vault.len() + reason.len() + total_cols + 16);
     w.not_read(vault, reason, total_cols);

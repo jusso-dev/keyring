@@ -724,7 +724,7 @@ where
             Ok(b)
         }
         (Err(e), _) if super::used_by::is_other_plan(&e) => Err(e),
-        (Ok(mut a), other) if !a.oldest().is_empty() => {
+        (Ok(mut a), other) if !a.oldest().is_empty() || a.is_part() => {
             let nothing_there = match other {
                 Ok(Ok(_)) => true,
                 Ok(Err(e)) => super::used_by::is_missing_table(&e),
@@ -1014,11 +1014,28 @@ pub(crate) struct QueryResult {
 }
 
 #[derive(Deserialize)]
+#[serde(from = "WireTable")]
 pub(crate) struct Table {
-    #[serde(default)]
     pub(crate) columns: Vec<Column>,
-    #[serde(default)]
     pub(crate) rows: Vec<Vec<Value>>,
+    pub(crate) missing_rows: bool,
+}
+
+#[derive(Deserialize)]
+struct WireTable {
+    #[serde(default)]
+    columns: Vec<Column>,
+    rows: Option<Vec<Vec<Value>>>,
+}
+
+impl From<WireTable> for Table {
+    fn from(t: WireTable) -> Self {
+        Self {
+            columns: t.columns,
+            missing_rows: t.rows.is_none(),
+            rows: t.rows.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1044,17 +1061,59 @@ impl Table {
         }
     }
 
-    /// The row [`VAULT_SUMMARY_KQL`] adds to a union.
-    pub(crate) fn vault_summary(&self) -> VaultSummary {
-        let col = self.col("VaultEvents");
-        let row = self.rows.iter().find(|r| !row_text(r, col).is_empty());
-        let get = |name: &str| row.map_or(String::new(), |r| row_text(r, self.col(name)));
-        VaultSummary {
-            col,
-            events: get("VaultEvents").parse().ok(),
-            oldest: get("Oldest"),
-            newest: get("Newest"),
+    /// Split the union by its detail columns. A missing count must never
+    /// turn a summary into an anonymous caller or a blank audit event.
+    pub(crate) fn vault_summary(&mut self) -> VaultSummary {
+        self.take_summary("VaultEvents")
+    }
+
+    pub(crate) fn take_summary(&mut self, count: &str) -> VaultSummary {
+        let (events, oldest, newest) = (self.col(count), self.col("Oldest"), self.col("Newest"));
+        let mut summary = VaultSummary::default();
+        let mut seen = false;
+        self.rows.retain(|row| {
+            if has_detail(row, &[events, oldest, newest]) {
+                return true;
+            }
+            if seen {
+                summary.events = None;
+            } else {
+                summary.events = row_count(row, events);
+                summary.oldest = row_text(row, oldest);
+                summary.newest = row_text(row, newest);
+                seen = true;
+            }
+            false
+        });
+        if summary.events == Some(0) && !self.rows.is_empty() {
+            summary.events = None;
         }
+        summary
+    }
+}
+
+/// A union pads the columns from its other branch with nulls or empty strings.
+pub(crate) fn has_detail(row: &[Value], summary: &[Option<usize>]) -> bool {
+    row.iter()
+        .enumerate()
+        .any(|(i, v)| !summary.contains(&Some(i)) && !v.is_null() && v.as_str() != Some(""))
+}
+
+/// Keep the confirmed subtotal when another part lacks its count.
+/// The combined answer also carries the partial flag from that part.
+pub(crate) fn confirmed_sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        _ => a.or(b),
+    }
+}
+
+/// Counts arrive as integers or decimal strings. Do not coerce malformed
+/// cells to zero or clean control characters into an apparently valid number.
+pub(crate) fn row_count(row: &[Value], col: Option<usize>) -> Option<u64> {
+    match row.get(col?)? {
+        Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        v => v.as_u64(),
     }
 }
 
@@ -1063,9 +1122,8 @@ impl Table {
 /// logs that haven't arrived, or that don't go back far enough.
 pub(crate) const VAULT_SUMMARY_KQL: &str = "(vaultEvents | summarize VaultEvents = count(), Oldest = min(TimeGenerated), Newest = max(TimeGenerated))";
 
+#[derive(Default)]
 pub(crate) struct VaultSummary {
-    /// The column that only this row has something in.
-    pub(crate) col: Option<usize>,
     /// A successful ungrouped summary always has a count, even zero.
     pub(crate) events: Option<u64>,
     /// Times of the first and last event, as Log Analytics gave them.
@@ -1150,7 +1208,7 @@ pub(crate) async fn run_kql(
 
 fn parse_events(result: QueryResult) -> VaultLog {
     let partial = result.error.is_some();
-    let Some(t) = result.tables.into_iter().next() else {
+    let Some(mut t) = result.tables.into_iter().next() else {
         return VaultLog {
             partial: true,
             ..VaultLog::default()
@@ -1158,14 +1216,11 @@ fn parse_events(result: QueryResult) -> VaultLog {
     };
     let (cols, vault) = (t.event_cols(), t.vault_summary());
     VaultLog {
-        events: t
-            .rows
-            .iter()
-            .filter(|r| row_text(r, vault.col).is_empty())
-            .map(|r| cols.row(r))
-            .collect(),
+        events: t.rows.iter().map(|r| cols.row(r)).collect(),
+        partial: partial
+            || vault.events.is_none()
+            || (vault.events > Some(0) && vault.oldest.is_empty()),
         oldest: vault.oldest,
-        partial: partial || vault.events.is_none(),
     }
 }
 
@@ -1958,5 +2013,28 @@ mod tests {
         let all = without_copies(vec![vec!["a", "b", "b"], vec!["b", "a", "c"]]);
         assert_eq!(all, ["a", "b", "b", "c"]);
         assert_eq!(without_copies(vec![vec!["a", "a"]]), ["a", "a"]);
+    }
+
+    #[test]
+    fn malformed_summary_is_neither_a_quiet_log_nor_a_blank_event() {
+        use serde_json::json;
+        for count in [
+            json!(null),
+            json!(-1),
+            json!(""),
+            json!("oops"),
+            json!(1.5),
+            json!(false),
+        ] {
+            let result = serde_json::from_value(json!({"tables":[{
+                "columns":[{"name":"OperationName"},{"name":"VaultEvents"},{"name":"Oldest"}],
+                "rows":[["SecretGet",null,null],[null,count,"2026-11-10"]]
+            }]}))
+            .unwrap();
+            let log = parse_events(result);
+            assert!(log.partial);
+            assert_eq!(log.events.len(), 1);
+            assert_eq!(log.events[0].operation, "SecretGet");
+        }
     }
 }

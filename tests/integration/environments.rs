@@ -269,6 +269,39 @@ async fn matrix_discovers_groups_spots_missing_and_drift_and_never_reads_values(
 }
 
 #[tokio::test]
+async fn empty_comparisons_distinguish_empty_partial_and_unread_lists() {
+    let w = multi_world(&[]).await;
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains("Total secrets"));
+    assert!(html.contains("No secrets found in the selected vaults."));
+    assert!(html.contains("to add a secret"));
+
+    *w.prod.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains("2 of 3 vaults read"));
+    assert!(html.contains("Secrets seen"));
+    assert!(html.contains("No secrets found in the vaults read."));
+    assert!(!html.contains("Total secrets") && !html.contains("to add a secret"));
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("Coverage,PARTLY READ,2 of 3 vaults read"));
+    assert!(csv.contains("kv-payments-prod,NOT READ,"));
+
+    for vault in [&w.dev, &w.test] {
+        *vault.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    }
+    let (_, html) = w.get("/environments").await;
+    assert!(html.contains("0 of 3 vaults read"));
+    assert!(html.contains("Secret count unknown"));
+    assert!(!html.contains("tile-n") && !html.contains("No secrets found"));
+    assert!(!html.contains("to add a secret"));
+    let (_, csv) = w.get("/environments.csv").await;
+    assert!(csv.contains("Coverage,NOT READ,0 of 3 vaults read"));
+    for name in ["dev", "test", "prod"] {
+        assert!(csv.contains(&format!("kv-payments-{name},NOT READ,")));
+    }
+}
+
+#[tokio::test]
 async fn unreadable_vault_shows_not_read_instead_of_missing() {
     let w = multi_world(&[]).await;
     w.dev.put("api-token", "dev-val");
@@ -2159,6 +2192,10 @@ async fn vaults_left_out_of_a_comparison_are_named() {
     let two = "kv-payments-dev,kv-payments-test,kv-gone";
     w.test.put("db-pass", "y");
     let (_, partly) = w.get(&format!("/environments?vaults={two}")).await;
+    assert!(partly.contains("2 of 3 vaults read"));
+    assert!(partly.contains("1 not visible"));
+    assert!(partly.contains("Counts and comparisons cover only those vaults"));
+    assert!(!partly.contains("Total secrets") && !partly.contains("At least"));
     assert!(
         partly.contains("tile-label\">In sync where read</span>"),
         "{partly}"
@@ -2210,6 +2247,8 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
         .collect();
     *w.arm.state.vaults.lock().unwrap() = rows;
     let (_, html) = w.get("/environments?group=big").await;
+    assert!(html.contains("1 past the limit"));
+    assert!(!html.contains("Total secrets"));
     let text = without_tags(&html);
     let said = "Showing 8 of the 9 vaults in this selection. Not compared: kv-app8. Use";
     assert!(text.contains(said), "{text}");
@@ -2219,7 +2258,7 @@ async fn a_group_can_be_picked_and_a_large_one_is_capped() {
     );
     let (_, csv) = w.get("/environments.csv?group=big").await;
     assert!(
-        csv.contains("kv-app8,NOT READ,Past the 8 vaults one comparison holds"),
+        csv.contains("kv-app8,CUT OFF,Past the 8 vaults one comparison holds"),
         "{csv}"
     );
 

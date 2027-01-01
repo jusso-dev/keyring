@@ -30,7 +30,7 @@
 <p class="muted">People, apps and managed identities that read a secret's value, read a certificate's private key or used a key, from Key Vault's audit log, most recent first, up to 20 for each item. "None found" means none in the logs Keyring read for this period, not that nothing uses it.</p>
 {% endif %}
 {% if let Some(day) = report.usage.since() %}<p class="notice">{{ crate::routes::access_review::starts(day) }}</p>{% endif %}
-{% for n in report.usage.notes %}<p class="notice notice-warn">{{ n }} Items with no callers found are marked "Not known".</p>{% endfor %}
+{% for note in report.usage.notes %}<p class="notice notice-warn">{{ note.1 }} Items with no callers found are marked "Not known".</p>{% endfor %}
 {% if let Some(c) = report.usage.coverage() %}<p class="muted small">{{ c }}</p>{% endif %}
 <details class="about"><summary>What this can't show</summary><p>{{ report.usage.limits() }}</p></details>
 </section>
@@ -44,9 +44,9 @@
 </section>
 
 <section aria-labelledby="review-items-heading">
-<h2 id="review-items-heading">Items <span class="muted">({{ total }})</span></h2>
+<h2 id="review-items-heading">Items <span class="muted">{% if !report.missing_lists.is_empty() %}({{ total }} listed, missing {{ report.missing_lists }}){% elif report.lists_not_read.is_some() %}(not read){% else %}({{ total }}){% endif %}</span></h2>
 {% if report.rows.is_empty() %}
-<div class="empty-state"><p>{% if report.lists_not_read.is_some() %}Keyring couldn't list this vault's secrets, certificates or keys, so there is nothing to show.{% else %}This vault has no secrets, certificates or keys you can list.{% endif %}</p></div>
+<div class="empty-state"><p>{% if !report.missing_lists.is_empty() %}The lists Keyring could read contained no items to show. The total is unknown.{% elif report.lists_not_read.is_some() %}Keyring couldn't list this vault's secrets, certificates or keys, so there is nothing to show.{% else %}This vault has no secrets, certificates or keys you can list.{% endif %}</p></div>
 {% else %}
 {% call ui::table_wrap("review-caption") %}
 <table class="ledger review-items wrap-heads">
@@ -63,7 +63,7 @@
       <td class="small">{% match r.used %}
         {% when crate::routes::access_review::UseCell::NotKnown %}<span class="muted">Not known</span>
         {% when crate::routes::access_review::UseCell::NoneFound with { .. } %}<span class="muted">{{ r.used.none_found() }}</span>
-        {% when crate::routes::access_review::UseCell::Callers with { callers, more, gaps } %}{% for c in callers %}{% if !loop.first %}<br>{% endif %}{{ c.who }} <span class="muted">({{ c.kind }}, {{ c.reads }}, last {{ c.last }})</span>{% endfor %}{% if *more %}<br><span class="muted">More not listed. <a href="{{ r.open_url }}">Open the item</a> to see its callers.</span>{% endif %}{% if *gaps %}<br><span class="muted">There may be others: some of the log is missing.</span>{% endif %}
+        {% when crate::routes::access_review::UseCell::Callers with { callers, more, gaps } %}{% for c in callers %}{% if !loop.first %}<br>{% endif %}{{ c.who }} <span class="muted">({{ c.kind }}, {% if let Some(n) = c.reads %}{{ n }}{% else %}use count not known{% endif %}, last {{ c.last }})</span>{% endfor %}{% if *more %}<br><span class="muted">More not listed. <a href="{{ r.open_url }}">Open the item</a> to see its callers.</span>{% endif %}{% if *gaps %}<br><span class="muted">There may be others: some of the log is missing.</span>{% endif %}
       {% endmatch %}</td>
       <td class="small">{% match r.access %}
         {% when crate::routes::access_review::AccessCell::NotKnown %}<span class="muted">Not known</span>

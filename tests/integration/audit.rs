@@ -1011,6 +1011,8 @@ async fn a_file_with_every_event_it_takes_says_how_far_back_it_goes() {
     let (day, time) = last.split_once(',').unwrap().0.split_once('T').unwrap();
     let back = format!("back to {day} {} UTC.", time.trim_end_matches('Z'));
     assert!(csv.contains(&back), "{back}: {csv}");
+    assert!(csv.lines().any(|l| l.starts_with("CUT OFF,")));
+    assert!(!csv.lines().any(|l| l.starts_with("NOT READ,")));
 }
 
 /// Until the first event arrives there is no table to read, and that isn't an
@@ -1082,7 +1084,7 @@ async fn a_report_reads_the_other_table_when_the_new_one_isnt_there() {
     *w.arm.state.audit_fail_table.lock().unwrap() = Some(("AZKVAuditLogs", 400));
     let (_, html) = w.page("/audit?report=reads").await;
     assert!(
-        html.contains("sam@example.com") && html.contains("Covers 1 vault"),
+        html.contains("sam@example.com") && html.contains("1 vault in scope, 1 complete"),
         "{html}"
     );
 }
@@ -1143,4 +1145,60 @@ async fn incomplete_log_does_not_imply_silent_vault() {
     let csv = body_text(w.get("/v/kv-test/audit.csv").await).await;
     assert!(csv.contains("PARTIAL,"));
     assert!(!csv.contains("NO EVENTS,"));
+}
+
+/// Each query has one caller row and one vault summary. Replace just the
+/// count with null and check the same caller survives all the way to export.
+#[tokio::test]
+async fn malformed_counts_keep_the_caller_on_pages_and_in_files() {
+    use support::{
+        RawEvent,
+        fault::{Broken, Fault},
+    };
+    let w = support::world().await;
+    setup(&w);
+    w.kv.state.put("db", "x");
+    let event = |status| {
+        RawEvent::new(
+            "kv-test",
+            &RawEvent::days_ago(1),
+            "sam@example.com",
+            "SecretGet",
+            "db",
+            status,
+        )
+    };
+    *w.arm.state.workspace_events.lock().unwrap() = vec![(
+        "/workspaces/logs".into(),
+        vec![RawEvent::long_ago("kv-test"), event(200), event(403)],
+    )];
+    let null_count = |columns: u64, count_index: u64| {
+        // Fault::odd enumerates every JSON pointer, then repeats with null.
+        // Header through "rows", then two arrays of this width.
+        let header = 5 + 2 * columns;
+        let pointers = header + 2 * (columns + 1);
+        let pick = pointers + header + 1 + count_index;
+        *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::Odd(pick)));
+    };
+    null_count(11, 3); // Reads
+    let (_, html) = w.page("/v/kv-test/secrets/db").await;
+    assert!(html.contains("sam@example.com") && html.contains("<td>Not known</td>"));
+    assert!(html.contains("0 complete, 1 partial, 0 not read"));
+
+    null_count(12, 5); // Uses
+    for path in ["/v/kv-test/access/review", "/v/kv-test/access/review.csv"] {
+        let (_, body) = w.page(path).await;
+        assert!(
+            body.contains("sam@example.com") && body.contains("use count not known"),
+            "{path}"
+        );
+        assert!(body.contains("0 complete, 1 partial, 0 not read"));
+    }
+
+    null_count(7, 2); // Refused
+    let (_, html) = w.page("/audit?report=refused").await;
+    assert!(html.contains("sam@example.com") && html.contains(">Not known</span>"));
+    let csv = body_text(w.get("/audit.csv?report=refused").await).await;
+    assert!(csv.contains("kv-test,sam@example.com,Not known,"), "{csv}");
+    assert!(csv.contains("kv-test,PARTIAL,"));
 }

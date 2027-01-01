@@ -330,7 +330,7 @@ async fn caps_at_500_rows() {
     let last = keyring::dates::rfc3339(1_790_000_000 - 499);
     assert!(csv.contains(&format!("\r\n{last},")), "{csv}");
     let said =
-        format!("NOT READ,\"Only the newest 500 events of this time are here, back to {last}.");
+        format!("CUT OFF,\"Only the newest 500 events of this time are here, back to {last}.");
     assert!(csv.contains(&said), "{said}: {csv}");
     let (_, html) = w
         .page("/v/kv-test/audit/keyring?item=db&range=7d&until=2026-11-30&action=secret.reveal")
@@ -441,6 +441,9 @@ async fn it_says_where_the_log_starts() {
     let none = "The log has no event at all in this time, of any vault.";
     let (_, html) = w.page(month).await;
     assert!(html.contains(none), "{html}");
+    let csv = support::body_text(w.get("/v/kv-test/audit/keyring.csv?range=31d").await).await;
+    assert!(csv.contains("NO EVENTS,"));
+    assert!(!csv.contains("FIRST EVENT,"));
     // This vault's first is three days old, and another's is five.
     *w.arm.state.keyring_rows.lock().unwrap() = vec![at(3, "kv-test"), at(5, "kv-other")];
     let day = keyring::dates::format_date(support::now_unix() - 5 * 86_400);

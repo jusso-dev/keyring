@@ -35,7 +35,7 @@ pub(crate) struct CallerRow {
     pub last: String,
     /// `last` for the cell: short to show, ISO in `<time>`.
     pub last_when: crate::dates::LogTime,
-    pub reads: u64,
+    pub reads: Option<u64>,
     pub client_info: String,
     pub ip: String,
 }
@@ -102,6 +102,7 @@ pub(crate) struct UsedBy {
     pub workspaces: usize,
     /// Workspaces that answered.
     pub answered: usize,
+    pub partial: usize,
     /// Time of the newest event from this vault in any workspace.
     pub newest: String,
     /// Time of the first event from this vault that any workspace has.
@@ -129,6 +130,7 @@ impl UsedBy {
             empty: fill_period(kind.noun(), EMPTY, None),
             workspaces: 0,
             answered: 0,
+            partial: 0,
             newest: String::new(),
             oldest: String::new(),
             since: None,
@@ -164,6 +166,7 @@ impl UsedBy {
         coverage_text(
             used_by::DAYS,
             self.answered,
+            self.partial,
             self.workspaces,
             &self.oldest,
             &self.newest,
@@ -213,7 +216,7 @@ fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
 /// were uses of this item.
 const EMPTY: &str = "No {activity} found in the available logs {period}. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
 /// None found, but some of the log was left out.
-const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read {period}. Some of the log is missing (see below), so check consumers before changing this {noun}.";
+const EMPTY_PARTIAL: &str = "Keyring cannot tell whether there were any {activity} {period}. Some of the log is missing. Check consumers before changing this {noun}.";
 /// The workspaces answered, but nothing from this vault has arrived.
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace for this period, so Keyring can't tell what uses this {noun}. A diagnostic setting that was just turned on can take a while to send its first events. Check consumers before changing this {noun}.";
 pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check its diagnostic setting sends the \"audit\" log category to the workspace, then try again later.";
@@ -255,6 +258,7 @@ pub(crate) fn first_event<'a>(oldest: impl Iterator<Item = &'a str>) -> String {
 pub(crate) fn coverage_text(
     days: u32,
     answered: usize,
+    partial: usize,
     workspaces: usize,
     oldest: &str,
     newest: &str,
@@ -267,9 +271,17 @@ pub(crate) fn coverage_text(
     } else {
         "workspaces"
     };
-    let mut s = format!(
-        "Looked at: the last {days} days in {answered} of {workspaces} Log Analytics {noun} this vault logs to."
-    );
+    let mut s = if partial > 0 {
+        format!(
+            "Looked at: the last {days} days across {workspaces} Log Analytics {noun}. {} complete, {partial} partial, {} not read.",
+            answered - partial,
+            workspaces - answered
+        )
+    } else {
+        format!(
+            "Looked at: the last {days} days in {answered} of {workspaces} Log Analytics {noun} this vault logs to."
+        )
+    };
     if !newest.is_empty() {
         s.push_str(&format!(" Newest event from this vault: {}.", time(newest)));
     }
@@ -432,6 +444,7 @@ async fn read(
     let mut panel = panel;
     panel.workspaces = m;
     panel.answered = answers.len() + missing;
+    panel.partial = answers.iter().filter(|a| a.incomplete).count();
     // A role on one would do, when the others are gone.
     if denied > 0 && denied + gone == m {
         return panel.unavailable(
@@ -459,14 +472,14 @@ async fn read(
     // callers are events from the vault too.
     let with_events = answers
         .iter()
-        .filter(|a| a.vault_events > 0 || !a.callers.is_empty())
+        .filter(|a| a.vault_events > Some(0) || !a.callers.is_empty())
         .count();
     let quiet = missing
         + answers
             .iter()
-            .filter(|a| !a.incomplete && a.vault_events == 0 && a.callers.is_empty())
+            .filter(|a| !a.incomplete && a.vault_events == Some(0) && a.callers.is_empty())
             .count();
-    let incomplete = answers.iter().any(|a| a.incomplete);
+    let incomplete = panel.partial > 0;
     let unread = denied + failed_count;
     let of = |n: usize| {
         let noun = if m == 1 { "workspace" } else { "workspaces" };
@@ -480,7 +493,7 @@ async fn read(
     }
     if incomplete {
         panel.notes.push(
-            "Log Analytics returned only part of the answer, so some callers may be missing."
+            "Log Analytics returned only part of the answer. Some callers may be missing and counts may be low or unknown."
                 .to_owned(),
         );
     }
@@ -557,7 +570,7 @@ mod tests {
             app_id: "app-1".into(),
             object_id: "oid-1".into(),
             managed: false,
-            reads: 3,
+            reads: Some(3),
             last: "2026-11-09T10:00:00.123Z".into(),
             client_info: "Mozilla/5.0".into(),
             ip: "203.0.113.5".into(),

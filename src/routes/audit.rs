@@ -261,8 +261,8 @@ impl Loaded {
     fn partial_notice(&self) -> Option<String> {
         (!self.partial_workspaces.is_empty()).then(|| {
             format!(
-                "Azure returned partial results from {}. Some events may be missing.",
-                self.partial_workspaces.join(", ")
+                "Azure returned partial results from {} of {} Log Analytics {} ({}). Some events may be missing.",
+                self.partial_workspaces.len(), self.workspaces, if self.workspaces == 1 { "workspace" } else { "workspaces" }, self.partial_workspaces.join(", ")
             )
         })
     }
@@ -765,9 +765,9 @@ pub(super) async fn csv(
             )
         });
     for (status, notice) in [
-        ("NOT READ", capped),
+        ("CUT OFF", capped),
         (
-            "NOT READ",
+            "CUT OFF",
             older_than(&loaded.events, |e| &e.time)
                 .and_then(|o| o.warning)
                 .map(str::to_owned),

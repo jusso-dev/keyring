@@ -104,10 +104,42 @@ impl ExpiryFilter {
 pub(super) struct Loaded {
     pub items: Vec<Item>,
     pub skipped: Vec<Skipped>,
+    pub unread: bool,
     pub vault_names: Vec<String>,
     pub capped: bool,
     /// The vault filter names a vault that isn't in the list.
     pub unknown_vault: bool,
+}
+
+impl Loaded {
+    /// Keep status and reason in the Type and Name columns of both exports.
+    pub(super) fn append_coverage(&self, body: &mut String, vault: &str, kind: &str) {
+        let cols = body
+            .lines()
+            .next()
+            .expect("inventory header")
+            .split(',')
+            .count();
+        let mut notes = crate::csv::CsvWriter::with_header("", 0);
+        if self.unknown_vault {
+            notes.not_read(vault, "Not in the list of vaults you can see", cols);
+        }
+        for gap in &self.skipped {
+            if kind.is_empty() && gap.partial() {
+                notes.status_row(&gap.vault, "PARTLY READ", &gap.reason, cols);
+            } else {
+                notes.not_read(&gap.vault, &gap.reason, cols);
+            }
+        }
+        if self.capped {
+            let why = format!(
+                "Only the first {MAX_VAULTS} of {} vaults by name were selected. Filter by vault to export others",
+                self.vault_names.len()
+            );
+            notes.status_row("", "CUT OFF", &why, cols);
+        }
+        body.push_str(&notes.into_string());
+    }
 }
 
 /// Every vault's items, or the one in `vault`, for this page and the age
@@ -116,9 +148,12 @@ pub(super) async fn load(
     state: &AppState,
     session: &CurrentSession,
     vault: &str,
+    kind: &str,
 ) -> Result<Loaded, AzureError> {
     let chosen = every_vault::choose(state, session, vault).await?;
-    let read = every_vault::read(state, session, chosen.wanted).await;
+    let wanted = chosen.wanted.len();
+    let mut read = every_vault::read(state, session, chosen.wanted).await;
+    let unread = every_vault::inventory_unread(&mut read.skipped, wanted, kind);
     // Secrets and keys that back a certificate expire and change with it,
     // so only the certificate is listed.
     let items = read
@@ -131,6 +166,7 @@ pub(super) async fn load(
     Ok(Loaded {
         items,
         skipped: read.skipped,
+        unread,
         vault_names: chosen.vault_names,
         capped: chosen.capped,
         unknown_vault: chosen.unknown_vault,
@@ -179,6 +215,7 @@ struct ExpiryPage {
     failed: Vec<FailedView>,
     total: usize,
     skipped: Vec<Skipped>,
+    unread: bool,
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
@@ -220,7 +257,7 @@ pub(super) async fn page(
 ) -> PageResult {
     let filter = filter.known();
     let shell = shell.at(Section::Expiry);
-    let loaded = match load(&state, &session, &filter.vault).await {
+    let loaded = match load(&state, &session, &filter.vault, &filter.kind).await {
         Ok(l) => l,
         Err(e) => {
             return Err(PageError::new(
@@ -309,6 +346,7 @@ pub(super) async fn page(
         failed,
         total,
         skipped: loaded.skipped,
+        unread: loaded.unread,
         vault_names: loaded.vault_names,
         capped: loaded.capped,
         unknown_vault: loaded.unknown_vault,
@@ -327,7 +365,7 @@ pub(super) async fn csv(
     Query(filter): Query<ExpiryFilter>,
 ) -> PageResult {
     let filter = filter.known();
-    let loaded = match load(&state, &session, &filter.vault).await {
+    let mut loaded = match load(&state, &session, &filter.vault, &filter.kind).await {
         Ok(l) => l,
         Err(e) => {
             return Err(PageError::new(
@@ -338,32 +376,13 @@ pub(super) async fn csv(
         }
     };
     let now = now_ts();
-    let mut items: Vec<Item> = loaded
-        .items
+    let mut items: Vec<Item> = std::mem::take(&mut loaded.items)
         .into_iter()
         .filter(|i| filter.matches(i, now))
         .collect();
     expiry::sort(&mut items);
     let mut body = expiry::to_csv(&items, now);
-    // The export says what it leaves out, so it can't pass for a full report.
-    if loaded.unknown_vault {
-        body.push_str(&expiry::not_read_row(
-            &filter.vault,
-            "Not in the list of vaults you can see",
-        ));
-    }
-    for s in &loaded.skipped {
-        body.push_str(&expiry::not_read_row(&s.vault, &s.reason));
-    }
-    if loaded.capped {
-        body.push_str(&expiry::not_read_row(
-            "",
-            &format!(
-                "Only the first {MAX_VAULTS} of {} vaults by name were read. Filter by vault to export others",
-                loaded.vault_names.len()
-            ),
-        ));
-    }
+    loaded.append_coverage(&mut body, &filter.vault, &filter.kind);
     Ok(crate::routes::forms::csv_response(
         "keyring-expiry.csv",
         body,

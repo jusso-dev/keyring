@@ -154,6 +154,7 @@ struct SearchPage {
     /// Vaults with matches that [`MAX_RESULTS`] left no room for, and how many.
     not_shown: Vec<(String, usize)>,
     skipped: Vec<Skipped>,
+    unread: bool,
     vault_names: Vec<String>,
     capped: bool,
     unknown_vault: bool,
@@ -165,6 +166,10 @@ struct SearchPage {
 }
 
 impl SearchPage {
+    fn partial(&self, vault: &str) -> bool {
+        self.skipped.iter().any(|gap| gap.vault == vault)
+    }
+
     fn kind_options(&self) -> [(&'static str, &'static str, bool); 4] {
         let k = self.query.kind.as_str();
         [
@@ -204,6 +209,7 @@ pub(super) async fn page(
         shown: 0,
         not_shown: Vec::new(),
         skipped: Vec::new(),
+        unread: false,
         vault_names: Vec::new(),
         capped: false,
         unknown_vault: false,
@@ -225,7 +231,9 @@ pub(super) async fn page(
             .into());
         }
     };
-    let read = every_vault::read(&state, &session, chosen.wanted).await;
+    let wanted = chosen.wanted.len();
+    let mut read = every_vault::read(&state, &session, chosen.wanted).await;
+    out.unread = every_vault::inventory_unread(&mut read.skipped, wanted, &out.query.kind);
     let now = now_ts();
     out.tag_options = tag_rows::filter_options_of(read.read.iter().flat_map(|(_, v)| v.iter()));
     let needle_lc = out.query.text().to_lowercase();

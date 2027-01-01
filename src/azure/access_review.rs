@@ -124,12 +124,12 @@ pub struct Answer {
     /// Audit events from this vault, of any kind, in the period. Zero
     /// means the vault's logs haven't arrived in this workspace, not that
     /// its items went unread.
-    pub vault_events: u64,
+    pub vault_events: Option<u64>,
     /// Times of the vault's first and last event in the period, as Log
     /// Analytics gave them.
     pub oldest: String,
     pub newest: String,
-    /// Log Analytics said the answer was only partial.
+    /// Log Analytics reported a partial answer or left out required data.
     pub incomplete: bool,
     /// The answer reached [`MAX_ROWS`]. Items after this one (in the
     /// query's order) weren't returned, and this one may be short.
@@ -165,7 +165,7 @@ impl super::audit::LogPart for Answer {
             callers.truncate(MAX_PER_ITEM);
             entry.callers = callers;
         }
-        self.vault_events = self.vault_events.saturating_add(earlier.vault_events);
+        self.vault_events = super::audit::confirmed_sum(self.vault_events, earlier.vault_events);
         if !earlier.oldest.is_empty() {
             self.oldest = earlier.oldest;
         }
@@ -182,20 +182,19 @@ impl super::audit::LogPart for Answer {
     }
 }
 
-use super::audit::{QueryResult, row_text};
+use super::audit::{QueryResult, row_count, row_text};
 
 fn parse(result: QueryResult) -> Answer {
-    let incomplete = result.error.is_some();
-    let Some(t) = result.tables.into_iter().next() else {
+    let mut incomplete = result.error.is_some();
+    let Some(mut t) = result.tables.into_iter().next() else {
         return Answer {
             incomplete: true,
             ..Answer::default()
         };
     };
+    let vault = t.vault_summary();
     let idx = |name: &str| t.col(name);
     let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let vault = t.vault_summary();
-    let summary = |r: &Vec<Value>| !get(r, vault.col).is_empty();
     let (usei, ii, oi, ai, ui, ci, li, mi) = (
         idx("Use"),
         idx("Item"),
@@ -209,24 +208,29 @@ fn parse(result: QueryResult) -> Answer {
     let mut rows: Vec<((String, String), Caller)> = t
         .rows
         .iter()
-        .filter(|r| !summary(r))
         .filter_map(|r| {
             let kind = get(r, usei);
             let kind = match kind.as_str() {
                 SECRET | KEY => kind,
-                _ => return None,
+                _ => {
+                    incomplete = true;
+                    return None;
+                }
             };
             let item = get(r, ii).to_ascii_lowercase();
             if item.is_empty() {
+                incomplete = true;
                 return None;
             }
+            let reads = row_count(r, ci).filter(|n| *n > 0);
+            incomplete |= reads.is_none();
             Some((
                 (kind, item),
                 Caller {
                     object_id: get(r, oi),
                     app_id: get(r, ai),
                     upn: get(r, ui),
-                    reads: get(r, ci).parse().unwrap_or(0),
+                    reads,
                     last: get(r, li),
                     managed: get(r, mi).parse::<u64>().unwrap_or(0) > 0,
                     client_info: String::new(),
@@ -256,7 +260,7 @@ fn parse(result: QueryResult) -> Answer {
     }
     Answer {
         items,
-        vault_events: vault.events.unwrap_or_default(),
+        vault_events: vault.events,
         oldest: vault.oldest,
         newest: vault.newest,
         incomplete: incomplete || vault.events.is_none(),
@@ -292,7 +296,12 @@ pub async fn query(
                     &format!("P{DAYS}D"),
                 )
                 .await
-                .map(|reply| reply.map(parse).unwrap_or_default())
+                .map(|reply| {
+                    reply.map(parse).unwrap_or_else(|| Answer {
+                        vault_events: Some(0),
+                        ..Answer::default()
+                    })
+                })
             }
         },
     )
@@ -307,7 +316,7 @@ mod tests {
     fn an_earlier_answer_goes_behind() {
         let of = |n: usize, cut: Option<&str>| {
             let mut a = Answer {
-                vault_events: 2,
+                vault_events: Some(2),
                 cut_at: cut.map(|c| (SECRET.into(), c.into())),
                 ..Answer::default()
             };
@@ -320,7 +329,7 @@ mod tests {
                             app_id: String::new(),
                             object_id: String::new(),
                             managed: false,
-                            reads: 1,
+                            reads: Some(1),
                             last: format!("2026-11-01T00:00:{i:02}Z"),
                             client_info: String::new(),
                             ip: String::new(),
@@ -333,9 +342,9 @@ mod tests {
         };
         let a = of(2, Some("m")).after(of(3, Some("c")));
         let x = &a.items[&(SECRET.to_owned(), "x".to_owned())];
-        let reads: Vec<u64> = x.callers.iter().map(|c| c.reads).collect();
+        let reads: Vec<u64> = x.callers.iter().map(|c| c.reads.unwrap()).collect();
         assert_eq!((reads, x.capped), (vec![1, 2, 2], false));
-        assert_eq!(a.vault_events, 4);
+        assert_eq!(a.vault_events, Some(4));
         assert_eq!(a.cut_at.unwrap().1, "c");
         assert_eq!(of(0, None).after(of(0, Some("c"))).cut_at.unwrap().1, "c");
         for (one, two) in [(false, false), (false, true), (true, false)] {
@@ -453,7 +462,7 @@ mod tests {
             ],
             true,
         ));
-        assert_eq!(a.vault_events, 9);
+        assert_eq!(a.vault_events, Some(9));
         assert_eq!(a.newest, "2026-11-12");
         assert!(a.incomplete);
         assert_eq!(a.cut_at, None);
@@ -496,5 +505,41 @@ mod tests {
             !a.cut_before(&(KEY.into(), "zzz".into())),
             "keys sort first"
         );
+    }
+
+    #[test]
+    fn a_bad_use_count_keeps_the_caller_and_marks_the_log_partial() {
+        use serde_json::json;
+        for count in [json!(null), json!(-1), json!("oops"), json!(0)] {
+            let mut bad = row("secret", "db", "o1", 1, "2026-11-11");
+            bad[5] = count;
+            let a = parse(result(
+                vec![
+                    bad,
+                    row("secret", "db", "o2", 2, "2026-11-10"),
+                    json!([
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        9,
+                        "2026-11-12"
+                    ]),
+                ],
+                false,
+            ));
+            let callers = &a.items[&(SECRET.into(), "db".into())].callers;
+            assert!(a.incomplete);
+            assert_eq!(callers.len(), 2);
+            assert_eq!(
+                (callers[0].object_id.as_str(), callers[0].reads),
+                ("o1", None)
+            );
+            assert_eq!(callers[1].reads, Some(2));
+        }
     }
 }

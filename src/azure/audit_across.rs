@@ -10,8 +10,6 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-
 use crate::auth::session::Session;
 use crate::azure::audit::{
     BadFilter, Event, MAX_ROWS, Outcome, Period, Range, WHO_MATCHES_KQL, Workspace, is_person,
@@ -291,7 +289,7 @@ pub struct VaultEvent {
 pub struct Refusal {
     pub vault_id: String,
     pub who: String,
-    pub count: u64,
+    pub count: Option<u64>,
     /// Time of the latest, as Log Analytics gave it.
     pub last: String,
     /// Operation names, a line each, up to one more than [`MAX_OPERATIONS`].
@@ -313,66 +311,68 @@ pub struct Found {
     pub heard: Vec<(String, String)>,
 }
 
-use super::audit::{QueryResult, row_text};
+use super::audit::{QueryResult, QueryRows, has_detail, row_count, row_text};
 
-fn parse(result: QueryResult, grouped: bool) -> Found {
-    let Some(mut t) = result.tables.into_iter().next() else {
-        return Found {
-            answer: if grouped {
-                Answer::Refusals(Vec::new())
-            } else {
-                Answer::Events(Vec::new())
-            },
-            heard: Vec::new(),
-        };
-    };
-    // The rows of [`VAULTS_HEARD_KQL`] are the ones with something there.
-    let (events, vault) = (t.col("VaultEvents"), t.col("VaultId"));
-    let oldest = t.col("Oldest");
+fn parse(result: Option<QueryResult>, grouped: bool) -> QueryRows<Found> {
+    // A 204 is explicitly empty. A 200 must include a table and its rows.
+    let mut partial = result
+        .as_ref()
+        .is_some_and(|r| r.error.is_some() || r.tables.is_empty());
     let mut heard = Vec::new();
-    t.rows.retain(|r| {
-        let summary = !row_text(r, events).is_empty();
-        if summary {
-            heard.push((row_text(r, vault), row_text(r, oldest)));
-        }
-        !summary
-    });
-    Found {
-        answer: parse_answer(&t, grouped),
-        heard,
-    }
-}
-
-fn parse_answer(t: &super::audit::Table, grouped: bool) -> Answer {
-    let idx = |name: &str| t.col(name);
-    let get = |row: &Vec<Value>, i: Option<usize>| row_text(row, i);
-    let vi = idx("VaultId");
-    let wi = idx("Who");
-    if grouped {
-        let (ci, li, oi) = (idx("Refused"), idx("LastSeen"), idx("Operations"));
-        return Answer::Refusals(
-            t.rows
-                .iter()
-                .map(|r| Refusal {
-                    vault_id: get(r, vi),
-                    who: get(r, wi),
-                    count: get(r, ci).parse().unwrap_or(0),
-                    last: get(r, li),
-                    operations: get(r, oi),
-                })
-                .collect(),
+    let mut refusals = Vec::new();
+    let mut events = Vec::new();
+    if let Some(t) = result.and_then(|r| r.tables.into_iter().next()) {
+        let (count, vault, oldest) = (t.col("VaultEvents"), t.col("VaultId"), t.col("Oldest"));
+        let (who, refused, last, ops) = (
+            t.col("Who"),
+            t.col("Refused"),
+            t.col("LastSeen"),
+            t.col("Operations"),
         );
+        let cols = t.event_cols();
+        partial |= t.missing_rows || count.is_none();
+        for row in &t.rows {
+            let vault_id = row_text(row, vault);
+            partial |= vault_id.is_empty();
+            if !has_detail(row, &[vault, count, oldest]) {
+                // A grouped summary has one positive count per active vault.
+                if !vault_id.is_empty() && row_count(row, count).is_some_and(|n| n > 0) {
+                    heard.push((vault_id, row_text(row, oldest)));
+                } else {
+                    partial = true;
+                }
+            } else if grouped {
+                let count = row_count(row, refused).filter(|n| *n > 0);
+                partial |= count.is_none();
+                refusals.push(Refusal {
+                    vault_id,
+                    who: row_text(row, who),
+                    count,
+                    last: row_text(row, last),
+                    operations: row_text(row, ops),
+                });
+            } else {
+                events.push(VaultEvent {
+                    vault_id,
+                    event: cols.row(row),
+                });
+            }
+        }
+        // A detail row itself proves the vault was active. A lost summary
+        // must not make that vault appear silent.
+        let missing = |id: &str| !heard.iter().any(|(v, _)| v.eq_ignore_ascii_case(id));
+        partial |= events.iter().any(|e| missing(&e.vault_id))
+            || refusals.iter().any(|r| missing(&r.vault_id));
     }
-    let cols = t.event_cols();
-    Answer::Events(
-        t.rows
-            .iter()
-            .map(|r| VaultEvent {
-                vault_id: get(r, vi),
-                event: cols.row(r),
-            })
-            .collect(),
-    )
+    let answer = if grouped {
+        Answer::Refusals(refusals)
+    } else {
+        Answer::Events(events)
+    };
+    QueryRows {
+        rows: Found { answer, heard },
+        partial,
+    }
 }
 
 /// Run the report against one workspace, for the vaults in `group`, as the
@@ -405,16 +405,7 @@ pub async fn query(
         Err(e) if super::used_by::is_missing_table(&e) => ask(!named).await?,
         result => result?,
     };
-    Ok(super::audit::QueryRows {
-        // Grouped summaries can have zero rows, but always have the count column.
-        partial: result.as_ref().is_some_and(|r| {
-            r.error.is_some()
-                || r.tables
-                    .first()
-                    .is_none_or(|t| t.col("VaultEvents").is_none())
-        }),
-        rows: parse(result.unwrap_or_default(), q.report.grouped()),
-    })
+    Ok(parse(result, q.report.grouped()))
 }
 
 /// Answers from several workspaces as one: events newest first, refusals by
@@ -684,7 +675,7 @@ mod tests {
             "rows": [["2026-11-09T10:00:00Z", KV_A, "alex@example.com", "SecretGet", "db", "OK", "203.0.113.5", 200]]
         }]}))
         .unwrap();
-        let Answer::Events(e) = parse(r, false).answer else {
+        let Answer::Events(e) = parse(Some(r), false).rows.answer else {
             panic!("events")
         };
         assert_eq!(e[0].vault_id, KV_A);
@@ -694,10 +685,10 @@ mod tests {
             "rows": [[KV_A, "sam@example.com", 4, "2026-11-09T10:00:00Z", "SecretGet\nSecretList"]]
         }]}))
         .unwrap();
-        let Answer::Refusals(r) = parse(r, true).answer else {
+        let Answer::Refusals(r) = parse(Some(r), true).rows.answer else {
             panic!("refusals")
         };
-        assert_eq!(r[0].count, 4);
+        assert_eq!(r[0].count, Some(4));
         assert_eq!(r[0].operations, "SecretGet\nSecretList");
     }
 
@@ -706,7 +697,7 @@ mod tests {
         let refusal = |n, last: &str, ops: &str| Refusal {
             vault_id: KV_A.into(),
             who: "sam".into(),
-            count: n,
+            count: Some(n),
             last: last.into(),
             operations: ops.into(),
         };
@@ -720,7 +711,7 @@ mod tests {
         assert!(!capped);
         let Answer::Refusals(r) = a else { panic!() };
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].count, r[0].last.as_str()), (3, "2026-11-02"));
+        assert_eq!((r[0].count, r[0].last.as_str()), (Some(3), "2026-11-02"));
         assert_eq!(r[0].operations, "SecretGet\nKeyGet");
         // An operation both copies name is listed once, wherever it comes.
         let (a, _) = merge(
@@ -807,5 +798,52 @@ mod tests {
         let Answer::Events(e) = a else { panic!() };
         assert_eq!(e.len(), MAX_ROWS as usize);
         assert_eq!(e[0].event.time, "2026-11-09");
+    }
+
+    #[test]
+    fn only_explicit_empty_grouped_results_can_be_quiet() {
+        use serde_json::json;
+        for grouped in [true, false] {
+            let read = |table| {
+                parse(
+                    Some(serde_json::from_value(json!({"tables":[table]})).unwrap()),
+                    grouped,
+                )
+            };
+            let mut table =
+                json!({"columns":[{"name":"VaultId"},{"name":"VaultEvents"},{"name":"Oldest"}]});
+            assert!(read(table.clone()).partial);
+            table["rows"] = json!([]);
+            assert!(!read(table.clone()).partial);
+            assert!(!parse(None, grouped).partial);
+            for count in [json!(null), json!(0), json!("bad"), json!(-1)] {
+                table["rows"] = json!([[KV_A, count, "2026-11-09"]]);
+                let r = read(table.clone());
+                assert!(r.partial && r.rows.heard.is_empty());
+                match r.rows.answer {
+                    Answer::Events(e) => assert!(e.is_empty()),
+                    Answer::Refusals(r) => assert!(r.is_empty()),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_refusals_keep_the_person_without_inventing_a_count() {
+        use serde_json::json;
+        for count in [json!(null), json!("bad"), json!(-1)] {
+            let result = serde_json::from_value(json!({"tables":[{
+                "columns":[{"name":"VaultId"},{"name":"Who"},{"name":"Refused"},{"name":"VaultEvents"}],
+                "rows":[[KV_A,"sam",count,null],[KV_A,"lee","2",null],[KV_A,null,null,8]]
+            }]})).unwrap();
+            let r = parse(Some(result), true);
+            assert!(r.partial);
+            let Answer::Refusals(rows) = r.rows.answer else {
+                panic!()
+            };
+            assert_eq!(rows.len(), 2);
+            assert_eq!((rows[0].who.as_str(), rows[0].count), ("sam", None));
+            assert_eq!(rows[1].count, Some(2));
+        }
     }
 }

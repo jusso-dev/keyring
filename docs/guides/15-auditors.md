@@ -34,7 +34,17 @@ Know the three records that come up:
 
 3. Run the reports across vaults on **Audit** (see [11 Audit](11-audit.md)): **Secret values read**, **Private keys downloaded**, **Deletes, purges and recoveries**, **Refused requests** and **Activity by one person**. Select **Download CSV** to keep each one.
 
-   For who read one secret last month: on the vault's **Audit** page, pick **Last 31 days**, set **Up to** to the last day of the month, fill in **Item** and, for reads only, **Action**, and download the CSV. Its last line says what it covers, so a file with no events in it says that too, and `NO EVENTS` that the log had none of any kind from the vault then: nothing used it, or its log wasn't sent or kept. `FIRST EVENT` gives the day of the first event of any kind, when that is more than a day into the time: the file can't tell you about the days before it. With 500 events, select **Older events** and download again. The last second can repeat between files. If the file warns that one second filled the page, check that second in Log Analytics before relying on the combined files. Treat `PARTIAL` as incomplete evidence, even if the file has no event rows.
+   Check the vault and workspace totals on the page or in the CSV's final `PERIOD` row. Each vault and each workspace counts once. If one workspace answered and another failed for the same vault, that vault is partial. A complete query can still cover a short or quiet log.
+
+   To check who read one secret last month, open the vault's **Audit** page, pick **Last 31 days**, set **Up to** to the last day of the month and fill in **Item**. Use **Action** to restrict the results to reads. Download the CSV and keep its status rows with the events.
+
+   | CSV status | What to check |
+   | --- | --- |
+   | `NOT READ` | Keyring could not read the named source. Check permissions, diagnostic settings and any error shown. |
+   | `PARTIAL` | Keep the confirmed rows. Missing results or unreadable counts mean the file cannot rule out other activity. Retry the query or check the source in Azure. |
+   | `CUT OFF` | A limit was reached. For 500 events, select **Older events** and download again. The last second can repeat between files. If a single second fills the page, check that second in Log Analytics. For grouped reports, shorten the time range. |
+   | `NO EVENTS` | The log had no events of any kind in that period. The vault may have been idle or its logs may have been delayed, lost or never sent. |
+   | `FIRST EVENT` | The first event is more than a day into the period. Check retention and when logging started before drawing conclusions about earlier days. |
 
 4. On a vault, open **Keyring activity** to see what Keyring refused before Key Vault was asked (such as a name that didn't match, purge turned off, a missing reason) and the reasons people gave. **Download CSV** keeps them.
 
@@ -42,7 +52,9 @@ Know the three records that come up:
 
 ### When someone leaves (90-day review and proof)
 
-To find everything a departing person could read, what they actually read over the last 90 days, what must be rotated, and prove afterwards that it was done:
+Check **Access review** coverage before relying on an item total. A partial inventory lists the number of items found and names the missing lists, even if the readable lists were empty. `Items (not read)` means the total is unknown. Check the missing lists in Azure before signing off.
+
+**Used by** can identify a caller even when its count is unknown. Counts from incomplete logs can be low. **Not known** means the evidence cannot answer the question. `None found` applies only to the available history. Check with application owners before changing an item.
 
 1. Find every vault they could reach: open **Access review** on each vault and select **Download CSV**. Look for their account directly, any security group they belonged to (Azure does not expand nested groups in Keyring, so check their group memberships in Entra ID too), and any active **Shares** granted to them. Revoke their shares in Keyring and remove their direct or group roles in Azure/Entra ID.
 2. Pull 90 days of what they actually read: on **Audit** across vaults, pick **Activity by one person**, enter their sign-in name, email or object ID, and pick **Last 31 days**. Because each query spans up to 31 days, run it three times using **Up to** (today, 31 days ago, and 62 days ago) and **Download CSV** for each window (if any window hits 500 rows, use **Older events** and download those too). Check the overlap and any one-second warnings as above. If you can see more than 100 vaults, repeat on the vault's own **Audit** page for any vault past the first 100. For each vault they had access to, also check **Keyring activity** (filtered to their account or the affected items) to see exact **Version** IDs read.

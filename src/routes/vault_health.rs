@@ -9,7 +9,7 @@
 //! renewal and key rotation need a call per item, so they're only read
 //! when one vault is picked.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,14 +83,14 @@ fn arm_reason(e: &AzureError) -> String {
 }
 
 /// Run `check` on each name, a few at a time, until `deadline`.
-/// Returns how many failed the check, how many couldn't be read, and the
-/// first reason one couldn't.
+/// Group failed reads by reason, separately from items beyond the limit.
 async fn per_item<F, Fut>(names: Vec<String>, deadline: Instant, check: F) -> Count
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, AzureError>> + Send + 'static,
 {
-    let skipped_by_cap = names.len().saturating_sub(MAX_ITEM_CHECKS);
+    let total = names.len();
+    let past_cap = total.saturating_sub(MAX_ITEM_CHECKS);
     let permits = Arc::new(Semaphore::new(ITEM_CONCURRENCY));
     let mut set = JoinSet::new();
     for name in names.into_iter().take(MAX_ITEM_CHECKS) {
@@ -101,34 +101,30 @@ where
             work.await
         });
     }
-    let (mut failing, mut unread) = (0, skipped_by_cap);
-    let mut why: Option<String> = (skipped_by_cap > 0)
-        .then(|| format!("Keyring checks the first {MAX_ITEM_CHECKS} in a vault"));
+    let mut failing = 0;
+    let mut unread = BTreeMap::<String, usize>::new();
     loop {
         match tokio::time::timeout_at(deadline, set.join_next()).await {
             Ok(Some(Ok(Ok(true)))) => failing += 1,
             Ok(Some(Ok(Ok(false)))) => {}
-            Ok(Some(Ok(Err(e)))) => {
-                unread += 1;
-                why.get_or_insert_with(|| reason(&e));
-            }
-            Ok(Some(Err(_))) => {
-                unread += 1;
-                why.get_or_insert_with(|| "Keyring hit a problem reading it".into());
-            }
+            Ok(Some(Ok(Err(e)))) => *unread.entry(reason(&e)).or_default() += 1,
+            Ok(Some(Err(_))) => *unread.entry(fanout::TASK_FAILED.into()).or_default() += 1,
             Ok(None) => break,
             Err(_) => {
-                unread += set.len();
+                *unread.entry(ITEMS_OUT_OF_TIME.into()).or_default() += set.len();
                 set.abort_all();
-                why.get_or_insert_with(|| ITEMS_OUT_OF_TIME.into());
                 break;
             }
         }
     }
-    Count::Read {
+    if unread.is_empty() && past_cap == 0 {
+        return Count::Complete(failing);
+    }
+    Count::Partial {
         failing,
+        checked: total - past_cap - unread.values().sum::<usize>(),
         unread,
-        unread_why: why.unwrap_or_default(),
+        past_cap,
     }
 }
 
@@ -204,10 +200,10 @@ async fn read_vault(
                 .map(|i| (i.name.clone(), i.expires.is_some()))
                 .filter(|(n, _)| crate::routes::vault_ctx::is_valid_object_name(n))
                 .collect::<HashMap<_, _>>());
-            (Count::all_read(no_exp), lifecycle, certs, keys)
+            (Count::Complete(no_exp), lifecycle, certs, keys)
         } else if let Some(lists) = lists {
             let secrets_without_expiry = match &lists.secrets {
-                Ok(list) => Count::all_read(
+                Ok(list) => Count::Complete(
                     list.iter()
                         .filter(|s| !s.managed.unwrap_or(false))
                         .filter(|s| s.attributes.is_enabled() && s.attributes.expires.is_none())
@@ -491,6 +487,7 @@ struct HealthPage {
     rows: Vec<Row>,
     kinds: [Kind; 13],
     warnings: usize,
+    partial_warnings: usize,
     unknowns: usize,
     vault_names: Vec<String>,
     capped: bool,
@@ -617,7 +614,7 @@ impl HealthPage {
     /// True when that is all the vaults on a page that has several.
     fn is_all(&self, vaults: impl std::borrow::Borrow<usize>) -> bool {
         let vaults = *vaults.borrow();
-        vaults > 1 && vaults == self.rows.len()
+        !self.capped && vaults > 1 && vaults == self.rows.len()
     }
 
     fn cache_age_phrase(&self) -> String {
@@ -702,6 +699,12 @@ pub(super) async fn page(
     };
     Ok(render(&HealthPage {
         warnings: count(Status::Warn),
+        partial_warnings: loaded
+            .rows
+            .iter()
+            .flat_map(|r| &r.findings)
+            .filter(|f| f.partial_warning)
+            .count(),
         unknowns: count(Status::Unknown),
         csv_url: csv_url(&filter),
         refresh_url: refresh_url(&filter),
@@ -745,17 +748,18 @@ pub(super) async fn csv(
     let mut body = health::to_csv(&loaded.rows);
     // The export says what it leaves out, so it can't pass for a full report.
     if loaded.unknown_vault {
-        body.push_str(&health::not_read_row(
+        body.push_str(&health::coverage_row(
             &filter.vault,
+            "NOT READ",
             "Not in the list of vaults you can see",
         ));
     }
     if loaded.capped {
-        body.push_str(&health::not_read_row(
-            "",
+        body.push_str(&health::coverage_row(
+            "", "CUT OFF",
             &format!(
-                "Only the first {MAX_VAULTS} of {} vaults by name were checked. Filter by vault to export others",
-                loaded.vault_names.len()
+                "Only the first {MAX_VAULTS} of {} vaults by name were checked. {} past the limit. Filter by vault to export others",
+                loaded.vault_names.len(), loaded.vault_names.len() - MAX_VAULTS
             ),
         ));
     }
@@ -811,6 +815,35 @@ pub(super) const LIST_AUDIT_DEADLINE: Duration = Duration::from_secs(10);
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn policy_cap_does_not_hide_refusals_or_timeouts() {
+        let names = (0..MAX_ITEM_CHECKS + 3).map(|i| i.to_string()).collect();
+        let check = |name: String| async move {
+            match name.as_str() {
+                "0" => Err(AzureError::Status {
+                    status: 403,
+                    code: None,
+                    message: None,
+                }),
+                "1" => std::future::pending().await,
+                _ => Ok(name == "2"),
+            }
+        };
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let Count::Partial {
+            failing,
+            checked,
+            unread,
+            past_cap,
+        } = per_item(names, deadline, check).await
+        else {
+            panic!("incomplete policy coverage");
+        };
+        assert_eq!((failing, checked, past_cap), (1, MAX_ITEM_CHECKS - 2, 3));
+        assert_eq!(unread[fanout::NO_ROLE], 1);
+        assert_eq!(unread[ITEMS_OUT_OF_TIME], 1);
+    }
+
     /// The lists used up the time: the calls not made are unknown, with
     /// why, and what did finish still counts.
     #[tokio::test]
@@ -824,13 +857,14 @@ mod tests {
         };
         let soon = Instant::now() + Duration::from_millis(100);
         match per_item(names(4), soon, check).await {
-            Count::Read {
+            Count::Partial {
                 failing,
+                checked,
                 unread,
-                unread_why,
+                past_cap,
             } => {
-                assert_eq!((failing, unread), (1, 3));
-                assert_eq!(unread_why, ITEMS_OUT_OF_TIME);
+                assert_eq!((failing, checked, past_cap), (1, 1, 0));
+                assert_eq!(unread[ITEMS_OUT_OF_TIME], 3);
             }
             other => panic!("{other:?}"),
         }
@@ -842,11 +876,7 @@ mod tests {
         let later = Instant::now() + Duration::from_secs(15);
         assert!(matches!(
             per_item(names(4), later, check).await,
-            Count::Read {
-                failing: 4,
-                unread: 0,
-                ..
-            }
+            Count::Complete(4)
         ));
     }
 }

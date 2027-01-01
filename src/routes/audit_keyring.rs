@@ -372,7 +372,7 @@ pub(super) async fn csv(
         .filter(|_| read.rows.events.len() >= MAX_ROWS as usize)
     {
         note(
-            "NOT READ",
+            "CUT OFF",
             &format!(
                 "Only the newest {MAX_ROWS} events of this time are here, back to {}. For older ones, set Up to to an earlier day, or select Older events on the page and download again",
                 last.time
@@ -382,7 +382,7 @@ pub(super) async fn csv(
     if let Some(warning) =
         super::audit::older_than(&read.rows.events, |e| &e.time).and_then(|o| o.warning)
     {
-        note("NOT READ", warning);
+        note("CUT OFF", warning);
     }
     if read.partial {
         note(
@@ -391,7 +391,12 @@ pub(super) async fn csv(
         );
     }
     if let Some(says) = since_notice(&read, q.period) {
-        note("FIRST EVENT", &says);
+        let status = if read.rows.in_table == Some(0) {
+            "NO EVENTS"
+        } else {
+            "FIRST EVENT"
+        };
+        note(status, &says);
     }
     let filters = [
         ("item", &q.item),

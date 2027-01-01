@@ -71,6 +71,8 @@ Everyone who uses Keyring.
 
    A search is up to 100 characters. If you can see more vaults than Keyring searches at once, it says so and searches the first ones by name; pick a vault to search the others.
 
+   If a vault or item type could not be searched, the results name the gap. A count starting with *At least* covers only the lists that answered. A vault heading marked `≥` has missing lists. Filter by type to check a readable list separately. The 500-result display limit is independent of these gaps. Narrow the query to see matches beyond the first 500.
+
 ### Pin and come back
 
 9. Open a vault's list or an item, and select **Pin** beside its heading.

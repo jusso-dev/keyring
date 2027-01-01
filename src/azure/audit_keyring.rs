@@ -168,15 +168,12 @@ fn parse(result: QueryResult) -> Read {
     let Some(mut t) = result.tables.into_iter().next() else {
         return Read::default();
     };
-    let (count, oldest) = (t.col("TableEvents"), t.col("Oldest"));
-    let mut read = Read::default();
-    t.rows.retain(|r| {
-        let of_table = row_text(r, count).parse().ok();
-        if of_table.is_some() {
-            (read.in_table, read.oldest) = (of_table, row_text(r, oldest));
-        }
-        of_table.is_none()
-    });
+    let summary = t.take_summary("TableEvents");
+    let mut read = Read {
+        in_table: summary.events,
+        oldest: summary.oldest,
+        ..Read::default()
+    };
     let at: Vec<Option<usize>> = COLUMNS_READ.iter().map(|c| t.col(c)).collect();
     let get = |row: &[Value], i: usize| row_text(row, at[i]);
     read.events = t
@@ -301,6 +298,25 @@ mod tests {
         assert_eq!(e[0].action, "secret.reveal");
         assert_eq!(e[1].reason, "");
         assert_eq!(e[1].outcome, "");
+    }
+
+    #[test]
+    fn malformed_table_summary_never_becomes_a_blank_event_or_a_quiet_log() {
+        for count in [
+            serde_json::json!("0\n"),
+            serde_json::json!(null),
+            serde_json::json!(0),
+        ] {
+            let result = serde_json::from_value(serde_json::json!({"tables": [{
+                "columns": [{"name": "TableEvents"}, {"name": "Action"}],
+                "rows": [[count, null], [null, "secret.reveal"]]
+            }]}))
+            .unwrap();
+            let read = parse(result);
+            assert_eq!(read.in_table, None);
+            assert_eq!(read.events.len(), 1);
+            assert_eq!(read.events[0].action, "secret.reveal");
+        }
     }
 
     #[test]

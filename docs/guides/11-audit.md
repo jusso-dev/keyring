@@ -72,6 +72,8 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    A report reads every vault you can see, up to the first 100 by name (naming how many vaults were not covered when you can see more than 100), and shows up to 500 rows. It can take up to a minute. Vaults and workspaces you can't read are listed, not hidden. So is a vault with no event of any kind in that time: nobody used it, or its logs aren't arriving. Check its diagnostic setting before you take an empty report as proof. A vault whose first event is more than a day into that time is named with the day: before it, either nobody used the vault or its log isn't there. A vault's own audit page and **Keyring activity** say the same of their logs, and each CSV has it as a `FIRST EVENT` line. If the setting was changed in that time, look on the vault's own audit page, which reads the earlier log too for 7 or 31 days. For a 90-day review when someone leaves the company, see [15 For auditors](15-auditors.md).
 
+   Check the number of complete, partial and unread vaults and workspaces next to the results. A partial answer can include events or callers. A blank list in an incomplete report cannot rule out activity. In the CSV, keep `PARTIAL`, `NOT READ` and `CUT OFF` rows with the data. Only count the event rows. A refused request with an unknown count still needs investigation.
+
 ### Read Keyring's own activity
 
 9. On a vault's audit page, select **Keyring activity** (shown only when your Keyring is set up with its own audit table).

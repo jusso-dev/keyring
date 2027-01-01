@@ -51,12 +51,54 @@ async fn more_alerts_than_are_read_are_said_to_be_missing() {
     let says = format!("Only the first {most} alerts were read, open ones first");
     assert!(html.contains(&says), "{}", &html[..4000]);
     let csv = body_text(w.get("/defender.csv").await).await;
-    assert!(csv.contains("NOT READ") && csv.contains(&says));
+    assert!(csv.contains(",,CUT OFF,") && csv.contains(&says));
+    let (_, html) = w.page("/defender?status=all&severity=low").await;
+    assert!(html.contains("No matches among the alerts read."));
+    assert!(html.contains("More closed alerts may match."));
+    assert!(!html.contains("No alerts match."));
+    let csv = body_text(w.get("/defender.csv?status=all&severity=low").await).await;
+    assert!(csv.contains("More closed alerts may match."));
     // Open ones to the last: there may be more of those, so none are counted.
     *w.arm.state.defender_alerts.lock().unwrap() = vec![alert("Active"); most];
     let (_, html) = w.page("/defender").await;
     let says = format!("There are at least {most} open alerts");
     assert!(html.contains(&says) && !html.contains(&format!("{most} high")));
+    let csv = body_text(w.get("/defender.csv").await).await;
+    assert!(csv.contains(",,CUT OFF,") && csv.contains(&says));
+}
+
+#[tokio::test]
+async fn invisible_vault_filter_keeps_history_and_a_coverage_note() {
+    let w = support::world().await;
+    seed(&w);
+    // All current vaults have coverage, so no other note masks a header-only export.
+    *w.arm.state.vaults.lock().unwrap() = vec![support::vault_row("kv-prod", "sub-a", true)];
+    let path = "/defender.csv?vault=kv-gone&status=all";
+    let note = ",,NOT READ,Vault filter kv-gone is not in the list of vaults you can see";
+    let csv = body_text(w.get(path).await).await;
+    assert_eq!(csv.lines().count(), 2);
+    assert!(csv.contains(note), "{csv}");
+    w.arm
+        .state
+        .defender_alerts
+        .lock()
+        .unwrap()
+        .push(support::defender_alert(
+            "kv-gone",
+            "sub-a",
+            "Low",
+            "Dismissed",
+        ));
+    let csv = body_text(w.get(path).await).await;
+    assert!(csv.contains(note) && csv.contains(",Low,Dismissed,"));
+    assert!(!csv.contains(",High,Active,"));
+    let (_, html) = w.page("/defender?vault=kv-gone&status=all").await;
+    assert!(html.contains("kv-gone</span> isn't one of the vaults you can see"));
+    assert!(html.contains("value=\"kv-gone\" selected"));
+    assert!(html.contains(">Dismissed</span>"));
+    assert!(!html.contains("href=\"/v/kv-gone/"));
+    let visible = body_text(w.get("/defender.csv?vault=KV-PROD").await).await;
+    assert!(!visible.contains("NOT READ"));
 }
 
 #[tokio::test]
@@ -246,7 +288,6 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
     );
     let (_, report) = w.page("/reports/executive/export").await;
     assert_eq!(shown(&report), "&ge;0");
-    *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
     let res = w.get("/reports/executive/export?format=csv").await;
     let csv = support::body_text(res).await;
     let row = csv
@@ -255,6 +296,12 @@ async fn no_alerts_and_no_plan_rows_is_never_a_plain_zero() {
         .unwrap_or_else(|| panic!("{csv}"));
     assert!(row.contains(",OpenAlerts,>=0,"), "{row}");
     assert!(row.contains("PARTLY READ"), "{row}");
+
+    *w.arm.state.defender_plans.lock().unwrap() = Vec::new();
+    let (_, csv) = w.page("/reports/executive/export?format=csv").await;
+    let row = csv.lines().find(|l| l.starts_with("Defender,")).unwrap();
+    assert!(row.contains(",OpenAlerts,,"), "{row}");
+    assert!(row.contains("NOT READ") && !row.contains(">=0"), "{row}");
 }
 
 /// An alert whose severity Keyring doesn't know is counted with the

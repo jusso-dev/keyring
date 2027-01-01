@@ -31,9 +31,27 @@ Nothing. Both pages read names and dates only, never values.
 
 5. Select **Download CSV** for a spreadsheet of what is shown.
 
+### Check what the counts cover
+
+A zero means the requested lists answered and no item fell in that group. A count such as `≥3` means Keyring found three and could not check everything. Read the vault names and reasons above the counts. If no requested list answered, the page explains why the counts are unavailable.
+
+For example, if only the keys list failed, the combined totals can be low even if the other two lists were empty. Choose **Type** and **Secrets** to see the confirmed secret counts alone. Choose **Keys** for that vault and there is no count to report.
+
+![Expiry with an unread vault and a second vault missing only its keys.](../images/guides/08-incomplete.png)
+
+The expiry and age downloads keep the same columns. Check **Type** before counting rows. A file with only headings means the selection was checked and there were no matching items.
+
+| Type in CSV | Meaning | Next step |
+| --- | --- | --- |
+| `NOT READ` | The selected vault was missing or none of its requested lists answered. | Read the reason in the Name column. Check permissions or retry as indicated. |
+| `PARTLY READ` | Some lists answered. Their items are included. | Check the named lists before treating a total as final. |
+| `CUT OFF` | More than 100 vaults matched. Only the first 100 by name were selected. | Use the vault filter to check the remaining vaults individually. |
+
+Paging a group on screen does not limit the download.
+
 ### Prepare a 60-day handover
 
-1. Open **Expiry** and **Show every group**. Clear the vault, type and tag filters and select **Apply**. Check the coverage warnings and record any omitted vaults. Review `NOT READ` rows before filtering the CSV.
+1. Open **Expiry** and **Show every group**. Clear the vault, type and tag filters and select **Apply**. Check the coverage warnings and record any omitted vaults. Review all three coverage markers before filtering the CSV.
 2. Download the CSV. Keep **Secret** and **Certificate** in **Type**. Filter **Expires (UTC)** from today through the UTC date 60 days from today, inclusive. Check items dated today for expiry earlier in the day. The **31 to 90 days** group alone includes days 61 to 90 and misses earlier deadlines.
 3. Keep **Vault**, **Name**, **Type**, **Expires (UTC)** and **Owner** together. Blank owners need follow-up. Check each named contact, team alias and group against current team records. A former employee's address can still be present. Record unconfirmed contacts separately from confirmed departures and agree a replacement with the vault owner.
 4. If a contact needs changing, follow [Tags, notes and owners](03-tags-notes-owners.md). Re-export and verify the corrected rows. Reading the report grants no rights to change tags. No directory query or extra directory permission is involved.

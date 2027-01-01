@@ -140,7 +140,7 @@
     <h1>{{ opts.report_title }}</h1>
     {% if !opts.display_client().is_empty() %}<p class="client">{{ opts.display_client() }}</p>{% endif %}
     <p class="cover-meta">
-      <span>{{ crate::text::count(snap.total_vaults, "vault") }}, {% if snap.read_vaults == snap.total_vaults %}read in full{% else %}{{ snap.read_vaults }} read in full{% endif %}</span>
+      <span>{{ crate::text::count(snap.visible_vaults, "vault") }} · {{ snap.read_vaults }} read in full{% if snap.capped || snap.skipped_vaults > 0 %} · {{ snap.coverage() }}{% endif %}</span>
       <span>Made {{ generated_utc }}</span>
     </p>
   </header>

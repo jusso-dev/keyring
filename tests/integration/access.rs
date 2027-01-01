@@ -609,6 +609,8 @@ async fn more_roles_than_keyring_looks_up_are_listed_unread() {
         let said = html.contains("More than 50 different roles are used here.");
         assert_eq!(said, unread > 0);
         assert!(html.contains("Custom 49"));
+        let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+        assert_eq!(csv.contains("CUT OFF,,\"More than 50"), unread > 0);
     }
 }
 
@@ -897,4 +899,14 @@ async fn persian_hindi_and_multipart_emoji_stay_intact_and_dirty_vault_tags_cann
     assert!(edit_html.contains("value=\"squad\""), "{edit_html}");
     assert!(edit_html.contains("value=\"👩‍💻\""), "{edit_html}");
     assert!(edit_html.contains("kept as they are"), "{edit_html}");
+}
+
+#[tokio::test]
+async fn empty_active_roles_do_not_rule_out_unread_eligible_roles() {
+    let w = world(true).await;
+    w.arm.state.authz.lock().unwrap().eligible_status = Some(403);
+    let (_, html) = page(&w, "/v/kv-test/access").await;
+    assert!(html.contains("No matching role assignments in what could be read"));
+    let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+    assert!(csv.contains("PARTLY READ,,Eligible (PIM)"));
 }

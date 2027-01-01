@@ -320,9 +320,39 @@ async fn a_policy_that_cant_be_read_is_unknown_not_a_pass() {
     *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
     let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
     assert_eq!(row_statuses(&html, "kv-test")[8], "Unknown");
-    assert!(issues(&html).contains(
-        "Key rotation: 1 key couldn't be checked: you don't have a Key Vault role or access policy for them. The rest pass"
-    ));
+    let reason =
+        "1 key couldn't be checked: you don't have a Key Vault role or access policy for them";
+    assert!(issues(&html).contains(reason));
+    assert!(issues(&html).contains("0 of 1 checked"));
+    assert!(!html.contains("The rest pass"));
+    let csv = body_text(w.get("/vault-health.csv?vault=kv-test").await).await;
+    let row = csv
+        .lines()
+        .find(|l| l.contains(",Key rotation,Unknown,"))
+        .unwrap();
+    assert!(row.contains(reason) && row.contains("0 of 1 checked"));
+    assert!(!row.contains("The rest pass"));
+}
+
+#[tokio::test]
+async fn a_rotation_warning_keeps_the_other_keys_read_failure() {
+    let w = support::world().await;
+    *w.arm.state.vaults.lock().unwrap() = vec![healthy("kv-test")];
+    seed_content(&w, false);
+    w.kv.state.add_key_with("second", "RSA", |_| {});
+    *w.kv.state.fail_path.lock().unwrap() = Some("/second/rotationpolicy".into());
+    *w.kv.state.fail.lock().unwrap() = Some((403, "Forbidden"));
+    let (_, html) = page(&w, "/vault-health?vault=kv-test").await;
+    assert_eq!(row_statuses(&html, "kv-test")[8], "Warn");
+    assert!(html.contains("1 with incomplete coverage"));
+    let detail = "1 of 2 checked, 1 key couldn't be checked";
+    assert!(issues(&html).contains(detail));
+    let csv = body_text(w.get("/vault-health.csv?vault=kv-test").await).await;
+    let row = csv
+        .lines()
+        .find(|l| l.contains(",Key rotation,Warn,"))
+        .unwrap();
+    assert!(row.contains("PARTLY READ. 1 key") && row.contains(detail));
 }
 
 #[tokio::test]

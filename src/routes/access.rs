@@ -237,6 +237,8 @@ pub(crate) struct Access {
     pub policies: Vec<PolicyRow>,
     /// Smaller things left out, such as eligible assignments.
     pub notes: Vec<String>,
+    /// Role assignments are retained even when the definition lookup hits its limit.
+    pub role_limit_note: Option<String>,
     /// Eligible assignments on single items weren't read.
     pub eligible_on_items_unread: bool,
     /// On the vault's page: how many made on a single item were left out of
@@ -586,7 +588,7 @@ async fn assignments(
     let mut guids = distinct_roles(all().filter(|a| !only_counted(a)));
     let others = distinct_roles(all().filter(|a| only_counted(a)));
     if guids.len() > MAX_ROLES {
-        access.notes.push(format!(
+        access.role_limit_note = Some(format!(
             "More than {MAX_ROLES} different roles are used here. Keyring looked up the first {MAX_ROLES}; assignments of the others are listed as \"Role not read\"."
         ));
         guids.truncate(MAX_ROLES);
@@ -902,9 +904,19 @@ pub(crate) fn to_csv(access: &Access) -> String {
     let not_read = access
         .assignments_unavailable
         .iter()
-        .map(|u| u.message.as_str())
-        .chain(access.notes.iter().map(String::as_str))
-        .map(|note| ("NOT READ", note))
+        .map(|u| ("NOT READ", u.message.as_str()))
+        .chain(
+            access
+                .notes
+                .iter()
+                .map(|note| ("PARTLY READ", note.as_str())),
+        )
+        .chain(
+            access
+                .role_limit_note
+                .as_deref()
+                .map(|why| ("CUT OFF", why)),
+        )
         .chain([("NOTE", NEVER_READ)]);
     for (what, note) in not_read {
         w.raw(what);
@@ -1108,7 +1120,7 @@ mod tests {
         let csv = to_csv(&access);
         assert!(csv.contains("'=cmd()"));
         assert!(csv.contains(",Eligible,The vault,"));
-        assert!(csv.contains("NOT READ"));
+        assert!(csv.contains("PARTLY READ,,Eligible (PIM)"));
         // Nobody can tell of a role that wasn't read, and a "No" there would
         // clear somebody who may well be able to.
         for (unread, can, says) in [
