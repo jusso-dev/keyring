@@ -454,6 +454,7 @@ pub(super) async fn keepalive(
 struct StatusPage {
     shell: Shell,
     delivery: Option<Delivery>,
+    omitted: u64,
     idle: u64,
     maximum: u64,
 }
@@ -483,6 +484,7 @@ pub(super) async fn status(State(state): State<AppState>, shell: Shell) -> Respo
     render(&StatusPage {
         shell,
         delivery,
+        omitted: crate::lock(&state.anonymous_audit).total_omitted,
         idle: state.config.session_idle.as_secs() / 60,
         maximum: state.config.session_max.as_secs() / 60,
     })

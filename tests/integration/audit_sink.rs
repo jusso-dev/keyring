@@ -1358,7 +1358,7 @@ async fn agency_audit_exports_settings_and_refusals_have_no_personal_text() {
             "settings.vault.set",
             "export.csv",
             "export.csv",
-            "request.refused",
+            "session.sign_in_required",
             "request.refused"
         ]
     );
@@ -1480,5 +1480,131 @@ async fn agency_audit_one_event_per_csv_route_and_none_for_head_or_json() {
         assert_eq!(row["Action"], "export.csv", "{route}");
         assert_eq!(row["AuditTarget"], route);
         assert_eq!(row["Outcome"] == "success", download, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn page_denials_do_not_count_as_denied_operations() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, false).await;
+    *w.kv.state.fail.lock().unwrap() = Some((403, "ForbiddenByRbac"));
+    for vault in ["kv-one", "kv-two", "kv-three", "kv-one", "kv-two"] {
+        let path = format!("/v/{vault}/secrets/db-password");
+        assert_eq!(w.get(&path).await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(reveal(&w, &w.cookie, &w.csrf).await, StatusCode::FORBIDDEN);
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    assert_eq!(rows.len(), 6);
+    let rule = include_str!("../../infra/sentinel/rules/denied-probing.kql");
+    let mut actions = Vec::new();
+    for row in rows {
+        assert_eq!(row["ReasonCode"], "ForbiddenByRbac");
+        assert_eq!(row["Outcome"], "denied");
+        assert!(row["Vault"].is_string());
+        let action = row["Action"].as_str().unwrap();
+        if !rule
+            .lines()
+            .any(|line| line == format!("| where Action != \"{action}\""))
+        {
+            actions.push(action.to_owned());
+        }
+    }
+    assert_eq!(actions, ["secret.reveal"]);
+}
+
+#[tokio::test]
+async fn anonymous_refusals_are_bounded_and_signed_in_requests_still_work() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, true).await;
+    w.kv.state.put("db-password", "made-up");
+    for i in 0..90 {
+        let path = if i % 2 == 0 { "/vaults" } else { "/expiry.csv" };
+        assert_eq!(
+            get(&w.app, path, None).await.status(),
+            StatusCode::SEE_OTHER
+        );
+    }
+    let sink = w.state.audit_sink.as_ref().unwrap();
+    assert!(!sink.degraded());
+    assert_eq!(reveal(&w, &w.cookie, "wrong").await, StatusCode::FORBIDDEN);
+    assert_eq!(reveal(&w, &w.cookie, &w.csrf).await, StatusCode::OK);
+    // The origin check runs before require_session. Only a live session
+    // cookie keeps this refusal outside the anonymous budget.
+    for cookie in ["keyring_session=missing", &w.cookie] {
+        let res = w
+            .app
+            .clone()
+            .oneshot(
+                Request::post("/vaults/select")
+                    .header("cookie", cookie)
+                    .header("origin", "https://other.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    sink.shutdown().await;
+    let rows = ingest.state.rows();
+    assert_eq!(rows.len(), 63);
+    assert!(rows[..60].iter().all(|r| r["ReasonCode"] == "no_session"));
+    assert_eq!(rows[60]["ReasonCode"], "csrf");
+    assert_eq!(rows[61]["Outcome"], "success");
+    assert_eq!(rows[62]["ReasonCode"], "cross_site");
+    assert!(
+        w.page("/status")
+            .await
+            .1
+            .contains("Anonymous events omitted since start</dt><dd>31")
+    );
+}
+
+#[tokio::test]
+async fn sign_in_links_are_separate_from_refused_form_posts() {
+    let ingest = ingestion::start().await;
+    let identity = support::start_identity().await;
+    let w = sink_world(&ingest, &identity, false).await;
+    for req in [
+        Request::get("/vaults"),
+        Request::head("/expiry"),
+        Request::post("/vaults/select"),
+    ] {
+        let res = w
+            .app
+            .clone()
+            .oneshot(
+                req.header("origin", "http://localhost:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    }
+    w.state.audit_sink.as_ref().unwrap().shutdown().await;
+    let rows = ingest.state.rows();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["ReasonCode"] == "no_session"));
+    assert_eq!(rows[0]["Action"], "session.sign_in_required");
+    assert_eq!(rows[1]["Action"], rows[0]["Action"]);
+    assert_eq!(rows[2]["Action"], "request.refused");
+    let workbook: Value =
+        serde_json::from_str(include_str!("../../infra/sentinel/workbook.json")).unwrap();
+    let panel = workbook["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "denied-refused")
+        .unwrap();
+    for query in [
+        panel["content"]["query"].as_str().unwrap(),
+        include_str!("../../infra/sentinel/hunting/refused-and-denied.kql"),
+    ] {
+        assert!(query.contains("| where Action != \"session.sign_in_required\""));
+        assert!(!query.contains("no_session"));
     }
 }

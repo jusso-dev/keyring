@@ -1831,7 +1831,7 @@ mod health {
     }
 
     #[tokio::test]
-    async fn email_events_never_count_towards_a_burst() {
+    async fn email_events_and_sign_in_redirects_never_count_towards_a_burst() {
         let r = rig().await;
         let clock = Arc::new(ManualClock::new(t0()));
         let w = watch(&r, &clock, None, |s| s.burst_threshold = 1);
@@ -1839,6 +1839,7 @@ mod health {
             Action::NotifyFailed,
             Action::NotifySent,
             Action::NotifyWebhook,
+            Action::SessionSignInRequired,
         ] {
             for _ in 0..10 {
                 let mut ev = AuditEvent::new(action, Outcome::Refused);

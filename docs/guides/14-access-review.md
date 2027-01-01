@@ -64,7 +64,7 @@ Not yet confirmed on a real tenant: the 90-day query on a busy vault, certificat
 
 ## What is recorded
 
-Normal page views write no audit event. Downloading the review CSV writes `export.csv`. Key Vault and Log Analytics may log the reads made as you.
+Normal page views write no audit event unless the request is refused or denied. Downloading the review CSV writes `export.csv`. Key Vault and Log Analytics may log the reads made as you.
 
 ## Troubleshooting
 

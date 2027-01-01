@@ -111,7 +111,11 @@ pub async fn require_session(
     if !is_get || id.is_some() || req.uri().path() != "/" {
         // A first visit to the home page is the normal way to sign in.
         // Otherwise a protected route refused this request before dispatch.
-        crate::audit::set_action(crate::audit::Action::RequestRefused);
+        crate::audit::set_action(if is_get {
+            crate::audit::Action::SessionSignInRequired
+        } else {
+            crate::audit::Action::RequestRefused
+        });
         crate::audit::refuse(crate::audit::Refusal::NoSession);
     }
     let return_to = if is_get {

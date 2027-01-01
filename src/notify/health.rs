@@ -18,7 +18,8 @@
 //!
 //! Refusals are counted in memory as events are recorded, through
 //! [`crate::audit::Observe`], so they are counted with the audit sink off.
-//! Only `refused` and `denied` outcomes count; `notify.*` events never do.
+//! Only recorded `refused` and `denied` outcomes count. Sign-in redirects
+//! and `notify.*` events are excluded.
 //! The map of people and IPs is bounded: when full, new keys aren't
 //! tracked and a `warn` line says so, so made-up IPs or names can't grow
 //! memory or send a flood of email. Burst emails are also capped at
@@ -753,7 +754,10 @@ impl Observe for HealthWatch {
         if !matches!(ev.outcome, Outcome::Refused | Outcome::Denied)
             || matches!(
                 ev.action,
-                Action::NotifySent | Action::NotifyFailed | Action::NotifyWebhook
+                Action::SessionSignInRequired
+                    | Action::NotifySent
+                    | Action::NotifyFailed
+                    | Action::NotifyWebhook
             )
         {
             return;

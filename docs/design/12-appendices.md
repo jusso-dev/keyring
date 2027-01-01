@@ -78,8 +78,8 @@ From `Action::ALL` and `Refusal::ALL` in `src/audit/mod.rs`. `tests/integration/
 | Keys | `key.create`, `key.rotate`, `key.rotation_policy.set`, `key.enabled.set`, `key.update`, `key.delete`, `key.recover`, `key.purge`, `key.bulk_update` |
 | PIM and access | `role.activate`, `role.deactivate`, `access.request` (a person asked the vault's owners for a role; one per request whatever the outcome) |
 | Sharing | `share.grant` (a refusal is `share.grant` with outcome `refused`), `share.revoke` |
-| Sessions | `session.sign_in`, `session.sign_in_failed`, `session.sign_out`, `session.expired` |
-| Requests | `request.refused` (no more specific action), `export.csv` (server CSV download) |
+| Sessions | `session.sign_in`, `session.sign_in_failed`, `session.sign_in_required`, `session.sign_out`, `session.expired` |
+| Requests | `request.refused` (no more specific action, `denied` by Azure or `refused` by Keyring), `export.csv` (server CSV download) |
 | Settings | `settings.vault.set` (vault selection), `settings.applied` (startup policy snapshot) |
 | Email | `notify.sent`, `notify.failed`, `notify.webhook` |
 :::
@@ -95,7 +95,7 @@ Outcomes: `success`, `denied` (Azure said 401 or 403, PIM turned a role request 
 | `purge_disabled` | `KEYRING_ALLOW_PURGE` is off |
 | `managed_item` | The item belongs to a certificate |
 | `tag_limit` | A change would pass Key Vault's 15 tags |
-| `no_session` | A form post with no live session |
+| `no_session` | No live session. A GET or HEAD redirects to sign-in. A form post cannot proceed |
 | `invalid_request` | A bad name, field or form, or one too large. Also a form that was sent already, and a change left undone because somebody changed the item after the page was shown |
 | `stale_sign_in` | The sign-in reply didn't match one Keyring started |
 | `id_token_rejected` | Entra's ID token failed Keyring's checks |

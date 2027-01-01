@@ -89,7 +89,7 @@ Who gets Keyring's expiry email is set by whoever runs Keyring, for each vault's
 
 ## What is recorded
 
-Downloading either CSV writes `export.csv`. Viewing either page normally writes no event. Each expiry email Keyring sends writes `notify.sent` or `notify.failed`, and each delivery from Event Grid writes `notify.webhook`.
+Downloading either CSV writes `export.csv`. Viewing either page normally writes no event unless the request is refused or denied. Each expiry email Keyring sends writes `notify.sent` or `notify.failed`, and each delivery from Event Grid writes `notify.webhook`.
 
 ## Troubleshooting
 

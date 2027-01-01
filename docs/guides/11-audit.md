@@ -104,7 +104,7 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
 ## What is recorded
 
-Downloading an audit CSV writes `export.csv`. An ordinary page view writes no event. The download event records the report type and outcome, without the query or file contents.
+Downloading an audit CSV writes `export.csv`. An ordinary page view writes no event unless the request is refused or denied. The download event records the report type and outcome, without the query or file contents.
 
 ## Troubleshooting
 

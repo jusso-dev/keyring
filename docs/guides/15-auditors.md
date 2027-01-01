@@ -81,7 +81,7 @@ Keyring writes an audit event for every reveal, private key download, create, ch
 
 ## What is recorded
 
-Downloading audit CSVs writes `export.csv`. Ordinary page views write no audit event. Check **Status** before relying on a report. Reduced audit records cannot support per-person or per-vault comparisons. Key Vault's log doesn't show your Log Analytics queries. Those are only in the workspace's own query log.
+Downloading audit CSVs writes `export.csv`. Ordinary page views write no audit event unless the request is refused or denied. Check **Status** before relying on a report. Reduced audit records cannot support per-person or per-vault comparisons. Key Vault's log doesn't show your Log Analytics queries. Those are only in the workspace's own query log.
 
 ## Troubleshooting
 

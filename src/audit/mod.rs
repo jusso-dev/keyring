@@ -13,7 +13,8 @@
 //! draft that the route, the guards (form token, origin, typed name, purge
 //! off, managed item) and the Azure client add to. When the request
 //! finishes, the layer writes exactly one event if the request was for an
-//! audited action. Session expiry happens outside a request and calls
+//! audited action, subject to the anonymous failure limit. Session expiry
+//! happens outside a request and calls
 //! [`record`] directly.
 //!
 //! The field names are fixed by [`SCHEMA_VERSION`]. Renaming or removing
@@ -29,7 +30,7 @@ pub mod sink;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::lock;
 
@@ -140,6 +141,7 @@ define_actions! {
     ShareRevoke => ("share.revoke", "Revoke share"),
     SessionSignIn => ("session.sign_in", "Sign in"),
     SessionSignInFailed => ("session.sign_in_failed", "Sign in (refused)"),
+    SessionSignInRequired => ("session.sign_in_required", "Sign-in required"),
     SessionSignOut => ("session.sign_out", "Sign out"),
     SessionExpired => ("session.expired", "Session timeout"),
     RequestRefused => ("request.refused", "Request refused"),
@@ -197,6 +199,7 @@ impl Action {
             | Self::ShareRevoke
             | Self::SessionSignIn
             | Self::SessionSignInFailed
+            | Self::SessionSignInRequired
             | Self::SessionSignOut
             | Self::SessionExpired
             | Self::ExportCsv
@@ -622,10 +625,51 @@ fn record_with(
 // The per-request draft
 // ---------------------------------------------------------------------
 
+/// One fixed window per process, shared by all unverified callers. A
+/// separate counter keeps deliberate omissions distinct from delivery loss.
+#[derive(Debug, Default)]
+pub(crate) struct AnonymousBudget {
+    start: Option<Instant>,
+    recorded: u32,
+    omitted: u64,
+    pub(crate) total_omitted: u64,
+}
+
+impl AnonymousBudget {
+    fn report(&mut self) {
+        let omitted = std::mem::take(&mut self.omitted);
+        if omitted > 0 {
+            tracing::warn!(omitted, "anonymous audit events over the per-minute limit");
+        }
+    }
+
+    fn admit(&mut self, now: Instant) -> bool {
+        if now.duration_since(*self.start.get_or_insert(now)) >= Duration::from_secs(60) {
+            self.report();
+            self.start = Some(now);
+            self.recorded = 0;
+        }
+        if self.recorded >= 60 {
+            self.omitted = self.omitted.saturating_add(1);
+            self.total_omitted = self.total_omitted.saturating_add(1);
+            return false;
+        }
+        self.recorded += 1;
+        true
+    }
+}
+
+impl Drop for AnonymousBudget {
+    fn drop(&mut self) {
+        self.report();
+    }
+}
+
 /// Shared request identity carried from a request's [`Draft`] into each
 /// per-item event in [`ItemEvents`].
 #[derive(Debug, Clone, Default)]
 struct DraftContext {
+    anonymous: Option<Arc<Mutex<AnonymousBudget>>>,
     actor_oid: Option<String>,
     actor_tid: Option<String>,
     actor_upn: Option<String>,
@@ -694,6 +738,21 @@ tokio::task_local! {
 /// Change the draft, if this is inside a request.
 fn note(f: impl FnOnce(&mut Draft)) {
     let _ = CTX.try_with(|d| f(&mut lock(d)));
+}
+
+/// Origin checks precede session middleware. A verified cookie exempts
+/// this refusal from the anonymous limit without blaming its owner for a
+/// cross-site request or extending the session.
+pub(crate) fn cross_site(state: &AppState, headers: &HeaderMap) {
+    let name = state.cookies.name(crate::auth::SESSION_COOKIE);
+    if crate::auth::cookies::get(headers, &name)
+        .and_then(|id| state.sessions.get(id))
+        .is_some()
+    {
+        note(|d| d.ctx.anonymous = None);
+    }
+    set_action(Action::RequestRefused);
+    refuse(Refusal::CrossSite);
 }
 
 /// Say what this request does. Set by the router for audited routes, and
@@ -1212,6 +1271,7 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
         action: csv.then_some(Action::ExportCsv),
         ctx: DraftContext {
             route,
+            anonymous: Some(state.anonymous_audit.clone()),
             client_ip: client_ip(req.headers(), peer, state.config.trusted_proxy_hops)
                 .map(|ip| ip.to_string()),
             user_agent: user_agent(req.headers()),
@@ -1350,6 +1410,17 @@ fn finish(d: Draft, status: axum::http::StatusCode) -> Option<AuditEvent> {
             Some(Refusal::InvalidRequest.as_str().into()),
         ),
     };
+    // Applies before either output and on cancellation. Event Grid uses its
+    // own independent budget. A submitted cookie alone proves nothing.
+    if outcome != Outcome::Success
+        && action != Action::NotifyWebhook
+        && d.ctx.session_ref.is_none()
+        && d.ctx.actor_oid.is_none()
+        && let Some(budget) = &d.ctx.anonymous
+        && !lock(budget).admit(Instant::now())
+    {
+        return None;
+    }
     let mut ev = AuditEvent::new(action, outcome);
     ev.reason_code = reason_code;
     ev.actor_oid = d.ctx.actor_oid;
@@ -1484,6 +1555,21 @@ mod tests {
     use axum::http::{HeaderValue, StatusCode};
 
     use super::*;
+
+    #[test]
+    fn anonymous_audit_window_reopens_without_forgetting_omissions() {
+        let mut budget = AnonymousBudget::default();
+        let now = Instant::now();
+        for minute in 0..3 {
+            let start = now + Duration::from_secs(60 * minute);
+            for _ in 0..60 {
+                assert!(budget.admit(start));
+            }
+            assert!(!budget.admit(start + Duration::from_millis(59_999)));
+            assert_eq!(budget.total_omitted, minute + 1);
+            assert_eq!(budget.omitted, 1);
+        }
+    }
 
     /// Outside a request there is no change it could be about.
     /// The page shows `invalid_grant (AADSTS53003)`. The log keeps the part

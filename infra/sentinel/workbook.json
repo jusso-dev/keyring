@@ -104,7 +104,7 @@
       "name": "denied-refused",
       "content": {
         "version": "KqlItem/1.0",
-        "query": "KeyringAudit_CL\n| where Outcome in (\"denied\", \"refused\")\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Count = count(), LastTime = max(TimeGenerated), Addresses = make_set(ClientIp, 5) by Outcome, ReasonCode, Action, ActorUpn\n| order by Count desc",
+        "query": "KeyringAudit_CL\n| where Action != \"session.sign_in_required\"\n| where Outcome in (\"denied\", \"refused\")\n| summarize take_any(*) by EventId, TimeGenerated\n| summarize Count = count(), LastTime = max(TimeGenerated), Addresses = make_set(ClientIp, 5) by Outcome, ReasonCode, Action, ActorUpn\n| order by Count desc",
         "size": 0,
         "title": "Denied by Azure and refused by Keyring",
         "timeContextFromParameter": "TimeRange",

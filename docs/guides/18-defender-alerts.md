@@ -13,7 +13,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 ## Before you start
 
 - Defender for Key Vault is a plan in Microsoft Defender for Cloud. It only raises alerts on subscriptions where whoever looks after Defender for Cloud has turned the Key Vault plan on.
-- Keyring reads the plan and the alerts from Azure Resource Graph, as you. It changes nothing and writes no audit event.
+- Keyring reads the plan and the alerts from Azure Resource Graph, as you. Viewing the page writes no audit event unless the request is refused or denied.
 
 ## Steps
 
@@ -61,7 +61,7 @@ This walkthrough shows how to see what Microsoft Defender for Key Vault has noti
 
 ## What is recorded
 
-Downloading the alerts CSV writes `export.csv`. An ordinary page view writes no event.
+Downloading the alerts CSV writes `export.csv`. An ordinary page view writes no event unless the request is refused or denied.
 
 ## Troubleshooting
 

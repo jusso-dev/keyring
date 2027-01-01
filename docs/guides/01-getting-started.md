@@ -117,7 +117,7 @@ Everyone who uses Keyring.
 
 ## What is recorded
 
-Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you lock or sign out and `session.expired` when a session runs out, or makes way for a newer one. Choosing a vault writes `settings.vault.set`. Browsing and searching normally write no audit event.
+Keyring writes `session.sign_in` when you sign in, `session.sign_in_failed` when a sign-in fails, `session.sign_out` when you lock or sign out and `session.expired` when a session runs out, or makes way for a newer one. Choosing a vault writes `settings.vault.set`. Browsing and searching write no audit event unless the request is refused or denied. A protected link that redirects you to sign in can write `session.sign_in_required`.
 
 ## Troubleshooting
 

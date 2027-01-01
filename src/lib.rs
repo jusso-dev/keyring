@@ -85,6 +85,7 @@ pub struct AppState {
     pub stopping: serve::Stopping,
     /// Sends Keyring's own audit events to Log Analytics, when set.
     pub audit_sink: Option<Arc<AuditSink>>,
+    pub(crate) anonymous_audit: Arc<Mutex<audit::AnonymousBudget>>,
     /// Sends email through Azure Communication Services, when set.
     pub notifier: Option<Arc<Notifier>>,
     /// The Event Grid webhook's state, when email is on with `expiry`.
@@ -249,6 +250,7 @@ impl AppState {
             activity,
             notifier,
             audit_sink,
+            anonymous_audit: Default::default(),
             sessions,
             oidc: Arc::new(oidc),
             azure,

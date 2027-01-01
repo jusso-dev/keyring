@@ -72,7 +72,7 @@ For JSON schema version 1, check coverage before using a zero.
 
 ## What is recorded
 
-Downloading a CSV writes `export.csv`. Normal views and successful HTML and JSON downloads write no audit event. Key Vault may log the lists read as you.
+Downloading a CSV writes `export.csv`. Page views and HTML and JSON downloads write no audit event unless the request is refused or denied. Key Vault may log the lists read as you.
 
 The report names your vaults and says what is wrong with them. Send it as you would any other security report.
 

@@ -24,10 +24,9 @@ query: |
   let probingVaults = 3;
   let probingDenied = 5;
   // One person denied by Key Vault in several vaults: probing for access.
-  // Counts what Keyring records: reads of a value, downloads, changes and shares.
-  // A page that lists a vault or shows an item writes no event, so somebody only
-  // opening vaults they have no role on isn't seen here. Key Vault logs those
-  // refusals itself (HTTP 403): infra/alerts/access.bicep alerts on them.
+  // Count operations, including reads of a value, downloads, changes and shares.
+  // Exclude request.refused so denied page views alone cannot raise an alert.
+  // Key Vault also records HTTP 403 responses in its own log.
   // Only refusals for want of a role or an access policy, by Key Vault or, for a
   // share, by Azure Resource Manager: a vault's firewall, a disabled item or a
   // sign-in policy says nothing of the person.
@@ -41,6 +40,7 @@ query: |
   // Set by main.bicep: window, delay, step, probingVaults, probingDenied
   KeyringAudit_CL
   | where TimeGenerated > ago(window + delay + step)
+  | where Action != "request.refused"
   | where Outcome == "denied" and isnotempty(Vault)
   | where ReasonCode in ("ForbiddenByRbac", "ForbiddenByPolicy", "AccessDenied", "Forbidden", "AuthorizationFailed", "InsufficientPermissions")
   | summarize Denied = dcount(EventId), VaultCount = dcount(tolower(Vault)), Vaults = make_set(tolower(Vault), 20),
@@ -74,5 +74,5 @@ incidentConfiguration:
     matchingMethod: Selected
     groupByEntities:
       - Account
-version: 1.1.0
+version: 1.1.1
 kind: Scheduled
