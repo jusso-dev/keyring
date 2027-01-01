@@ -1012,3 +1012,35 @@ async fn omitted_rows_are_partial_but_an_empty_array_is_a_quiet_workspace() {
         assert!(!html.contains("No refused requests in this time range"));
     }
 }
+
+#[tokio::test]
+async fn complete_idle_or_late_logs_do_not_imply_a_failed_query() {
+    for silent in [true, false] {
+        let w = support::world().await;
+        setup(&w);
+        w.arm.state.vaults.lock().unwrap().truncate(2);
+        {
+            let mut events = w.arm.state.workspace_events.lock().unwrap();
+            events[0]
+                .1
+                .retain(|e| !silent || !e.vault_id.ends_with("/kv-b"));
+            for event in &mut events[0].1 {
+                let days = if event.vault_id.ends_with("/kv-b") {
+                    2
+                } else {
+                    7
+                };
+                event.time = keyring::dates::rfc3339(support::now_unix() - days * 86400 + 300);
+            }
+        }
+        let (_, html) = w.page("/audit?report=person&person=absent&range=7d").await;
+        assert!(html.contains("2 vaults in scope, 2 complete, 0 partial, 0 not read."));
+        assert!(html.contains(if silent {
+            "no event of any kind from"
+        } else {
+            "Their first are from later"
+        }));
+        assert!(!html.contains("Some logs are incomplete or unavailable"));
+        assert!(html.contains("No matching events in the logs read."));
+    }
+}

@@ -49,8 +49,10 @@ async fn more_alerts_than_are_read_are_said_to_be_missing() {
     *w.arm.state.defender_alerts.lock().unwrap() = all;
     let (_, html) = w.page("/defender").await;
     let says = format!("Only the first {most} alerts were read, open ones first");
-    assert!(html.contains(&says), "{}", &html[..4000]);
+    assert!(!html.contains(&says));
     let csv = body_text(w.get("/defender.csv").await).await;
+    assert!(!csv.contains(",,CUT OFF,"));
+    let csv = body_text(w.get("/defender.csv?status=all").await).await;
     assert!(csv.contains(",,CUT OFF,") && csv.contains(&says));
     let (_, html) = w.page("/defender?status=all&severity=low").await;
     assert!(html.contains("No matches among the alerts read."));

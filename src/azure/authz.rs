@@ -417,7 +417,12 @@ async fn eligible(
     let url = format!(
         "{management_url}{scope}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version={PIM_API}{filter}"
     );
-    let rows: Vec<Wrapped<AssignmentProps>> = list_all(azure, session, management_url, url).await?;
+    // Both atScope() and the unfiltered query have the same PIM requirement.
+    let rows: Vec<Wrapped<AssignmentProps>> =
+        match list_all(azure, session, management_url, url).await {
+            Err(e) if super::share::no_licence(&e) => return Ok(Vec::new()),
+            result => result?,
+        };
     Ok(rows.into_iter().map(|w| w.properties.into()).collect())
 }
 

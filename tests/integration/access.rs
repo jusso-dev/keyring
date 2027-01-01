@@ -367,6 +367,22 @@ async fn a_tenant_without_pim_still_shows_active_assignments() {
         let mut m = w.arm.state.authz.lock().unwrap();
         m.assignments = vec![a(VAULT, SECRETS_USER, ALICE, "User")];
         m.eligible_status = Some(400);
+        m.eligible_code = Some("AadPremiumLicenseRequired");
+    }
+    let (_, html) = page(&w, "/v/kv-test/access").await;
+    assert!(row(&html, ALICE).contains("Key Vault Secrets User"));
+    assert!(!html.contains("Eligible (PIM)"));
+    let csv = support::body_text(w.get("/v/kv-test/access.csv").await).await;
+    assert!(!csv.contains("PARTLY READ"));
+}
+
+#[tokio::test]
+async fn an_unrelated_bad_request_does_not_rule_out_eligible_assignments() {
+    let w = world(true).await;
+    {
+        let mut m = w.arm.state.authz.lock().unwrap();
+        m.assignments = vec![a(VAULT, SECRETS_USER, ALICE, "User")];
+        m.eligible_status = Some(400);
     }
     let (_, html) = page(&w, "/v/kv-test/access").await;
     assert!(row(&html, ALICE).contains("Key Vault Secrets User"));

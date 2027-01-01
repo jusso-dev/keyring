@@ -669,14 +669,6 @@ impl AcrossPage {
     fn late_vaults(&self) -> String {
         first_few(self.late.iter().map(|(v, day)| format!("{v} ({day})")))
     }
-
-    /// Some of what the person can see isn't in the report.
-    fn left_out(&self) -> bool {
-        self.vaults.partial > 0
-            || self.vaults.unread > 0
-            || !self.silent.is_empty()
-            || !self.late.is_empty()
-    }
 }
 
 fn first_few(all: impl ExactSizeIterator<Item = String>) -> String {

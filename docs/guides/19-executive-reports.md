@@ -55,7 +55,7 @@ The report reads as you. With fewer roles it is still made, and says what it cou
 | Defender's alerts couldn't be read for any vault | “Not read” and a blank CSV count. If some vaults answered, the count is a lower bound and the report says how many were missed |
 | Defender reached its alert limit | The lower bound applies across all visible subscriptions. A filtered report leaves its own CSV count blank |
 | A control couldn't be read | The score excludes that control. A high score with incomplete coverage says “Strong where read” |
-| More than 100 vaults match **Vaults** | Only the first 100 by name are included. The report shows how many were left out. The CSV marks the summary `CUT OFF` and adds a `NOT READ` row |
+| More than 100 vaults match **Vaults** | Only the first 100 by name are included. The report shows how many were left out. The CSV marks the summary `CUT OFF` and adds a `Vault` row whose detail starts with `CUT OFF` |
 
 ![Executive report with unread and partially read vaults shown beside the counts.](../images/guides/19-incomplete.png)
 

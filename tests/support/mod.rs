@@ -877,7 +877,8 @@ pub(crate) struct AuthzMock {
     pub assignments_forbidden: bool,
     /// The same, only at a scope with this in it.
     pub assignments_forbidden_at: Option<&'static str>,
-    /// Answer this status to eligibility, as a tenant without PIM might.
+    /// Error code and status for the eligibility endpoints.
+    pub eligible_code: Option<&'static str>,
     pub eligible_status: Option<u16>,
     /// Only the list of what is given below the vault fails.
     pub eligible_below_status: Option<u16>,
@@ -1497,7 +1498,7 @@ async fn authz_answer(s: &ArmState, path: &str, query: &str, bearer: String) -> 
         {
             return Some(json_response(
                 StatusCode::from_u16(status).unwrap(),
-                json!({"error": {"code": "AuthorizationFailed", "message": "x"}}),
+                json!({"error": {"code": m.eligible_code.unwrap_or("AuthorizationFailed"), "message": "x"}}),
             ));
         }
         let below = format!("{}/", path.trim_end_matches(ELIGIBLE)).to_ascii_lowercase();

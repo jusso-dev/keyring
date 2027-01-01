@@ -239,6 +239,8 @@ pub(crate) struct Access {
     pub notes: Vec<String>,
     /// Role assignments are retained even when the definition lookup hits its limit.
     pub role_limit_note: Option<String>,
+    /// Eligible assignments at or above the requested scope weren't read.
+    pub eligible_unread: bool,
     /// Eligible assignments on single items weren't read.
     pub eligible_on_items_unread: bool,
     /// On the vault's page: how many made on a single item were left out of
@@ -515,8 +517,8 @@ async fn assignments(
             return;
         }
     };
-    access.eligible_on_items_unread =
-        matches!(&eligible_on_items, Some(Err(e)) if !crate::azure::share::no_licence(e));
+    access.eligible_unread = eligible.is_err();
+    access.eligible_on_items_unread = matches!(&eligible_on_items, Some(Err(_)));
     let eligible = match eligible {
         Ok(e) => e,
         Err(AzureError::Status { status: 403, .. }) => {
@@ -551,7 +553,7 @@ async fn assignments(
             eligible.extend(list.into_iter().filter(on_item));
         }
         // Said already when the other list failed too.
-        Some(Err(_)) if access.notes.iter().any(|n| n.starts_with(NOT_ELIGIBLE)) => {}
+        Some(Err(_)) if access.eligible_unread => {}
         Some(Err(e)) => {
             tracing::info!(error = %e, "couldn't read eligible role assignments on items");
             access.notes.push(format!(

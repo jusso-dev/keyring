@@ -35,6 +35,20 @@ A `vX.Y.Z` tag starts `.github/workflows/release.yml`. Check the [workflow resul
 ### Upgrading from 1.0.0
 Keep the current parameter file and its matching template with the old image digest. Follow the [upgrade and rollback procedure](docs/admin/admin-sops.md#12-upgrade-and-roll-back-keyring). Tell users to finish previews, then sign in again after the restart. Existing bookmarks still work at the same base URL. Home now emphasises the security score and **Filter** holds the extra search options.
 
+**Upgrade CSV importers before using the new exports.** A script that checks only for `NOT READ` can accept a truncated file as complete. Parse the CSV fields, including the final coverage rows and report detail. Keep the original checks for unavailable sources. Treat a blank count as unknown and a value starting with `>=` as a lower bound. Check these changes against the previous export format.
+
+| Export | Previous representation | Current representation |
+| --- | --- | --- |
+| Expiry (`/expiry.csv`) and age (`/expiry/age.csv`) | `NOT READ` for a failed list or the vault limit | `PARTLY READ` for missing lists alongside successful reads, `NOT READ` if none of the requested lists answered, `CUT OFF` for the limit |
+| Vault health (`/vault-health.csv`) | `NOT READ` for the vault limit or a missing vault | `CUT OFF` for the limit, `NOT READ` for a missing vault. A warning based on incomplete checks has `PARTLY READ` in its detail |
+| Environments (`/environments.csv`) | `NOT READ` for failures and omitted vaults | `CUT OFF` beyond eight vaults, `NOT READ` for failed or invisible vaults. Check the new `Coverage` row for `PARTLY READ`, `NOT READ` or `EMPTY` |
+| Vault access (`access.csv`) | `NOT READ` for missing details and lookup limits | `PARTLY READ` for missing details, `CUT OFF` for the role lookup limit, `NOT READ` for unavailable sources |
+| Access review (`access/review.csv`) | `NOT READ` for all gap notes | `NOT READ` for unavailable sources, `PARTIAL` for incomplete answers, `CUT OFF` for limits, `NO EVENTS` for silent logs and `FIRST EVENT` for a late start. Check `Who has access` for unread eligibility even when roles are listed |
+| Vault audit and across-vault audit (both `audit.csv`) | `NOT READ` for row, paging or vault limits | `CUT OFF` for those limits. Keep handling `NOT READ`, `PARTIAL`, `NO EVENTS` and `FIRST EVENT` |
+| Keyring activity (`audit/keyring.csv`) | `NOT READ` for row or paging limits, `FIRST EVENT` even for a silent log | `CUT OFF` for limits, `NO EVENTS` for a silent log, `FIRST EVENT` for a late start |
+| Defender (`/defender.csv`) | `NOT READ` for a query failure or alert limit | `NOT READ` for a failure or invisible vault filter, `CUT OFF` when the limit can affect the chosen status filter |
+| Executive report (`*-executive-report.csv`) | `NOT READ` for omitted vaults and missing lists. Defender `OpenAlerts` could show `>=0` with no coverage | `CUT OFF` for limits, `PARTLY READ` for partial coverage and `NOT READ` for unavailable data. Unread counts are blank. At the open alert limit, only the all-vault report gives a numeric lower bound |
+
 Three new settings affect upgrades. Leave `KEYRING_WRITE_LOCK_ACCOUNT` unset for a single copy unless you need shared claims. Set it before adding a second copy. `KEYRING_MANAGED_IDENTITY_MODE` defaults to `platform` on App Service and Container Apps. Use `imds` with a managed identity on an Azure VM. `KEYRING_EXPIRY_WARN_DAYS` defaults to 30 (1–365). It changes warning thresholds, while the dated buckets on Expiry stay fixed.
 
 Do these as you deploy the new image. Each is explained under the headings below.

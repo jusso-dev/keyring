@@ -46,6 +46,10 @@ impl DefenderFilter {
         !self.vault.is_empty() || !self.severity.is_empty()
     }
 
+    fn closed_alerts_missing(&self, defender: &Defender) -> bool {
+        self.all_statuses() && defender.closed_capped()
+    }
+
     fn all_statuses(&self) -> bool {
         self.status == "all"
     }
@@ -235,10 +239,10 @@ pub(super) async fn page(
         rows,
         vault_names,
         severities: Severity::ALL,
+        capped: filter.closed_alerts_missing(&loaded.defender),
         filter,
         alert_days: ALERT_DAYS,
         max_alerts: MAX_ALERTS,
-        capped: loaded.defender.closed_capped(),
         open_capped: loaded.defender.too_many(),
         any_alerts: loaded
             .defender
@@ -267,30 +271,24 @@ pub(super) async fn csv(
             .into());
         }
     };
-    let mut body =
-        match &loaded.defender.alerts {
-            Ok(list) => {
-                let picked: Vec<Alert> =
-                    list.iter().filter(|a| filter.matches(a)).cloned().collect();
-                let mut out = to_csv(&picked, &loaded.sub_names);
-                if loaded.defender.closed_capped() {
-                    let missing = if filter.all_statuses() {
-                        "More closed alerts may match."
-                    } else {
-                        "Closed alerts may be missing."
-                    };
-                    out.push_str(&note_row("CUT OFF", &format!(
-                    "Only the first {MAX_ALERTS} alerts were read, open ones first. {missing}"
-                )));
-                }
-                out
+    let mut body = match &loaded.defender.alerts {
+        Ok(list) => {
+            let picked: Vec<Alert> = list.iter().filter(|a| filter.matches(a)).cloned().collect();
+            let mut out = to_csv(&picked, &loaded.sub_names);
+            if filter.closed_alerts_missing(&loaded.defender) {
+                let why = format!(
+                    "Only the first {MAX_ALERTS} alerts were read, open ones first. More closed alerts may match."
+                );
+                out.push_str(&note_row("CUT OFF", &why));
             }
-            // The export says what it leaves out, so it can't pass for "no alerts".
-            Err(why) if loaded.defender.too_many() => {
-                to_csv(&[], &loaded.sub_names) + &note_row("CUT OFF", why)
-            }
-            Err(why) => to_csv(&[], &loaded.sub_names) + &not_read_row(why),
-        };
+            out
+        }
+        // The export says what it leaves out, so it can't pass for "no alerts".
+        Err(why) if loaded.defender.too_many() => {
+            to_csv(&[], &loaded.sub_names) + &note_row("CUT OFF", why)
+        }
+        Err(why) => to_csv(&[], &loaded.sub_names) + &not_read_row(why),
+    };
     if filter.unknown_vault(&loaded.vaults) {
         body.push_str(&not_read_row(&format!(
             "Vault filter {} is not in the list of vaults you can see. Historical alerts may still name it.",

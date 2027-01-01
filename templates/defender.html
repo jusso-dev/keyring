@@ -53,7 +53,7 @@
   {% endif %}
   {% else %}
   {% if !open_unknown() %}<p>{% if open.total() == 0 %}No open alerts{% else %}{% if plans_unknown > 0 %}At least {% endif %}{{ crate::text::count(open.total(), "open alert") }}: {{ open.breakdown() }}{% endif %}{% if plans_unknown > 0 %}, on the subscriptions Keyring could read{% endif %}{% if filter.narrows() %}, before the filters above{% endif %}.</p>{% endif %}
-  {% if capped %}<p class="notice notice-warn">Only the first {{ max_alerts }} alerts were read, open ones first.{% if filter.all_statuses() %} More closed alerts may match.{% else %} Closed alerts may be missing.{% endif %}</p>{% endif %}
+  {% if capped %}<p class="notice notice-warn">Only the first {{ max_alerts }} alerts were read, open ones first. More closed alerts may match.</p>{% endif %}
   {% if plans_unknown > 0 %}<p class="notice notice-warn">Keyring couldn't read Defender's plan for {{ plans_unknown }} subscription{% if plans_unknown != 1 %}s{% endif %}, so any alerts there may be missing from this list.{% if plans_error.is_none() %} That happens without Security Reader on it, or before Defender for Cloud has been set up there.{% endif %}</p>{% endif %}
   {% if rows.is_empty() %}
   <div class="empty-state"><p>{% if open_unknown() && !any_alerts %}No alerts were read.{% elif capped || unknown_vault || plans_unknown > 0 %}No matches among the alerts read.{% else %}No alerts match. Defender only raises alerts on subscriptions where its Key Vault plan is on.{% endif %}</p></div>

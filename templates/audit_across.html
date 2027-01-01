@@ -79,8 +79,12 @@
   {{ nothing_read() }}
 {% elif heard_nothing() %}
   The log Keyring read has no event of any kind from {% if vaults.complete == 1 %}this vault{% else %}any of these vaults{% endif %} in this time range, so this report can't say what happened. {{ silent_note() }}
-{% elif left_out() %}
+{% elif vaults.partial > 0 || vaults.unread > 0 %}
   The available results contain no matching events. Some logs are incomplete or unavailable, so this report can't rule out activity.
+{% elif !silent.is_empty() || !late.is_empty() %}
+  No matching events in the logs read.
+  {% if !silent.is_empty() %}Some vaults have no recorded events in this period.{% endif %}
+  {% if !late.is_empty() %}Some vaults have their first recorded event later in the period.{% endif %}
 {% elif is_grouped() %}
   No refused requests in this time range. New events can take a few minutes to arrive.
 {% else %}

@@ -311,7 +311,7 @@ impl Report {
 /// Pre-indexed view of a vault's access assignments and policies so per-item
 /// review rows are built in O(1) amortized instead of O(I * E).
 struct AccessIndex {
-    /// Eligible assignments on single items weren't read.
+    /// The vault or item eligibility query failed.
     eligible_unread: bool,
     unavailable: bool,
     assignments_unavailable: bool,
@@ -380,7 +380,7 @@ impl AccessIndex {
                 .collect()
         };
         Self {
-            eligible_unread: access.eligible_on_items_unread,
+            eligible_unread: access.eligible_unread || access.eligible_on_items_unread,
             unavailable: access.unavailable.is_some(),
             assignments_unavailable: access.assignments_unavailable.is_some(),
             vault_wide_secret: reaching(ItemType::Secret),
@@ -499,8 +499,12 @@ impl AccessIndex {
                 "and {n} more: see the vault's Access CSV for the full list"
             ));
         }
-        if self.assignments_unavailable {
-            let prefix = "NOT KNOWN: role assignments couldn't be read";
+        if self.assignments_unavailable || self.eligible_unread {
+            let prefix = if self.assignments_unavailable {
+                "NOT KNOWN: role assignments couldn't be read"
+            } else {
+                "NOT KNOWN: eligible assignments couldn't be read"
+            };
             if out.is_empty() {
                 prefix.to_owned()
             } else {

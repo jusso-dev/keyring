@@ -1140,3 +1140,39 @@ async fn a_partial_inventory_names_the_missing_list_even_when_the_others_are_emp
         assert!(csv.lines().all(|l| cells(l).len() == 17));
     }
 }
+
+#[tokio::test]
+async fn sign_off_marks_unread_eligibility_beside_each_item() {
+    for active in [false, true] {
+        for below_only in [false, true] {
+            let w = world(true).await;
+            {
+                let mut m = w.arm.state.authz.lock().unwrap();
+                if !active {
+                    m.assignments.clear();
+                }
+                m.eligible = vec![a(
+                    &format!("{VAULT}/secrets/quiet"),
+                    SECRETS_USER,
+                    BOB,
+                    "User",
+                )];
+                if below_only {
+                    m.eligible_below_status = Some(403);
+                } else {
+                    m.eligible_status = Some(403);
+                }
+            }
+            let (_, csv) = get_csv(&w).await;
+            for item in ["quiet", "db-password"] {
+                let cell = &line(&csv, item)[13];
+                assert!(
+                    cell.contains("eligible assignments couldn't be read"),
+                    "{cell}"
+                );
+                assert!(!cell.contains("No role assignment"));
+                assert_eq!(cell.contains(ALICE), active);
+            }
+        }
+    }
+}
