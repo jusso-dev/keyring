@@ -802,9 +802,14 @@ struct Has {
 }
 
 /// What the form showed of one vault's secret when it was opened.
+#[derive(PartialEq, Eq)]
 enum Saw {
-    /// The name was typed on the form or the vault couldn't be read.
+    /// The name was typed on the form.
     Nothing,
+    /// The form named the secret but couldn't establish what was there.
+    Unread,
+    /// A validation error redisplayed the form after the baseline changed.
+    Changed,
     NotThere,
     Versions(String),
 }
@@ -825,7 +830,8 @@ impl Saw {
 
     fn of_field(posted: &str) -> Self {
         match posted {
-            "" => Self::Nothing,
+            "" => Self::Unread,
+            "changed" => Self::Changed,
             "none" => Self::NotThere,
             stamp => Self::Versions(stamp.to_owned()),
         }
@@ -833,6 +839,9 @@ impl Saw {
 
     fn differs(self, now: &[SecretItem]) -> Option<&'static str> {
         match self {
+            Self::Changed => Some(
+                "The original version could not be confirmed. Reopen the form to check this vault before saving.",
+            ),
             Self::NotThere if !now.is_empty() => {
                 Some("Somebody created it here after you opened the form, so it was left as it is.")
             }
@@ -1168,6 +1177,8 @@ pub(super) enum EnvWriteStatus {
     BlockedManaged,
     BlockedDeleted,
     BlockedTyped,
+    /// The named form couldn't read this vault when it opened.
+    Unchecked,
     /// Not as the form showed it.
     Changed,
     Denied,
@@ -1355,6 +1366,13 @@ async fn write_one(
                 &NotFree::Deleted.says(Kind::Secret, name),
             );
         }
+    }
+    if saw == Saw::Unread && !versions.is_empty() {
+        return block(
+            EnvWriteStatus::Unchecked,
+            Refusal::InvalidRequest,
+            "Keyring couldn't check this secret when you opened the form. Reopen the form to check this vault before saving.",
+        );
     }
     if let Some(words) = saw.differs(&versions) {
         return block(EnvWriteStatus::Changed, Refusal::InvalidRequest, words);
@@ -1676,6 +1694,12 @@ async fn check_and_write(
     for i in 0..MAX_COMPARE_VAULTS {
         let val_id = ENV_VAL_IDS[i];
         let vault_id = ENV_VAULT_IDS[i];
+        // Validation clears every value. Keep the original check for blank
+        // or invalid fields too, in case a value is entered on the next try.
+        if same_name && let Some(vault) = vaults_by_id.get(vault_id) {
+            let saw = saw_by_id.remove(ENV_SAW_IDS[i]).unwrap_or(Saw::Unread);
+            saw_by_vault.insert(vault.to_ascii_lowercase(), saw);
+        }
         let Some(sec) = values_by_id.remove(val_id) else {
             continue;
         };
@@ -1737,9 +1761,6 @@ async fn check_and_write(
                     ev.vault.name
                 ),
             );
-        }
-        if let Some(saw) = saw_by_id.remove(ENV_SAW_IDS[i]).filter(|_| same_name) {
-            saw_by_vault.insert(key.clone(), saw);
         }
         values_by_vault.insert(key, sec);
         non_empty_vaults.push(ev);
@@ -1804,7 +1825,18 @@ async fn check_and_write(
         } else {
             ""
         };
-        let (notes, suggest) = existing_notes(&state, &session, &sel.selected, known).await;
+        let (mut notes, suggest) = existing_notes(&state, &session, &sel.selected, known).await;
+        if same_name {
+            for (vault, has) in &mut notes {
+                let original = saw_by_vault.get(&vault.to_ascii_lowercase());
+                if original != Some(&Saw::of_field(&has.saw)) {
+                    // Never adopt a new baseline on an error or copy arbitrary
+                    // posted text into the next form. Only reopening resets it.
+                    has.saw = "changed".into();
+                    has.note = "Changed since you opened this form, or Keyring couldn't verify the original version. Leave this blank and reopen the form to check this vault.".into();
+                }
+            }
+        }
         let targets = target_rows(&sel.selected, notes);
         let mut tags = TagField::posted(&tag_post, &BTreeMap::new());
         tags.suggest = suggest;
@@ -1990,13 +2022,18 @@ async fn check_and_write(
     let failed = tried - written - unknown;
     // These can go again: from a new form when this one is spent, or shows
     // what isn't so any more.
-    let changed = rows.iter().any(|r| r.status == EnvWriteStatus::Changed);
+    let reopen = |r: &EnvResultRow| {
+        matches!(
+            r.status,
+            EnvWriteStatus::Changed | EnvWriteStatus::Unchecked
+        )
+    };
     let again: Vec<&str> = rows
         .iter()
-        .filter(|r| matches!(r.status, EnvWriteStatus::Failed | EnvWriteStatus::Changed))
+        .filter(|r| r.status == EnvWriteStatus::Failed || reopen(r))
         .map(|r| r.vault.as_str())
         .collect();
-    let again_url = (!again.is_empty() && (changed || written + unknown > 0))
+    let again_url = (!again.is_empty() && (rows.iter().any(reopen) || written + unknown > 0))
         .then(|| set_url(&again.join(","), &trimmed_name));
     let compare_url = format!(
         "/environments?vaults={}&q={}",

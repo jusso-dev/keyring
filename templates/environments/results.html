@@ -44,6 +44,7 @@
         {% when crate::routes::environments::EnvWriteStatus::BlockedManaged %}<span class="badge badge-error">Managed</span>
         {% when crate::routes::environments::EnvWriteStatus::BlockedDeleted %}<span class="badge badge-error">Deleted</span>
         {% when crate::routes::environments::EnvWriteStatus::BlockedTyped %}<span class="badge badge-error">Typed secret</span>
+        {% when crate::routes::environments::EnvWriteStatus::Unchecked %}<span class="badge badge-error">Not checked</span>
         {% when crate::routes::environments::EnvWriteStatus::Changed %}<span class="badge badge-error">Changed since</span>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}<span class="badge badge-error">Refused</span>
         {% when crate::routes::environments::EnvWriteStatus::Failed %}<span class="badge badge-error">Failed</span>
@@ -54,7 +55,7 @@
         {% match r.status %}
         {% when crate::routes::environments::EnvWriteStatus::Created | crate::routes::environments::EnvWriteStatus::NewVersion %}
           <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>{% if !r.version.is_empty() %} <span class="muted small mono">({{ r.version }})</span>{% endif %}{% if r.stayed_disabled %} <span class="badge badge-muted">Still disabled</span>{% endif %}{% if let Some(exp) = r.kept_soon_expiry %} <span class="badge badge-warn">Still expires {{ exp }}</span>{% endif %}
-        {% when crate::routes::environments::EnvWriteStatus::Unknown | crate::routes::environments::EnvWriteStatus::Changed %}
+        {% when crate::routes::environments::EnvWriteStatus::Unknown | crate::routes::environments::EnvWriteStatus::Unchecked | crate::routes::environments::EnvWriteStatus::Changed %}
           {{ r.why }} <a href="/v/{{ r.vault }}/secrets/{{ name }}">Open in {{ r.vault }}</a>
         {% when crate::routes::environments::EnvWriteStatus::Denied %}
           {{ r.why }} <a href="/v/{{ r.vault }}/my-access{% if r.there %}?back=%2Fv%2F{{ r.vault }}%2Fsecrets%2F{{ name }}{% endif %}">Check my access in {{ r.vault }}</a>

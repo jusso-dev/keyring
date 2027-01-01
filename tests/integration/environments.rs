@@ -844,6 +844,21 @@ async fn named_form_distinguishes_unread_missing_and_reordered_versions() {
         .reverse();
     let (_, second) = w.get(url).await;
     assert_eq!(support::hidden_value(&second, "env-saw-1").unwrap(), stamp);
+
+    // Omit /value/0/attributes/created. A readable version without a
+    // creation time still has an identity, distinct from an unread vault.
+    w.prod.put("api-key", "undated");
+    *w.prod.fault.lock().unwrap() = Some(support::fault::Fault::at(
+        "/secrets/api-key/versions",
+        support::fault::Broken::Odd(4),
+    ));
+    let (_, undated) = w.get(url).await;
+    assert!(undated.contains("Exists (will add a new version)"));
+    let stamp = support::hidden_value(&undated, "env-saw-3").unwrap();
+    assert!(!stamp.is_empty() && stamp != "none");
+    *w.prod.fault.lock().unwrap() = None;
+    let (_, dated) = w.get(url).await;
+    assert_eq!(support::hidden_value(&dated, "env-saw-3").unwrap(), stamp);
 }
 
 /// Where Azure refuses, My access is told which secret, if there is one: what
@@ -2459,4 +2474,91 @@ async fn incomplete_inventory_is_not_a_missing_environment_secret() {
     assert!(html.contains(">Not read<"));
     let (_, csv) = w.get("/environments.csv").await;
     assert!(csv.contains("kv-payments-prod,NOT READ,"));
+}
+
+#[tokio::test]
+async fn named_form_keeps_its_baseline_through_validation_errors() {
+    let vaults = "kv-payments-dev,kv-payments-prod";
+    for (there, blank) in [(true, false), (false, false), (true, true)] {
+        let w = multi_world(&[("KEYRING_REQUIRE_REASON", "all")]).await;
+        if there {
+            w.prod.put("api-key", "original");
+        }
+        let (_, mut html) = w
+            .get(&format!("/environments/set?vaults={vaults}&name=api-key"))
+            .await;
+        w.prod.put("api-key", "colleague");
+        for attempt in 0..3 {
+            let dev = support::hidden_value(&html, "env-saw-1").unwrap();
+            let prod = support::hidden_value(&html, "env-saw-2").unwrap();
+            let (status, page) = w
+                .post(
+                    "/environments/set",
+                    &[
+                        ("vaults", vaults),
+                        ("saw_name", "api-key"),
+                        ("name", "api-key"),
+                        ("env-vault-1", "kv-payments-dev"),
+                        ("env-saw-1", &dev),
+                        ("env-val-1", "for-dev"),
+                        ("env-vault-2", "kv-payments-prod"),
+                        ("env-saw-2", &prod),
+                        (
+                            "env-val-2",
+                            if blank && attempt == 0 {
+                                ""
+                            } else {
+                                "for-prod"
+                            },
+                        ),
+                        ("reason", if attempt == 2 { "scheduled change" } else { "" }),
+                        ("enabled", "1"),
+                    ],
+                )
+                .await;
+            if attempt < 2 {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(page.contains("href=\"#reason\""));
+                assert!(!page.contains("for-prod"));
+            } else {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(w.prod.current("api-key").unwrap().value, "colleague");
+                assert_eq!(w.dev.current("api-key").unwrap().value, "for-dev");
+                assert!(page.contains(">Changed since<"));
+                assert!(html.contains("Changed since you opened this form"));
+            }
+            html = page;
+        }
+    }
+}
+
+#[tokio::test]
+async fn named_form_never_replaces_an_unread_existing_secret() {
+    let w = multi_world(&[]).await;
+    w.prod.put("api-key", "original");
+    let path = "/environments/set?vaults=kv-payments-prod&name=api-key";
+    *w.prod.fail.lock().unwrap() = Some((403, "Forbidden"));
+    let (_, html) = w.get(path).await;
+    let saw = support::hidden_value(&html, "env-saw-1").unwrap();
+    assert_eq!(saw, "");
+    *w.prod.fail.lock().unwrap() = None;
+    let (_, result) = w
+        .post(
+            "/environments/set",
+            &[
+                ("vaults", "kv-payments-prod"),
+                ("saw_name", "api-key"),
+                ("name", "api-key"),
+                ("env-vault-1", "kv-payments-prod"),
+                ("env-saw-1", &saw),
+                ("env-val-1", "for-prod"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(w.prod.current("api-key").unwrap().value, "original");
+    assert!(result.contains(">Not checked<"));
+    assert!(result.contains("check this secret when you opened the form"));
+    assert!(result.contains("/environments/set?vaults=kv-payments-prod&#38;name=api-key"));
+    assert!(w.prod.value_reads().is_empty());
 }
