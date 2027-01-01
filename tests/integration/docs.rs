@@ -86,6 +86,23 @@ fn upgrade_instructions_match_the_deployment_and_health_checks() {
         .unwrap();
     has(changes, "CHANGELOG.md", &format!("`{locks}`"));
     assert!(!changes.contains("1.0.0 replica crashed holding a claim"));
+    assert!(!DEPLOY.contains("Nothing else is lost"));
+    let restart = DEPLOY
+        .split_once("### SESSION_SECRET")
+        .unwrap()
+        .1
+        .split_once("## Updating")
+        .unwrap()
+        .0;
+    for warning in [
+        "previews",
+        "queued audit events",
+        "email",
+        "interrupted writes",
+        "SOP 12",
+    ] {
+        has(restart, "deploy.md", warning);
+    }
     has(upgrade, "admin-sops.md", "one replica");
     has(upgrade, "admin-sops.md", "status=off");
     assert!(

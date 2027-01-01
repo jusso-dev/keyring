@@ -762,7 +762,9 @@ A restart isn't enough everywhere, because the platform reads the config vault, 
 az keyvault secret set --vault-name <configVaultName> --name session-secret --value "$(openssl rand -base64 48)"
 ```
 
-The restart signs everyone out, and anyone partway through signing in has to start again. Nothing else is lost.
+Finish imports and certificate uploads before restarting. A restart signs everyone out, interrupts sign-ins and discards pending previews. After signing back in, reload edit forms and check the outcome of interrupted writes before retrying.
+
+Keyring allows up to 10 seconds to flush each queue during graceful shutdown. Undelivered email and queued audit events can be lost. A repeated Event Grid delivery can send a duplicate expiry email because the record of recent deliveries is in memory. See [SOP 12](admin/admin-sops.md#12-upgrade-and-roll-back-keyring) for restart checks and [SOP 17](admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults) for recovery.
 
 ## Updating
 

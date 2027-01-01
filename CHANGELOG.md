@@ -9,6 +9,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ## [Unreleased]
 
 ### In short
+- **[Restart guidance](docs/deploy.md#session_secret).** Check interrupted writes before retrying. The guide now explains which pending work can be lost and when expiry mail can repeat.
 - **[Audit](docs/guides/11-audit.md).** Reports include the first instant of the selected period. When 500 events fill one second, the page and CSV warn about possible omissions and **Older events** moves past that second. Incomplete log responses are flagged even when no rows are available.
 - **[Vault discovery](docs/architecture.md#vault-discovery).** Keyring reports an incomplete inventory when Azure cuts off the list. A missing list in an Azure response now counts as a read failure, so a vault that couldn't be checked doesn't look empty.
 - **[Set across environments](docs/guides/17-environments.md#what-keyring-checks).** A named form now detects a new version even when two versions share a creation second. The changed vault is left alone and other vaults can still save. Reload forms opened before the upgrade. The documentation site's search box now has a visible border.
