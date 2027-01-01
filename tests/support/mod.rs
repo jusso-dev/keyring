@@ -1945,7 +1945,7 @@ async fn arm_fallback(
         );
         let time = |r: &serde_json::Value| r[0].as_str().unwrap_or_default().to_owned();
         let before = before(&query);
-        rows.retain(|r| before.is_none_or(|t| time(r).as_str() < t));
+        rows.retain(|r| before.is_none_or(|t| earlier_than(&time(r), t)));
         // The query's `take`, and its row about all of the vault's events.
         let (oldest, newest) = (rows.iter().map(time).min(), rows.iter().map(time).max());
         let in_log = rows.len();
@@ -2051,7 +2051,7 @@ fn answer_keyring(
     let in_time = |r: &Vec<(&'static str, serde_json::Value)>| {
         let time = r.iter().find(|(k, _)| *k == "TimeGenerated");
         let time = time.and_then(|(_, v)| v.as_str()).unwrap_or_default();
-        end.is_none_or(|t| time < t)
+        end.is_none_or(|t| earlier_than(time, t))
     };
     // The row about the whole table, whatever vault its events are of.
     let times: Vec<&str> = rows
@@ -2085,7 +2085,7 @@ fn answer_keyring(
         })
         .collect();
     assert!(
-        query.contains("(KeyringAudit_CL | where TimeGenerated > "),
+        query.contains("(KeyringAudit_CL | where TimeGenerated >= "),
         "{query}"
     );
     out.push(table.into());
@@ -2185,7 +2185,7 @@ impl RawEvent {
     fn read_by(&self, query: &str) -> bool {
         let before = before(query);
         self.table.is_none_or(|t| query.contains(&format!("{t}\n")))
-            && before.is_none_or(|t| self.time.as_str() < t)
+            && before.is_none_or(|t| earlier_than(&self.time, t))
     }
 
     /// The same event made by an app, not a person: `who` is empty and
@@ -2220,6 +2220,12 @@ impl RawEvent {
             _ => "Error",
         }
     }
+}
+
+// Compare UTC timestamps without the trailing Z, which sorts after a
+// fractional part even when the timestamp is the start of that second.
+fn earlier_than(time: &str, end: &str) -> bool {
+    time.trim_end_matches('Z') < end.trim_end_matches('Z')
 }
 
 /// The time a query asks for what is before.

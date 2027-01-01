@@ -195,7 +195,7 @@ fn parse(result: QueryResult) -> Answer {
     let incomplete = result.error.is_some();
     let Some(t) = result.tables.into_iter().next() else {
         return Answer {
-            incomplete,
+            incomplete: true,
             ..Answer::default()
         };
     };
@@ -230,10 +230,10 @@ fn parse(result: QueryResult) -> Answer {
         .collect();
     Answer {
         callers,
-        vault_events: vault.events,
+        vault_events: vault.events.unwrap_or_default(),
         oldest: vault.oldest,
         newest: vault.newest,
-        incomplete,
+        incomplete: incomplete || vault.events.is_none(),
     }
 }
 
@@ -322,7 +322,7 @@ pub async fn query(
                     &format!("P{DAYS}D"),
                 )
                 .await
-                .map(parse)
+                .map(|reply| reply.map(parse).unwrap_or_default())
             }
         },
     )
@@ -658,7 +658,8 @@ mod tests {
         }]}))
         .unwrap();
         let a = parse(r);
-        assert_eq!((a.vault_events, a.incomplete), (0, false));
+        // The caller rows are usable, but the vault summary is missing.
+        assert_eq!((a.vault_events, a.incomplete), (0, true));
         let c = a.callers;
         assert_eq!(c.len(), 4);
         assert_eq!(c[0].kind(), CallerKind::Person);
@@ -670,7 +671,7 @@ mod tests {
             tables: vec![],
             error: None,
         });
-        assert_eq!(none, Answer::default());
+        assert!(none.incomplete && none.callers.is_empty());
     }
 
     #[test]

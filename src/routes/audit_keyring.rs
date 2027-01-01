@@ -13,7 +13,7 @@ use crate::AppState;
 use crate::audit::Action;
 use crate::auth::CurrentSession;
 use crate::azure::AzureError;
-use crate::azure::audit::{MAX_ROWS, Range};
+use crate::azure::audit::{MAX_ROWS, Period, QueryRows, Range};
 use crate::azure::audit_keyring::{self, KeyringEvent, KeyringQuery};
 use crate::azure::pim;
 use crate::csv::CsvWriter;
@@ -152,6 +152,7 @@ struct KeyringPage {
     capped: bool,
     /// As on the page of Key Vault's log.
     older_url: Option<String>,
+    paging_warning: Option<&'static str>,
     before: Option<(String, String)>,
     /// Key Vault's log, with the filters that it has as well.
     vault_log_url: String,
@@ -191,6 +192,7 @@ fn empty_page(shell: Shell, vault: &str, filter: &KeyringFilter) -> KeyringPage 
     let more = before.map_or_else(String::new, |t| format!("&before={t}"));
     KeyringPage {
         older_url: None,
+        paging_warning: None,
         before: before.map(|t| (crate::dates::format_datetime(t), here(vault, filter, ""))),
         vault_log_url: super::audit::other_log(
             &vault_path(vault, "/audit"),
@@ -231,7 +233,7 @@ async fn load(
     session: &CurrentSession,
     workspace: &str,
     q: &KeyringQuery,
-) -> Result<Option<crate::azure::audit::QueryRows<audit_keyring::Read>>, AzureError> {
+) -> Result<Option<QueryRows<audit_keyring::Read>>, AzureError> {
     let url = &state.config.loganalytics_url;
     match audit_keyring::query(&state.azure, &session.0, url, workspace, q).await {
         Ok(read) => Ok(Some(read)),
@@ -242,7 +244,11 @@ async fn load(
 
 /// Where Keyring's log leaves part of the time out, for want of events of any
 /// vault: an empty list isn't one that says that nothing was done.
-fn since_notice(read: &audit_keyring::Read, period: crate::azure::audit::Period) -> Option<String> {
+fn since_notice(answer: &QueryRows<audit_keyring::Read>, period: Period) -> Option<String> {
+    if answer.partial {
+        return None;
+    }
+    let read = &answer.rows;
     if read.in_table == Some(0) && period.before.is_none() {
         return Some("The log has no event at all in this time, of any vault. Keyring may not have been sending its events there yet.".into());
     }
@@ -282,11 +288,12 @@ pub(super) async fn page(
     match load(&state, &session, &workspace, &q).await {
         Ok(Some(read)) => {
             page.capped = read.rows.events.len() >= MAX_ROWS as usize;
-            page.older_url = (read.rows.events.last().filter(|_| page.capped))
-                .and_then(|e| super::audit::older_than(&e.time, q.period))
-                .map(|t| here(&vault, &filter, &format!("&before={t}")));
+            if let Some(older) = super::audit::older_than(&read.rows.events, |e| &e.time) {
+                page.older_url = Some(here(&vault, &filter, &format!("&before={}", older.before)));
+                page.paging_warning = older.warning;
+            }
             page.partial = read.partial;
-            page.since = since_notice(&read.rows, q.period);
+            page.since = since_notice(&read, q.period);
             page.rows = read.rows.events.iter().map(Row::from).collect();
         }
         Ok(None) => page.no_access = true,
@@ -372,13 +379,18 @@ pub(super) async fn csv(
             ),
         );
     }
+    if let Some(warning) =
+        super::audit::older_than(&read.rows.events, |e| &e.time).and_then(|o| o.warning)
+    {
+        note("NOT READ", warning);
+    }
     if read.partial {
         note(
             "PARTIAL",
             "Log Analytics returned only part of the result, so some events may be missing",
         );
     }
-    if let Some(says) = since_notice(&read.rows, q.period) {
+    if let Some(says) = since_notice(&read, q.period) {
         note("FIRST EVENT", &says);
     }
     let filters = [

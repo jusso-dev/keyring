@@ -324,7 +324,7 @@ async fn an_earlier_month_can_be_asked_for() {
         "{text}"
     );
     assert!(asked(
-        "| where TimeGenerated > datetime(2026-12-01T00:00:00Z) - 31d\n"
+        "| where TimeGenerated >= datetime(2026-12-01T00:00:00Z) - 31d\n"
     ));
     // With nothing in it at all, the file says that too, and not only when.
     assert!(
@@ -344,7 +344,7 @@ async fn an_earlier_month_can_be_asked_for() {
     w.arm.state.audit_queries.lock().unwrap().clear();
     // Up to a day that isn't over yet is up to now.
     w.page("/v/kv-test/audit?range=30d&until=2199-01-01").await;
-    assert!(asked("| where TimeGenerated > ago(31d)\n"));
+    assert!(asked("| where TimeGenerated >= ago(31d)\n"));
     let (status, html) = w.page("/v/kv-test/audit?until=2026-13-01").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("id=\"until-error\""), "{html}");
@@ -1085,4 +1085,62 @@ async fn a_report_reads_the_other_table_when_the_new_one_isnt_there() {
         html.contains("sam@example.com") && html.contains("Covers 1 vault"),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn busy_second_vault_log() {
+    let w = support::world().await;
+    setup(&w);
+    let path = "/v/kv-test/audit";
+    for n in [500, 501] {
+        let mut events = vec![
+            row(
+                "2026-11-09T11:00:00.001Z",
+                "alex",
+                "SecretGet",
+                "same",
+                "OK"
+            );
+            n
+        ];
+        events[0][0] = "2026-11-09T11:00:00.999Z".into();
+        events.push(row(
+            "2026-11-09T10:59:59Z",
+            "alex",
+            "SecretGet",
+            "earlier",
+            "OK",
+        ));
+        *w.arm.state.audit_rows.lock().unwrap() = events;
+        let (_, html) = w.page(path).await;
+        let csv = body_text(w.get(&format!("{path}.csv")).await).await;
+        for text in [&html, &csv] {
+            assert!(text.contains("More events may exist in this second"));
+        }
+        let older = html
+            .split_once("\">Older events</a>")
+            .unwrap()
+            .0
+            .rsplit("href=\"")
+            .next()
+            .unwrap();
+        let (_, next) = w.page(&older.replace("&#38;", "&")).await;
+        assert!(next.contains(">earlier<"));
+        assert!(!next.contains(">same<"));
+    }
+}
+
+#[tokio::test]
+async fn incomplete_log_does_not_imply_silent_vault() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    setup(&w);
+    // Drop the tables field following the mock's null error.
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::Odd(1)));
+    let (_, html) = w.page("/v/kv-test/audit").await;
+    assert!(html.contains("Azure returned partial results"));
+    assert!(html.contains("The available results contain no matching events."));
+    let csv = body_text(w.get("/v/kv-test/audit.csv").await).await;
+    assert!(csv.contains("PARTIAL,"));
+    assert!(!csv.contains("NO EVENTS,"));
 }

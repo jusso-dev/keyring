@@ -71,7 +71,7 @@
 {% endif %}
 
 {% if let Some((when, newest)) = before %}<p class="notice">Events from before {{ when }}. <a href="{{ newest }}">Newest events</a></p>{% endif %}
-{% if capped %}<p class="notice notice-warn">{% if let Some(url) = older_url %}Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}. <a href="{{ url }}">Older events</a>{% else %}Showing the first 500 rows. Pick a shorter time range to see the rest.{% endif %}</p>{% endif %}
+{% if capped %}<p class="notice notice-warn">{% if let Some(url) = older_url %}Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}. {% if let Some(warning) = paging_warning %}{{ warning }} {% endif %}<a href="{{ url }}">Older events</a>{% else %}Showing the first 500 rows. Pick a shorter time range to see the rest.{% endif %}</p>{% endif %}
 
 {% if is_grouped() %}
 {% if workspaces_read > 1 && !refusals.is_empty() %}<p class="muted">A vault that logs to more than one workspace has a copy of its log in each, so its count is the highest any one of them has. It can be low if one is missing events.</p>{% endif %}

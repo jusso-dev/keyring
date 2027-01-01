@@ -121,12 +121,25 @@ pub(super) fn period(range: Range, until: &str, before: &str) -> Result<Period, 
     })
 }
 
-/// The `before` of a link to the events older than `last`, the oldest on the
-/// page: the end of its second, so that none in it is passed over. `None` when
-/// that would be this page again.
-pub(super) fn older_than(last: &str, shown: Period) -> Option<i64> {
-    let next = crate::dates::parse_rfc3339(last, true)? + 1;
-    (shown.last() != Some(next)).then_some(next)
+/// Ordinarily replay the oldest second in case the page ended mid-second.
+/// A full page in one second would repeat forever. Step past it and tell
+/// the reader exactly what the next page may leave out.
+pub(super) struct Older {
+    pub before: i64,
+    pub warning: Option<&'static str>,
+}
+
+pub(super) fn older_than<T>(events: &[T], time: impl Fn(&T) -> &str) -> Option<Older> {
+    if events.len() < audit::MAX_ROWS as usize {
+        return None;
+    }
+    let second = |e: &T| crate::dates::parse_rfc3339(time(e), true);
+    let last = second(events.last()?)?;
+    let busy = second(events.first()?)? == last;
+    Some(Older {
+        before: if busy { last } else { last + 1 },
+        warning: busy.then_some("More events may exist in this second. The next page starts before this second. Narrow the filters or check Log Analytics for the full second."),
+    })
 }
 
 pub(super) struct EventRow {
@@ -336,6 +349,7 @@ struct AuditPage {
     capped: bool,
     /// The events before the oldest here, when there are more.
     older_url: Option<String>,
+    paging_warning: Option<&'static str>,
     /// These are older ones: before when, and the way back to the newest.
     before: Option<(String, String)>,
     /// Keyring's own log, with the filters that it has as well.
@@ -581,6 +595,7 @@ fn empty_page(state: &AppState, shell: Shell, vault: &str, filter: &AuditFilter)
         csv_url,
         before,
         older_url: None,
+        paging_warning: None,
         keyring_url: other_log(
             &vault_path(vault, "/audit/keyring"),
             [
@@ -629,15 +644,14 @@ pub(super) async fn page(
     match load(&state, &session, &vault, &q).await {
         Ok(Ok(loaded)) => {
             page.capped = loaded.events.len() >= audit::MAX_ROWS as usize;
-            page.older_url = loaded
-                .events
-                .last()
-                .filter(|_| page.capped)
-                .and_then(|e| older_than(&e.time, q.period))
-                .map(|t| {
-                    let same = filter.query_string();
-                    vault_path(&vault, &format!("/audit?{same}&before={t}"))
-                });
+            if let Some(older) = older_than(&loaded.events, |e| &e.time) {
+                let same = filter.query_string();
+                page.older_url = Some(vault_path(
+                    &vault,
+                    &format!("/audit?{same}&before={}", older.before),
+                ));
+                page.paging_warning = older.warning;
+            }
             page.rows = loaded.events.iter().map(EventRow::from).collect();
             let notices = [loaded.unread_notice(), loaded.partial_notice()]
                 .into_iter()
@@ -752,6 +766,12 @@ pub(super) async fn csv(
         });
     for (status, notice) in [
         ("NOT READ", capped),
+        (
+            "NOT READ",
+            older_than(&loaded.events, |e| &e.time)
+                .and_then(|o| o.warning)
+                .map(str::to_owned),
+        ),
         ("NOT READ", loaded.unread_notice()),
         ("PARTIAL", loaded.partial_notice()),
         ("FIRST EVENT", loaded.since_notice()),

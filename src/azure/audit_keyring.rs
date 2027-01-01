@@ -105,7 +105,7 @@ impl KeyringQuery {
              let act = {action};\n\
              let who = {person};\n\
              let events = {TABLE}\n\
-             | where TimeGenerated > {from}{to}\n\
+             | where TimeGenerated >= {from}{to}\n\
              | where Vault =~ vaultName\n\
              | where isempty(itemName) or ItemName =~ itemName\n\
              | where isempty(act) or Action == act\n\
@@ -114,7 +114,7 @@ impl KeyringQuery {
              | project {columns}\n\
              | order by TimeGenerated desc\n\
              | take {MAX_ROWS};\n\
-             union events, ({TABLE} | where TimeGenerated > {from}{to} | summarize TableEvents = count(), Oldest = min(TimeGenerated))",
+             union events, ({TABLE} | where TimeGenerated >= {from}{to} | summarize TableEvents = count(), Oldest = min(TimeGenerated))",
             vault = kql_string(&self.vault),
             item = lit(&self.item),
             action = lit(&self.action),
@@ -214,7 +214,7 @@ pub async fn query(
     workspace_id: &str,
     q: &KeyringQuery,
 ) -> Result<QueryRows<Read>, AzureError> {
-    let result = super::audit::run_kql(
+    let Some(result) = super::audit::run_kql(
         azure,
         session,
         loganalytics_url,
@@ -222,11 +222,21 @@ pub async fn query(
         q.kql(),
         &q.period.iso(),
     )
-    .await?;
-    let partial = result.error.as_ref().is_some_and(|e| !e.is_null());
+    .await?
+    else {
+        return Ok(QueryRows {
+            partial: false,
+            rows: Read {
+                in_table: Some(0),
+                ..Read::default()
+            },
+        });
+    };
+    let partial = result.error.is_some();
+    let rows = parse(result);
     Ok(QueryRows {
-        rows: parse(result),
-        partial,
+        partial: partial || rows.in_table.is_none(),
+        rows,
     })
 }
 

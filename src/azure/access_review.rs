@@ -188,7 +188,7 @@ fn parse(result: QueryResult) -> Answer {
     let incomplete = result.error.is_some();
     let Some(t) = result.tables.into_iter().next() else {
         return Answer {
-            incomplete,
+            incomplete: true,
             ..Answer::default()
         };
     };
@@ -256,10 +256,10 @@ fn parse(result: QueryResult) -> Answer {
     }
     Answer {
         items,
-        vault_events: vault.events,
+        vault_events: vault.events.unwrap_or_default(),
         oldest: vault.oldest,
         newest: vault.newest,
-        incomplete,
+        incomplete: incomplete || vault.events.is_none(),
         cut_at,
     }
 }
@@ -292,7 +292,7 @@ pub async fn query(
                     &format!("P{DAYS}D"),
                 )
                 .await
-                .map(parse)
+                .map(|reply| reply.map(parse).unwrap_or_default())
             }
         },
     )
@@ -417,6 +417,17 @@ mod tests {
             v["error"] = serde_json::json!({"code": "PartialError"});
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn incomplete_log_without_summary_keeps_known_callers() {
+        assert!(parse(QueryResult::default()).incomplete);
+        let a = parse(result(
+            vec![row("secret", "db", "o1", 2, "2026-11-10")],
+            false,
+        ));
+        assert!(a.incomplete);
+        assert_eq!(a.items.len(), 1);
     }
 
     #[test]

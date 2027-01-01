@@ -235,7 +235,7 @@ impl AzureClient {
         if let Err(e) = &res {
             crate::audit::note_azure_error(e);
         }
-        parsed(res?).ok_or_else(|| unreadable(resource, &method_path(&Method::GET, url)))
+        parsed(res?.1).ok_or_else(|| unreadable(resource, &method_path(&Method::GET, url)))
     }
 
     /// Send a JSON body (POST, PUT, PATCH) and parse the JSON reply.
@@ -247,12 +247,32 @@ impl AzureClient {
         url: &str,
         body: &impl serde::Serialize,
     ) -> Result<T, AzureError> {
+        self.send_json_or_no_content(session, resource, method.clone(), url, body)
+            .await?
+            .ok_or_else(|| unreadable(resource, &method_path(&method, url)))
+    }
+
+    /// Log Analytics distinguishes an empty workspace (HTTP 204) from a
+    /// successful query whose JSON does not contain the requested table.
+    pub(super) async fn send_json_or_no_content<T: DeserializeOwned>(
+        &self,
+        session: &Session,
+        resource: Resource,
+        method: Method,
+        url: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<Option<T>, AzureError> {
         let body = serde_json::to_vec(body).map_err(|_| AzureError::Unreadable)?;
         let what = method_path(&method, url);
-        let reply = self
+        let (status, reply) = self
             .send_zeroizing(session, resource, method, url, Some(body))
             .await?;
-        parsed(reply).ok_or_else(|| unreadable(resource, &what))
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        parsed(reply)
+            .map(Some)
+            .ok_or_else(|| unreadable(resource, &what))
     }
 
     /// Make a call as the user and return the raw body of a 2xx reply.
@@ -268,7 +288,7 @@ impl AzureClient {
     ) -> Result<Vec<u8>, AzureError> {
         self.send_zeroizing(session, resource, method, url, body)
             .await
-            .map(|mut b| std::mem::take(&mut *b))
+            .map(|(_, mut b)| std::mem::take(&mut *b))
     }
 
     async fn send_zeroizing(
@@ -278,7 +298,7 @@ impl AzureClient {
         method: Method,
         url: &str,
         body: Option<Vec<u8>>,
-    ) -> Result<Zeroizing<Vec<u8>>, AzureError> {
+    ) -> Result<(reqwest::StatusCode, Zeroizing<Vec<u8>>), AzureError> {
         let res = self
             .send_inner(session, resource, method, url, body, &[])
             .await;
@@ -303,7 +323,7 @@ impl AzureClient {
         url: &str,
         body: Option<Vec<u8>>,
         headers: &[(&'static str, &'static str)],
-    ) -> Result<Zeroizing<Vec<u8>>, AzureError> {
+    ) -> Result<(reqwest::StatusCode, Zeroizing<Vec<u8>>), AzureError> {
         let mut retried = false;
         let mut throttled = 0;
         loop {
@@ -380,16 +400,12 @@ impl AzureClient {
             let challenge = matches!(status.as_u16(), 401 | 403)
                 .then(|| claims_challenge(res.headers()))
                 .flatten();
-            // A workspace with no data in it has nothing to answer with.
-            // <https://learn.microsoft.com/azure/azure-monitor/logs/api/timeouts>
-            if status == reqwest::StatusCode::NO_CONTENT && resource == Resource::LogAnalytics {
-                return Ok(Zeroizing::new(br#"{"tables":[]}"#.to_vec()));
-            }
             if status.is_success() {
                 let limit = max_response_bytes(resource);
                 return crate::http::read_capped(res, limit)
                     .await
                     .map_err(|e| network(resource, &method, url, e))?
+                    .map(|body| (status, body))
                     .ok_or_else(|| {
                         tracing::warn!(
                             resource = ?resource,

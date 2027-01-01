@@ -406,8 +406,14 @@ pub async fn query(
         result => result?,
     };
     Ok(super::audit::QueryRows {
-        partial: result.error.is_some(),
-        rows: parse(result, q.report.grouped()),
+        // Grouped summaries can have zero rows, but always have the count column.
+        partial: result.as_ref().is_some_and(|r| {
+            r.error.is_some()
+                || r.tables
+                    .first()
+                    .is_none_or(|t| t.col("VaultEvents").is_none())
+        }),
+        rows: parse(result.unwrap_or_default(), q.report.grouped()),
     })
 }
 

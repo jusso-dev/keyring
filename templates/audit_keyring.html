@@ -55,9 +55,9 @@
 {% if partial %}<p class="notice notice-warn">Log Analytics returned only part of the result, so some events may be missing. Narrow the filters or try again.</p>{% endif %}
 {% if let Some(s) = since %}<p class="notice">{{ s }}</p>{% endif %}
 {% if rows.is_empty() && errors.is_empty() %}
-<div class="empty-state"><p>No events match. Try a longer time range, another day in Up to, or fewer filters. New events can take a few minutes to arrive.</p></div>
+<div class="empty-state"><p>{% if partial %}The available results contain no matching events.{% else %}No events match.{% endif %} Try a longer time range, another day in Up to, or fewer filters. New events can take a few minutes to arrive.</p></div>
 {% elif !rows.is_empty() %}
-{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} <a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
+{% if capped %}<p class="notice notice-warn">Showing the 500 most recent events{% if before.is_some() %} before then{% endif %}.{% if let Some(url) = older_url %} {% if let Some(warning) = paging_warning %}{{ warning }} {% endif %}<a href="{{ url }}">Older events</a>{% endif %}</p>{% endif %}
 <p class="toolbar-meta"><strong>{{ crate::text::count(rows.len(), "event") }}</strong></p>
 {% call ui::table_wrap("keyring-caption") %}
 <table class="ledger one-line">

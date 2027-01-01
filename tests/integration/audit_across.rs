@@ -125,6 +125,11 @@ async fn vaults_sharing_a_workspace_are_one_query() {
     assert!(shared.contains("/vaults/kv-a\";"));
     assert!(shared.contains("/vaults/kv-b\";"));
     assert!(shared.contains("_ResourceId in~ (vault0, vault1)"));
+    assert!(
+        queries
+            .iter()
+            .all(|q| q.contains("TimeGenerated >= ago(7d)"))
+    );
     let own = queries
         .iter()
         .find(|q| q.contains("AzureDiagnostics"))
@@ -905,4 +910,64 @@ async fn a_cut_list_of_actions_says_so() {
         html.contains(&format!(", {tenth} and more</span>")),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn busy_second_across_workspaces() {
+    let w = support::world().await;
+    setup(&w);
+    let reads = |vault| {
+        vec![
+            RawEvent::new(
+                vault,
+                "2026-11-09T10:00:00Z",
+                "alex@example.com",
+                "SecretGet",
+                "db",
+                200
+            );
+            251
+        ]
+    };
+    {
+        let mut workspaces = w.arm.state.workspace_events.lock().unwrap();
+        workspaces[0].1 = reads("kv-a");
+        workspaces[1].1 = reads("kv-c");
+        workspaces[1].1.push(RawEvent::new(
+            "kv-c",
+            "2026-11-09T09:59:59Z",
+            "alex@example.com",
+            "SecretGet",
+            "earlier",
+            200,
+        ));
+    }
+    let (_, html) = w.page("/audit?report=reads").await;
+    let csv = body_text(w.get("/audit.csv?report=reads").await).await;
+    for text in [&html, &csv] {
+        assert!(text.contains("More events may exist in this second"));
+    }
+    let older = html
+        .split_once("\">Older events</a>")
+        .unwrap()
+        .0
+        .rsplit("href=\"")
+        .next()
+        .unwrap();
+    let (_, next) = w.page(&older.replace("&#38;", "&")).await;
+    assert!(next.contains("earlier"));
+    assert_eq!(next.matches("<td class=\"cell-time\">").count(), 1);
+}
+
+#[tokio::test]
+async fn incomplete_log_does_not_imply_silent_vaults() {
+    use support::fault::{Broken, Fault};
+    let w = support::world().await;
+    setup(&w);
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::Odd(0)));
+    let (_, html) = w.page("/audit?report=reads").await;
+    assert!(html.contains("Azure returned partial results"));
+    let csv = body_text(w.get("/audit.csv?report=reads").await).await;
+    assert!(csv.contains("PARTIAL"));
+    assert!(!csv.contains("NO EVENTS"));
 }

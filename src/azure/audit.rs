@@ -455,13 +455,13 @@ pub(crate) fn kv_source_kql(
     if resource_specific {
         format!(
             "{prefix}AZKVAuditLogs\n\
-             | where TimeGenerated > {from}\n\
+             | where TimeGenerated >= {from}\n\
              | where {vault_filter}\n"
         )
     } else {
         format!(
             "{prefix}AzureDiagnostics\n\
-             | where TimeGenerated > {from}\n\
+             | where TimeGenerated >= {from}\n\
              | where ResourceProvider == 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n\
              | where {vault_filter}\n"
         )
@@ -1051,7 +1051,7 @@ impl Table {
         let get = |name: &str| row.map_or(String::new(), |r| row_text(r, self.col(name)));
         VaultSummary {
             col,
-            events: get("VaultEvents").parse().unwrap_or(0),
+            events: get("VaultEvents").parse().ok(),
             oldest: get("Oldest"),
             newest: get("Newest"),
         }
@@ -1066,7 +1066,8 @@ pub(crate) const VAULT_SUMMARY_KQL: &str = "(vaultEvents | summarize VaultEvents
 pub(crate) struct VaultSummary {
     /// The column that only this row has something in.
     pub(crate) col: Option<usize>,
-    pub(crate) events: u64,
+    /// A successful ungrouped summary always has a count, even zero.
+    pub(crate) events: Option<u64>,
     /// Times of the first and last event, as Log Analytics gave them.
     pub(crate) oldest: String,
     pub(crate) newest: String,
@@ -1130,14 +1131,14 @@ pub(crate) async fn run_kql(
     workspace_id: &str,
     query: String,
     timespan: &str,
-) -> Result<QueryResult, AzureError> {
+) -> Result<Option<QueryResult>, AzureError> {
     if !is_safe_resource_id(workspace_id) {
         return Err(AzureError::Unreadable);
     }
     let url = format!("{loganalytics_url}/v1{workspace_id}/query");
     let body = serde_json::json!({ "query": query, "timespan": timespan });
     azure
-        .send_json(
+        .send_json_or_no_content(
             session,
             Resource::LogAnalytics,
             reqwest::Method::POST,
@@ -1151,7 +1152,7 @@ fn parse_events(result: QueryResult) -> VaultLog {
     let partial = result.error.is_some();
     let Some(t) = result.tables.into_iter().next() else {
         return VaultLog {
-            partial,
+            partial: true,
             ..VaultLog::default()
         };
     };
@@ -1164,7 +1165,7 @@ fn parse_events(result: QueryResult) -> VaultLog {
             .map(|r| cols.row(r))
             .collect(),
         oldest: vault.oldest,
-        partial,
+        partial: partial || vault.events.is_none(),
     }
 }
 
@@ -1258,7 +1259,7 @@ pub async fn query(
                     &q.period.iso(),
                 )
                 .await
-                .map(parse_events)
+                .map(|reply| reply.map(parse_events).unwrap_or_default())
             }
         },
     )
@@ -1409,7 +1410,10 @@ mod tests {
         q.before = None;
         q.period.before = end.map(|t| t - 3_600);
         let k = q.kql(true);
-        assert!(k.contains("> datetime(2026-12-01T00:00:00Z) - 7d\n"), "{k}");
+        assert!(
+            k.contains(">= datetime(2026-12-01T00:00:00Z) - 7d\n"),
+            "{k}"
+        );
         assert!(k.contains("< datetime(2026-11-30T23:00:00Z)"), "{k}");
     }
 

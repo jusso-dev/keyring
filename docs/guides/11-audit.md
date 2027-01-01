@@ -31,7 +31,9 @@ This walkthrough shows how to find out who read or changed what: a vault's event
 
    **Up to** is the last day to show. For October, pick **Last 31 days** and up to 31 October: that is as long as any month, so for a shorter one the first day or so is of the month before. How far back there is anything to show is up to the workspace, which keeps its log for a set time.
 
-   With more than 500 events, **Older events** leads to the ones before those shown, and **Newest events** back.
+   The time range includes its first instant and ends just before the next day in UTC when you select a past date. **Older events** usually repeats the last second on a full page. If 500 events fall in one second, the page and CSV warn that there could be more. **Older events** then moves past that second. Narrow the filters or check that second in Log Analytics. **Newest events** returns to the first page.
+
+   If a log is marked partial, an empty page means Keyring found no matches in the results it received. Check the workspace before concluding there were no events.
 
 3. Select **Download CSV** above the filters for the events shown. Its last line says which vault, time and filters it is of.
 

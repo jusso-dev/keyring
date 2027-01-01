@@ -493,3 +493,67 @@ async fn review_links_belong_only_to_successful_import_items_with_valid_versions
     )));
     assert!(w.kv.state.value_reads().is_empty());
 }
+
+#[tokio::test]
+async fn incomplete_log_never_claims_no_activity() {
+    use support::fault::{Broken, Fault};
+    let w = world().await;
+    for missing_table in [false, true] {
+        *w.arm.state.keyring_partial.lock().unwrap() = !missing_table;
+        // Without the service error, "tables" is the only field.
+        *w.arm.state.fault.lock().unwrap() =
+            missing_table.then(|| Fault::at("/query", Broken::Odd(0)));
+        let (status, html) = w.page("/v/kv-test/audit/keyring").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("only part of the result"));
+        assert!(html.contains("The available results contain no matching events."));
+        assert!(!html.contains("No events match."));
+        assert!(!html.contains("The log has no event"));
+        let csv = support::body_text(w.get("/v/kv-test/audit/keyring.csv").await).await;
+        assert!(csv.contains("PARTIAL,"));
+        assert!(!csv.contains("FIRST EVENT,"));
+    }
+    // An explicit no-content response really is an empty workspace.
+    *w.arm.state.fault.lock().unwrap() = Some(Fault::at("/query", Broken::NoContent));
+    let (_, html) = w.page("/v/kv-test/audit/keyring").await;
+    assert!(!html.contains("only part of the result"));
+    assert!(html.contains("The log has no event at all"));
+}
+
+#[test]
+fn inclusive_start_for_keyring_rows_and_summary() {
+    use keyring::azure::audit::Range;
+    let mut q =
+        keyring::azure::audit_keyring::KeyringQuery::new("kv-test", Range::Month, "", "", "")
+            .unwrap();
+    q.period.end = keyring::dates::parse_iso_date("2026-11-01");
+    let kql = q.kql();
+    let window = "TimeGenerated >= datetime(2026-11-01T00:00:00Z) - 31d and TimeGenerated < datetime(2026-11-01T00:00:00Z)";
+    assert_eq!(kql.matches(window).count(), 2);
+}
+
+#[tokio::test]
+async fn busy_second_keyring_activity() {
+    let w = world().await;
+    let mut events = vec![event("kv-test", "secret.reveal", "success"); 501];
+    let mut earlier = event("kv-test", "secret.delete", "success");
+    earlier[0].1 = json!("2026-11-17T01:02:02Z");
+    events.push(earlier);
+    *w.arm.state.keyring_rows.lock().unwrap() = events;
+    let path = "/v/kv-test/audit/keyring";
+    let (_, html) = w.page(path).await;
+    let csv = support::body_text(w.get(&format!("{path}.csv")).await).await;
+    for text in [&html, &csv] {
+        assert!(text.contains("More events may exist in this second"));
+    }
+    let older = html
+        .split_once("\">Older events</a>")
+        .unwrap()
+        .0
+        .rsplit("href=\"")
+        .next()
+        .unwrap();
+    let (_, next) = w.page(&older.replace("&#38;", "&")).await;
+    assert_eq!(rows_of(&next).matches("<tr>").count(), 1);
+    assert!(next.contains("2026-11-17T01:02:02Z"));
+}

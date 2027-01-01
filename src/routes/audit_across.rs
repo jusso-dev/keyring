@@ -549,6 +549,7 @@ struct AcrossPage {
     capped: bool,
     /// As on the page of one vault's log.
     older_url: Option<String>,
+    paging_warning: Option<&'static str>,
     before: Option<(String, String)>,
     vaults_read: usize,
     workspaces_read: usize,
@@ -653,6 +654,7 @@ fn empty_page(shell: Shell, filter: ReportFilter, report: Option<Report>) -> Acr
             None => format!("/audit.csv?{same}"),
         },
         older_url: None,
+        paging_warning: None,
         before: before.map(|t| (crate::dates::format_datetime(t), format!("/audit?{same}"))),
         shell: shell.at(Section::Audit),
         reports: Report::ALL,
@@ -723,9 +725,16 @@ pub(super) async fn page(
             // To what the vault's own page shows for the same time.
             let when = filter.when(report) + &super::audit::with_before(&filter.before);
             page.rows = rows(e, &loaded.names, &when);
-            page.older_url = (e.last().filter(|_| loaded.capped))
-                .and_then(|e| super::audit::older_than(&e.event.time, q.period))
-                .map(|t| format!("/audit?{}&before={t}", filter.query_string(report)));
+            if loaded.capped
+                && let Some(older) = super::audit::older_than(e, |e| &e.event.time)
+            {
+                page.older_url = Some(format!(
+                    "/audit?{}&before={}",
+                    filter.query_string(report),
+                    older.before
+                ));
+                page.paging_warning = older.warning;
+            }
         }
         Answer::Refusals(r) => {
             page.refusals = refusal_rows(r, &loaded.names, &filter.when(report));
@@ -836,6 +845,12 @@ fn to_csv(loaded: &Loaded, q: &ReportQuery) -> String {
         );
     }
     if loaded.capped {
+        if let Answer::Events(events) = &loaded.answer
+            && let Some(warning) =
+                super::audit::older_than(events, |e| &e.event.time).and_then(|o| o.warning)
+        {
+            w.not_read("", warning, cols);
+        }
         w.not_read(
             "",
             &format!(
