@@ -121,7 +121,11 @@ Not yet confirmed on a real tenant: the request on a tenant without PIM, the own
 
 ## What is recorded
 
-`role.activate` when you turn a role on (with the role, where, how long, and your reason and ticket), and `role.deactivate` when you turn it off. `access.request` when you send a request, with the role, the scope, your reason and ticket. A request over the hourly limit is `access.request` with `outcome` `refused` and `reason_code` `rate_limited`. Normal visits to **Access** and **My access** write no event unless the request is refused or denied. Downloading the access CSV writes `export.csv`.
+Keyring writes `role.activate` when you turn a role on, `role.deactivate` when you turn it off and `access.request` when you request access. A request over the hourly limit is `access.request` with `outcome` `refused` and `reason_code` `rate_limited`.
+
+Full records can include the role, scope, activation duration, reason and ticket when available. With `KEYRING_AUDIT_MINIMISE=true`, Keyring omits these fields from both the console audit log and the events sent to Log Analytics.
+
+Normal visits to **Access** and **My access** write no event unless the request is refused or denied. Downloading the access CSV writes `export.csv`.
 
 ## Troubleshooting
 
