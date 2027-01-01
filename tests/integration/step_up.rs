@@ -435,7 +435,7 @@ async fn an_ordinary_sign_in_is_not_held_to_the_step_up_rules() {
     *w.idp.state.nonce.lock().unwrap() = query(&entra, "nonce");
     let state = query(&entra, "state").unwrap();
     let req = Request::get(format!("/auth/callback?code=abc&state={state}"))
-        .header("cookie", login)
+        .header("cookie", format!("{}; {login}", w.cookie))
         .body(Body::empty())
         .unwrap();
     let res = w.app.clone().oneshot(req).await.unwrap();

@@ -255,7 +255,7 @@
     var proof = body.getAttribute("data-activity"), continuity = body.getAttribute("data-continuity");
     var start = Date.now(), remaining = seconds("remaining"), lifetime = seconds("lifetime");
     var maximum = Number.isFinite(lifetime) ? start + lifetime * 1000 : Infinity;
-    var deadline = -Infinity, timer, grace, lastSent = -Infinity, state = "", signingOut = false;
+    var deadline = -Infinity, timer, grace, pending = 0, lastSent = -Infinity, state = "", signingOut = false;
     var mine = body.getAttribute("data-session");
     var tabs = window.BroadcastChannel ? new window.BroadcastChannel("keyring-idle") : null;
     function make(tag, attrs, inside) {
@@ -284,8 +284,6 @@
       var next = Math.min(maximum, at + limit * 1000);
       if (state === "out" || state === "renewed" || next <= deadline) return;
       deadline = next;
-      clearTimeout(grace);
-      grace = null;
       body.hidden = false;
       state = "";
       leaveButton();
@@ -305,13 +303,14 @@
     function request(active, success, failed) {
       var headers = { "X-Keyring-Continuity": continuity };
       headers[active ? "X-Keyring-Activity" : "X-Keyring-Check"] = proof;
-      window.fetch("/auth/keepalive", {
+      return window.fetch("/auth/keepalive", {
         credentials: "same-origin", cache: "no-store", keepalive: active, headers: headers
       }).then(function (res) {
         if (signingOut || state === "out") return;
         if (res.status === 401) return signedOut();
         if (res.redirected) return signedOut(!active);
         if (res.status !== 409) return res.status === 204 ? success() : failed();
+        if (!active) success(); // A sign-out POST may still be in flight.
         if (state === "renewed") return;
         leaveButton();
         message("renewed", "Your sign-in was renewed in another tab. Reload before saving. Reloading clears your edits, so you will need to enter them again.");
@@ -321,7 +320,7 @@
     function ended(waits) {
       if (!waits.length || state === "out") return;
       function retry() { ended(waits.slice(1)); }
-      setTimeout(function () { request(false, retry, retry); }, waits[0]);
+      setTimeout(() => request(false, retry, retry), waits[0]);
     }
     document.addEventListener("submit", function (e) {
       if (!e.target.hasAttribute("data-signs-out")) return;
@@ -364,9 +363,14 @@
       var left = deadline - Date.now();
       if (left <= 0) {
         if (hides.length) return signedOut();
+        if (!body.hidden) grace = Date.now() + 1000;
         body.hidden = true;
-        // Allow a sleeping tab to receive queued activity before discarding work.
-        if (!grace) grace = setTimeout(signedOut, 1000);
+        // Allow queued tab messages or a delayed reply, at most until the
+        // latest possible deadline. Only confirmed activity restores the page.
+        var until = pending ? Math.max(grace, lastSent + limit * 1000) : grace;
+        var wait = Math.min(maximum, until) - Date.now();
+        if (wait <= 0) return signedOut();
+        timer = setTimeout(check, wait);
         return;
       }
       timer = setTimeout(check, left > lead ? left - lead : left);
@@ -384,11 +388,16 @@
       if (!proof || state === "out" || at >= deadline || deadline === maximum) return;
       if (!explicit && at - lastSent < Math.min(30000, limit * 100)) return;
       lastSent = at;
+      pending++;
       request(true, function () {
+        if (Date.now() >= Math.min(maximum, at + limit * 1000)) return;
         used(at);
         if (explicit) say(done, "You're still signed in.");
       }, function () {
         if (explicit) say(text, "Couldn't reach Keyring. Choose Stay signed in to try again.");
+      }).finally(function () {
+        pending--;
+        if (body.hidden && !signingOut) check();
       });
     }
     stay.addEventListener("click", function () { activity(true); });
@@ -416,24 +425,17 @@
   document.querySelectorAll("[data-count-for]").forEach(function (line) {
     var box = document.getElementById(line.getAttribute("data-count-for"));
     var max = box ? parseInt(box.getAttribute("maxlength"), 10) : 0;
-    function show() {
-      line.textContent = (max - box.value.length) + " of " + max + " characters left.";
-    }
     if (!(max > 0)) return;
+    function show() { line.textContent = (max - box.value.length) + " of " + max + " characters left."; }
     show();
     box.addEventListener("input", show);
   });
   document.querySelectorAll("[data-copy-plain]").forEach(copyPlain);
   // Expiry must be able to wait for the same cleanup as a normal exit.
   var hides = Array.from(document.querySelectorAll("[data-reveal]"), reveal);
-  window.addEventListener("pagehide", function () {
-    hides.forEach(function (hide) { hide(); });
-  });
-  // Back or Forward to a shown value would post its form, and read the secret,
-  // again. Once it is left, its place in the history is where Hide goes. No
-  // sooner, or Safari would reload it by posting to the new address. Safari
-  // has a place of its own for Forward by then: before it leaves, the page
-  // becomes one that was asked for, not posted, which leads to the secret too.
+  window.addEventListener("pagehide", () => hides.forEach(hide => hide()));
+  // Prevent Back/Forward from posting the reveal form again. Safari needs
+  // the original URL before unload and the Hide destination on pagehide.
   document.querySelectorAll("[data-hide-link]").forEach(function (link) {
     function become(event, url) {
       if (window.history) window.addEventListener(event, function () {

@@ -254,6 +254,11 @@ pub(crate) struct MockIdp {
     pub state: Arc<IdpState>,
 }
 
+type TokenPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 pub(crate) struct IdpState {
     issuer: String,
     pub key: TestKey,
@@ -289,6 +294,8 @@ pub(crate) struct IdpState {
     pub rolled_over: Mutex<bool>,
     /// Delay before answering token requests, so tests can overlap them.
     pub token_delay: Mutex<Duration>,
+    /// Pause one token exchange until the test finishes a concurrent request.
+    pub token_pause: Mutex<Option<TokenPause>>,
     /// Sign the next person in as this object ID and user name, instead of
     /// [`USER_OID`] and alex@example.com.
     pub user: Mutex<Option<(&'static str, &'static str)>>,
@@ -436,6 +443,7 @@ pub(crate) async fn start_idp_as(host: &str) -> MockIdp {
         twist: Mutex::new(None),
         rolled_over: Mutex::new(false),
         token_delay: Mutex::new(Duration::ZERO),
+        token_pause: Mutex::new(None),
         user: Mutex::new(None),
         acrs: Mutex::new(None),
         auth_time: Mutex::new(None),
@@ -575,6 +583,11 @@ async fn token(
 ) -> Response {
     *s.last_token_form.lock().unwrap() = Some(form.clone());
     s.token_requests.lock().unwrap().push(form.clone());
+    let pause = s.token_pause.lock().unwrap().take();
+    if let Some((started, resume)) = pause {
+        started.send(()).unwrap();
+        resume.await.unwrap();
+    }
     let delay = *s.token_delay.lock().unwrap();
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;

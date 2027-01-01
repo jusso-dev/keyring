@@ -40,6 +40,9 @@ pub struct PendingLogin {
     pub state: String,
     pub nonce: String,
     pub pkce_verifier: String,
+    /// Non-credential reference to the session this sign-in must replace.
+    #[serde(default)]
+    pub replacing: Option<String>,
     pub return_to: String,
     /// Set when the person was signed out before a form was saved, so the
     /// page they return to can say nothing changed.
@@ -478,6 +481,7 @@ impl Oidc {
                 state,
                 nonce,
                 pkce_verifier: verifier,
+                replacing: None,
                 return_to,
                 unsaved,
                 step_up: step_up.is_some(),
@@ -783,6 +787,7 @@ mod tests {
             state: "state-value".into(),
             nonce: "nonce-value".into(),
             pkce_verifier: "verifier-value".into(),
+            replacing: None,
             return_to: "/secrets".into(),
             unsaved: false,
             step_up: false,

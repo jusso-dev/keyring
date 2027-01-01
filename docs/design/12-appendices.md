@@ -189,7 +189,7 @@ From the templates. `<name>` is the `name` parameter; examples use `keyring`.
 | Screen | Address | Notes |
 |---|---|---|
 | Sign in, signed out | `/auth/sign-in`, `/auth/signed-out` | No session needed |
-| Lock | `POST /auth/lock` | Ends the local session and requires a fresh sign-in. **Sign out** also requests Entra sign-out |
+| Lock | `POST /auth/lock` | Ends the local session and requests a fresh sign-in on return. **Sign out** also requests Entra sign-out |
 | Status | `/status` | Signed-in comparison of effective idle and maximum session limits with 15 and 720 minutes |
 | Home | `/` | When things expire, Defender alerts, the security controls, the vaults to check first, and pinned and recently opened items |
 | Vaults | `/vaults` | Every vault the person can see, with its environment |

@@ -1552,10 +1552,22 @@ impl SessionStore {
     pub(crate) fn sign_in(
         &self,
         previous: Option<&str>,
+        replacing: Option<&str>,
         user: User,
         tokens: UserTokens,
-    ) -> (String, Arc<Session>) {
-        let continuity = previous.and_then(|id| self.remove(id)).and_then(|old| {
+    ) -> Option<(String, Arc<Session>)> {
+        // Claim the original session after token exchange. If Lock, Sign out
+        // or another callback removed it first, this reply is stale.
+        let old = if let Some(expected) = replacing {
+            let id = previous?;
+            if self.audit_ref(id) != expected {
+                return None;
+            }
+            Some(self.remove(id)?)
+        } else {
+            previous.and_then(|id| self.remove(id))
+        };
+        let continuity = old.and_then(|old| {
             use crate::audit::{from_this_browser, record};
             let live = !old.expired_at(Instant::now());
             record(
@@ -1564,7 +1576,7 @@ impl SessionStore {
             );
             (live && old.user.subject == user.subject).then(|| old.continuity.clone())
         });
-        self.create_session_at(user, tokens, Instant::now(), continuity)
+        Some(self.create_session_at(user, tokens, Instant::now(), continuity))
     }
 
     pub fn remove(&self, id: &str) -> Option<Arc<Session>> {

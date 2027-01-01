@@ -615,3 +615,49 @@ test("a new tab triggers a passive check even during the input throttle", async 
     assert.equal(p.body.hidden, status === 401);
   }
 });
+
+test("sign-out retries through renewal even if the page already knows about it", async () => {
+  for (const alreadyRenewed of [false, true]) {
+    const tabs = [];
+    let locked = false;
+    const p = idle({ tabs, fetch: () => Promise.resolve(locked
+      ? { status: 200, redirected: true } : { status: 409 }) });
+    if (alreadyRenewed) {
+      p.doc.dispatch("input", { isTrusted: true });
+      await spoken(p);
+    }
+    tabs[0].onmessage({ data: { out: true } });
+    p.clock.advance(2_000);
+    await spoken(p);
+    assert.match(notice(p).querySelector("p").textContent, /renewed/);
+    locked = true;
+    p.clock.advance(4_000);
+    await settle();
+    assert.deepEqual(p.assigned, ["/auth/signed-out"]);
+  }
+});
+
+for (const result of ["confirmed", "failed", "maximum"]) {
+  test("idle deadline with outstanding activity, " + result, async () => {
+    let resolve;
+    const p = page(h => [h("input", { value: "draft" })], {
+      body: { "data-idle-seconds": "60", "data-activity": "proof",
+        "data-lifetime": result === "maximum" ? "62" : "600" },
+      fetch: () => new Promise(done => { resolve = done; })
+    });
+    p.clock.advance(59_900);
+    p.doc.dispatch("input", { isTrusted: true });
+    p.clock.advance(2_000);
+    assert.equal(p.body.hidden, true);
+    assert.deepEqual(p.assigned, []);
+    if (result === "maximum") {
+      p.clock.advance(100);
+      assert.deepEqual(p.assigned, ["/auth/sign-in?reason=expired"]);
+    }
+    resolve({ status: result === "failed" ? 500 : 204 });
+    await settle();
+    assert.equal(p.body.hidden, result !== "confirmed");
+    assert.deepEqual(p.assigned, result === "confirmed" ? [] : ["/auth/sign-in?reason=expired"]);
+    if (result === "confirmed") assert.equal(p.main.querySelector("input").value, "draft");
+  });
+}

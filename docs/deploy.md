@@ -246,7 +246,7 @@ KEYRING_SESSION_MAX_MINUTES=720
 
 Each value must be a whole number of minutes from 1 to 10080. The idle limit cannot exceed the maximum. Background refreshes do not reset the idle timer. The maximum runs from sign-in, even while someone is active.
 
-**Upgrading.** Keyring keeps no install history. If both settings are absent, the previous limits still apply (60 minutes idle and 720 minutes total). If you set only a maximum below 60 minutes, the idle limit falls to match it. To adopt the shorter idle limit on upgrade, set `KEYRING_SESSION_IDLE_MINUTES=15` explicitly.
+**Upgrading.** Keyring keeps no install history. If both settings are absent, the previous limits still apply (60 minutes idle and 720 minutes total). If you set only a maximum below 60 minutes, the idle limit falls to match it. To adopt the shorter idle limit on upgrade, set `sessionIdleMinutes = 15` in the Bicep parameter file, `session_idle_minutes = 15` in Terraform variables or `KEYRING_SESSION_IDLE_MINUTES=15` for a direct install. A later App Service deployment can remove a manual setting if the template input is absent.
 
 After deployment, sign in and open **Status**. Compare both limits, including any **Longer than recommended** warning. Record the reason and owner for an extension. These are installation settings. A user cannot change them. Changes require a restart, which ends all active sessions. See [leaver and account procedures](admin/admin-sops.md#closing-access-for-a-leaver).
 

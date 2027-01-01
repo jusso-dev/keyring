@@ -1169,12 +1169,15 @@ impl Harness {
     }
 
     /// Finish a sign-in started at `url`, returning the new session cookie.
-    async fn finish(&self, url: &url::Url, login: String) -> String {
+    async fn finish(&self, url: &url::Url, login: String, session: &str) -> String {
         *self.idp.state.nonce.lock().unwrap() = query(url, "nonce");
         *self.idp.state.challenge.lock().unwrap() = query(url, "code_challenge");
         let state = query(url, "state").unwrap();
         let res = self
-            .get(&format!("/auth/callback?code=abc&state={state}"), &[login])
+            .get(
+                &format!("/auth/callback?code=abc&state={state}"),
+                &[login, session.to_owned()],
+            )
             .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{}", body(res).await);
         cookie_pair(
@@ -1327,7 +1330,7 @@ async fn a_second_mfa_refusal_shows_a_page_instead_of_looping() {
     let (session, _) = h.sign_in("/").await;
     h.refused(&session, "invalid_grant").await;
     let (url, login) = h.start_from(&session).await;
-    let session = h.finish(&url, login).await;
+    let session = h.finish(&url, login, &session).await;
     // Entra still says 50076 after a sign-in that asked for MFA.
     let (status, html) = h.refused(&session, "invalid_grant").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1373,7 +1376,7 @@ async fn the_loop_guard_ends_once_an_exchange_works() {
     let (session, _) = h.sign_in("/").await;
     h.refused(&session, "invalid_grant").await;
     let (url, login) = h.start_from(&session).await;
-    let session = h.finish(&url, login).await;
+    let session = h.finish(&url, login, &session).await;
     // The MFA sign-in worked: an exchange succeeds.
     *h.idp.state.grant_error.lock().unwrap() = None;
     let before = h.idp.state.token_requests.lock().unwrap().len();
@@ -1423,7 +1426,7 @@ async fn nothing_in_the_request_asks_for_mfa() {
             .unwrap();
         (url, cookie_pair(&login))
     };
-    let session = h.finish(&url, login).await;
+    let session = h.finish(&url, login, &session).await;
     let (status, html) = h.refused(&session, "invalid_grant").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(html.contains("Please sign in again"), "{html}");
@@ -1859,7 +1862,8 @@ async fn old_tab_survives_only_a_live_same_person_renewal() {
                 "another@example.com",
             ));
         }
-        let (url, login) = h.start("%2F").await;
+        let (url, login) = h.start_from(&first).await;
+        *h.idp.state.challenge.lock().unwrap() = query(&url, "code_challenge");
         *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
         let state = query(&url, "state").unwrap();
         let callback = h
@@ -1892,4 +1896,58 @@ async fn old_tab_survives_only_a_live_same_person_renewal() {
             StatusCode::FORBIDDEN
         );
     }
+}
+
+#[tokio::test]
+async fn lock_cancels_an_in_flight_sign_in() {
+    let h = Harness::new().await;
+    let (session, _) = h.sign_in("%2F").await;
+    let html = body(h.get("/status", std::slice::from_ref(&session)).await).await;
+    let csrf = html
+        .split("data-activity=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let (url, login) = h.start_from(&session).await;
+    *h.idp.state.nonce.lock().unwrap() = query(&url, "nonce");
+    *h.idp.state.challenge.lock().unwrap() = query(&url, "code_challenge");
+    let callback = format!(
+        "/auth/callback?code=abc&state={}",
+        query(&url, "state").unwrap()
+    );
+    let cookies = [session, login];
+    let (started, exchanging) = tokio::sync::oneshot::channel();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    *h.idp.state.token_pause.lock().unwrap() = Some((started, paused));
+    let lock = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), exchanging)
+            .await
+            .unwrap()
+            .unwrap();
+        let res = h
+            .post("/auth/lock", &cookies, &format!("csrf={csrf}"))
+            .await;
+        assert_eq!(location(&res), "/auth/sign-in?reason=locked");
+        resume.send(()).unwrap();
+    };
+    let (res, ()) = tokio::join!(h.get(&callback, &cookies), lock);
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        set_cookies(&res)
+            .iter()
+            .all(|c| !c.starts_with("keyring_session="))
+    );
+    assert_eq!(
+        h.get("/auth/keepalive", &cookies).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let (url, login) = h.start_from("keyring_session=locked").await;
+    assert_eq!(query(&url, "prompt").as_deref(), Some("login"));
+    let fresh = h.finish(&url, login, "keyring_session=locked").await;
+    assert_eq!(
+        h.get("/auth/keepalive", &[fresh]).await.status(),
+        StatusCode::NO_CONTENT
+    );
 }

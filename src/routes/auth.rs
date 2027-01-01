@@ -188,6 +188,7 @@ pub(super) async fn start(
     {
         Ok((url, mut pending)) => {
             pending.asked = asked;
+            pending.replacing = current.map(|s| s.audit_ref.clone());
             let name = state.cookies.name(LOGIN_COOKIE);
             let json = serde_json::to_vec(&pending).expect("pending login serialises");
             let sealed = state.sealer.seal(&name, &json);
@@ -296,7 +297,25 @@ pub(super) async fn callback(
         Ok(((user, tokens, facts), p)) => {
             let session_name = state.cookies.name(SESSION_COOKIE);
             let previous = cookies::get(&headers, &session_name);
-            let (id, s) = state.sessions.sign_in(previous, user, tokens);
+            let Some((id, s)) =
+                state
+                    .sessions
+                    .sign_in(previous, p.replacing.as_deref(), user, tokens)
+            else {
+                crate::audit::set_action(crate::audit::Action::SessionSignInFailed);
+                crate::audit::refuse(crate::audit::Refusal::StaleSignIn);
+                // Do not overwrite cookies from Lock or a newer sign-in.
+                let err = SignInError::Stale("session ended during sign-in".into());
+                let (heading, message, detail) = describe(&err);
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    heading,
+                    message,
+                    detail,
+                    &going,
+                    unsaved,
+                );
+            };
             s.set_sign_in_facts(facts);
             // From the sealed login cookie: this sign-in asked for MFA.
             if p.mfa {
