@@ -1,6 +1,6 @@
 # Data design
 
-Keyring has no database and writes nothing to disk. This chapter lists everything it does hold, where, and for how long; the tags it reads and writes in people's vaults; and the one record it creates, its audit event.
+Keyring uses Key Vault as its system of record. The table below covers server memory and browser storage. Vault tags, role assignments, optional shared write claims and exported audit events have separate lifetimes in Azure.
 
 ## What is held and where
 
@@ -35,16 +35,18 @@ A restart clears server memory. Everyone signs in again, pending import and cert
 
 Finish imports and certificate uploads before changing settings that trigger a restart. Queued email and queued audit events can be lost if shutdown ends before delivery. After signing back in, reload forms and check interrupted writes in the vault before retrying. Follow the [restart and recovery instructions](../deploy.md#session_secret).
 
-**Shares are not held either.** A share is a role assignment or a PIM request in Azure. Keyring knows its own shares by fixed text it writes into the assignment's `description` or the PIM request's `justification`, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, and by Azure's own record that the person it names made it. It reads both back from Azure each time.
+**Azure holds shares.** A share is a role assignment or a PIM request in Azure. Keyring knows its own shares by fixed text it writes into the assignment's `description` or the PIM request's `justification`, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, and by Azure's own record that the person it names made it. It reads both back from Azure each time.
 
-## What is never stored or logged
+## What Keyring excludes from its logs
+
+These rules apply to Keyring's own logging. They do not prevent temporary handling in memory, storage in Key Vault or downloads to an authorised user's device.
 
 - Secret values, including every field of a typed secret, generated values and imported values.
 - Private keys and PFX passwords.
 - Tokens of any kind, cookies, the session ID itself, `IDENTITY_HEADER`, the client secret and `SESSION_SECRET`.
 - Request and response bodies, headers (but for the browser's user agent on audit events) and query strings (so search text and filters are never logged). That is Keyring's own log: a proxy or platform in front has its own, which can hold query strings. The App Service templates leave App Service's off.
 - Azure's error messages (only the status and error code are kept).
-- The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events. Aside from `mailto:` links on pages that already show an address, the one place Keyring puts replaced or removed owner or notify addresses in a URL it builds is the bulk-change old-values CSV, embedded as a client-side `data:` download link so the server stores nothing and the download still works if the session expires; the browser sends it nowhere, though it may keep the `data:` link in its download history alongside the saved CSV file.
+- The description note and owner or notify addresses (personal data). `KEYRING_NOTIFY_AUDIT_RECIPIENTS=true` is the one opt-in that puts email recipients on `notify.*` events. Aside from `mailto:` links on pages that already show an address, the one place Keyring puts replaced or removed owner or notify addresses in a URL it builds is the bulk-change old-values CSV, embedded as a client-side `data:` download link so the server needs no separate CSV file and the download still works if the session expires; the browser sends it nowhere, though it may keep the `data:` link in its download history alongside the saved CSV file.
 - The reason a person typed, except in their own audit event's `reason` field. An access request email quotes it only when no mail client could turn it into a link.
 - Display names and addresses from Microsoft Graph (sharing): shown on the page and, cleaned and in their own field, in a share email; never logged or put in an audit event, which holds the object ID only.
 - The share picker's search text.

@@ -1,12 +1,14 @@
 <p align="center">
-  <img src="docs/images/keyring-banner.png" alt="Keyring: Zero-Storage Azure Key Vault PAM - Entra ID OBO, Sentinel Ready, Multi-Environment" width="100%">
+  <img src="docs/images/keyring-banner.png" alt="Keyring: Self-hosted console for Azure Key Vault" width="100%">
 </p>
 
 # Keyring
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jusso-dev/keyring/badge)](https://scorecard.dev/viewer/?uri=github.com/jusso-dev/keyring)
 
-Keyring is a self-hosted secrets console for teams whose secrets, certificates and keys live in Azure Key Vault. People sign in with Entra ID and act as themselves, so Key Vault's own RBAC decides what each person can see and change. Every action leaves an audit trail, which Keyring can send to Log Analytics, with Microsoft Sentinel content to watch it. Approval goes through Privileged Identity Management (PIM): Keyring can ask PIM to turn on an eligible role from the page that refused you. Where PIM isn't available, Keyring can email an access request to the vault's owners, who grant it in Azure. Key Vault's expiry events reach people through Event Grid, and Keyring can email them through Azure Communication Services, along with notices when a watched item is read, something is deleted or changed in bulk, a PIM role is used, or Keyring itself needs attention. Keyring stores nothing: values, notes and owners stay in Key Vault. If you can't do it in the portal, you can't do it in Keyring.
+Keyring is a self-hosted console for teams that manage secrets, certificates and keys in Azure Key Vault. Sign in with Entra ID. Keyring calls your vaults as you, and Azure checks your permissions. You can request activation of an eligible role through Privileged Identity Management (PIM) or email the vault owners to request access.
+
+Azure Key Vault stores the items and their tags. Keyring has no separate database for vault contents. It holds sessions, tokens, pending imports and certificate uploads in memory. Your browser can keep pinned and recent item names and paths. Keyring can send its audit events to Log Analytics for use with Microsoft Sentinel and email notifications through Azure Communication Services.
 
 Keyring is written in Rust (Axum and Askama) and ships as a single Docker image. There's no Node.js or npm anywhere in the build.
 
@@ -26,7 +28,7 @@ Each line links to where it is described in full.
 - **Secrets**: list, reveal and copy (Keyring hides the value again after 30 seconds and tries to clear the clipboard), create, edit, set a new value, view versions and roll back, enable or disable, set expiry and tags, delete and recover ([Secrets](docs/architecture.md#secrets)).
 - **Types**: a plain Password, or a Login, Database, API key or SSH private key with one field each, stored as JSON in the one secret and copied field by field ([Secrets](docs/architecture.md#secrets)).
 - **Certificates**: list, upload `.pfx` or `.pem`, download `.cer` or `.pfx`, create with a policy, self-signed or from an issuer already on the vault, and change what happens near expiry ([Certificates](docs/architecture.md#certificates), [Certificate issuers](#certificate-issuers)).
-- **Keys**: list, create, rotate, enable or disable, and set a rotation policy. Raw key material is never exported ([Keys](docs/architecture.md#keys)).
+- **Keys**: list, create, rotate, enable or disable, and set a rotation policy. The Keys pages expose only public key material ([Keys](docs/architecture.md#keys)).
 - **Search** for a secret, certificate or key across every vault you can see, by name, tag, description, owner or content type. Values are never read ([Search](docs/architecture.md#search)).
 - **Notes and tags**: a description on any item, tag rows with suggestions from the vault's own tags, and tags that link to the list filtered by them ([Well-known tags](#well-known-tags)).
 - **Owners**: who looks after each item and each vault, kept in tags, with **Owned by me** on the lists ([Owners](#owners)).
@@ -43,8 +45,8 @@ These are Keyring controls. Key Vault doesn't know about them, and the Azure CLI
 - **Owner rule**: refuse to save an item without an owner ([Owners](#owners)).
 - **No reveal while the audit sink fails**, with `KEYRING_AUDIT_REQUIRED` ([Audit sink](docs/deploy.md#audit-sink)).
 - **Typed names** before a delete, and purge off unless an admin turns it on ([Threat model](docs/architecture.md#threats-and-what-stops-them)).
-- **PIM**: when Key Vault refuses you and you're eligible for the role it needs, turn it on from that page. PIM decides and its approvers approve; Keyring never grants a role. **My access** lists your roles on a vault, with time left ([PIM activation](docs/architecture.md#pim-activation), [Give people access](#5-give-people-access-to-vaults)).
-- **Request access**: where PIM isn't available, the same page offers **Request access**, which emails the vault's owners with your reason. Keyring keeps no request and grants nothing: the owners grant it in Azure ([Access requests](docs/deploy.md#access-requests)).
+- **PIM**: when Key Vault refuses you and you're eligible for the role it needs, turn it on from that page. PIM applies its approval rules. Sharing a secret is a separate role assignment using the sharer's Azure permissions. **My access** lists your roles on a vault, with time left ([PIM activation](docs/architecture.md#pim-activation), [Give people access](#5-give-people-access-to-vaults)).
+- **Request access**: where PIM isn't available, the same page offers **Request access**, which emails the vault's owners with your reason. Sending the email changes no permissions. The owners decide whether to grant access ([Access requests](docs/deploy.md#access-requests)).
 - **Reveal limits**: a `keyring-reveal` tag of `copy-only` (copy without showing) or `none` (no reveal, copy or private key download in Keyring) on a sensitive secret or certificate ([Reveal limits](#reveal-limits)).
 - **Share a secret** (off by default, `KEYRING_SHARING`): give a person or security group Key Vault Secrets User on one secret until a date, as a real Azure role assignment made as you. Without PIM, Azure doesn't end it on the date ([Sharing a secret](#sharing-a-secret)).
 - **Permission hints**: buttons your roles don't allow stay visible but disabled, with the role to ask for. Only a hint: Key Vault still decides ([Permission hints](docs/architecture.md#permission-hints)).
@@ -82,7 +84,7 @@ These are Keyring controls. Key Vault doesn't know about them, and the Azure CLI
 
 - **Health**: `/healthz`, `/healthz/audit` and `/healthz/notify` for probes, and **vault health** for each vault's audit logs, RBAC, soft delete, purge protection, network access, owners, items without expiry or rotation, items expiring soon, items not cycled in a while, and Defender for Key Vault ([Vault health](docs/architecture.md#vault-health)).
 - **Defender alerts**: Microsoft Defender for Key Vault's plan on each subscription and its alerts on your vaults, with a CSV, on Home, vault health and the executive report ([Defender for Key Vault](docs/architecture.md#defender-for-key-vault)).
-- **Deploy** to App Service, Container Apps or hardened Azure VMs (Trusted Launch or Confidential VM) with the Bicep templates in `infra/` (including the Key Vault Guardrails Azure Policy initiative in `infra/policy/`) or the modular Terraform stacks in `infra/terraform/`, as a managed identity with no role on any vault but Keyring's own config vault ([docs/deploy.md](docs/deploy.md), [infra/vm/README.md](infra/vm/README.md), [infra/terraform/README.md](infra/terraform/README.md)).
+- **Deploy** to App Service, Container Apps or hardened Azure VMs (Trusted Launch or Confidential VM) with the Bicep templates in `infra/` (including the Key Vault Guardrails Azure Policy initiative in `infra/policy/`) or the modular Terraform stacks in `infra/terraform/`, with vault access for the managed identity scoped to Keyring's config vault ([docs/deploy.md](docs/deploy.md), [infra/vm/README.md](infra/vm/README.md), [infra/terraform/README.md](infra/terraform/README.md)).
 - **Private networks**: reach vaults that only accept private traffic ([docs/private-vaults.md](docs/private-vaults.md)).
 
 ## What covers what
@@ -91,12 +93,12 @@ Keyring is a console over Key Vault, not a second vault. This table says, for ea
 
 | Capability | Covered by | How |
 | --- | --- | --- |
-| Storing secrets, certificates and keys, with versions, soft delete and encryption | Key Vault | Keyring stores nothing. It reads and writes Key Vault as the signed-in person |
+| Storing secrets, certificates and keys, with versions, soft delete and encryption | Key Vault | Keyring reads and writes vault contents as the signed-in person, without a separate vault database |
 | Who may read or change what | Key Vault | Entra RBAC or access policies on the vault. Keyring shows who has access and which role a button needs |
-| Approval before access | Azure (PIM) | PIM, with its own approvers. Keyring sends your activation request to PIM as you and shows the answer; it never grants a role. Without PIM, access requests by email, which Keyring sends but never grants |
+| Role activation and sharing | Azure | PIM decides activation requests. Email requests grant no access. With sharing enabled, Keyring can assign Key Vault Secrets User on one secret as the sharer. A plain assignment stays in effect until someone removes it |
 | Reveal controls | Keyring | Hidden until asked for, hidden again after 30 seconds, an attempt to clear the clipboard, optional step-up and reasons, per-item reveal limits. Keyring controls only: the CLI and portal aren't limited |
 | Password rules and an owner on every item | Keyring | `KEYRING_PASSWORD_POLICY` and `KEYRING_REQUIRE_OWNER`. Keyring rules only, as above |
-| Audit trail | Key Vault and Keyring | Key Vault's diagnostic logs record every call. Keyring adds its own event for each action, with the reason given |
+| Audit trail | Key Vault and Keyring | Enable Key Vault diagnostic logging for vault operations. Keyring can send application events, including reasons where supplied, to a configured audit destination |
 | SIEM | Keyring | Sentinel content for Keyring's audit table, run by Sentinel in your workspace |
 | Access review and reports | Keyring | A per-vault access review (owner, last change, who used it in 90 days, who has access, rotation status per item) and reports across vaults, as pages and CSV |
 | Sharing one secret for a set time | Keyring and Azure (PIM) | Off by default. A Key Vault Secrets User assignment on the one secret, made as the sharer. With PIM, Azure ends it on the date; without PIM, it stays until someone revokes it. No one-time links |
@@ -193,7 +195,7 @@ Choose whether Key Vault renews the certificate or emails the vault's contacts, 
 <img src="docs/images/screenshots/certificate-renewal.png" alt="Renewal settings for internal-gateway with options to renew automatically or email the vault's certificate contacts, Do nothing greyed out because Key Vault won't remove an action once set, and a days before expiry box set to 30" width="800">
 </details>
 
-Keys in a vault. Keys behind a certificate are marked, and their private parts never leave Key Vault.
+The Keys list marks keys managed by certificates. The Keys pages only show public key material. An authorised user can download an exportable private key from the certificate's backing secret through **Certificates**.
 
 <img src="docs/images/screenshots/keys-list.png" alt="Keys list for kv-payments-prod showing five keys, two marked Managed by a certificate and one marked Expires within 30 days, with owners and expiry dates" width="800">
 
@@ -260,7 +262,7 @@ An import row that misses it is skipped and named in the preview, and the rest i
 
 ## Well-known tags
 
-Keyring stores nothing, so the few things it keeps about an item live in the item's own Key Vault tags. They show in the portal and the CLI like any tag, and each counts towards Key Vault's 15 tags per item.
+Keyring writes notes, owners and item policies to the item's Key Vault tags. They show in the portal and the CLI like any tag, and each counts towards Key Vault's 15 tags per item.
 
 | Tag | On | Meaning |
 | --- | --- | --- |
@@ -334,13 +336,13 @@ Browser ──OIDC──> Keyring ──on-behalf-of──> Entra ID ──token
 
 1. You sign in with Entra ID. Keyring gets an access token for its own API.
 2. Keyring swaps that token for Key Vault and Azure Resource Manager tokens using the [on-behalf-of flow](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow).
-3. Each request goes to Azure as you. Keyring's own managed identity has no role on any vault but Keyring's config vault.
+3. Keyring calls your vaults as you. Its managed identity has separate permissions for infrastructure, including the dedicated config vault.
 
 Exactly who makes each call:
 
 - **As you (on-behalf-of):** everything that reads or changes Key Vault, Resource Graph, ARM or Log Analytics data on your behalf. With sharing on, also Microsoft Graph, to find people and groups by name, and the share's role assignment itself.
-- **As Keyring's managed identity:** proving to Entra that it is the Keyring app, in place of a client secret (the federated credential, [step 2](#2-choose-how-keyring-proves-it-is-this-app)), writing rows to the audit sink (Keyring's own audit events, sent to a Log Analytics table, [docs/deploy.md](docs/deploy.md#audit-sink)), sending email through Azure Communication Services ([Email](docs/deploy.md#email)), and, with more than one copy, holding write claims in one storage container ([Concurrent writes](docs/deploy.md#concurrent-writes)). Nothing else, and never a client secret or a second identity for these.
-- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. With `KEYRING_WRITE_LOCK_ACCOUNT` set, Storage Blob Data Contributor on the `keyring-write-locks` container. With a private Azure Container Registry, AcrPull on it, which you give. No role on any other vault, and no read access to any workspace.
+- **As Keyring's managed identity:** proving to Entra that it is the Keyring app, in place of a client secret (the federated credential, [step 2](#2-choose-how-keyring-proves-it-is-this-app)), writing rows to the audit sink (Keyring's own audit events, sent to a Log Analytics table, [docs/deploy.md](docs/deploy.md#audit-sink)), sending email through Azure Communication Services ([Email](docs/deploy.md#email)), and, when configured, holding write claims in one storage container ([Concurrent writes](docs/deploy.md#concurrent-writes)). The platform can also use this identity to read configuration and pull an image.
+- **The identity's roles:** reading Keyring's own config secrets, Monitoring Metrics Publisher on the one audit data collection rule, and, with email on, a custom role holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` on the one Communication Services resource in Keyring's own resource group. Azure has no narrower permission that can send: Write also lets the identity change that resource's settings, but it can't read or regenerate its keys. With `KEYRING_WRITE_LOCK_ACCOUNT` set, Storage Blob Data Contributor on the `keyring-write-locks` container. With a private Azure Container Registry, AcrPull on it, which you give. Check that the identity has no direct or inherited access to user vaults or workspace data.
 
 That's why Keyring uses OIDC and not SAML. A SAML assertion can't be exchanged for a downstream token.
 
@@ -348,7 +350,7 @@ See [docs/architecture.md](docs/architecture.md) for more.
 
 ## Threat model
 
-Keyring sits between people's browsers and their vaults, so it is built on two rules: it can never reach further than the person signed in, and it is never reachable from the whole internet, only privately (VPN or ExpressRoute) or from trusted IP ranges. The diagram shows the two trust boundaries, which identity makes each call, and where each threat is stopped.
+Keyring uses delegated tokens for people's vault operations and separate managed identity permissions for infrastructure. Choose private ingress or a public endpoint restricted to trusted IP ranges. Verify the effective network rules, DNS and any proxy in front of the app after deployment. The diagram shows the trust boundaries and which identity makes each call.
 
 ![Keyring threat model. People and attackers on the left, Keyring in the middle, the Microsoft cloud on the right, with trust boundaries between them. Red T-numbers mark where each threat is stopped.](docs/images/threat-model.svg)
 
@@ -356,7 +358,7 @@ The threats reviewers ask about first:
 
 | ID | Threat | What stops it | What is left |
 | --- | --- | --- | --- |
-| T1 | Keyring used to reach vaults a person can't | Every call that reads or changes a vault carries the person's own on-behalf-of token. Keyring's own identity can read only Keyring's config vault | Nothing beyond the person's own Azure access |
+| T1 | Keyring used to reach vaults a person can't | User vault operations use the person's delegated token. Check the service identity for direct and inherited access to user vaults | An unintended grant can give the service identity separate access |
 | T2 | Stolen session cookie | Random 256-bit ID in an http-only `__Host-` cookie, 1 hour idle and 12 hours absolute, server-side sign-out, optional step-up | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | Managed identity used with nobody signed in | The app registration is delegated-only, and on-behalf-of needs a person's token | Holds only while no application permission is added |
 | T5 | Cross-site request forgery | Vault-bound form token and an Origin check on every mutating route, tested | The Event Grid webhook is exempt and checks an Entra token instead (T10) |
@@ -364,9 +366,9 @@ The threats reviewers ask about first:
 | T12 | Values or tokens in logs | Redacting, zeroised wrappers; tests capture every log line at TRACE and look for them | Copies inside upstream crates aren't zeroised |
 | T14 | Cross-site scripting | Escaped templates, `default-src 'none'` CSP, no inline code, no `innerHTML` | None known |
 | T18 | Accidental or malicious deletes | Typed-name confirmation on the server, purge off by default, no bulk delete | The CLI and portal can still delete |
-| T23 | Supply chain or container tampering | Pinned toolchain, crates, actions and image digests, `cargo deny` and `cargo audit`, distroless non-root image, signed provenance | Trust in crates and base images that pass the checks |
+| T23 | Supply chain or container tampering | Pinned toolchain, crates, actions and image digests, `cargo deny` and `cargo audit`, distroless non-root image, [verify provenance for the exact release artefact](SECURITY.md#verifying-an-image) | Trust in crates and base images that pass the checks |
 | T28 | A value read around Keyring's controls | Reveal limits, step-up and the reason gate in Keyring | Keyring's own controls: the CLI and portal aren't limited. Use Conditional Access on Key Vault |
-| T39 | Keyring reachable from the internet | Templates deploy it privately (VPN or ExpressRoute) or with trusted IP ranges only, and refuse anything open to the whole internet | A front end you build yourself can still open it |
+| T39 | Unrestricted internet access | Choose private ingress or restrict public access to trusted IP ranges. Verify the combined rules and each proxy | A proxy or overly broad allow-list can expose Keyring |
 
 All 39 threats, with STRIDE categories, assets and trust boundaries, are in [docs/threat-model.md](docs/threat-model.md). The controls behind them, with source files and tests, are in [Security architecture and controls](docs/security/01-security.md). To report a problem, see [SECURITY.md](SECURITY.md).
 
@@ -431,7 +433,7 @@ On App Service or Container Apps, the app registration can trust the user-assign
 
 Entra accepts a wrong issuer, subject or audience when you create the credential and only fails later, at sign-in. If sign-in fails after this, check those three values first. The audience above is for the global Entra cloud.
 
-**What this changes:** the managed identity can now act as the Keyring app registration. Today that grants nothing on its own. The registration holds only delegated permissions, and the on-behalf-of exchange needs a signed-in person's token, so the identity cannot reach any vault. That stays true only while the app registration has **no application permissions**. Don't add any, or the identity could use them with nobody signed in.
+**What this changes:** the managed identity can now act as the Keyring app registration. Federation alone gives it no access to user vaults. The registration holds only delegated permissions, and the on-behalf-of exchange needs a signed-in person's token, so the identity cannot reach any vault. That stays true only while the app registration has **no application permissions**. Don't add any, or the identity could use them with nobody signed in.
 
 Certificate credentials (a `client_assertion` signed with a certificate) aren't supported yet.
 
@@ -463,7 +465,7 @@ Then select **Grant admin consent for <your tenant>**. Without it, sign-in or th
 
 ### 5. Give people access to vaults
 
-Keyring has no access of its own. Each person needs Azure roles, the same as they would in the portal. Azure RBAC is recommended; vaults on access policies work too.
+Give people the Azure roles they need on their vaults. Keep the service identity's configuration and infrastructure permissions separate. Azure RBAC is recommended; vaults on access policies work too.
 
 | To do this in Keyring | Role | Where |
 | --- | --- | --- |
@@ -496,9 +498,9 @@ For access-policy vaults, the matching permissions are: secrets Get and List for
 
 Role changes can take a few minutes to apply.
 
-**PIM.** If your organisation uses Privileged Identity Management for Azure resources and you're eligible for the role a "You don't have access" page names, the page offers **Activate** beside "What to ask for". You pick how long (up to what PIM allows), give a reason and a ticket if PIM asks for them, and Keyring sends the request to PIM as you. PIM decides: it may turn the role on, wait for an approver, or ask you to sign in again with a stronger method. **My access** under each vault lists your Key Vault roles there, eligible and on, with time left and **Deactivate**. Keyring keeps nothing: it reads all of this from Azure each time, and needs no new permission. Without PIM, or without an eligible role, the 403 page is as it was.
+**PIM.** If your organisation uses Privileged Identity Management for Azure resources and you're eligible for the role a "You don't have access" page names, the page offers **Activate** beside "What to ask for". You pick how long (up to what PIM allows), give a reason and a ticket if PIM asks for them, and Keyring sends the request to PIM as you. PIM decides: it may turn the role on, wait for an approver, or ask you to sign in again with a stronger method. **My access** under each vault lists your Key Vault roles there, eligible and on, with time left and **Deactivate**. Keyring reads these roles and requests from Azure each time and needs no new permission. Without PIM, or without an eligible role, the 403 page is as it was.
 
-**Request access.** Where PIM isn't available (it needs Entra ID P2) and email is on with `access-requests`, the same page offers **Request access** instead: pick this item or the whole vault, give a reason and an optional ticket, and Keyring emails the vault's owners (its `keyring-owners` tag, or Keyring's admins when it names nobody) and tries to send you a copy. The receipt confirms the requested role and scope. Check delivery and approval with the owner. Keyring keeps no request. With sharing on, a request for one secret's read role links the owner to **Share**, which gives just that with an end date. Without PIM, Azure doesn't end it by itself: the owner revokes it. Otherwise Keyring can't grant access itself: the email links to the vault's Access control page in the Azure portal or, for one item, to the vault's list of secrets, certificates or keys. One request per role and vault an hour. **My access** lists the same for each Key Vault role you don't have.
+**Request access.** Where PIM isn't available (it needs Entra ID P2) and email is on with `access-requests`, the same page offers **Request access** instead: pick this item or the whole vault, give a reason and an optional ticket, and Keyring emails the vault's owners (its `keyring-owners` tag, or Keyring's admins when it names nobody) and tries to send you a copy. The receipt confirms the requested role and scope. Check delivery and approval with the owner. Keyring keeps no request. With sharing on, a request for one secret's read role links the owner to **Share**, which gives just that with an end date. Without PIM, Azure doesn't end it by itself: the owner revokes it. For other requests, the email links to the vault's Access control page in the Azure portal or, for one item, to the vault's list of secrets, certificates or keys. One request per role and vault an hour. **My access** lists the same for each Key Vault role you don't have.
 
 Buttons your roles don't allow stay visible but are disabled, with the role from this table beside them. Keyring reads your permissions from Azure for this and keeps them for five minutes, so a new role may take that long to show. Opening **My access** makes it ask again straight away. It's only a hint: Key Vault still decides, and if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled.
 

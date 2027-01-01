@@ -98,7 +98,7 @@
 {% endif %}
 {% if !requests.is_empty() %}
 <h2>Request access</h2>
-<p>Ask this vault's owners for a Key Vault role you don't have and can't turn on through PIM. Keyring emails them your request; it can't grant access itself.{% if may_have %} Keyring couldn't read which roles you have now, so you may already have one of these.{% endif %}</p>
+<p>Ask this vault's owners for a Key Vault role you don't have and can't turn on through PIM. Keyring emails them your request. Sending it changes no permissions.{% if may_have %} Keyring couldn't read which roles you have now, so you may already have one of these.{% endif %}</p>
 <ul>
   {% for (name, url) in requests %}<li><a href="{{ url }}">Request {{ name }}</a></li>{% endfor %}
 </ul>

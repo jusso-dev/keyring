@@ -1,9 +1,9 @@
 # Identity and access design
 
-Two kinds of identity make Keyring's calls, and they never mix. The signed-in person's tokens are used for every read or change of their data. Keyring's one managed identity is used for four things only: the federated credential, audit rows, email and, with more than one copy, write claims. Figure 3, on the next page, shows both, colour coded as in every diagram: teal for the person, amber for Keyring's identity.
+Keyring calls people's vaults with their own delegated tokens. The managed identity supports app authentication, audit ingestion, email and shared write claims. The platform can use that identity for config vault references and private registry pulls. Figure 3 shows the two identities.
 
 ::: wide
-![Identity and token flows. Left, in teal: the person's sign-in and on-behalf-of tokens, used for every read or change of their data. Right, in amber: Keyring's one managed identity and its uses, and what it doesn't have. Holding write claims in a storage container, with several copies of Keyring, isn't drawn.](../diagrams/drawio/export/02-identity-token-flows.png)
+![Identity and token flows. The left side shows delegated calls. The right side shows the managed identity and checks on its permissions. Optional storage for shared write claims is omitted.](../diagrams/drawio/export/02-identity-token-flows.png)
 :::
 
 ## People
@@ -40,13 +40,13 @@ Keyring has one user-assigned managed identity (`<name>-id` in the templates) fo
 | **Key Vault Secrets User** | Keyring's own config vault only | `infra/modules/config-vault.bicep` | The platform resolving the Key Vault references for the client secret and session secret at start. Keyring's code never calls the config vault | Always, with the templates |
 | **AcrPull** | One private Azure Container Registry | Whoever deploys (not in the templates) | The platform pulling Keyring's image. Keyring's code never calls the registry | A private registry is used (`docs/deploy.md`) |
 
-**What it does not have.** No role on any vault people use, no access to any Log Analytics workspace's data, no Resource Graph or ARM read role, no Graph permission, no right to create role assignments, no access key, connection string or SMTP password. It has no vault access, and it makes no share: a share's role assignment is made with the sharer's own token.
+**Check effective permissions.** Keep the identity off user vaults and workspace data. Check inherited assignments as well as direct grants. It needs no directory search or role assignment permissions. Sharing uses the sharer's delegated token.
 
 **Why the federated credential is safe today.** It lets the identity act as the Keyring app registration. The registration holds only delegated permissions, and the OBO exchange needs a signed-in person's token, so the identity cannot reach any vault while nobody is signed in. That holds only while the app registration has **no application permissions** (threat T3).
 
 ## Key Vault roles people need
 
-Keyring has no access of its own. Each person needs Azure roles, the same as in the portal. Azure RBAC is recommended; vaults on access policies work too, with the matching permissions.
+Give each person the roles needed for their vault operations. Keep managed identity grants separate. Azure RBAC is recommended; vaults on access policies work too, with the matching permissions.
 
 ::: compact
 | To do this in Keyring | Role | Scope |
@@ -69,7 +69,7 @@ Keyring has no access of its own. Each person needs Azure roles, the same as in 
 | Read Key Vault's audit events, reports, Used by | Log Analytics Reader | The workspace the vault logs to |
 | Read Keyring activity | Log Analytics Reader | The workspace holding `KeyringAudit_CL` |
 | Turn on an eligible Key Vault role, My access, turn it off | An eligible PIM assignment (Entra ID P2 or Governance), and Reader on the vault, for Keyring to find it | Vault, or above it |
-| Request access | Reader to see the vault (Resource Graph). Without it the request goes to Keyring's admins, not to the vault's owners. Keyring grants nothing: the vault's owners decide in Azure | Vault |
+| Request access | Reader to see the vault (Resource Graph). Without it the request goes to Keyring's admins, not to the vault's owners. The email alone grants nothing. The vault's owners decide | Vault |
 | Access review | As the Access page (Reader on the vault), Key Vault Reader for the lists, Log Analytics Reader for "used by". What can't be read is marked "Not known" | Vault and its workspace |
 | Share a secret, revoke a share (`KEYRING_SHARING=true`) | A role that can create role assignments on the secret: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to Key Vault Secrets User), the last only where there is no PIM: it can't make PIM's request. Graph consent for I-28. PIM (Entra ID P2) gives the share an end date | The secret, or above it |
 :::
@@ -82,7 +82,7 @@ Keyring has no access of its own. Each person needs Azure roles, the same as in 
 
 Where a person is eligible for a built-in Key Vault role through Privileged Identity Management for Azure resources, a Key Vault `ForbiddenByRbac` 403 page offers **Activate**. Keyring reads the eligibility and the role's PIM settings again (I-18, I-19), asks for a duration within PIM's maximum (never above 24 hours), a justification and a ticket if PIM wants them, and sends a `SelfActivate` request as the person (I-20). It chooses the nearest eligible scope: the item whose page it was, then the vault and what is above it. PIM decides: it may turn the role on, wait for approval, or ask for a stronger sign-in, which Keyring passes through step-up. Keyring keeps no request state. Only the built-in Key Vault roles its 403 pages name can be turned on or off from Keyring; Owner, Contributor and other roles are refused before any call. Each activation or deactivation is a `role.activate` or `role.deactivate` audit event.
 
-**Request access when PIM has nothing to offer.** With email and `access-requests` on, a `ForbiddenByRbac` 403 page with no PIM offer, and My access for each Key Vault role the person neither holds nor is eligible for, offer **Request access**. The form takes the role (a GUID from Keyring's fixed list), the scope (the vault or the item), a reason and an optional ticket, and emails the vault's owners (section 6.3). Keyring keeps no request and grants nothing: the email links to the vault's Access control page in the portal, or for one item to the vault's list of that kind. One request per person, vault and role an hour, and at most 10 live per person; over that is `refused` with `rate_limited`.
+**Request access when PIM has nothing to offer.** With email and `access-requests` on, a `ForbiddenByRbac` 403 page with no PIM offer, and My access for each Key Vault role the person neither holds nor is eligible for, offer **Request access**. The form takes the role (a GUID from Keyring's fixed list), the scope (the vault or the item), a reason and an optional ticket, and emails the vault's owners (section 6.3). Sending the email does not change access. It links to the vault's Access control page in the portal, or for one item to the vault's list of that kind. One request per person, vault and role an hour, and at most 10 live per person; over that is `refused` with `rate_limited`.
 
 ::: unconfirmed
 PIM activation is built and tested against a mock ARM only. Microsoft doesn't document the body of `RoleAssignmentRequestAcrsValidationFailed` for Azure resource roles; Keyring parses the shape seen in the field and refuses anything else.

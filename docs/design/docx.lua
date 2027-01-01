@@ -99,7 +99,7 @@ local function cover(meta)
     styled("Cover Kicker", meta_str(meta, "kicker", "Solution Design Document")),
     styled("Title", meta_str(meta, "cover-title", "Keyring")),
     styled("Subtitle", meta_str(meta, "cover-name", "A plain-English web front end for Azure Key Vault")),
-    styled("Cover Note", meta_str(meta, "cover-sub", "Acts as the signed-in person. Stores nothing.")),
+    styled("Cover Note", meta_str(meta, "cover-sub", "Uses your Azure permissions to access your vaults.")),
   }
   local md = "| Item | Value |\n|---|---|\n"
     .. "| Version | " .. stringify(meta.version) .. " |\n"

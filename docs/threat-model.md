@@ -12,23 +12,23 @@ The diagram is drawn by `tools/docs/build-threat-model.py`. Run it again after c
 
 | Asset | Where it lives | Why it matters |
 | --- | --- | --- |
-| Secret values, private keys and certificates | In Key Vault. Values pass through Keyring's memory on the way to the browser and are never stored, cached or logged | The reason Keyring exists |
+| Secret values, private keys and certificates | Stored in Key Vault. Keyring handles them in memory, including pending import and certificate previews. Authorised reveals, copies and downloads reach the browser. Protect local files and clipboard contents | The reason Keyring exists |
 | People's Entra tokens | In Keyring's server memory, per session. Never in the browser | Each one can act as that person against Key Vault, ARM, Log Analytics and, with sharing on, Graph |
 | Keyring's own secrets | The session secret, and the Entra client secret where a managed identity isn't used, in Keyring's own config vault | They seal sign-in state and prove Keyring is the app |
-| Keyring's managed identity | Azure | It can act as the app registration, add audit rows, send email and maintain write claims in the configured lock container. It can read Keyring's own secrets in the config vault (the row above). It has no role on any vault people use, or on any workspace |
+| Keyring's managed identity | Azure | It can act as the app registration, add audit rows, send email and maintain write claims in the configured lock container. It can read Keyring's own secrets in the config vault (the row above). Check that it has no role on user vaults or workspace data, including inherited roles |
 | The audit trail | Standard output, and optionally `KeyringAudit_CL`. Key Vault keeps its own diagnostic log | Shows who did what, including what Keyring refused |
 
 ## Trust boundaries
 
 | Boundary | Crossed by | What is trusted | What isn't |
 | --- | --- | --- | --- |
-| Your network to Keyring | Browsers on a private network (VPN, ExpressRoute) or from trusted IP ranges. Never the whole internet: the templates refuse it (T39) | A random session ID in an http-only cookie, required by every page and action. Only signing in and out (`/auth/sign-in`, `/auth/start`, `/auth/callback`, `/auth/sign-out`, `/auth/signed-out`), health checks (`/healthz`, `/healthz/audit`, `/healthz/notify`), static files and the favicon are public; `/hooks/eventgrid` checks an Entra token instead (T10) | Anything a request carries: every form field, name, header and path is checked again on the server |
+| Your network to Keyring | Browsers on a private network (VPN, ExpressRoute) or from trusted IP ranges. Verify the effective rules at every entry point (T39) | A random session ID in an http-only cookie, required by every page and action. Only signing in and out (`/auth/sign-in`, `/auth/start`, `/auth/callback`, `/auth/sign-out`, `/auth/signed-out`), health checks (`/healthz`, `/healthz/audit`, `/healthz/notify`), static files and the favicon are public; `/hooks/eventgrid` checks an Entra token instead (T10) | Anything a request carries: every form field, name, header and path is checked again on the server |
 | Keyring to Azure | Keyring's calls out, with the person's on-behalf-of token or the managed identity's token | Azure's answers: Entra ID, Key Vault and ARM make every authorisation decision, as the person | Keyring has no access of its own to any vault, so a fault in Keyring can't reach further than the signed-in person can |
 | Azure to Keyring | Event Grid's delivery to `/hooks/eventgrid` | That Event Grid delivered it, proved by an app-only Entra token | The event's contents beyond fixed fields, checked names and the topic |
 
 ## Who Keyring defends against
 
-- **Someone on a network Keyring trusts** with no account, sending crafted requests, forms and floods. The internet at large can't reach Keyring at all (T39).
+- **Someone on a network Keyring trusts** with no account, sending crafted requests, forms and floods. Check whether a proxy or combined allow-list also admits other networks (T39).
 - **Someone with a stolen session cookie**, acting as the person who signed in.
 - **A signed-in person** trying to reach more than their own Azure access, or to misuse emails and shares.
 - **Someone holding the managed identity's token**, or able to change Keyring's Event Grid subscription.
@@ -42,7 +42,7 @@ STRIDE categories: **S** spoofing, **T** tampering, **R** repudiation, **I** inf
 
 | ID | STRIDE | Threat | What stops it | What is left |
 | --- | --- | --- | --- | --- |
-| T1 | E | Keyring used to reach vaults a person can't | C1, C2: every data call carries the person's own on-behalf-of token; Keyring has no app-only token with access to any vault people use | Nothing beyond the person's own access |
+| T1 | E | Keyring used to reach vaults a person can't | C1 and C2 use the person's delegated token for user vault operations. Check service identities for direct and inherited access | Unintended grants can give a service identity separate access |
 | T2 | S, E | Stolen session cookie | C4, C10: random 256-bit ID, http-only, `__Host-`, 1 hour idle and 12 hours absolute, server-side sign-out; optional step-up with a maximum sign-in age | Works until the session ends. Set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | E, I | Managed identity's token stolen and used to act as the app with nobody signed in, or to read the config vault | C2: delegated-only app registration; on-behalf-of needs a person's token; the config vault holds nothing but Keyring's own secrets, and its audit log shows who read them | Holds only while the registration has no application permissions. Without the federated credential, a token that lasts hours yields a client secret that lasts months: use the federated credential, and rotate both secrets after any suspicion |
 | T4 | S | Forged or replayed sign-in | C3: PKCE, state, nonce, full ID token checks, sealed state cookie | Anyone can start a sign-in and come back with made-up codes. Each is a question to Entra, which refuses it: limit `/auth/callback` in the proxy in front if that matters |
@@ -80,14 +80,14 @@ STRIDE categories: **S** spoofing, **T** tampering, **R** repudiation, **I** inf
 | T36 | T | A multi-environment write weakening a reveal limit | C23, C28: the stricter limit is carried to every target | A narrow race with a concurrent admin change |
 | T37 | T | Script, links or formulas in a Defender alert's text | C29: cleaned, escaped, formula-guarded; Azure portal links only | The text still reads as the attacker wrote it |
 | T38 | R | A real Defender alert hidden by a cap or failed read | C29: open alerts first; a cap or failure shows Unknown | Without Security Reader, the check shows Unknown |
-| T39 | S, D, E | Keyring reachable by anyone on the internet: password spraying, probing, floods, a stolen cookie used from anywhere | Templates deploy privately or with trusted IP ranges only (deny by default, SCM too) and accept only single IPv4 ranges of /16 or narrower; the inbound Event Grid route is refused | A hand-built front end can still open it. Trusted ranges are only as safe as the networks behind them |
+| T39 | S, D, E | Keyring reachable by anyone on the internet: password spraying, probing, floods, a stolen cookie used from anywhere | App Service and Container Apps support private ingress or a public endpoint restricted by IPv4 ranges (/16 or narrower per entry). The VM relies on its proxy. Check the combined ranges and test access outside them | A hand-built front end can still open it. Trusted ranges are only as safe as the networks behind them |
 
 ## The limits that matter most
 
 - **Keyring's controls are Keyring's own.** Step-up, reasons, reveal limits and the password policy don't stop anyone using the Azure CLI, the portal or an SDK. A Conditional Access policy on Key Vault itself applies everywhere.
 - **Sessions are in memory.** Anyone who can read the server's memory can read active tokens. A restart signs everyone out.
 - **Keyring trusts Azure's answers.** A compromised Entra tenant or Key Vault is out of scope.
-- **Never open it to the internet.** The templates refuse a public deployment without trusted IP ranges, but a front end you build yourself can still open it (T39).
+- **Limit who can reach Keyring.** Verify private routing or the public IP allow-list and test the actual front end from outside the trusted networks (T39).
 - **Keep the app registration delegated-only.** Adding an application permission would let the managed identity use it with nobody signed in.
 
 The full list is in [architecture.md](architecture.md#known-limits).

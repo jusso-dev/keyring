@@ -16,7 +16,7 @@
 
 | ID | Constraint | Source |
 |---|---|---|
-| K1 | No database and no stored state | Design principle "store nothing" |
+| K1 | No separate vault database | Use Key Vault for items and tags. Keep session and preview state in memory |
 | K2 | No app-only or managed identity access to people's data | Design principle "act as the user" |
 | K3 | No npm or Node in the product; server-rendered HTML; strict CSP | Decisions D2 and D3 |
 | K4 | One managed identity for Keyring's own calls; no client secret or second identity for them | `docs/architecture.md`, "Who makes each call" |
@@ -53,17 +53,17 @@ The design decisions D1 to D12 are in section 2.3. Decisions made while building
 | D13 | Certificate "Do nothing" isn't offered once a lifetime action is set | A real vault keeps the old action when sent an empty list (13-11-2026) |
 | D14 | The edit form refuses a removed date | A real vault ignores `"exp": null` |
 | D15 | Recover sends `Content-Length: 0` | A real vault answers 411 without it |
-| D16 | Pins in `localStorage`, not on the server | Keeps "store nothing" true |
+| D16 | Pins in `localStorage` | Names and paths stay in the browser until cleared or the browser detects sign-out |
 | D17 | The webhook checks `topic` | The token proves only that Event Grid delivered the event |
 | D18 | Email repeatability IDs are never reissued | ACS remembers a request five minutes; a new ID could send twice. Three are the exception, as a second email is better than none: an expiry email, whose event Event Grid sends again when Keyring never heard that it was accepted, and those about Keyring's own client secret and a failing audit sink, tried again each hour |
 | D19 | The description is counted in UTF-16 code units | Key Vault is a .NET service; browsers count the same units |
-| D20 | Request access emails the vault's owners and grants nothing | Keyring has no right to assign roles and must not gain one; the owners decide in Azure |
+| D20 | Request access emails the vault's owners | The email grants no access. Share uses the caller's assignment rights on one secret |
 | D21 | Watched-read emails go to `notify`, and to `owner` only with `KEYRING_NOTIFY_OWNER_ON_READ` | An owner may not want an email on every read; `notify` is the explicit opt-in |
 | D22 | A `keyring-reveal` value Keyring doesn't know counts as `none` | Fail closed: a typo set in the portal must not turn the limit off |
 | D23 | An empty `KEYRING_EVENTGRID_SUBSCRIPTIONS` is the same as unset | Every setting treats an empty value as unset; the warning at start says any subscription is accepted |
 | D24 | Sharing uses delegated Microsoft Graph for names, as the person | A share picked by object ID alone is too easy to get wrong. Reverses the object-IDs-only design (K6) for this one feature; the Access page and access review still make no Graph call |
 | D25 | A PIM setting that refuses a share refuses it; only a missing PIM licence falls back to a plain assignment | A plain assignment has no end date and would step round the setting |
-| D26 | Environment grouping comes from vault ARM tags (`keyring-group`/`app`/`service` and `keyring-env`/`env`/`stage`) with name-suffix fallback, and custom vault selection | Keeps "store nothing" true while working out of the box on existing vaults |
+| D26 | Environment grouping comes from vault ARM tags (`keyring-group`/`app`/`service` and `keyring-env`/`env`/`stage`) with name-suffix fallback, and custom vault selection | Reads existing vault metadata without a separate directory |
 | D27 | `/environments/set` refuses identical values across environments unless confirmed and always carries stricter `keyring-reveal` limits | Stops accidental reuse of dev/test values in prod without logging values, and prevents bypassing reveal limits through multi-env writes |
 
 ## Confirmed and not yet confirmed on a real tenant

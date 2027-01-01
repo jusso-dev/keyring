@@ -122,29 +122,29 @@ def build():
     text(24, 70, "Trust boundaries, data flows and where each threat is stopped. Red T-numbers match the STRIDE "
          "table in docs/threat-model.md.", 13, INK2)
 
-    zone(PX - 8, 96, PW + 16, ZONE_H, "Trusted networks only", "VPN, ExpressRoute or allowed IPs only", PAPER)
+    zone(PX - 8, 96, PW + 16, ZONE_H, "Intended access", "Private route or allowed public IPs", PAPER)
     zone(352, 96, 570, ZONE_H, "Keyring, in your Azure subscription",
-         "Holds tokens in memory, stores nothing, has no vault access of its own", ACCENT_TINT)
-    zone(AX - 12, 96, AW + 24, ZONE_H, "Microsoft cloud", "Makes every authorisation decision, as the person",
+         "Delegated vault access. Sessions, queues and previews in memory", ACCENT_TINT)
+    zone(AX - 12, 96, AW + 24, ZONE_H, "Microsoft cloud", "Checks each caller’s permissions",
          PAPER)
 
     # People and attackers
-    card(PX, row(0), PW, ROW_H, "Web browser", ["Holds a random session ID only.", "Never sees a token."],
+    card(PX, row(0), PW, ROW_H, "Web browser", ["Session cookie, pins and recents.", "Can receive revealed values."],
          ["T2", "T13"])
     card(PX, row(1) + 30, PW, ROW_H, "Attacker",
          ["Stolen cookie, forged forms, crafted", "names and text, floods of requests"],
          ["T4", "T5", "T14", "T21"], fill=DANGER_TINT, stroke=DANGER, dashed=True, title_colour=DANGER)
 
     # Keyring, left column
-    card(LX, row(0), LW, ROW_H, "Request edge", ["Private or trusted IPs only, CSP,", "Origin and form token, limits"],
+    card(LX, row(0), LW, ROW_H, "Request edge", ["Ingress rules, CSP,", "Origin and form token, limits"],
          ["T5", "T14", "T21", "T39"])
-    card(LX, row(1), LW, ROW_H, "Gates before any Azure call",
+    card(LX, row(1), LW, ROW_H, "Checks on protected actions",
          ["Typed names, purge off, step-up,", "reason, reveal limits, safe KQL"], ["T15", "T18", "T28"])
-    card(LX, row(2), LW, ROW_H, "Values in memory only",
-         ["Redacted and zeroised, never", "logged, no-store on every page"], ["T12", "T13", "T19"])
+    card(LX, row(2), LW, ROW_H, "Handling secret values",
+         ["Redacted secret fields, no-store", "on reveal and download pages"], ["T12", "T13", "T19"])
     card(LX, row(3), LW, ROW_H + ROW_STEP, "Keyring's managed identity",
-         ["Proves Keyring is the app,", "writes audit rows, sends email.", "", "No role on any vault or",
-          "workspace. App registration", "is delegated-only."], ["T3", "T6", "T7"], fill=WARN_TINT, stroke=WARN)
+         ["Federation, config vault reads,", "audit, mail, registry pulls", "and shared write claims.", "",
+          "Keep grants off user vaults", "and workspace data."], ["T3", "T6", "T7"], fill=WARN_TINT, stroke=WARN)
     card(LX, row(5), LW, ROW_H, "Build and runtime",
          ["Distroless, non-root, read-only,", "no unsafe code, pinned crates"], ["T23"])
 
@@ -155,7 +155,7 @@ def build():
          ["Every call that reads or changes", "a vault carries the signed-in", "person's on-behalf-of token.", "",
           "Shares are made as the person,", "so Azure decides."], ["T1", "T17", "T29"])
     card(RX, row(3), RW, ROW_H, "Audit events",
-         ["One per action, refusals included.", "Optional sink to KeyringAudit_CL"], ["T20"])
+         ["Selected actions and refusals.", "Optional sink to KeyringAudit_CL"], ["T20"])
     card(RX, row(4), RW, ROW_H, "Email sender",
          ["Allow-list, per-recipient limits,", "fixed text, never a value"], ["T8", "T9"])
     card(RX, row(5), RW, ROW_H, "Event Grid webhook",
@@ -165,7 +165,7 @@ def build():
     card(AX, row(0), AW, ROW_H, "Microsoft Entra ID",
          ["Sign-in, MFA and Conditional Access; issues the", "on-behalf-of tokens for each Azure service"])
     card(AX, row(1), AW, ROW_H, "Azure Key Vault",
-         ["RBAC or access policies decide every request.", "Its own diagnostic log records every call"])
+         ["RBAC or access policies decide every request.", "Configure diagnostics for vault operations"])
     card(AX, row(2), AW, ROW_H, "ARM, Resource Graph, Log Analytics, Graph",
          ["Read and changed as the person. Graph only", "with sharing on, to find people by name"])
     card(AX, row(3), AW, ROW_H, "Logs Ingestion API (audit sink)",
@@ -196,7 +196,7 @@ def build():
     arrow([(AX, row(5) + mid), (RX + RW, row(5) + mid)], INBOUND, label="signed delivery",
           label_at=(LABEL_X, row(5) + mid - 8))
 
-    boundary(TB1, "Trust boundary: no public internet (T39)")
+    boundary(TB1, "Check ingress and proxy rules (T39)")
     boundary(TB2, "Trust boundary: Keyring to Azure")
 
     # Legend

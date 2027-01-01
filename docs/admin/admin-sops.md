@@ -7,7 +7,7 @@ Settings and template parameters are described once, in the README (Configuratio
 ## Rules for every SOP
 
 - Replace each placeholder in angle brackets with your own value: `<vault>`, `<resource group>`, `<object id>`, `<subscription id>`, `<name>`, `<config vault>`, `<workspace>`. Never paste a secret value, token or key into a command you keep, a ticket or a chat.
-- Keyring has no access of its own to any vault. Never give Keyring's managed identity, or its app registration, a role on a vault or a Key Vault access policy. The one exception is Keyring's own config vault, where the templates let the identity read Keyring's settings.
+- Keep Keyring's managed identity and app registration off user vault roles and access policies. Check inherited grants too. The templates grant the managed identity Key Vault Secrets User on the dedicated config vault. Audit delivery, mail, shared writes and private registry pulls can require other infrastructure permissions.
 - Keyring's own calls (the federated credential, the audit sink and email) use its managed identity. Don't add a client secret, access key, connection string or second identity for them.
 - The Event Grid webhook is protected by Event Grid's Entra token and an app role. Don't add a shared secret, a key in the URL or another way in.
 - Run commands from a shell that doesn't save history, or clear it afterwards.
@@ -568,7 +568,7 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 
 **Rollback steps.**
 
-Keyring is stateless and writes no schema migrations to user vaults, so rolling back the application never loses vault data:
+Keyring has no separate vault database to migrate. Rolling back the app does not undo vault changes. Finish pending imports and certificate uploads before switching. Check interrupted writes in Azure and reconcile any undelivered audit events or email.
 
 1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for other settings the old image ignores. Keep required network restrictions and current audit retention in place throughout.
 2. Restore the previous `image` (or `galleryImageId` on an Azure VM) and compatible parameters, retaining the safeguards above.
@@ -654,7 +654,7 @@ Keyring is stateless and writes no schema migrations to user vaults, so rolling 
 - Decide the longest a share may last, from 1 to 365 days. The default is 30.
 - Turn on step-up and the reason gate first (SOP 9), so a share needs the same confirmation and reason as a reveal.
 
-**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Where your organisation has PIM (Entra ID P2), Key Vault Data Access Administrator isn't enough: Keyring asks PIM for the share, which that role can't. Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about shares.
+**What a share is.** Keyring gives the person or group the Key Vault Secrets User role on that one secret, as the person sharing, with their own token. Only someone Azure lets create a role assignment on the secret can share: Owner, User Access Administrator, or Key Vault Data Access Administrator (which can be limited by a condition to assigning only Key Vault Secrets User). Where your organisation has PIM (Entra ID P2), Key Vault Data Access Administrator isn't enough: Keyring asks PIM for the share, which that role can't. Keyring's managed identity makes no assignment and needs no new permission. Azure holds the assignment or PIM request. Configured audit destinations can retain share events.
 
 - **With PIM licensing**, a share is a PIM assignment with an end date, and Azure removes the access at the end of that day.
 - **Without PIM licensing**, Keyring makes a plain role assignment. Azure does NOT remove it on the end date. Keyring shows it as **Overdue** on the secret's **Shared with** section and in the access review until someone revokes it.

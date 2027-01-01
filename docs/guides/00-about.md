@@ -14,7 +14,7 @@ People who run Keyring have their own guide, the [administrator SOPs](../admin/a
 
 ## Who does what
 
-Keyring has no roles of its own. You use it with your own Azure roles, the same ones that decide what you can do in the Azure portal. The table shows the usual roles and which walkthroughs each person needs.
+You use it with your own Azure roles, the same ones that decide what you can do in the Azure portal. The table shows the usual roles and which walkthroughs each person needs.
 
 | Role | Azure roles it means | Typical people | Walkthroughs |
 | --- | --- | --- | --- |
@@ -25,11 +25,13 @@ Keyring has no roles of its own. You use it with your own Azure roles, the same 
 | Vault administrator | Key Vault Administrator, or the three officer roles together. To share a secret, also Owner or User Access Administrator (or Key Vault Data Access Administrator, where there is no PIM) | The people who own a vault | All of 01 to 13, and 16 to 18 |
 | Auditor | Reader on the vaults, Log Analytics Reader on the workspaces they send their logs to, and Security Reader on the subscriptions for Defender alerts | Security, risk and audit staff | 11, 14, 15, 18, 19 |
 
-The README's role table lists the role for every action, one row at a time. Ask whoever looks after your vaults for a role; Keyring can't grant one.
+The README's role table lists the usual role for each action. PIM decides whether to activate an eligible role. **Request access** sends an email. With **Share** enabled, someone with assignment rights can grant access to one secret. A plain assignment needs manual removal even after the date shown. See [Access](10-access.md).
 
 ## How Keyring enforces the rules
 
-Key Vault decides. Every read and change goes to Azure as you, with your own token. If Azure says no, Keyring shows "You don't have access" with the role to ask for. Keyring has no access of its own to any vault, and it stores no secrets, values or lists. Restarting it forgets everything except what is in Azure.
+Keyring reads and changes your vaults with your own token. Azure decides whether to allow each operation. The managed identity handles Keyring's own configuration and enabled services separately.
+
+Key Vault holds the items and tags. The server keeps sessions, tokens, short-lived lists and pending previews in memory. A restart ends sessions and discards previews. The browser keeps pinned and recent names and paths until you clear them, sign out or the browser detects the ended session.
 
 Disabled buttons are hints. Keyring reads your permissions on the vault from Azure and keeps them for five minutes, or until you open **My access**. Most buttons your roles don't allow stay on the page but are disabled, with "Needs" and the role beside them; **Share** says "Needs a role that can give roles, such as Owner". **Download with private key**, **Rotation policy** and **Change renewal** have no hint: Azure says no when you use them. It is only a hint: if Keyring can't read your permissions, or the vault uses access policies, every button stays enabled and Key Vault still decides when you use it.
 

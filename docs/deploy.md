@@ -17,7 +17,7 @@ Decide:
 
 - **App Service, Container Apps or Azure VM.** App Service is simplest. Container Apps suits teams already using it, and supports an internal-only environment and zone redundancy. For VM-only estates, Azure Compute Gallery golden images, or Confidential VMs (AMD SEV-SNP encrypted memory for in-memory OBO sessions), see [infra/vm/README.md](../infra/vm/README.md).
 - **Bicep or Terraform.** Every hosting target ships in both Bicep (`infra/app-service/`, `infra/container-apps/`, `infra/vm/`, plus Azure Policy guardrails in `infra/policy/`) and modular Terraform (`infra/terraform/`, including an optional `modules/entra-app` module to automate the Entra app registration and federated credential). See [infra/terraform/README.md](../infra/terraform/README.md).
-- **Who can reach it.** Keyring is never open to the whole internet, and the templates refuse to deploy it that way. Choose private access (an App Service private endpoint, internal Container Apps or the VM template, reached over your VNet, VPN or ExpressRoute) or trusted IP ranges only (`allowedIpRanges`, such as your office or VPN egress). See [Network access](#network-access).
+- **Who can reach it.** Choose an App Service private endpoint, an internal Container Apps environment or a private VM behind your proxy. App Service and Container Apps also support a public endpoint restricted by `allowedIpRanges`. Verify private DNS, proxy rules and access from both allowed and excluded networks after deployment. See [Network access](#network-access).
 - **Private vaults.** If any vaults people need are private, Keyring must run inside a network that can reach them. Read [private-vaults.md](private-vaults.md) first.
 - **The address people will use**, for example `https://keyring.example.com`. You need it for the app registration. Keyring must be at the root of that host; it can't run under a path such as `/keyring`.
 
@@ -53,7 +53,7 @@ az acr run -g <rg> -r <registry name> -f acr-task.yaml .
 
 ### Or use a published image
 
-This applies once Keyring's releases are published. Until then, build your own as above. Each version tag (`vX.Y.Z`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml), which only runs for a commit on `main` that passed every job of CI (Rust, oracle tests, supply chain, Bicep, Terraform, Sentinel packaging and container), repeats CI's image checks and attests where the image came from. The image is `ghcr.io/jusso-dev/keyring`. Take the digest from the release's workflow run summary and use the image by digest:
+For a published image, first check that the [release workflow](../.github/workflows/release.yml) succeeded for your tag and published a registry digest. It checks the commit on `main` and its CI results. Only a tag push with `KEYRING_PUBLISH_IMAGE=true` publishes an image. Otherwise the workflow attests an OCI archive. Manual runs always use the archive path. See [Verifying an image](../SECURITY.md#verifying-an-image). For a registry release, take the digest from the run summary and deploy by digest.
 
 ```
 ghcr.io/jusso-dev/keyring@sha256:<digest>
@@ -121,7 +121,7 @@ This creates:
 | Resource | Why |
 | --- | --- |
 | Config vault | Holds Keyring's client secret and session secret. RBAC, soft delete and purge protection on |
-| Managed identity | Lets the app read those two secrets. **It has no access to any other vault.** Every call to people's vaults uses the signed-in person's own token |
+| Managed identity | The templates grant access to the config vault for secret references. Check for inherited roles and access policies on user vaults. Calls to those vaults use the signed-in person's token |
 | App Service plan and web app, or Log Analytics, Container Apps environment and app | Runs the container on port 3000, with `/healthz` probes and HTTPS only |
 | Optional private endpoints, VNet integration | See [private-vaults.md](private-vaults.md) |
 
@@ -129,15 +129,15 @@ Until the secrets are set in step 4, the app has nothing to start with.
 
 ### Network access
 
-Keyring is a console for secrets, so it must only be reachable from networks you trust (threat T39 in the [threat model](threat-model.md)). Every template enforces this and stops the deployment otherwise:
+Keyring is a console for secrets, so it must only be reachable from networks you trust (threat T39 in the [threat model](threat-model.md)). The templates validate the ingress parameters. The operator must also verify the effective access paths, including any upstream proxy.
 
 | Host | Private (recommended) | Trusted IP ranges |
 | --- | --- | --- |
 | App Service | `inboundPrivateEndpointSubnetId` (and `appPrivateDnsZoneId`): public access is turned off | `allowedIpRanges`: everything else is refused, the deployment (SCM) site included |
 | Container Apps | `ingress = 'internal'` with `infrastructureSubnetId` | `ingress = 'external'` with `allowedIpRanges` |
-| VM | Always private: no public IP, and the NSG allows only `allowedProxySourcePrefix`, your reverse proxy's own range (required: one IPv4 CIDR, /16 or narrower), and Azure's load balancer probe | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
+| VM | The template gives the VM no public IP. The NSG allows only `allowedProxySourcePrefix`, your reverse proxy's own range (required: one IPv4 CIDR, /16 or narrower), and Azure's load balancer probe | Put the trusted-range rule on your front end (Application Gateway, Front Door) |
 
-`allowedIpRanges` takes one IPv4 CIDR per entry, /16 or narrower (a /32 for one address), with no commas, so no list can add up to the whole internet. Terraform has the same rules as `allowed_ip_ranges` and `inbound_private_endpoint_subnet_id`.
+`allowedIpRanges` takes one IPv4 CIDR per entry, /16 or narrower (a /32 for one address), with no commas. Review all ranges together and test from a network outside the list. Terraform has the same rules as `allowed_ip_ranges` and `inbound_private_endpoint_subnet_id`.
 
 Sign-in still works over a private address: the browser goes to Entra ID and comes back, and Keyring's own calls go out to Azure. Only one feature needs inbound traffic from the internet, Keyring's own expiry emails through Event Grid, so the templates refuse `expiry` in `notifyTypes`. Send expiry emails with an action group instead ([alerts.md](alerts.md#expiry-alerts), `notifyVia = 'actionGroup'`); it needs no access to Keyring.
 
@@ -583,7 +583,7 @@ With `health` in `KEYRING_NOTIFY_TYPES`, Keyring emails `KEYRING_NOTIFY_ADMINS` 
 
 "The audit sink is failing" is tried again each hour too, for as long as it fails, until the email service accepts it. Each copy of Keyring watches for itself, so with more than one `replicas` you get one email from each.
 
-Nothing is stored, so after a restart Keyring may send the current step of the secret's expiry once more, and starts each count afresh. A sink incident that began before the restart counts from when Keyring first sees it degraded.
+These counters live in memory. After a restart Keyring may send the current step of the secret's expiry once more and starts each count afresh. A sink incident that began before the restart counts from when Keyring first sees it degraded.
 
 When email itself can't be sent, there is no email about it. Keyring logs one `warn` line when sending starts failing and one `info` line when it works again, and `/healthz/notify` answers 503 meanwhile. Point an HTTP probe at `/healthz/notify` and `/healthz/audit` if you need to hear about either without email.
 
@@ -684,7 +684,7 @@ Unset means no policy: the forms behave as they did before. An unknown part, a p
 
 `KEYRING_SHARING=true` adds **Share** to a secret's page. Off by default: with it off, every sharing page and the picker answer "not found" and no page changes. `KEYRING_SHARE_MAX_DAYS` is the longest a share can last, 1 to 365 days, default 30.
 
-**What a share is.** Keyring gives the person or security group picked the **Key Vault Secrets User** role on that one secret (`.../vaults/<vault>/secrets/<name>`), as the person sharing, with their own token. Keyring's managed identity makes no assignment and needs no new permission. Keyring stores nothing about a share: the Shared with section, My shares and Revoke read the role assignments and PIM requests from Azure each time.
+**What a share is.** Keyring gives the person or security group picked the **Key Vault Secrets User** role on that one secret (`.../vaults/<vault>/secrets/<name>`), as the person sharing, with their own token. Keyring's managed identity makes no assignment and needs no new permission. The Shared with section, My shares and Revoke read the role assignments and PIM requests from Azure each time. Configured audit destinations can retain share events.
 
 - **With PIM** (Entra ID P2): a `roleAssignmentScheduleRequests` `AdminAssign` request with an end date. Azure removes the access at the end of that day.
 - **Without PIM** (PIM answers `AadPremiumLicenseRequired`): a plain role assignment. Its description is fixed text, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, which is how Keyring knows it made it. **Azure won't remove this access on the end date.** The secret's Shared with section and the access review mark it **Overdue** afterwards, with Revoke. Vault health doesn't: it would need a call per secret.

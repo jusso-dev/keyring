@@ -46,7 +46,7 @@ impl Kind {
     }
 
     /// What somebody does to read one, after "when somebody". Empty for a
-    /// key, whose private part never leaves Key Vault.
+    /// key. Downloading an exportable private key is a certificate action.
     pub(crate) fn read_in_words(self) -> &'static str {
         match self {
             Self::Secret => "shows or copies the value",

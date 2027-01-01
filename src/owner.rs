@@ -7,7 +7,7 @@
 //!   Resource Graph. Keyring never writes it.
 //!
 //! Like the `description` note ([`crate::description`]) they are ordinary
-//! tags: Keyring stores nothing, the portal and the CLI see them, and they
+//! tags. The portal and the CLI see them, and they
 //! count towards an item's 15 tags. The rules for writing them live here,
 //! so every form, import and bulk change applies the same ones.
 //!

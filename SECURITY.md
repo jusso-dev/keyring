@@ -20,9 +20,16 @@ You'll get an acknowledgement within five working days. We'll agree a fix and a 
 
 Security fixes apply to the latest `1.x` release and `main`. To check whether a running copy has a fix, compare its image's `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels with the release or fix commit (see the README, "Which version am I running?").
 
+A separate reporting email address, a fixed support period and an executable signing certificate remain open decisions.
+
 ## Verifying an image
 
-Each version tag's image is built by [`.github/workflows/release.yml`](.github/workflows/release.yml) and carries a signed build provenance attestation (published to `ghcr.io` when `KEYRING_PUBLISH_IMAGE=true`, or attached as an attested workflow archive). To check that a published image was built by this workflow from a version's tag, run:
+Check the [release workflow](.github/workflows/release.yml) run for the version you intend to deploy. A version tag alone does not establish that a build succeeded or that an image was published. The workflow checks the version, changelog, membership of `main` and CI results before building a tagged image.
+
+- On a successful release run triggered by a tag push with `KEYRING_PUBLISH_IMAGE=true`, the workflow publishes to `ghcr.io` and attests the published image digest. Use the digest from that run's summary.
+- With publishing disabled or on a manual dry run, the workflow instead attests the `keyring-image.tar` OCI archive. Check that the archive and its attestation are still available. The archive attestation covers only the file.
+
+A signed build attestation identifies the build and its output. It does not sign the executable itself. To verify a published image against the expected workflow and version tag, run:
 
 ```sh
 gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \

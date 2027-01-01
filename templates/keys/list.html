@@ -9,7 +9,7 @@
 <div class="page-head">
 <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{{ ui::crumb("/vaults", "Vaults") }}<li><a href="{{ shell.vault_prefix() }}/secrets" class="item-name">{{ vault }}</a></li>{{ ui::crumb_here("Keys") }}</ol></nav>
 <div class="title-row"><h1 data-pin="vault" data-pin-vault="{{ vault }}">Keys <span class="muted">in {{ vault }}</span></h1></div>
-<p class="page-desc">Keys never leave Key Vault. Keyring only shows their public parts.</p>
+<p class="page-desc">Only public key material is shown here. For a key managed by a certificate, check the certificate’s download options.</p>
 {% if total > 0 %}{% call ui::about() %}
 <p>Search finds part of a name, a tag or an owner. Tag takes a tag name, such as env, or name=value, such as env=prod. "Owned by me" shows the ones where you're the owner or on the notify list.</p>
 <p>Each one's tags, notify list and full description are on its own page.</p>

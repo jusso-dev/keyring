@@ -2,14 +2,14 @@
 
 Many organisations running on Microsoft Azure pay twice for secrets management. They already store application secrets, TLS certificates and cryptographic keys in Azure Key Vault, and already govern staff identities in Microsoft Entra ID with Conditional Access, Privileged Identity Management (PIM) and Microsoft Sentinel. Alongside that, they continue to licence, host, patch and back up a separate secrets product such as Delinea (Thycotic) Secret Server, CyberArk, HashiCorp Vault or a SaaS password vault, primarily because the Azure portal is awkward for day-to-day human workflows, cross-environment collaboration and non-specialist teams.
 
-Keyring removes that gap without introducing a second vault, a second database or a second identity store. It is a single, stateless Rust web console (~8 MB container image, no Node.js or npm, no database) that acts strictly as the signed-in person using the OAuth 2.0 on-behalf-of (OBO) flow. Every read and write goes straight to Azure Key Vault under that person's own Entra RBAC roles.
+Keyring uses Azure Key Vault as the system of record. Its Rust web console uses delegated on-behalf-of (OBO) tokens for user vault operations. Sessions, tokens, queues and unconfirmed imports and uploads use server memory. The browser can retain names and paths for pinned and recent items.
 
 ## What moving to Keyring + Azure Key Vault delivers
 
 | Outcome | What changes when you consolidate onto Keyring + Azure Key Vault |
 |---|---|
 | Single source of truth | Applications (via managed identities, Key Vault references and CSI drivers) and people (via Keyring) work against the exact same Key Vaults, eliminating copy-paste drift between Secret Server and Azure |
-| Zero new database or standing vault roles | Keyring stores nothing, and its managed identity has no role on any vault people use: only Key Vault Secrets User on Keyring's own config vault. Compromising the identity or container at rest yields no access to those vaults, though it does yield Keyring's own secrets, which must then be rotated. Someone who controls the running server can act as anyone signed in, and can take refresh tokens that outlast Keyring's own sessions: revoke those people's Entra sessions too |
+| Vault and service permissions | The managed identity reads the dedicated config vault and can have separate infrastructure roles. Check for inherited access to user vaults. If the server is compromised, rotate configuration secrets and revoke affected Entra sessions, including refresh tokens |
 | Native Entra ID governance | Sign-in, MFA, Conditional Access step-up, PIM just-in-time activation and approval workflows, and leaver offboarding all live in Entra ID with no directory sync lag |
 | Multi-environment collaboration | Teams compare `dev`, `test`, `staging` and `prod` vaults side by side without revealing values, spot missing or drifting secrets, export release-readiness CSVs, and set separate values per environment, with the same value typed twice refused until someone confirms it |
 | Lower total cost of ownership | Eliminates per-user / per-secret commercial vault licences, dedicated SQL Server / IIS / cluster infrastructure, backup jobs and database HA maintenance |
@@ -32,12 +32,12 @@ In an Azure-first enterprise, though, many of the everyday entries in Secret Ser
 
 Standalone secrets tools (Delinea Secret Server, CyberArk, HashiCorp Vault, Infisical, Doppler) all share one structural property: they are **a second secret store** with their own encryption hierarchy, storage backend, replication topology, user/group sync and admin break-glass accounts.
 
-Keyring takes the opposite architecture: **a stateless, zero-privilege control plane directly over Azure Key Vault**.
+Keyring works directly with Azure Key Vault. Each person's Azure permissions determine which vault items they can use.
 
 | Architectural dimension | Keyring + Azure Key Vault | Standalone PAM / Secrets Vault (Secret Server, CyberArk, HashiCorp Vault) | SaaS Secrets Managers (Doppler, Infisical Cloud, 1Password) |
 |---|---|---|---|
 | Where secrets live | Azure Key Vault (Standard, or Premium for HSM keys, in the customer's own Azure region and subscription) | Dedicated vault database (SQL Server, PostgreSQL, Raft/Consul, or vendor SaaS) | Vendor-hosted multi-tenant cloud (or self-hosted DB + Redis + app stack) |
-| Does the console have vault access? | **No.** Managed identity has no role on any vault people use (only its own config vault); every call uses the signed-in person's OBO token | **Yes.** The application tier holds master encryption keys / database credentials | **Yes.** Backend service or client-side master key decrypts vaults |
+| Does the console have vault access? | User vault operations use the person's delegated token. The service identity reads its config vault | **Yes.** The application tier holds master encryption keys / database credentials | **Yes.** Backend service or client-side master key decrypts vaults |
 | Database to back up, patch and HA-cluster | **None.** Restarting the container loses only in-memory sessions | **Yes.** SQL Server Always On, Vault Raft/Consul cluster, or PostgreSQL HA | Managed by vendor (SaaS) or Postgres + Redis (self-hosted) |
 | Application runtime secret delivery | Native Azure Managed Identities, Key Vault references, AKS CSI driver, GitHub OIDC (zero static bootstrap keys) | SDK, agent, or API token that must itself be distributed and rotated | CLI wrapper, sync agent or service token synced into Azure/K8s |
 | Identity and RBAC authority | Entra ID + Azure RBAC + Entra PIM directly (one source of truth) | Synced AD/Entra groups mapped to internal folder permissions and policies | Synced SCIM/SSO groups mapped to product-specific projects and roles |
@@ -52,8 +52,8 @@ The table below compares Keyring (with Azure Key Vault, Entra ID, Entra PIM and 
 | Capability | Keyring + Azure Key Vault | Delinea Secret Server | CyberArk PAM / Conjur | HashiCorp Vault (Community / HCP) | 1Password Business / Bitwarden SM | Infisical / Doppler | Azure Portal / CLI |
 |---|---|---|---|---|---|---|---|
 | **Core storage & encryption** | Azure Key Vault (FIPS 140-2/3 HSM option), soft delete, purge protection | SQL Server / Delinea Cloud DB | Hardened vault appliance / Privilege Cloud | Raft / Consul / HCP Vault | Vendor cloud (E2EE) | Vendor cloud or self-hosted Postgres | Azure Key Vault |
-| **Zero-database stateless UI** | Yes (8 MB container, stores nothing) | No (SQL Server + IIS / SaaS) | No (Vault + PVWA + CPM + PSM) | No (storage backend + seal keys) | No (cloud DB) | No (Postgres + Redis / SaaS) | N/A (Microsoft portal) |
-| **Delegated user identity (no app vault access)** | Yes (Entra OBO on every call) | No (app mediates all reads) | No (app mediates all reads) | Token/OIDC auth to Vault policies | No | No | Yes (user ARM/KV token) |
+| **No separate vault database** | Yes (sessions and previews in memory) | No (SQL Server + IIS / SaaS) | No (Vault + PVWA + CPM + PSM) | No (storage backend + seal keys) | No (cloud DB) | No (Postgres + Redis / SaaS) | N/A (Microsoft portal) |
+| **Delegated access to user vaults** | Yes (Entra OBO for user vault calls) | No (app mediates all reads) | No (app mediates all reads) | Token/OIDC auth to Vault policies | No | No | Yes (user ARM/KV token) |
 | **Secrets, certificates and keys** | Full lifecycle (secrets, X.509 certs, RSA/EC/HSM keys, versions, rollback) | Secrets & files; limited native Azure cert/key lifecycle | Secrets, certs (via add-ons), SSH keys | KV secrets, PKI engine, Transit | Logins, notes, SSH keys; no Azure Key Vault certs/keys | KV secrets & env vars; limited cert/HSM key mgmt | Full, spread across fragmented blades |
 | **Structured secret types** | Password (a plain string); Login, Database, API key and SSH key (stored as clean JSON in Key Vault) | Custom secret templates | Account platforms | Arbitrary JSON KV maps | Rich item templates | Key-value pairs | Plain strings only |
 | **Multi-environment comparison matrix** | Yes (`/environments`: auto-grouped `dev`/`test`/`prod`, parity, drift, CSV) | Folders only (no native cross-folder drift matrix) | Safes only (no native env parity matrix) | Paths/namespaces only | Vaults only | Yes (core strength: env matrix) | No |
@@ -120,7 +120,7 @@ Delinea Secret Server (formerly Thycotic Secret Server) is the single most commo
 ## Doppler and Infisical
 
 - **Where Doppler and Infisical excel:** Developer-friendly multi-environment `.env` workflows, SDKs and sync bridges for startups and multi-cloud SaaS teams.
-- **Where Keyring wins for regulated enterprises:** Doppler and Infisical store your secrets in their own database (vendor SaaS or a self-hosted Node/Postgres/Redis stack) and sync copies out to Azure Key Vault using a service principal. Depending on how you scope it, that can be **one credential with write access to every production vault**, and there is a second secret database to accredit. Keyring never stores secrets, never syncs copies, has no role on any vault people use, ships as one static Rust binary in an image of about 8 MB to download, with no Node.js runtime, and now provides native multi-environment comparison (`/environments`) and per-environment value entry (`/environments/set`) directly against Azure Key Vault.
+- **Where Keyring wins for regulated enterprises:** Doppler and Infisical store your secrets in their own database (vendor SaaS or a self-hosted Node/Postgres/Redis stack) and sync copies out to Azure Key Vault using a service principal. Depending on how you scope it, that can be **one credential with write access to every production vault**, and there is a second secret database to accredit. Keyring uses delegated access to existing vaults, supports explicit copies between vaults, and provides native multi-environment comparison (`/environments`) and per-environment value entry (`/environments/set`) directly against Azure Key Vault.
 
 ## 1Password Business and Bitwarden Secrets Manager
 
@@ -134,7 +134,7 @@ Delinea Secret Server (formerly Thycotic Secret Server) is the single most commo
 
 # Multi-environment collaboration and secret hygiene
 
-One of the main reasons engineering teams cling to standalone tools like Doppler, Infisical or shared Secret Server folders is collaborating across `dev`, `test`, `staging` and `prod` environments. Keyring supports this natively without breaking its stateless, zero-privilege architecture:
+One of the main reasons engineering teams cling to standalone tools like Doppler, Infisical or shared Secret Server folders is collaborating across `dev`, `test`, `staging` and `prod` environments. Keyring uses the caller's rights in each selected vault.
 
 1. **Zero-configuration environment grouping.** Keyring automatically groups vaults that share an Azure ARM tag (`keyring-group`, `app`, `application`, `service`, `workload`, `system`) or a common naming prefix (`kv-payments-dev`, `kv-payments-test`, `kv-payments-prod`), ordering columns left-to-right in promotion order (`dev` -> `test`/`sit`/`qa` -> `uat`/`staging`/`preprod` -> `prod` -> `dr`). Teams with custom naming can pick any 2 to 8 visible vaults on demand.
 2. **Side-by-side parity and drift detection without reading values.** The **Environments** page (`/environments`) reads only names and properties via Keyring's bounded fan-out cache. It immediately surfaces:
@@ -157,10 +157,10 @@ Indicative annual comparison for a 150-engineer Azure organisation managing 2,00
 | **Software licence** | **$0** for Keyring (MIT licence). Step-up with an authentication context needs Entra ID P1 (a maximum sign-in age doesn't) and PIM needs P2, if your people don't have them already; Defender for Key Vault and Sentinel are priced separately | Significant annual per-user / tier subscription | High enterprise node + namespace subscription (Community free under BSL 1.1) |
 | **Compute hosting** | ~$15–$80 / month (1–2 small Azure Container Apps replicas or App Service `P0v3` / `B1`) | 2+ Windows/IIS app servers + Distributed Engines + SQL Server Enterprise/Standard HA (or SaaS tier) | 3–5 HA Vault nodes + KMS auto-unseal + monitoring |
 | **Secret storage (Azure Key Vault)** | Standard Key Vault operations (~$0.03 per 10,000 operations; HSM keys ~$1–$5/key/month) | Included in PAM DB (plus you still pay Azure Key Vault for cloud runtime secrets!) | Storage + snapshots (plus Azure Key Vault if syncing) |
-| **Database backup, DR and patching** | No database and no backup (Azure Key Vault's geo-redundancy and soft delete are built in). Patching is a new image: redeploy Keyring for each release, and rebuild the VM image monthly if you use one | Full SQL Server backup/DR, OS patching, IIS & application upgrades | Raft snapshot automation, DR secondary cluster, seal key ceremonies |
+| **Database backup, DR and patching** | Back up configuration and plan recovery for vaults, audit stores and other dependencies. Patching is a new image: redeploy Keyring for each release, and rebuild the VM image monthly if you use one | Full SQL Server backup/DR, OS patching, IIS & application upgrades | Raft snapshot automation, DR secondary cluster, seal key ceremonies |
 | **Audit & SIEM ingestion** | Low volume `KeyringAudit_CL` rows into existing Log Analytics / Sentinel workspace | Custom syslog forwarders / connectors + ingestion | Audit log shipping + parser maintenance |
 | **Identity administration** | Zero separate users/groups; uses existing Entra groups & PIM | AD/Entra sync jobs, internal roles, break-glass local admin rotation | Auth method config, entity/group aliases, root token procedures |
-| **Blast radius of app compromise** | **No standing vault access** (nothing stored, and no role on any vault people use). Someone who controls the running server can act as anyone signed in, and take their refresh tokens | High (app tier has access to vault database and master encryption keys) | High (compromised Vault node with unseal access exposes stored secrets) |
+| **Blast radius of app compromise** | Check configuration secrets, infrastructure grants and active sessions. Someone who controls the running server can act as anyone signed in, and take their refresh tokens | High (app tier has access to vault database and master encryption keys) | High (compromised Vault node with unseal access exposes stored secrets) |
 
 # Compliance and regulatory alignment
 
@@ -168,11 +168,11 @@ For Australian government agencies and regulated enterprises (financial services
 
 | Framework control area | How Keyring + Azure Key Vault addresses it |
 |---|---|
-| **ASD ISM: Cryptographic storage & key management** | Secrets, keys and certificates stay in Azure Key Vault (Australian regions `australiaeast` / `australiasoutheast`, FIPS 140-2 Level 2 / FIPS 140-3 Level 3 HSM option for Premium keys, keys in Key Vault can't be exported; a certificate's private key can, unless Exportable is unticked when it is made) |
-| **ASD ISM: Least privilege & JIT administration** | No standing service principal with vault access; every call runs as the signed-in person; Entra PIM activates eligible roles just in time with approval and automatic expiry |
+| **ASD ISM: Cryptographic storage & key management** | The operator selects vault locations, key protection and certificate export policy. Check where downloads, backups and audit data go. A host region alone cannot establish residency |
+| **ASD ISM: Least privilege & JIT administration** | The operator scopes service roles and PIM policies. User vault calls use delegated access. Plain shares remain until revoked, even after the date shown |
 | **ASD ISM: Event logging & central SIEM** | Every value shown, private key download and change, done or refused, emits a schema-versioned audit event (`KeyringAudit_CL`, with the audit sink on), with a `KvRequestId` to match it to Key Vault's `AuditEvent`, and with Microsoft Sentinel ASIM parser, analytics rules and fail-closed `KEYRING_AUDIT_REQUIRED` option |
 | **ASD Essential Eight: MFA & Restrict Admin Privileges** | Entra ID MFA and Conditional Access step-up (`KEYRING_STEP_UP_AUTH_CONTEXT`) before reveals, private key downloads, rollbacks, copies, purges and shares; zero local accounts |
-| **ASD Essential Eight: Patch Applications & Supply Chain** | Minimal Rust binary (~8 MB distroless image, no shell, no package manager, no Node/npm), `cargo audit` and `cargo deny` in CI on every change and weekly, CycloneDX SBOMs and signed GitHub build provenance |
+| **ASD Essential Eight: Patch Applications & Supply Chain** | Minimal Rust binary (~8 MB distroless image, no shell, no package manager, no Node/npm), `cargo audit` and `cargo deny` in CI on every change and weekly, CycloneDX SBOMs and GitHub build attestations for successful release workflow outputs |
 | **SOC 2 (CC6 / CC7) & ISO 27001 (A.8 / A.9 / A.12)** | Quarterly **Access review** CSV (owner, last changed, 90-day usage, effective RBAC access, rotation status), mandatory `owner` tag policy, password complexity policy, reveal limits, and full change reasons with ticket references |
 
 ::: unconfirmed
@@ -207,7 +207,7 @@ A low-risk migration does **not** lift-and-shift every static password into Azur
 
 1. Deploy Keyring using the Bicep templates in `infra/app-service/` or `infra/container-apps/` with:
    - **Federated managed identity** (`useFederatedCredential = true`, zero client secrets to rotate).
-   - **Who can reach it (required):** private inbound access, or `allowedIpRanges` set to your office or VPN ranges. The templates refuse anything else.
+   - **Who can reach it (required):** private inbound access, or `allowedIpRanges` set to your office or VPN ranges. Check the combined ranges and any front-end proxy before use.
    - **Private networking** to the vaults (`docs/private-vaults.md`) if any target vaults disable public access.
    - **Audit sink** (`auditWorkspaceId`) + `auditRequired = true` + Microsoft Sentinel content (`infra/sentinel/`).
    - **Enterprise controls:** the parameters `stepUpAuthContext`, `requireReason = 'all'`, `reasonTicketPattern`, `passwordPolicy` and `requireOwner = true`. Set them there and not as app settings: the next deployment removes a setting added by hand.

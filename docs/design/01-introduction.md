@@ -36,9 +36,9 @@ Keyring deliberately does not do these things. Each is a decision, not a gap wai
 
 | Not done | Why |
 |---|---|
-| A database or any stored state | Keyring stores nothing. Sessions are in memory; pins live in the person's browser; notes, owners and policy live in Key Vault tags |
-| App-only access to vaults | Every call that reads or changes a person's data uses that person's own token. Keyring's managed identity has no vault role |
-| Key export | Keyring never calls export, backup, release, decrypt, unwrap or sign on keys (a test checks). Public keys only |
+| A separate vault database | Key Vault holds items, tags and versions. The server keeps sessions and pending previews in memory. The browser can retain names and paths for pinned and recent items |
+| App-only access to people's vaults | Keyring calls those vaults with the user's token. The platform uses a separate grant to read Keyring's config vault |
+| Private key export from Keys | The Keys pages expose public key material only. Certificates can download an exportable private key from its backing secret with the right permissions |
 | Secrets export | There is no "export all values" file. A plain-text file of every value is what a secrets tool should make hard |
 | Sovereign clouds | The Entra, ARM, Key Vault and Log Analytics hosts are fixed to the Azure public cloud |
 | Managed HSM | Only Key Vault vaults (`*.vault.azure.net`) |

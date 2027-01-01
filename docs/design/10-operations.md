@@ -190,7 +190,7 @@ Delete Keyring's resource group, or the resources listed in `docs/deploy.md`. Th
 
 ## Backup
 
-**There is no Keyring data to back up.** Keyring has no database and writes nothing to disk; everything it holds is in memory and rebuilt from Azure on demand. People's secrets, certificates, keys and their tags (including descriptions and owners) live in their own vaults, under those vaults' own soft delete and backup arrangements.
+**Back up configuration and external stores.** There is no separate vault database. A restart ends sessions and discards pending previews. Check interrupted writes in Azure and reconcile outstanding audit and email delivery. People's secrets, certificates, keys and tags follow each vault's own recovery policy.
 
 What to keep:
 

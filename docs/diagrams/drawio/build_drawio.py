@@ -198,13 +198,13 @@ LEGEND = [
 def page_logical():
     p = Page("logical", "1 Logical architecture", 1400, 900)
     p.title("Keyring: logical architecture",
-            "One stateless web app in front of Azure Key Vault. Every call that reads or changes a person's data is made as that person.")
+            "One web app in front of Azure Key Vault. User vault operations use the signed-in person's delegated permissions.")
 
-    p.zone(20, 80, 230, 360, "People", "Browser only holds a session ID")
+    p.zone(20, 80, 230, 360, "People", "Access through a browser")
     users = p.card(32, 130, 206, 60, "users", "People", ["Staff who use Key Vault"])
     browser = p.card(32, 220, 206, 70, "browser", "Web browser", ["HTML, CSS, a few small", "same-origin scripts"])
     p.box(32, 310, 206, 116, "<b>Kept in the browser</b><br>" + rows([
-        "Session cookie (random ID)", "Pinned and recent names", "(localStorage, keyring.pins)", "Nothing else"]))
+        "Session cookie (random ID)", "Pinned and recent names", "(localStorage, keyring.pins)", "Protect local downloads"]))
     p.flow(users, browser, "", PLAIN, exit=(0.5, 1), entry=(0.5, 0), width=1.5)
     p.zone(20, 470, 230, 130, "Inbound", "No session: an Entra token instead", fill=DANGER_TINT, stroke=DANGER_RULE)
     eg = p.card(32, 520, 206, 64, "eventgrid", "Azure Event Grid", ["Key Vault expiry events"], stroke=DANGER_RULE)
@@ -223,16 +223,16 @@ def page_logical():
     p.card(305, 429, 215, 92, None, "Email sender",
            ["src/notify: queue, rate limit;", "health, expiry, access request,", "activity and share notices"])
     mi = p.card(530, 429, 215, 92, "mi", "Managed identity",
-                ["src/auth/assertion.rs:", "one identity, three uses"], stroke=WARN_RULE, fill=WARN_TINT)
+                ["src/auth/assertion.rs:", "infrastructure access"], stroke=WARN_RULE, fill=WARN_TINT)
     p.box(305, 536, 440, 200, "<b>What Keyring holds</b><br>" + rows([
         "Per session, in memory only: the person's tokens, exchanged tokens per",
         "resource, each vault's item list for 60 seconds, permission hints for",
         "5 minutes, a pending upload or import for 10 minutes.",
         "",
-        "No database, no disk, no cache shared between sessions.",
-        "Secret values pass through memory on the way to the browser",
-        "and are never logged, cached or written down.",
-        "A restart signs everyone out."]))
+        "No separate vault database. Previews can hold values",
+        "and private keys in memory until confirmed or expired.",
+        "Audit and email queues also use server memory.",
+        "A restart ends server sessions."]))
     p.flow(browser, web, "HTTPS", PLAIN, exit=(1, 0.5), entry=(0, 0.5), points=((262, 255), (262, 165)))
     p.flow(eg, web, "webhook", INBOUND, exit=(1, 0.5), entry=(0, 0.85), points=((276, 552), (276, 189)))
 
@@ -269,12 +269,12 @@ def page_logical():
 def page_identity():
     p = Page("identity", "2 Identity and token flows", 1400, 860)
     p.title("Keyring: identity and token flows",
-            "Left: the person's tokens, used for every read or change of their data. Right: Keyring's one managed identity and its three uses.")
+            "Delegated user operations on the left. Examples of managed identity permissions on the right.")
 
     p.zone(20, 80, 680, 760, "As the signed-in person", "Delegated permissions, on-behalf-of (OBO)",
            fill=ACCENT_TINT, stroke=ACCENT_RULE)
     person = p.card(40, 130, 200, 64, "users", "Person", ["Signs in with Entra ID"])
-    browser = p.card(40, 230, 200, 64, "browser", "Browser", ["Holds a session ID only"])
+    browser = p.card(40, 230, 200, 64, "browser", "Browser", ["Session ID in a cookie"])
     keyring = p.card(280, 230, 200, 64, "appservice", "Keyring", ["Server-side session"])
     entra = p.card(480, 130, 200, 64, "entra", "Microsoft Entra ID", ["login.microsoftonline.com"])
     p.flow(person, browser, "", PLAIN, exit=(0.5, 1), entry=(0.5, 0), width=1.5)
@@ -321,12 +321,12 @@ def page_identity():
            ["App Service or Container Apps resolves Key Vault references at start. Role: Key Vault",
             "Secrets User on the config vault (client secret, session secret). Keyring's code never calls it."],
            dashed=True)
-    p.box(740, 665, 620, 155, "<b>What the identity does not have</b><br>" + rows([
-        "No role on any vault people use, on Resource Graph, or on any workspace's data.",
-        "It never reads KeyringAudit_CL: the audit page reads it as the person.",
-        "No access key, connection string, SMTP password or second identity.",
+    p.box(740, 665, 620, 155, "<b>Check effective permissions</b><br>" + rows([
+        "Exclude user vaults, Resource Graph and workspace data from its grants.",
+        "The audit page reads KeyringAudit_CL as the person.",
+        "Check separate grants for registry pulls and optional shared write claims.",
         "The app registration holds delegated permissions only, so the federated credential gives",
-        "no vault access while nobody is signed in. Adding an application permission is a security change."], colour=INK))
+        "no user vault access by itself. Check for inherited roles on user vaults."], colour=INK))
     return p
 
 

@@ -32,6 +32,7 @@ async fn list_and_empty_and_forbidden() {
     let w = support::world().await;
     let (_, html) = w.page("/v/kv-test/keys").await;
     assert!(html.contains("This vault has no keys yet"));
+    assert!(html.contains("Only public key material is shown here"));
     w.kv.state.add_key_with("app-key", "RSA", |v| {
         v.tags.insert("env".into(), "prod".into());
     });
@@ -301,6 +302,7 @@ async fn what_a_certificate_holds_gets_advice_that_fits() {
         "{html}"
     );
     assert!(!html.contains("Rotation policy"), "{html}");
+    assert!(html.contains("Copying the public key does not include the private key"));
     assert!(!html.contains("when someone rotates it"), "{html}");
     let (_, html) = w.page("/v/kv-test/keys/web-tls/rotate").await;
     let link = "href=\"/v/kv-test/certificates/web-tls\">Open the certificate</a>";

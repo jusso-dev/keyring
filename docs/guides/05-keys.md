@@ -20,7 +20,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 1. Select **Keys**.
 
-   "Keys never leave Key Vault. Keyring only shows their public parts." The list shows each key's status, description, owner, when it was created and when it expires. A narrow window leaves out the created date and the description. Open a key to see those and its tags. Links above the list count the expired, expiring and disabled ones, and **Search** and **Status** narrow it. Open **Filter** for **Tag** and **Owned by me**, then select **Apply**.
+   Only public key material is shown here. The list shows each key's status, description, owner, when it was created and when it expires. A narrow window leaves out the created date and the description. Open a key to see those and its tags. Links above the list count the expired, expiring and disabled ones, and **Search** and **Status** narrow it. Open **Filter** for **Tag** and **Owned by me**, then select **Apply**.
 
    ![The keys list.](../images/screenshots/keys-list.png)
 
@@ -45,7 +45,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 6. Open the key.
 
-   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. "Safe to share. The private key never leaves Key Vault." A key given a start date in the portal or the CLI is marked **Not active yet** and shows **Active from** until that date.
+   The page shows its type and allowed operations, the **Public key** as PEM and JWK with **Copy PEM** and **Copy JWK**, the **Rotation policy** and **Versions**. Copying the public key does not include the private key. A key given a start date in the portal or the CLI is marked **Not active yet** and shows **Active from** until that date.
 
    ![A key's page.](../images/screenshots/key-detail.png)
 
@@ -79,7 +79,7 @@ This walkthrough covers keys: create one, set a rotation policy so Key Vault mak
 
 ## What Keyring deliberately can't do with keys
 
-- Export or download a private key. Keyring shows only the public part, and Key Vault keeps the private part.
+- Export a private key from **Keys**. If a certificate owns the key, [Certificates](04-certificates.md) can download its backing secret with the private key when the key is exportable and you have permission. Reveal limits can block that download.
 - Encrypt, decrypt, sign, verify, wrap or unwrap. Apps do that with Key Vault directly, with their own identity.
 - Import a key you made elsewhere. Use the Azure CLI.
 - Change a key that belongs to a certificate. "This key belongs to the certificate" and its name. "Change it from the certificate."

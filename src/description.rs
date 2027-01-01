@@ -1,6 +1,6 @@
 //! The note on a secret, certificate or key, kept in Key Vault as the
 //! reserved tag `description`. Key Vault has no description field, so a
-//! tag keeps "Keyring stores nothing": the note shows in the portal and the
+//! tag makes the note visible in the portal and the
 //! CLI too. The rules for writing one live here, so every form, import and
 //! bulk change applies the same ones.
 //!

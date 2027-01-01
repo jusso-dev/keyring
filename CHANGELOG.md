@@ -4,11 +4,12 @@ All notable changes to Keyring are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.github/workflows/release.yml`. The tag must point at a commit on `main` whose CI passed, match the version in `Cargo.toml`, and have a matching `## [X.Y.Z]` heading in this file. To see which commit an image was built from, inspect its `org.opencontainers.image.revision` label.
+A `vX.Y.Z` tag starts `.github/workflows/release.yml`. Check the [workflow result and attestation](SECURITY.md#verifying-an-image) for the image or archive you use. The tag must point at a commit on `main` whose CI passed, match the version in `Cargo.toml`, and have a matching `## [X.Y.Z]` heading in this file. To see which commit an image was built from, inspect its `org.opencontainers.image.revision` label.
 
 ## [Unreleased]
 
 ### In short
+- **[Access and storage](docs/architecture.md#principles).** Clarified what stays in memory, how sharing uses the caller's Azure rights, when a certificate's private key can be downloaded, and how to check ingress, write coordination and release provenance.
 - **[Environment retries](docs/guides/17-environments.md#what-keyring-checks).** Correcting an invalid name keeps the original vault checks. [Access review](docs/guides/14-access-review.md) and **Used by** distinguish incomplete logs from quiet workspaces and name the role to request when a workspace refuses access and no events are visible. [Restart guidance](docs/deploy.md#session_secret) now puts pending work before secret rotation and explains recovery.
 - **[Correcting a multi-vault form](docs/guides/17-environments.md#what-keyring-checks).** Correcting a validation error preserves the original version checks. Reopen the named form before replacing an existing secret in a vault Keyring couldn't read.
 - **[Restart guidance](docs/deploy.md#session_secret).** Check interrupted writes before retrying. The guide now explains which pending work can be lost and when expiry mail can repeat.

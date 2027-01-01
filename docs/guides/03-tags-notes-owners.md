@@ -2,7 +2,7 @@
 
 This walkthrough shows how to label secrets, certificates and keys so people can find them and know who looks after them: the tag rows, the **Description** note, the **Owner** and **Notify** fields, **Owned by me**, and the tag filters on the lists. It also covers the vault's own owners.
 
-Keyring stores nothing of its own, so all of this lives in the item's Key Vault tags. The portal and the Azure CLI see the same tags, and each counts towards Key Vault's limit of 15 tags per item.
+Keyring saves each item's description, owner and notification addresses in its Key Vault tags. The portal and the Azure CLI see the same tags, and each counts towards Key Vault's limit of 15 tags per item.
 
 ## Who this is for
 

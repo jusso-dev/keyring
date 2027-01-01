@@ -388,8 +388,8 @@ BANNER_HTML = r"""<!doctype html>
         <span>Enterprise Privileged Access</span>
       </div>
       <h1>Keyring</h1>
-      <div class="subtitle">Zero-Storage Azure Key Vault PAM</div>
-      <p class="lead">Acts strictly as the signed-in person via Entra ID OBO. No secret database, no sync credentials, and zero standing vault roles.</p>
+      <div class="subtitle">A console for Azure Key Vault</div>
+      <p class="lead">Manage secrets, certificates and keys with your own Azure permissions. Keyring uses your existing vaults without a separate secrets database.</p>
       <div class="pills">
         <div class="pill">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -405,7 +405,7 @@ BANNER_HTML = r"""<!doctype html>
         </div>
         <div class="pill">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>Zero Storage</span>
+          <span>Self-hosted</span>
         </div>
       </div>
     </div>

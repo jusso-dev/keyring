@@ -208,40 +208,40 @@ def build_solution_svg(icons):
     parts = [svg_preamble(
         W, H, tid,
         "Keyring Enterprise Solution Architecture",
-        "End-to-end Azure solution architecture for Keyring showing users, Microsoft Entra ID OIDC and OBO authentication, stateless Keyring runtime on App Service or Container Apps with a single managed identity, multi-environment Azure Key Vaults (dev, test, prod) over Private Endpoints, and audit, Microsoft Sentinel, Event Grid and Azure Communication Services integrations.",
+        "End-to-end Azure solution architecture for Keyring showing users, Microsoft Entra ID OIDC and OBO authentication, Keyring runtime on App Service or Container Apps with a single managed identity, multi-environment Azure Key Vaults (dev, test, prod) over Private Endpoints, and audit, Microsoft Sentinel, Event Grid and Azure Communication Services integrations.",
         "Keyring: Enterprise Solution Architecture",
-        "Stateless Rust PAM front end for Azure Key Vault · Multi-environment governance (Dev / Test / Prod) · Zero stored credentials",
-        "Zero Vault Identity · 100% OBO",
+        "Rust web console for Azure Key Vault · Delegated user access · Separate infrastructure permissions",
+        "Entra ID · Delegated vault access",
         top_color=BLUE,
     )]
     a = parts.append
     ico, zone, card, edge_label = make_helpers(parts, icons, tid)
 
-    # ZONE 1 (LEFT): People & Browsers + Inbound Event Grid + Zero-Storage Callout
-    zone(24, 88, 240, 372, "People & Browsers", "Zero tokens in browser", fill=SLATE_SOFT, accent=NAVY)
+    # ZONE 1 (LEFT): People & Browsers + Inbound Event Grid + Storage Callout
+    zone(24, 88, 240, 372, "People & Browsers", "Server-side delegated tokens", fill=SLATE_SOFT, accent=NAVY)
     card(38, 140, 212, 70, "identity/Users.svg", "Enterprise Users", "Developers, Platform Ops,", "Security & Auditors")
     card(38, 224, 212, 70, "general/Browser.svg", "Web Browser", "Server HTML + strict CSP", "Random http-only session ID")
     a(f'  <rect x="38" y="308" width="212" height="136" rx="8" fill="#ffffff" stroke="{RULE}" stroke-width="1"/>')
-    a(f'  <text x="50" y="330" class="t-card">Client-side guarantees</text>')
-    a(f'  <text x="50" y="350" class="t-csub">• Session cookie only (256-bit)</text>')
-    a(f'  <text x="50" y="367" class="t-csub">• Zero Entra/KV tokens in JS</text>')
-    a(f'  <text x="50" y="384" class="t-csub">• 30s reveal auto-hide +</text>')
-    a(f'  <text x="58" y="399" class="t-csub">clipboard clear on copy</text>')
-    a(f'  <text x="50" y="416" class="t-csub">• Pins in localStorage (names)</text>')
+    a(f'  <text x="50" y="330" class="t-card">Browser behaviour</text>')
+    a(f'  <text x="50" y="350" class="t-csub">• Session ID in a cookie</text>')
+    a(f'  <text x="50" y="367" class="t-csub">• No vault token needed in JS</text>')
+    a(f'  <text x="50" y="384" class="t-csub">• Reveals auto-hide. Keyring</text>')
+    a(f'  <text x="58" y="399" class="t-csub">tries to clear the clipboard.</text>')
+    a(f'  <text x="50" y="416" class="t-csub">• Pins and recents in localStorage</text>')
     a(f'  <text x="50" y="433" class="t-csub">• Print CSS hides values</text>')
 
     zone(24, 480, 240, 172, "Inbound Push (Optional)", "Entra JWT verified · No session", fill=CRIMSON_SOFT, stroke=CRIMSON_RULE, accent=CRIMSON)
     card(38, 532, 212, 102, "integration/Event_Grid_Topics.svg", "Azure Event Grid", "*NearExpiry & *Expired push", "to POST /hooks/eventgrid")
 
     a(f'  <rect x="24" y="672" width="240" height="166" rx="10" fill="{NAVY}"/>')
-    a(f'  <text x="40" y="698" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#93c5fd" letter-spacing="0.06em">ZERO-STORAGE PAM</text>')
-    a(f'  <text x="40" y="720" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• No database or disk state</text>')
-    a(f'  <text x="40" y="739" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Secret values pass in memory</text>')
-    a(f'  <text x="48" y="754" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">only, zeroised on drop</text>')
-    a(f'  <text x="40" y="773" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Never logged (TRACE-tested)</text>')
-    a(f'  <text x="40" y="792" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Key Vault RBAC decides every</text>')
-    a(f'  <text x="48" y="807" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">read and write action</text>')
-    a(f'  <text x="40" y="826" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#93c5fd">• Restart cleanly drops sessions</text>')
+    a(f'  <text x="40" y="698" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#93c5fd" letter-spacing="0.06em">WHERE DATA LIVES</text>')
+    a(f'  <text x="40" y="720" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Items and tags in Key Vault</text>')
+    a(f'  <text x="40" y="739" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Sessions, tokens and pending</text>')
+    a(f'  <text x="48" y="754" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">previews in memory</text>')
+    a(f'  <text x="40" y="773" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Events in configured log stores</text>')
+    a(f'  <text x="40" y="792" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">• Pinned and recent names</text>')
+    a(f'  <text x="48" y="807" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">and paths in the browser</text>')
+    a(f'  <text x="40" y="826" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#93c5fd">• Restart ends sessions</text>')
 
     # ZONE 2 (TOP CENTRE): Microsoft Entra ID
     zone(324, 88, 532, 206, "Microsoft Entra ID (Single Tenant)", "Authentication, Conditional Access, Delegated OBO & PIM", fill=BLUE_SOFT, stroke=BLUE_RULE, accent=BLUE)
@@ -260,19 +260,19 @@ def build_solution_svg(icons):
     a(f'  <text x="354" y="516" class="t-csub">• Pre-Azure guards: Origin check, vault-bound CSRF, typed delete name, purge off</text>')
     a(f'  <text x="354" y="533" class="t-csub">• Governance gates: Step-up acrs, Reason/Ticket, Password policy, Owner, Reveal limit</text>')
     a(f'  <text x="354" y="550" class="t-csub">• Multi-Env Matrix &amp; Writer: Value-blind dev/test/prod parity &amp; duplicate guard</text>')
-    a(f'  <text x="354" y="567" class="t-csub">• In-memory sessions: Per-user OBO cache &amp; 60s metadata cache (zero shared state)</text>')
+    a(f'  <text x="354" y="567" class="t-csub">• In-memory sessions: Per-user OBO tokens and 60s metadata cache</text>')
 
-    card(340, 594, 244, 74, "identity/Managed_Identities.svg", "Managed Identity", "3 uses: Federated cred,", "Audit sink & ACS email", fill=AMBER_SOFT, stroke=AMBER_RULE, badge="NO RBAC", badge_fill="#ffffff", badge_fg=AMBER)
+    card(340, 594, 244, 74, "identity/Managed_Identities.svg", "Managed Identity", "Config, federation, registry,", "audit, mail & write claims", fill=AMBER_SOFT, stroke=AMBER_RULE, badge="", badge_fill="#ffffff", badge_fg=AMBER)
     card(596, 594, 244, 74, "security/Key_Vaults.svg", "Config Key Vault", "Keyring's SESSION_SECRET", "(soft delete + purge prot.)")
     card(340, 682, 244, 70, "networking/Private_Endpoint.svg", "VNet & Private Link", "Optional outbound VNet", "& inbound private ingress")
     card(596, 682, 244, 70, "containers/Container_Registries.svg", "Container Registry", "Distroless static image,", "non-root, read-only rootfs")
 
     a(f'  <rect x="340" y="766" width="500" height="56" rx="7" fill="{EMERALD_SOFT}" stroke="{EMERALD_RULE}" stroke-width="1"/>')
     a(f'  <text x="354" y="787" class="t-card" fill="{EMERALD}">Strict Principle of Least Privilege</text>')
-    a(f'  <text x="354" y="805" class="t-csub">Keyring\'s managed identity holds zero roles on any customer Key Vault.</text>')
+    a(f'  <text x="354" y="805" class="t-csub">Check that the managed identity has no direct or inherited roles on user vaults.</text>')
 
     # ZONE 4 (TOP RIGHT): Customer Azure Subscriptions & Multi-Environment Key Vaults
-    zone(924, 88, 532, 404, "Customer Azure Subscriptions (Called as Signed-In User)", "Every read & write uses the person's OBO token · Key Vault RBAC decides", fill=BLUE_SOFT, stroke=BLUE_RULE, accent=BLUE)
+    zone(924, 88, 532, 404, "Customer Azure Subscriptions (Called as Signed-In User)", "Vault operations use the person’s token · Azure checks access", fill=BLUE_SOFT, stroke=BLUE_RULE, accent=BLUE)
 
     a(f'  <rect x="940" y="138" width="500" height="152" rx="8" fill="#ffffff" stroke="{BLUE_RULE}" stroke-width="1.25" filter="url(#{tid}-sh)"/>')
     a(f'  <text x="954" y="159" class="t-card">Multi-Environment Azure Key Vaults (Promotion-Ordered)</text>')
@@ -371,7 +371,7 @@ def build_soc_svg(icons):
         "Keyring SOC Logging, Correlation and Sentinel Telemetry Architecture",
         "End-to-end SOC telemetry pipeline showing the four log sources (Keyring audit events via Logs Ingestion DCR, Azure Key Vault diagnostic audit logs, Entra ID sign-in and PIM logs, and runtime health telemetry), the redaction boundary, Log Analytics correlation keys (KvRequestId, ActorObjectId, SessionRef), ASIM normalisation (vimAuditEventKeyring), and Microsoft Sentinel detections, hunting queries and Azure Monitor alerts.",
         "Keyring: SOC Logging, Correlation & Sentinel Telemetry Pipeline",
-        "Four correlated telemetry streams · Zero secret leakage (TRACE-verified) · ASIM normalisation & 8 ready-to-enable Sentinel rules",
+        "Four correlated telemetry streams · Redaction tests at TRACE · ASIM normalisation & 8 ready-to-enable Sentinel rules",
         "SOC-Ready Telemetry · ASIM 1.0",
         top_color=NAVY,
     )]
@@ -379,7 +379,7 @@ def build_soc_svg(icons):
     ico, zone, card, edge_label = make_helpers(parts, icons, tid)
 
     # COLUMN 1 (LEFT): 4 High-Value Telemetry Sources
-    zone(24, 88, 392, 566, "1. Telemetry Sources (SOC Inputs)", "Every layer emits structured, zero-secret events", fill=SLATE_SOFT, accent=BLUE)
+    zone(24, 88, 392, 566, "1. Telemetry Sources (SOC Inputs)", "Collect each stream under its own access policy", fill=SLATE_SOFT, accent=BLUE)
 
     card(38, 140, 364, 112, "app_services/App_Services.svg", "A. Keyring Audit Events",
          "Browser ClientIp, UserAgent, SessionRef, Reason, Ticket,",
@@ -403,13 +403,13 @@ def build_soc_svg(icons):
 
     # Hard Redaction Boundary
     a(f'  <rect x="24" y="672" width="392" height="166" rx="10" fill="{NAVY}"/>')
-    a(f'  <text x="40" y="698" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#fca5a5" letter-spacing="0.06em">HARD REDACTION BOUNDARY (TRACE-TESTED)</text>')
-    a(f'  <text x="40" y="719" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">Guaranteed NEVER written to stdout, DCR, or ACS email:</text>')
+    a(f'  <text x="40" y="698" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#fca5a5" letter-spacing="0.06em">KEYRING LOG REDACTION TESTS</text>')
+    a(f'  <text x="40" y="719" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#e2e8f0">Check the application log for these fields at TRACE</text>')
     a(f'  <text x="40" y="740" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#cbd5e1">✕ Secret values, typed secret fields &amp; PFX passwords</text>')
     a(f'  <text x="40" y="758" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#cbd5e1">✕ Entra access/refresh/OBO tokens &amp; Managed ID tokens</text>')
     a(f'  <text x="40" y="776" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#cbd5e1">✕ Session cookies, CSRF tokens &amp; URL query strings</text>')
-    a(f'  <text x="40" y="794" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#cbd5e1">✕ Descriptions, owner/notify emails &amp; raw Azure errors</text>')
-    a(f'  <text x="40" y="819" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#93c5fd">Enforced on every PR by tests/no_secrets_in_logs.rs</text>')
+    a(f'  <text x="40" y="794" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11" fill="#cbd5e1">✕ Raw Azure errors and request bodies</text>')
+    a(f'  <text x="40" y="819" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#93c5fd">See tests/no_secrets_in_logs.rs for tested paths</text>')
 
     # COLUMN 2 (CENTRE): Ingestion, Storage & Correlation Hub
     zone(494, 88, 424, 750, "2. Ingestion, Storage & Correlation", "Write-only sink + 3 deterministic SOC join keys", fill=CANVAS, stroke=RULE, accent=AMBER)
@@ -421,8 +421,8 @@ def build_soc_svg(icons):
 
     a(f'  <rect x="510" y="242" width="384" height="62" rx="8" fill="{CRIMSON_SOFT}" stroke="{CRIMSON_RULE}" stroke-width="1.15"/>')
     a(f'  <text x="524" y="263" class="t-card" fill="{CRIMSON}">Fail-Closed Gate (KEYRING_AUDIT_REQUIRED=true)</text>')
-    a(f'  <text x="524" y="280" class="t-csub">Refuses reveals, copies, shares &amp; key downloads if sink degrades &gt;60s.</text>')
-    a(f'  <text x="524" y="294" class="t-csub">Every event writes to stdout first so zero audit records are lost.</text>')
+    a(f'  <text x="524" y="280" class="t-csub">Blocks sensitive actions if the sink cannot reserve space.</text>')
+    a(f'  <text x="524" y="294" class="t-csub">A queued event can be lost before delivery on shutdown.</text>')
 
     card(510, 318, 384, 98, "analytics/Log_Analytics_Workspaces.svg", "Log Analytics Workspace",
          "Stores KeyringAudit_CL, AZKVAuditLogs / AzureDiagnostics,",

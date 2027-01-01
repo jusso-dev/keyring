@@ -1,6 +1,6 @@
 # Purpose and scope
 
-Each Keyring deployment serves **one Microsoft Entra ID tenant** in the Azure public cloud. It provides a plain-English web console over Azure Key Vault without storing secrets, holding a database or possessing any Key Vault permissions of its own.
+Each Keyring deployment serves **one Microsoft Entra ID tenant** in the Azure public cloud. It provides a web console for Azure Key Vault. Vault operations use the caller's permissions. The templates grant the service identity access to a separate configuration vault.
 
 This document explains every security check Keyring performs, where it runs, how it fails closed, which source files implement it and which automated tests prove it. It is written for the CISO office, IRAP, SOC 2 and ISO 27001 assessors, Entra ID and Azure administrators, and engineers reviewing or modifying the code.
 
@@ -10,12 +10,12 @@ Out of scope: Microsoft's underlying platform controls (Entra ID, Azure Key Vaul
 
 | Principle | What it means in Keyring |
 |---|---|
-| Act strictly as the person | Every Key Vault, Resource Graph, ARM, Log Analytics and Microsoft Graph (sharing) call carries an on-behalf-of (OBO) token for the signed-in person. Keyring's managed identity has no role on any vault people use: only Key Vault Secrets User on Keyring's own config vault |
-| Store nothing | No database and no disk writes. Sessions, with each person's access and refresh tokens, short-lived metadata caches, and a file or import being looked over (a private key, or values, for up to 10 minutes) exist only in server memory; restarting Keyring clears them |
+| Delegate user operations | Keyring uses the signed-in person's on-behalf-of (OBO) tokens for vault data, Resource Graph, ARM, workspace queries and directory searches. Its own audit ingestion and email use separate managed identity permissions. Check effective grants, including inherited ones, before use |
+| No separate vault database | Sessions, tokens, metadata caches, queues and pending import or certificate previews use server memory. Preview confirmation expires after ten minutes. The browser can retain pinned and recent item names and paths. Azure retains items, tags and configured logs |
 | Fail closed | Malformed startup settings stop the process; unknown `keyring-reveal` values act as `none`; degraded audit sink blocks reveals, private key downloads, copies, shares, revokes, reveal-limit loosening and permanent deletes when `KEYRING_AUDIT_REQUIRED=true`; missing or invalid form tokens, origins, reasons or webhook JWTs are refused before any downstream call |
 | Never log or echo secrets | Secret values, private keys, tokens, cookies, query strings, request headers (but for the browser's User-Agent and address on an audit event) and Azure error messages are never logged by Keyring (tested at `TRACE` in text and JSON) and never written back into forms on validation failure |
-| Complete audit coverage | Every mutating or reveal POST route goes through `audited(...)` and emits a schema-versioned audit event regardless of outcome, and one more for each item or vault that an import, bulk change, copy or set across environments writes (`tests/audit_events.rs`) |
-| Minimal, verified supply chain | Single static Rust binary (~8 MB distroless image), `forbid(unsafe_code)`, no Node.js or npm in the product, `cargo deny` and `cargo audit` on every change, CycloneDX SBOMs and signed release provenance |
+| Audit of changes and reveals | Every mutating or reveal POST route goes through `audited(...)` and emits a schema-versioned audit event regardless of outcome, and one more for each item or vault that an import, bulk change, copy or set across environments writes (`tests/audit_events.rs`) |
+| Minimal, verified supply chain | Single static Rust binary (~8 MB distroless image), `forbid(unsafe_code)`, no Node.js or npm in the product, `cargo deny` and `cargo audit` on every change, CycloneDX SBOMs and [provenance checks for the image digest or archive](../../SECURITY.md#verifying-an-image) |
 | Honest control boundaries | Keyring controls (step-up, reason gate, password policy, owner rule, reveal limits, duplicate-value guard) protect the Keyring path and audit trail; the documents, and the pages for reveal limits and the password policy, state plainly that Azure CLI and portal users are governed by Azure RBAC and Conditional Access |
 
 # Trust boundaries and identities
@@ -40,7 +40,7 @@ Keyring's one user-assigned managed identity (`<name>-id`) is strictly prohibite
 1. **Key Vault Secrets User** on Keyring's own config vault (`config-vault.bicep`, holding only `session-secret` and optionally `entra-client-secret`).
 2. **Monitoring Metrics Publisher** on Keyring's single audit data collection rule (`audit-sink.bicep`), allowing append-only ingestion into `KeyringAudit_CL` with no read or delete rights.
 3. **Keyring email sender** custom role (`notify.bicep`) scoped to Keyring's single ACS resource, holding only `Microsoft.Communication/CommunicationServices/Read` and `/Write` (cannot read or regenerate ACS keys).
-4. **Storage Blob Data Contributor** on the `keyring-write-locks` container, when `KEYRING_WRITE_LOCK_ACCOUNT` is set for more than one copy. The claims hold no value or name.
+4. **Storage Blob Data Contributor** on the `keyring-write-locks` container, when `KEYRING_WRITE_LOCK_ACCOUNT` is set. Multiple copies require this setting. The claims hold no value or name.
 5. **AcrPull** on a private Azure Container Registry when configured.
 
 # Security controls and test proof
@@ -71,7 +71,7 @@ Each control below maps directly to its implementation in `src/` and automated v
 | C19 | Supply-chain controls (`Cargo.lock`, `deny.toml`, SBOMs, pinned actions/digests) | `deny.toml`, `Dockerfile`, `.github/workflows/*.yml` | CI `cargo deny`, `cargo audit`, `cargo cyclonedx` |
 | C20 | Runtime hardening (`forbid(unsafe_code)`, distroless, non-root, unwind; a read-only file system on the VM and in the `docker run` examples, as App Service and Container Apps have no setting for it) | `Cargo.toml`, `Dockerfile`, `src/routes/mod.rs` | CI container checks, `src/routes/mod.rs` panic test |
 | C21 | Browser data limits (30 s auto-hide, clipboard clear, safe pins cleared on sign-out) | `static/app.js`, `static/pins.js` | `tests/js/*.test.mjs`, `tests/integration/pins.rs` |
-| C22 | Store nothing (no database, no disk writes, short-lived memory caches) | Whole codebase | `.github/workflows/ci.yml` (runs the image with `--read-only`), `tests/no_secrets_in_logs.rs` |
+| C22 | Limit server state to memory, with bounded previews and caches | Whole codebase | `.github/workflows/ci.yml` (runs the image with `--read-only`), `tests/no_secrets_in_logs.rs` |
 | C23 | Per-item reveal limits (`keyring-reveal`: `copy-only` or `none`, fail-closed) | `src/reveal_limit.rs`, `src/routes/reveal_limit.rs` | `tests/integration/reveal_limits.rs`, `tests/reveal_limits_log.rs` |
 | C24 | Access request rate limits, sent only to the vault's owners, or to the admins when none can be emailed, with a copy to the person who asked, and anti-phishing quoting | `src/routes/access_request.rs`, `src/notify/access.rs` | `tests/integration/access_request.rs` |
 | C25 | Activity email allow-list gating, IP redaction and per-item rate cap | `src/notify/activity.rs` | `tests/integration/activity_emails.rs` |
@@ -106,7 +106,7 @@ The highest-impact threats and residual risks for security reviewers are summari
 
 | ID | Category | Threat | Primary controls | Residual risk |
 |---|---|---|---|---|
-| T1 | Elevation | Keyring used to reach vaults a person cannot access | C1, C2 (OBO only, zero vault role on managed identity) | None beyond the person's own Azure RBAC |
+| T1 | Elevation | Keyring used to reach vaults a person cannot access | C1 and C2 use the person's delegated token for user vault operations. Check service identities for direct and inherited access | Unintended grants can give a service identity separate access |
 | T2 | Spoofing | Stolen session cookie | C4, C10 (`HttpOnly`, `__Host-`, 1 h idle / 12 h max, step-up max age) | Valid until idle/max timeout or sign-out; set `KEYRING_STEP_UP_MAX_AGE` |
 | T3 | Elevation | Managed identity abused as an app-only client | C2 (delegated-only app registration) | Holds while no application permissions are added to the registration. Without the federated credential, a stolen identity token can read the client secret from Keyring's config vault |
 | T12 | Info disclosure | Secret values or tokens written to logs | C8 (`Secret` redaction, zeroise, TRACE log tests) | Copies inside upstream HTTP/OIDC crates are not zeroised |
@@ -114,7 +114,7 @@ The highest-impact threats and residual risks for security reviewers are summari
 | T29 | Elevation | Stolen session used to share secrets (`KEYRING_SHARING=true`) | C26, C10, C11, C13, Sentinel shares rule | Step-up and reason gate are opt-in; enable both when sharing is on |
 | T35 | Info disclosure | Reusing a dev/test secret value in production via `/environments/set` | C28 (in-memory duplicate check refuses a value typed for two environments unless confirmed; never logs values) | An operator can still tick confirmation for genuinely shared credentials, save the same value in two goes, or use Copy to another vault; Sentinel and audit events record every vault written |
 | T36 | Tampering | Multi-environment write attempting to weaken an existing vault's `keyring-reveal` limit | C23, C28 (fail-closed preflight metadata verification refuses writes if existing metadata cannot be checked; `reveal_limit::carry` preserves stricter limit on every target vault) | Azure Key Vault `SetSecret` lacks server-side version preconditions, so a concurrent admin tightening `keyring-reveal` between preflight and `PUT` is a narrow race; loosening intentionally requires the item's Edit details flow with step-up and reason |
-| T39 | Spoofing, DoS | Keyring reachable by anyone on the internet | Templates deploy privately or with trusted IP ranges only (deny by default, SCM too) and accept only single IPv4 ranges of /16 or narrower; the inbound Event Grid route is refused | A hand-built front end can still open it; pair trusted ranges with Conditional Access |
+| T39 | Spoofing, DoS | Keyring reachable by anyone on the internet | App Service and Container Apps support private ingress or a public endpoint restricted by IPv4 ranges (/16 or narrower per entry). The VM relies on its proxy. Check the combined ranges and test access outside them | A hand-built front end can still open it; pair trusted ranges with Conditional Access |
 
 # Compliance framework mapping
 

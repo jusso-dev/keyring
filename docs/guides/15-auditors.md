@@ -26,7 +26,7 @@ Know the three records that come up:
 
 ### Check the vaults are set up to be audited
 
-1. Select **Vault health** and look at **Audit logs** for each vault. A vault that warns keeps no record of who read or changed what.
+1. Select **Vault health** and look at **Audit logs** for each vault. If you see a warning, check the diagnostic settings and log destination before drawing conclusions about who read or changed an item.
 
 2. Check **Soft delete** and **Purge protection**: with both on, nothing can be destroyed before the retention period ends.
 

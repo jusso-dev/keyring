@@ -59,7 +59,7 @@
 
 <section aria-labelledby="public-heading" class="card">
   <h2 id="public-heading">Public key</h2>
-  <p class="muted">Safe to share. The private key never leaves Key Vault.</p>
+  <p class="muted">Copying the public key does not include the private key.</p>
   {% if let Some(pem) = pem %}
   <label for="public-pem">PEM</label>
   <textarea id="public-pem" class="mono secret-value" rows="8" readonly{{ ui::ident() }}>{{ pem }}</textarea>

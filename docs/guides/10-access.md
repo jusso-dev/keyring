@@ -64,7 +64,7 @@ This walkthrough shows how to see who can reach a vault and each item in it, wha
 
 10. Select **My access**.
 
-    It lists your own Key Vault roles that reach this vault: **On now** with when each **Ends**, **Starting later**, **Eligible** with **Activate**, and **Waiting for approval**. It is read from Azure each time, and Keyring keeps nothing. Opened with the role named beside a disabled button on an item's page, it also has the roles given on that item alone. Without PIM, it lists the roles that Azure says you have.
+    It lists your own Key Vault roles that reach this vault: **On now** with when each **Ends**, **Starting later**, **Eligible** with **Activate**, and **Waiting for approval**. Keyring reads these roles and requests from Azure each time. Opened with the role named beside a disabled button on an item's page, it also has the roles given on that item alone. Without PIM, it lists the roles that Azure says you have.
 
     ![My access.](../images/guides/10-my-access.png)
 

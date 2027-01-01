@@ -8,7 +8,7 @@ Keyring runs as one container on Azure App Service or Azure Container Apps, or a
 
 ## Hosting paths
 
-Nothing in the repository deploys anything by itself. A deployer runs each step (`docs/deploy.md`), and CI only builds every template and example parameter file, and works the deployment templates out on the runner (`tools/bicep/check.py`), with no sign-in.
+The application and Azure resources require a separate deployment. A deployer runs each step (`docs/deploy.md`), and CI only builds every template and example parameter file, and works the deployment templates out on the runner (`tools/bicep/check.py`), with no sign-in.
 
 | | App Service | Container Apps |
 |---|---|---|
@@ -20,7 +20,7 @@ Nothing in the repository deploys anything by itself. A deployer runs each step 
 | Deploy runs | One; the app reports unhealthy until the secrets are set | Two: `configOnly=true`, set the secrets, then the app |
 | Copies | `replicas`; above 1 turns on session affinity and needs `writeLockAccount` | `replicas`; above 1 turns on sticky sessions and needs `writeLockAccount` |
 
-Both run the same image on port 3000 with `/healthz` probes. The image is used by digest. Each version tag's image is built by the release workflow from a commit on `main` whose CI passed, with signed build provenance and an SBOM; publishing to `ghcr.io` is off until the repository variable is set.
+Both run the same image on port 3000 with `/healthz` probes. Deploy by digest. For a release build, verify the successful workflow run, its SBOM and the attestation for the artefact you received. A tag push with `KEYRING_PUBLISH_IMAGE=true` can publish to `ghcr.io`. Otherwise the workflow attests an OCI archive. Manual runs never publish.
 
 ## Bicep modules
 

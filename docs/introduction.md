@@ -4,11 +4,11 @@ slug: /
 
 # Introduction
 
-![Keyring: Zero-Storage Azure Key Vault PAM](images/keyring-banner.png)
+![Keyring: Self-hosted console for Azure Key Vault](images/keyring-banner.png)
 
 Keyring is a small web app that sits in front of Azure Key Vault. It lets people who don't use the Azure portal find a vault, look up a secret, add a certificate or rotate a key, in plain English.
 
-It is a thin layer. Keyring stores nothing. Every call to Key Vault is made as the person who is signed in, so Key Vault's own Entra RBAC decides what they can see and change. If you can't do it in the portal, you can't do it in Keyring.
+Keyring uses your Entra ID sign-in to access your vaults. Azure checks your roles or vault access policies. Keyring's managed identity has separate permissions for its configuration and optional services such as email and audit delivery.
 
 ## Who it is for
 
@@ -22,7 +22,7 @@ Secrets, certificates and keys in every vault you can see, with search across va
 
 ## What it doesn't do
 
-- It doesn't store anything, and it has no access of its own to any vault but the one that holds its own settings.
+- It has no separate vault database. Keyring keeps sessions, tokens, pending uploads and imports in memory. Your browser can save names and paths for pinned and recent items. See [Architecture](architecture.md#principles).
 - It doesn't rotate credentials on the system they belong to. See [Rotation](rotation.md).
 - It doesn't manage app registration secrets and certificates in Entra ID. See [App registration credentials](app-credentials.md).
 - It works with the Azure public cloud and one Entra tenant only, not Managed HSM, and it must run at the root of its host.

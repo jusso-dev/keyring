@@ -14,7 +14,7 @@
   <p><a class="button" href="{{ o.url }}">Activate {{ o.role }}</a></p>
   {%- endif %}
   {%- if let Some(r) = problem.request %}
-  <p>You can ask this vault's owners for {{ r.role }}. Keyring emails them your request; it can't grant access itself.</p>
+  <p>You can ask this vault's owners for {{ r.role }}. Keyring emails them your request. Sending it changes no permissions.</p>
   <p><a class="button" href="{{ r.url }}">Request access</a></p>
   {%- endif %}
   {%- if let Some(o) = problem.open %}
