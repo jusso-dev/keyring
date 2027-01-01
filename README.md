@@ -12,7 +12,7 @@ Azure Key Vault stores the items and their tags. Keyring has no separate databas
 
 Keyring is written in Rust (Axum and Askama) and ships as a single Docker image. There's no Node.js or npm anywhere in the build.
 
-> **Status.** Release `v1.0.0`. Every automated test in this repository runs against mock Entra ID, Resource Graph, ARM, Key Vault, Log Analytics, audit ingestion and email endpoints. The Key Vault REST calls have been run against real vaults, by hand and with an opt-in test. Real-tenant runs between 17-11-2026 and 19-11-2026 confirmed browser sign-in, MFA claims challenges, secrets, keys, certificates, expiry, age, health, search, audit, sign-out, ACS email delivery (expiry, watched reads, deletes, bulk changes, access requests and shares) and the Event Grid expiry webhook; all findings from those runs ([#250](https://github.com/jusso-dev/keyring/issues/250), [#251](https://github.com/jusso-dev/keyring/issues/251), [#291](https://github.com/jusso-dev/keyring/pull/291), [#295](https://github.com/jusso-dev/keyring/pull/295)) are fixed. Still to confirm on a real tenant: PIM (the test tenant had no PIM licence), Conditional Access step-up, the Sentinel content, audit sink ingestion, private vaults and a screen-reader pass. [docs/real-vault-checklist.md](docs/real-vault-checklist.md) lists each check and what has been confirmed. Work is tracked in [issues](https://github.com/jusso-dev/keyring/issues).
+> **Status.** Release `v1.0.0`. Every automated test in this repository runs against mock Entra ID, Resource Graph, ARM, Key Vault, Log Analytics, audit ingestion and email endpoints. The Key Vault REST calls have been run against real vaults, by hand and with an opt-in test. Real-tenant runs between 17-11-2026 and 29-12-2026 confirmed browser sign-in, MFA claims challenges, secrets, keys, certificates, expiry, age, health, search, audit, sign-out, audit sink ingestion to `KeyringAudit_CL`, ACS email delivery (expiry, watched reads, deletes, bulk changes, access requests and shares) and the Event Grid expiry webhook; all findings from those runs ([#250](https://github.com/jusso-dev/keyring/issues/250), [#251](https://github.com/jusso-dev/keyring/issues/251), [#291](https://github.com/jusso-dev/keyring/pull/291), [#295](https://github.com/jusso-dev/keyring/pull/295)) are fixed. Still to confirm on a real tenant: PIM (the test tenant had no PIM licence), Conditional Access step-up, the Sentinel content, private vaults and a screen-reader pass. [docs/real-vault-checklist.md](docs/real-vault-checklist.md) lists each check and what has been confirmed. Work is tracked in [issues](https://github.com/jusso-dev/keyring/issues).
 
 [![Watch Keyring in 52 seconds. Home shows the vault inventory and upcoming expiries.](docs/film/overview.jpg)](https://films.middler.io/keyring-overview)
 
@@ -613,7 +613,7 @@ Keyring handles secrets, so the less code we pull in from strangers, the better.
 
 ## Running it locally
 
-1. Do the app registration above, with the `http://localhost:3000/auth/callback` redirect URI.
+1. Do the app registration above, with the `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/signed-out` redirect URIs.
 2. Copy the example settings and fill them in:
 
    ```sh

@@ -14,14 +14,14 @@ It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a line `KEYRI
 
 ## Run against a real tenant
 
-1. Register the app in Entra ID, with the redirect URI `http://localhost:3000/auth/callback`. The README has the steps under [Entra app registration](https://github.com/jusso-dev/keyring#entra-app-registration).
+1. Register the app in Entra ID, with the redirect URIs `http://localhost:3000/auth/callback` and `http://localhost:3000/auth/signed-out`. The README has the steps under [Entra app registration](https://github.com/jusso-dev/keyring#entra-app-registration).
 2. Copy the example settings and fill them in:
 
    ```sh
    cp .env.example .env
    ```
 
-   Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` and `SESSION_SECRET` (generate a random value with `openssl rand -base64 48`; Keyring refuses values shorter than 32 characters or with fewer than 8 distinct characters). Leave `APP_BASE_URL=http://localhost:3000`. Keyring defaults `ENTRA_API_SCOPE` to `api://<ENTRA_CLIENT_ID>/access_as_user`, which requires the "Expose an API" step in the Entra app registration guide.
+   Set `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` and `SESSION_SECRET` (generate a random value with `openssl rand -base64 48`; Keyring refuses values shorter than 32 characters or with fewer than 8 distinct characters). Leave `APP_BASE_URL=http://localhost:3000`. Keyring defaults `ENTRA_API_SCOPE` to `api://<ENTRA_CLIENT_ID>/access_as_user`, which requires the "Expose an API" step in the Entra app registration guide. Values containing spaces or shell characters (such as `KEYRING_PROTECTIVE_MARKING='OFFICIAL: Sensitive'`) must be single-quoted when sourcing `.env` in a shell, and unquoted for `docker run --env-file`.
 
 3. Start Keyring, with Rust or Docker:
 
@@ -35,7 +35,7 @@ It listens on `127.0.0.1:3999` (or `KEYRING_DEMO_PORT`) and prints a line `KEYRI
    docker run --rm -p 3000:3000 --env-file .env --read-only --cap-drop ALL --security-opt no-new-privileges keyring
    ```
 
-4. Open `http://localhost:3000`.
+4. Open `http://localhost:3000` (use the exact host from `APP_BASE_URL`, not `http://127.0.0.1:3000`, or form submissions will fail the origin check).
 
 Use a test vault first. Keyring acts as you, so it can change anything your roles allow.
 

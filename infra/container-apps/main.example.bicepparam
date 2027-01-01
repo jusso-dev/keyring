@@ -32,7 +32,7 @@ param useFederatedCredential = false // true: sign in to Entra with the app's ma
 param keepClientSecretEntry = false // only while moving an existing app to useFederatedCredential; see docs/deploy.md
 param auditWorkspaceId = '' // a Log Analytics workspace's resource ID: Keyring also sends its audit events there, as its managed identity; see docs/deploy.md, "Audit sink"
 param auditRetentionInDays = 365 // days the KeyringAudit_CL table keeps rows
-param auditRequired = false // true: refuse reveals and private key downloads while the audit sink is failing
+param auditRequired = false // true: refuse reveals, private key downloads, copies, shares, revokes, reveal-limit loosening and purges while the audit sink is degraded
 param auditMinimise = false // true for the reduced HTTPS stream with a workspace
 param notifyDomain = '' // AzureManaged, or your own mail domain: Keyring sends email through ACS as its managed identity; see docs/deploy.md, "Email"
 param notifyTypes = '' // access-requests, watched-reads, destructive, role-use, shares, health; empty sends none. Expiry email goes through infra/alerts (notifyVia = 'actionGroup')

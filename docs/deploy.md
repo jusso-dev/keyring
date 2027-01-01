@@ -168,6 +168,7 @@ App Service (`infra/app-service/main.bicep`):
 | `clientId` | App registration's client ID | Required |
 | `appBaseUrl` | Public URL, matching the redirect URI | Required |
 | `sessionIdleMinutes`, `sessionMaxMinutes` | [Session limits](#session-limits) for all users, in whole minutes | New examples use 15 and 720. Omit both to keep 60 and 720 |
+| `protectiveMarking` | Sets `KEYRING_PROTECTIVE_MARKING`: `UNOFFICIAL`, `OFFICIAL`, `OFFICIAL: Sensitive` or `PROTECTED` (see [Protective markings](assurance/markings.md)) | Empty (off) |
 | `configVaultName` | Globally unique vault name | Required |
 | `tenantId` | Entra tenant | The subscription's tenant |
 | `location` | Region | The resource group's |
@@ -193,6 +194,7 @@ App Service (`infra/app-service/main.bicep`):
 | `auditRetentionInDays` | How many days `KeyringAudit_CL` keeps rows for queries (30 to 730) | `365` |
 | `auditTotalRetentionInDays` | How many days it keeps them in all, with an archive after the others: up to 730, or a whole number of years as Azure counts them (1095, 1460, 1826, 2191, 2556, 2922, 3288, 3653, 4018 or 4383). Set it here and not by hand: each deployment writes both, and Azure deletes what is past a lower one | As `auditRetentionInDays` (no archive) |
 | `auditRequired` | Sets `KEYRING_AUDIT_REQUIRED`: refuse reveals, private key downloads, copies to another vault, shares, revokes, reveal-limit loosening and permanent deletes while the sink is degraded. Needs `auditWorkspaceId` | `false` |
+| `auditMinimise` | Sets `KEYRING_AUDIT_MINIMISE=true`: omit actor, vault and item identifiers from stdout and `KeyringAudit_CL` (disables per-vault Keyring activity). Needs `auditWorkspaceId` | `false` |
 | `notifyDomain` | Turn on email through Azure Communication Services: `AzureManaged` for an Azure-managed domain, or your own domain name, such as `mail.example.com` (see [Email](#email)) | None (off) |
 | `notifyDataLocation` | Where ACS keeps its data at rest | `Australia` |
 | `notifyDomainVerified` | Only for your own domain: `false` for the first deployment, then `true` once its DNS records are verified (see [Email](#email)) | `true` |
@@ -224,7 +226,7 @@ Container Apps (`infra/container-apps/main.bicep`) has the same required paramet
 | `writeLockAccount` | Existing storage account for shared write claims. Required with multiple replicas. See **Concurrent writes** below. | empty |
 | `replicas` | Copies to run. Sessions are in memory, so more than 1 turns on sticky sessions | `1` |
 
-Container Apps takes `sessionIdleMinutes`, `sessionMaxMinutes`, `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `eventGridSubscriptions`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
+Container Apps takes `sessionIdleMinutes`, `sessionMaxMinutes`, `protectiveMarking`, `allowPurge`, `tenantId`, `location`, `tags`, `apiScope`, `logLevel`, `logFormat`, `trustedProxyHops`, `stepUpAuthContext`, `stepUpMaxAge`, `requireReason`, `reasonTicketPattern`, `passwordPolicy`, `requireOwner`, `sharing`, `shareMaxDays`, `eventGridAudience`, `eventGridSubscriptions`, `staleAfterDays`, `expiryWarnDays`, `auditWorkspaceId`, `auditRetentionInDays`, `auditTotalRetentionInDays`, `auditRequired`, `auditMinimise`, `clientSecretExpires`, `useFederatedCredential`, `zoneRedundant`, `configVaultPrivateEndpointSubnetId`, `vaultPrivateDnsZoneId` and the `notify*` parameters too, but not `skuName`, `logAnalyticsWorkspaceId` or the other App Service network parameters. It always sends logs to the workspace it creates.
 
 Both templates list every app setting, so a setting added by hand in the portal is removed by the next deployment. Use the parameters instead.
 
@@ -315,7 +317,7 @@ Schema version 1. Fields with no value are left out. [Six example rows](audit-sa
 
 The product is Keyring, identified by `KeyringVersion` and `KeyringInstance`. The destination workspace and writer identify the installation. Use `ActorTenantId` when known. Map `success` to done, `refused` and `denied` to refusals by Keyring and Azure respectively, and `failed` to failure. Missing source or actor information is unknown. A background job has no browser address.
 
-What changes the version: adding an optional field, one that is left out of the event when it isn't set, is backward compatible and keeps the version, so a query filtering on `schema_version == 1` still sees every row. Renaming or removing a field, or changing a field's meaning or type, is a new version, with a CHANGELOG line. `tests/audit_events.rs` enforces this: the field names version 1 shipped with are pinned and must all still be written under the same names, fields added since are listed separately, and a field in neither list fails the test, so an addition is always a deliberate change. A column added to `KeyringAudit_CL` after the table first shipped is read with `column_ifexists` in the Sentinel parser. Fields added to version 1 so far: `role`, `role_scope` and `role_duration`; `notify_type`, `notify_recipient_count` and `notify_recipients`; `notify_event_count`; `reveal_limit_from` and `reveal_limit_to`; and `share_principal_id`, `share_principal_type`, `share_until` and `share_path`.
+What changes the version: adding an optional field, one that is left out of the event when it isn't set, is backward compatible and keeps the version, so a query filtering on `schema_version == 1` still sees every row. Renaming or removing a field, or changing a field's meaning or type, is a new version, with a CHANGELOG line. `tests/audit_events.rs` enforces this: the field names version 1 shipped with are pinned and must all still be written under the same names, fields added since are listed separately, and a field in neither list fails the test, so an addition is always a deliberate change. A column added to `KeyringAudit_CL` after the table first shipped is read with `column_ifexists` in the Sentinel parser. Fields added to version 1 so far: `event_sequence`, `correlation_id`, `actor_kind` and `audit_target`; `role`, `role_scope` and `role_duration`; `notify_type`, `notify_recipient_count` and `notify_recipients`; `notify_event_count`; `reveal_limit_from` and `reveal_limit_to`; and `share_principal_id`, `share_principal_type`, `share_until` and `share_path`.
 
 | Field | What it holds |
 | --- | --- |
@@ -827,7 +829,7 @@ Measured locally against a 150-vault, 20,250-item mock estate (with 3 refusing v
 
 Follow [SOP 13](admin/admin-sops.md#13-remove-keyring). Keep the resource group if it contains a retained audit workspace or other shared resources. Preserve evidence before removing individual resources. The config vault has purge protection, so its name stays reserved for 90 days.
 
-### Concurrent writes
+## Concurrent writes
 
 A single Keyring process coordinates edits in memory. Configure the same
 `KEYRING_WRITE_LOCK_ACCOUNT` on every process that writes to the same vaults,

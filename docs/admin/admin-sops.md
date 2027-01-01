@@ -576,7 +576,7 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
 
 **Upgrade steps.**
 
-1. Build and push the image by digest (or take a published release's digest and verify its attestation):
+1. Build and push the image by digest, or verify a published release or archive offline following [Check a Keyring delivery before import](../assurance/verify-release.md) (for a quick online digest check of a published registry image, you can also run `gh attestation verify`):
 
    ```sh
    gh attestation verify oci://ghcr.io/jusso-dev/keyring@sha256:<digest> \
@@ -585,22 +585,24 @@ Probe `/healthz/audit` and `/healthz/notify` from inside your network (both answ
      --source-ref refs/tags/v<version>
    ```
 
-2. Set `image` to `<registry>/keyring@sha256:<digest>` in your parameters.
+2. If the audit sink is enabled and `KeyringAudit_CL` gained new columns (such as `EventSequence`, `CorrelationId`, `ActorKind` and `AuditTarget`), upgrade the table schema and data collection rule **before** upgrading the app so the older DCR does not reject new batches. (The combined App Service and Container Apps Bicep stacks order the audit module before the app automatically; apply the audit module first when managing the DCR separately, on VMs or in Terraform.)
 
-3. Preview, then deploy. On an Azure VM, a new image or a changed setting means replacing the VM: follow [infra/vm/README.md](../../infra/vm/README.md#changing-a-setting-or-the-image), "Changing a setting or the image", instead.
+3. Set `image` to `<registry>/keyring@sha256:<digest>` in your parameters.
+
+4. Preview, then deploy. On an Azure VM, a new image or a changed setting means replacing the VM: follow [infra/vm/README.md](../../infra/vm/README.md#changing-a-setting-or-the-image), "Changing a setting or the image", instead.
 
    ```sh
    az deployment group what-if -g <resource group> -f infra/<app-service or container-apps>/main.bicep -p <your parameters file>
    az deployment group create -g <resource group> -f infra/<app-service or container-apps>/main.bicep -p <your parameters file>
    ```
 
-4. If `CHANGELOG.md` notes Sentinel rule or parser changes, redeploy `infra/sentinel/main.bicep` after upgrading Keyring.
+5. If `CHANGELOG.md` notes Sentinel rule or parser changes, redeploy `infra/sentinel/main.bicep` after upgrading Keyring.
 
 **Rollback steps.**
 
 Keyring has no separate vault database to migrate. Rolling back the app does not undo vault changes. Finish pending imports and certificate uploads before switching. Check interrupted writes in Azure and reconcile any undelivered audit events or email.
 
-1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for other settings the old image ignores. Keep required network restrictions and current audit retention in place throughout.
+1. Drain writers before switching versions. Before going back to 1.0.0, run only one replica because that version ignores `KEYRING_WRITE_LOCK_ACCOUNT`. If zone redundancy requires more than one instance, plan a compatible single-instance deployment before switching traffic. Note that 1.0.0 also silently ignores `KEYRING_SESSION_IDLE_MINUTES` (relaxing idle timeout back to 60 minutes), `KEYRING_SESSION_MAX_MINUTES`, `KEYRING_AUDIT_MINIMISE` (emitting full unminimised audit records) and `KEYRING_PROTECTIVE_MARKING` (dropping markings from pages, CSVs, JSON and mail). Check the [upgrade notes](../../CHANGELOG.md#upgrading-from-100) for all settings the old image ignores. Keep required network restrictions and current audit retention in place throughout.
 2. Restore the previous `image` (or `galleryImageId` on an Azure VM) and compatible parameters, retaining the safeguards above.
 3. Preview the rollback with the matching template and adjusted parameters. Stop if the preview would remove network restrictions, lower retention or replace an unexpected resource.
    - **App Service / Container Apps:** use the same what-if and create steps as above. In Terraform, review the plan for the previous configuration with these safeguards before applying it.
@@ -817,7 +819,8 @@ If only the server failed, follow [server replacement](../assurance/recovery.md#
 
 1. **Rebuilding Keyring itself** (resource group lost or new region):
    - Choose a fresh `configVaultName` (a deleted purge-protected config vault reserves its old name for 90 days).
-   - **Container Apps:** run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then set a fresh random `session-secret` (`openssl rand -base64 48`) in the new config vault, grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`.
+   - After creating the fresh RBAC-enabled config vault, grant yourself **Key Vault Secrets Officer** on that config vault before running `az keyvault secret set` (as in [deploy.md step 4](../deploy.md#4-put-the-secrets-in-the-config-vault)), and remove your own grant afterwards if no longer needed.
+   - **Container Apps:** run the two-step deploy from [deploy.md](../deploy.md#3-deploy) — first with `configOnly=true`, then grant yourself **Key Vault Secrets Officer** on the new config vault and set a fresh random `session-secret` (`openssl rand -base64 48`), grant `AcrPull` (if private ACR) and add a federated identity credential for the new managed identity's `principalId` on the Entra app registration (or set a fresh `entra-client-secret`), then deploy again with `configOnly=false`.
    - **App Service:** deploy `infra/app-service/main.bicep`, set `session-secret` in the new config vault, grant `AcrPull` (if private ACR) and configure the federated credential (or `entra-client-secret`), then refresh Key Vault references and restart the app ([Making Keyring read a changed secret](../deploy.md#making-keyring-read-a-changed-secret)).
    - **Azure VM:** deploy `infra/vm/main.bicep` with the gallery image, set `session-secret` in the new config vault, configure the federated credential (or `entra-client-secret`), and confirm `keyring.service` starts cleanly via IMDS.
    - Update custom DNS and reverse proxy targets if the host address changed. [Verify recovery](../assurance/recovery.md#3-verify-recovery-before-admitting-traffic), including sign-in and a vault operation.
