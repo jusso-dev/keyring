@@ -9,6 +9,7 @@ Releases are tagged `vX.Y.Z`, and each tag's container image is built by `.githu
 ## [Unreleased]
 
 ### In short
+- **[Environment retries](docs/guides/17-environments.md#what-keyring-checks).** Correcting an invalid name keeps the original vault checks. [Access review](docs/guides/14-access-review.md) and **Used by** distinguish incomplete logs from quiet workspaces. [Restart guidance](docs/deploy.md#session_secret) now puts pending work before secret rotation and explains recovery.
 - **[Correcting a multi-vault form](docs/guides/17-environments.md#what-keyring-checks).** Correcting a validation error preserves the original version checks. Reopen the named form before replacing an existing secret in a vault Keyring couldn't read.
 - **[Restart guidance](docs/deploy.md#session_secret).** Check interrupted writes before retrying. The guide now explains which pending work can be lost and when expiry mail can repeat.
 - **[Audit](docs/guides/11-audit.md).** Reports include the first instant of the selected period. When 500 events fill one second, the page and CSV warn about possible omissions and **Older events** moves past that second. Incomplete log responses are flagged even when no rows are available.

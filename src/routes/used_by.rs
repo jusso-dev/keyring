@@ -214,6 +214,7 @@ fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
 const EMPTY: &str = "No {activity} found in the available logs {period}. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
 /// None found, but some of the log was left out.
 const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read {period}. Some of the log is missing (see below), so check consumers before changing this {noun}.";
+pub(super) const INCOMPLETE_LOG: &str = "The audit log could not be read completely. Keyring cannot tell who used the vault. Retry the query and check with application owners before making changes.";
 /// The workspaces answered, but nothing from this vault has arrived.
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace for this period, so Keyring can't tell what uses this {noun}. A diagnostic setting that was just turned on can take a while to send its first events. Check consumers before changing this {noun}.";
 pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check its diagnostic setting sends the \"audit\" log category to the workspace, then try again later.";
@@ -445,7 +446,11 @@ async fn read(
         .iter()
         .filter(|a| a.vault_events > 0 || !a.callers.is_empty())
         .count();
-    let quiet = panel.answered - with_events;
+    let quiet = missing
+        + answers
+            .iter()
+            .filter(|a| !a.incomplete && a.vault_events == 0 && a.callers.is_empty())
+            .count();
     let incomplete = answers.iter().any(|a| a.incomplete);
     let unread = denied + failed_count;
     let of = |n: usize| {
@@ -465,6 +470,9 @@ async fn read(
         );
     }
     if with_events == 0 {
+        if incomplete || unread > 0 {
+            return panel.unavailable(INCOMPLETE_LOG, "");
+        }
         // Nothing from the vault at all: the history is unknown, not empty.
         let why = fill(panel.noun, NOT_ARRIVED);
         return panel.unavailable(why, HINT_ARRIVED);

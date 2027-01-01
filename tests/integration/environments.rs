@@ -2562,3 +2562,56 @@ async fn named_form_never_replaces_an_unread_existing_secret() {
     assert!(result.contains("/environments/set?vaults=kv-payments-prod&#38;name=api-key"));
     assert!(w.prod.value_reads().is_empty());
 }
+
+#[tokio::test]
+async fn correcting_an_invalid_name_keeps_the_original_vault_checks() {
+    let vaults = "kv-payments-dev,kv-payments-test,kv-payments-prod";
+    for invalid in ["", "api/key", "-api-key"] {
+        let w = multi_world(&[]).await;
+        w.test.put("api-key", "original");
+        w.prod.put("api-key", "unseen");
+        *w.prod.fail.lock().unwrap() = Some((403, "Forbidden"));
+        let (_, mut html) = w
+            .get(&format!("/environments/set?vaults={vaults}&name=api-key"))
+            .await;
+        *w.prod.fail.lock().unwrap() = None;
+        w.test.put("api-key", "colleague");
+        for name in [invalid, invalid, "api-key"] {
+            let [seen, dev, test, prod] = ["saw_name", "env-saw-1", "env-saw-2", "env-saw-3"]
+                .map(|field| support::hidden_value(&html, field).unwrap());
+            let (status, page) = w
+                .post(
+                    "/environments/set",
+                    &[
+                        ("vaults", vaults),
+                        ("saw_name", &seen),
+                        ("name", name),
+                        ("env-vault-1", "kv-payments-dev"),
+                        ("env-saw-1", &dev),
+                        ("env-val-1", "for-dev"),
+                        ("env-vault-2", "kv-payments-test"),
+                        ("env-saw-2", &test),
+                        ("env-val-2", "for-test"),
+                        ("env-vault-3", "kv-payments-prod"),
+                        ("env-saw-3", &prod),
+                        ("env-val-3", "for-prod"),
+                        ("enabled", "1"),
+                    ],
+                )
+                .await;
+            if name == invalid {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(!page.contains("for-prod"));
+            } else {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(w.test.current("api-key").unwrap().value, "colleague");
+                assert_eq!(w.prod.current("api-key").unwrap().value, "unseen");
+                assert_eq!(w.dev.current("api-key").unwrap().value, "for-dev");
+                assert_eq!(seen, "api-key");
+                assert!(page.contains(">Changed since<"));
+                assert!(page.contains(">Not checked<"));
+            }
+            html = page;
+        }
+    }
+}

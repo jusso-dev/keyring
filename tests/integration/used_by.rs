@@ -383,7 +383,9 @@ async fn a_partial_answer_from_log_analytics_says_so() {
     *w.arm.state.used_by_no_summary.lock().unwrap() = false;
     let (_, html) = w.page("/v/kv-test/secrets/quiet/delete").await;
     let p = panel(&html);
-    assert!(p.contains(NOT_ARRIVED));
+    assert!(!p.contains(NOT_ARRIVED));
+    assert!(p.contains("The audit log could not be read completely"));
+    assert!(!p.contains("check its diagnostic setting"));
     assert!(p.contains("Log Analytics returned only part of the answer"));
     assert_no_assurance(p);
 }
@@ -497,6 +499,13 @@ async fn one_workspace_of_two_failing_still_shows_the_rest() {
         "1 of 2 Log Analytics workspaces this vault logs to had no events from this vault"
     ));
     assert_coverage(p, 2, 2);
+
+    *w.arm.state.used_by_partial.lock().unwrap() = true;
+    let (_, html) = w.page("/v/kv-test/secrets/db-password").await;
+    let p = panel(&html);
+    assert!(p.contains("alex@example.com"));
+    assert!(!p.contains("had no events from this vault"));
+    assert!(p.contains("only part of the answer"));
 }
 
 /// With neither answering, the panel goes by the one that somebody can do

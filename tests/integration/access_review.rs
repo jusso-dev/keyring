@@ -408,6 +408,14 @@ async fn a_workspace_with_nothing_from_the_vault_is_named() {
         let html = page(&w).await;
         assert!(row(&html, "db").contains("alex@example.com"));
         assert_eq!(html.contains(quiet), !both, "{html}");
+        *w.arm.state.used_by_partial.lock().unwrap() = true;
+        let html = page(&w).await;
+        let (_, csv) = get_csv(&w).await;
+        for output in [&html, &csv] {
+            assert!(output.contains("alex@example.com"));
+            assert!(output.contains("only part of the answer"));
+            assert!(!output.contains(quiet));
+        }
     }
 }
 
@@ -1044,4 +1052,17 @@ async fn reached_from_the_access_page() {
     assert!(html.contains("href=\"/v/kv-test/access/review\">Access review</a>"));
     let res = w.get("/v/bad%20name/access/review").await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn incomplete_usage_without_rows_is_unknown() {
+    let w = world(true).await;
+    w.arm.state.workspace_events.lock().unwrap().clear();
+    *w.arm.state.used_by_partial.lock().unwrap() = true;
+    check_usage_gap(&w, "The audit log could not be read completely").await;
+    let (_, csv) = get_csv(&w).await;
+    for output in [page(&w).await, csv] {
+        assert!(!output.contains("No audit events from this vault have arrived"));
+        assert!(!output.contains("check its diagnostic setting"));
+    }
 }

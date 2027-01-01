@@ -43,7 +43,7 @@ use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{PageQuery, Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::used_by::{
-    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, first_event,
+    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, INCOMPLETE_LOG, first_event,
 };
 use crate::routes::vault_ctx;
 
@@ -733,7 +733,11 @@ async fn read_usage(
         .iter()
         .filter(|a| a.vault_events > 0 || !a.items.is_empty())
         .count();
-    let quiet = u.answered - with_events;
+    let quiet = missing
+        + u.answers
+            .iter()
+            .filter(|a| !a.incomplete && a.vault_events == 0 && a.items.is_empty())
+            .count();
     let of = |n: usize| {
         let noun = if m == 1 { "workspace" } else { "workspaces" };
         format!("{n} of {m} Log Analytics {noun} this vault logs to")
@@ -745,7 +749,8 @@ async fn read_usage(
             of(unread)
         ));
     }
-    if u.answers.iter().any(|a| a.incomplete) {
+    let incomplete = u.answers.iter().any(|a| a.incomplete);
+    if incomplete {
         u.notes.push(
             "Log Analytics returned only part of the answer, so some callers may be missing."
                 .into(),
@@ -758,6 +763,9 @@ async fn read_usage(
         ));
     }
     if with_events == 0 {
+        if incomplete || unread > 0 {
+            return u.unavailable(INCOMPLETE_LOG, "");
+        }
         return u.unavailable(NOT_ARRIVED, HINT_ARRIVED);
     }
     if quiet > 0 {

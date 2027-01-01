@@ -1564,11 +1564,19 @@ async fn check_and_write(
     let mut errors = asked.errors;
     let mut refusal_code: Option<Refusal> = None;
 
-    if let Some(msg) = name_problem(Kind::Secret, &trimmed_name) {
+    // Invalid input stays visible for correction. Keep the last valid name
+    // for the per-vault checks until the person chooses another valid name.
+    let known = if let Some(msg) = name_problem(Kind::Secret, &trimmed_name) {
         errors.push("name", msg);
+        if crate::routes::vault_ctx::is_valid_object_name(&saw_name) {
+            saw_name.as_str()
+        } else {
+            ""
+        }
     } else {
         crate::audit::note_item(&trimmed_name);
-    }
+        trimmed_name.as_str()
+    };
 
     // Content type: optional, max 255, and never Keyring's typed JSON prefix
     // (typed secrets use the structured form on the vault's create page).
@@ -1687,7 +1695,7 @@ async fn check_and_write(
         .map(|(idx, ev)| (ev.vault.name.to_ascii_lowercase(), (idx, ev)))
         .collect();
     // What the form showed was of the name that it was opened with.
-    let same_name = saw_name.eq_ignore_ascii_case(&trimmed_name);
+    let same_name = saw_name.eq_ignore_ascii_case(known);
     let mut saw_by_vault: BTreeMap<String, Saw> = BTreeMap::new();
     let mut values_by_vault: BTreeMap<String, Secret> = BTreeMap::new();
     let mut non_empty_vaults: Vec<&EnvVault> = Vec::new();
@@ -1820,16 +1828,14 @@ async fn check_and_write(
 
     if !errors.is_empty() {
         crate::audit::refuse(refusal_code.unwrap_or(Refusal::InvalidRequest));
-        let known = if crate::routes::vault_ctx::is_valid_object_name(&trimmed_name) {
-            trimmed_name.as_str()
-        } else {
-            ""
-        };
         let (mut notes, suggest) = existing_notes(&state, &session, &sel.selected, known).await;
         if same_name {
             for (vault, has) in &mut notes {
                 let original = saw_by_vault.get(&vault.to_ascii_lowercase());
-                if original != Some(&Saw::of_field(&has.saw)) {
+                if original == Some(&Saw::Unread) && !has.saw.is_empty() {
+                    has.saw.clear();
+                    has.note = "Keyring couldn't check this vault when the form opened. Reopen the form before replacing an existing secret.".into();
+                } else if original != Some(&Saw::of_field(&has.saw)) {
                     // Never adopt a new baseline on an error or copy arbitrary
                     // posted text into the next form. Only reopening resets it.
                     has.saw = "changed".into();

@@ -86,6 +86,16 @@ fn upgrade_instructions_match_the_deployment_and_health_checks() {
         .unwrap();
     has(changes, "CHANGELOG.md", &format!("`{locks}`"));
     assert!(!changes.contains("1.0.0 replica crashed holding a claim"));
+    let design = include_str!("../../docs/design/05-data-design.md");
+    assert!(!design.contains("nothing else to recover"));
+    for warning in [
+        "../deploy.md#session_secret",
+        "previews",
+        "interrupted writes",
+        "queued audit events",
+    ] {
+        has(design, "05-data-design.md", warning);
+    }
     assert!(!DEPLOY.contains("Nothing else is lost"));
     let restart = DEPLOY
         .split_once("### SESSION_SECRET")
@@ -94,6 +104,12 @@ fn upgrade_instructions_match_the_deployment_and_health_checks() {
         .split_once("## Updating")
         .unwrap()
         .0;
+    let (before, _) = restart.split_once("az keyvault secret set").unwrap();
+    has(
+        before,
+        "deploy.md",
+        "Finish imports and certificate uploads before changing the secret",
+    );
     for warning in [
         "previews",
         "queued audit events",

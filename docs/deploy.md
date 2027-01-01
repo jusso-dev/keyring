@@ -756,13 +756,15 @@ A restart isn't enough everywhere, because the platform reads the config vault, 
 
 ### SESSION_SECRET
 
+**Finish imports and certificate uploads before changing the secret.** Container Apps can restart Keyring automatically when it picks up the new version.
+
 `SESSION_SECRET` only protects short-lived cookies (sign-in in progress and one-off messages). Sessions themselves are in memory. Keyring refuses to start unless `SESSION_SECRET` is at least 32 characters long and has at least 8 distinct characters (not a placeholder or repeated character). To change it, set a new value and have Keyring read it ([above](#making-keyring-read-a-changed-secret)):
 
 ```sh
 az keyvault secret set --vault-name <configVaultName> --name session-secret --value "$(openssl rand -base64 48)"
 ```
 
-Finish imports and certificate uploads before restarting. A restart signs everyone out, interrupts sign-ins and discards pending previews. After signing back in, reload edit forms and check the outcome of interrupted writes before retrying.
+A restart signs everyone out, interrupts sign-ins and discards pending previews. After signing back in, reload edit forms and check the outcome of interrupted writes before retrying.
 
 Keyring allows up to 10 seconds to flush each queue during graceful shutdown. Undelivered email and queued audit events can be lost. A repeated Event Grid delivery can send a duplicate expiry email because the record of recent deliveries is in memory. See [SOP 12](admin/admin-sops.md#12-upgrade-and-roll-back-keyring) for restart checks and [SOP 17](admin/admin-sops.md#17-back-up-and-restore-keyring-and-user-vaults) for recovery.
 

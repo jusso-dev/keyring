@@ -31,7 +31,9 @@ Keyring has no database and writes nothing to disk. This chapter lists everythin
 | Share picker count per session | Server memory | One minute, 30 searches, at most 10,000 sessions | Counts only; the search text is never kept |
 | Pinned and recently opened items | Browser `localStorage`, key `keyring.pins` | Until sign-out or **Clear** | Kind, vault, item name, local path. Never a value, version, tag or token. At most 50 pinned and 10 recent |
 
-A restart loses all of it. That signs everyone out, may send one repeat of an expiry email or a client secret notice, and resets the access request and watched-read counts, and that is the whole cost: there is nothing else to recover.
+A restart clears server memory. Everyone signs in again, pending import and certificate previews disappear, and access request and watched-read counts reset. An expiry email or client secret notice can repeat. Browser pins remain in local storage until cleared or signed out.
+
+Finish imports and certificate uploads before changing settings that trigger a restart. Queued email and queued audit events can be lost if shutdown ends before delivery. After signing back in, reload forms and check interrupted writes in the vault before retrying. Follow the [restart and recovery instructions](../deploy.md#session_secret).
 
 **Shares are not held either.** A share is a role assignment or a PIM request in Azure. Keyring knows its own shares by fixed text it writes into the assignment's `description` or the PIM request's `justification`, `Shared by Keyring by <sharer object ID> until <DD-MM-YYYY>`, and by Azure's own record that the person it names made it. It reads both back from Azure each time.
 
