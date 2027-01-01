@@ -1064,5 +1064,25 @@ async fn incomplete_usage_without_rows_is_unknown() {
     for output in [page(&w).await, csv] {
         assert!(!output.contains("No audit events from this vault have arrived"));
         assert!(!output.contains("check its diagnostic setting"));
+        assert!(output.contains("Retry the query"));
+        assert!(!output.contains("Log Analytics Reader"));
+    }
+}
+
+#[tokio::test]
+async fn denied_and_quiet_workspaces_offer_the_reader_role() {
+    let w = world(true).await;
+    w.arm.state.workspace_events.lock().unwrap().clear();
+    *w.arm.state.diagnostics.lock().unwrap() = Some(json!({"value": [
+        settings_to("logs", true)["value"][0].clone(),
+        settings_to("logs-b", false)["value"][0].clone(),
+    ]}));
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs-b".into(), 403)];
+    check_usage_gap(&w, "Log Analytics Reader").await;
+    let (_, csv) = get_csv(&w).await;
+    for output in [page(&w).await, csv] {
+        assert!(output.contains("The audit log could not be read completely"));
+        assert!(!output.contains("Retry the query"));
+        assert!(!output.contains("No audit events from this vault have arrived"));
     }
 }

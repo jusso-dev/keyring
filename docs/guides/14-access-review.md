@@ -52,7 +52,7 @@ Not yet confirmed on a real tenant: the 90-day query on a busy vault, certificat
 | Check | What you see |
 | --- | --- |
 | You can't read role assignments | A notice with "What to ask for:" and the role, and "Not known" in the access cells, not an empty table |
-| The audit log could not be read completely | Retry the review. A partial response with no rows cannot tell you whether events arrived. The page and CSV keep any callers Keyring found, mark unknown usage and exclude incomplete responses from the count of workspaces with no events |
+| The audit log could not be read completely | If a workspace refused access and the others show no events, ask for Log Analytics Reader on the workspace that refused access. The page and CSV notes name the role. For other failures or partial answers, retry the review. A partial response with no rows cannot tell you whether events arrived. The page and CSV keep any callers Keyring found, mark unknown usage and exclude incomplete responses from the count of workspaces with no events |
 | The vault sends no audit logs, or you can't read the workspace | A notice, with "What to ask for:" where a role would help. Every "Used by" cell says "Not known" |
 | The vault's first event in the 90 days is more than a day into them | A notice with that day, and "None found since" it in the cells with no callers. The log may start there, or nothing used the vault before |
 | Some items couldn't be listed | "Some of this vault's secrets, certificates or keys couldn't be listed". Those aren't in the report |

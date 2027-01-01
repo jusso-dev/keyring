@@ -386,6 +386,8 @@ async fn a_partial_answer_from_log_analytics_says_so() {
     assert!(!p.contains(NOT_ARRIVED));
     assert!(p.contains("The audit log could not be read completely"));
     assert!(!p.contains("check its diagnostic setting"));
+    assert!(p.contains("Retry the query"));
+    assert!(!p.contains("Log Analytics Reader"));
     assert!(p.contains("Log Analytics returned only part of the answer"));
     assert_no_assurance(p);
 }
@@ -649,4 +651,24 @@ async fn a_name_that_tries_to_change_the_query_never_reaches_it() {
         let _ = body_text(res).await;
     }
     assert!(w.arm.state.audit_queries.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn denied_and_quiet_workspaces_offer_the_reader_role() {
+    let w = support::world().await;
+    w.kv.state.put("quiet", "v");
+    setup(&w, true, Vec::new());
+    *w.arm.state.diagnostics.lock().unwrap() = Some(serde_json::json!({"value": [
+        settings_to("logs", true)["value"][0].clone(),
+        settings_to("logs-b", false)["value"][0].clone(),
+    ]}));
+    *w.arm.state.audit_fail_workspace.lock().unwrap() = vec![("/workspaces/logs-b".into(), 403)];
+    let (_, html) = w.page("/v/kv-test/secrets/quiet").await;
+    let p = panel(&html);
+    assert_coverage(p, 1, 2);
+    assert!(p.contains("The audit log could not be read completely"));
+    assert!(p.contains("Log Analytics Reader"));
+    assert!(!p.contains("Retry the query"));
+    assert!(!p.contains(NOT_ARRIVED));
+    assert_no_assurance(p);
 }

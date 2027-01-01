@@ -214,7 +214,6 @@ fn fill_period(noun: &str, template: &str, since: Option<&str>) -> String {
 const EMPTY: &str = "No {activity} found in the available logs {period}. Logs may be delayed or incomplete; check consumers before changing this {noun}.";
 /// None found, but some of the log was left out.
 const EMPTY_PARTIAL: &str = "No {activity} found in the logs Keyring could read {period}. Some of the log is missing (see below), so check consumers before changing this {noun}.";
-pub(super) const INCOMPLETE_LOG: &str = "The audit log could not be read completely. Keyring cannot tell who used the vault. Retry the query and check with application owners before making changes.";
 /// The workspaces answered, but nothing from this vault has arrived.
 const NOT_ARRIVED: &str = "No audit events from this vault have arrived in its Log Analytics workspace for this period, so Keyring can't tell what uses this {noun}. A diagnostic setting that was just turned on can take a while to send its first events. Check consumers before changing this {noun}.";
 pub(crate) const HINT_ARRIVED: &str = "someone who manages the vault to check its diagnostic setting sends the \"audit\" log category to the workspace, then try again later.";
@@ -225,6 +224,22 @@ const HINT_PLAN: &str = "Ask whoever runs the Log Analytics workspace to put the
 pub(crate) const HINT_WORKSPACE: &str =
     "the Log Analytics Reader role on the workspace the vault's diagnostic setting uses.";
 pub(crate) const HINT_CONSENT: &str = "the delegated permission Log Analytics API, Data.Read, on the Keyring app registration, with admin consent.";
+
+/// No visible events and at least one unread or partial answer. Retrying
+/// alone cannot fix a workspace that refused access.
+pub(super) fn incomplete_log(denied: usize) -> (&'static str, &'static str) {
+    if denied > 0 {
+        (
+            "The audit log could not be read completely. At least one workspace refused access. Check with application owners before making changes.",
+            HINT_WORKSPACE,
+        )
+    } else {
+        (
+            "The audit log could not be read completely. Keyring cannot tell who used the vault. Retry the query and check with application owners before making changes.",
+            "",
+        )
+    }
+}
 
 /// The time of the first event any workspace has from the vault. Each has
 /// its own copy of the log, so the longest one counts.
@@ -471,7 +486,8 @@ async fn read(
     }
     if with_events == 0 {
         if incomplete || unread > 0 {
-            return panel.unavailable(INCOMPLETE_LOG, "");
+            let (why, hint) = incomplete_log(denied);
+            return panel.unavailable(why, hint);
         }
         // Nothing from the vault at all: the history is unknown, not empty.
         let why = fill(panel.noun, NOT_ARRIVED);

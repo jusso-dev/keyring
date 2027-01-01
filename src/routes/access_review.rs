@@ -43,7 +43,7 @@ use crate::routes::lifecycle::Kind;
 use crate::routes::paging::{PageQuery, Pager, paginate};
 use crate::routes::shell::{Section, Shell};
 use crate::routes::used_by::{
-    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, INCOMPLETE_LOG, first_event,
+    CallerRow, HINT_ARRIVED, HINT_LOGGING, HINT_READER, HINT_WORKSPACE, first_event, incomplete_log,
 };
 use crate::routes::vault_ctx;
 
@@ -764,7 +764,8 @@ async fn read_usage(
     }
     if with_events == 0 {
         if incomplete || unread > 0 {
-            return u.unavailable(INCOMPLETE_LOG, "");
+            let (why, hint) = incomplete_log(denied);
+            return u.unavailable(why, hint);
         }
         return u.unavailable(NOT_ARRIVED, HINT_ARRIVED);
     }
@@ -931,6 +932,9 @@ fn notes(r: &Report) -> Vec<String> {
     }
     if let Some(why) = &r.usage.unavailable {
         out.push(format!("Used by: {why}"));
+        if !r.usage.hint.is_empty() {
+            out.push(format!("Used by: What to ask for: {}", r.usage.hint));
+        }
     }
     for n in &r.usage.notes {
         out.push(format!("Used by: {n}"));
